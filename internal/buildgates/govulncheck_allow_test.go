@@ -115,8 +115,7 @@ func TestGovulncheckAllowScript(t *testing.T) {
 	}
 }
 
-// TestGovulncheckAllowFile pins the checked-in allowlist to ruling 1047 (1):
-// exactly one entry, GO-2026-6911 until 2026-12-04, tracked by #2326.
+// TestGovulncheckAllowFile checks that the checked-in allowlist holds no entry.
 func TestGovulncheckAllowFile(t *testing.T) {
 	data, err := os.ReadFile("../../.govulncheck-allow")
 	if err != nil {
@@ -130,7 +129,7 @@ func TestGovulncheckAllowFile(t *testing.T) {
 		}
 		entries = append(entries, line)
 	}
-	if want := strings.TrimSpace(allow6911); len(entries) != 1 || entries[0] != want {
-		t.Fatalf("allowlist entries = %q; want exactly [%q]", entries, want)
+	if len(entries) != 0 {
+		t.Fatalf("allowlist entries = %q; want none", entries)
 	}
 }
