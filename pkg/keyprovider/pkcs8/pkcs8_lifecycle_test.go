@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -70,5 +71,45 @@ func TestGenerateKey_FailedRollbackDoesNotInheritStaleExportable(t *testing.T) {
 	}
 	if findByCN(t, listed, "inherit.com").Exportable {
 		t.Error("a key generated non-exportable is listed exportable under the stale metadata record")
+	}
+}
+
+func TestDeleteKey_RetryKeepsMetadataOfAnotherInstancesNewKey(t *testing.T) {
+	a, keyStorage := newOrphanTestBackend(t)
+	ctx := context.Background()
+	other, err := NewBackend(&Config{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	b := other.(*PKCS8Backend)
+	t.Cleanup(func() { _ = b.Close() })
+
+	attrs := tenantRSAAttrs("tenant-a", "shared.com")
+	attrs.Exportable = true
+	if _, err := a.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	keyID := attrs.ID()
+
+	a.storage = &interruptingStorage{Backend: keyStorage, failMetaDelete: true}
+	if err := a.DeleteKey(ctx, attrs); err == nil {
+		t.Fatal("the interrupted DeleteKey must report its failure")
+	}
+
+	// B creates a key under the same ID between A's blob check and A's metadata cleanup.
+	a.storage = &hookedStorage{Backend: keyStorage, beforeMetaDelete: func() {
+		if _, err := b.GenerateKey(ctx, tenantRSAAttrs("tenant-a", "shared.com")); err != nil {
+			t.Errorf("instance B GenerateKey failed: %v", err)
+		}
+	}}
+	if err := a.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Fatalf("retried DeleteKey failed: %v", err)
+	}
+
+	if _, err := storage.GetKey(ctx, keyStorage, keyID); err != nil {
+		t.Fatalf("instance B's key blob is gone: %v", err)
+	}
+	if _, err := keyStorage.Get(ctx, metadataPath(keyID)); err != nil {
+		t.Fatalf("A's retried delete removed the metadata of B's new key: %v", err)
 	}
 }
