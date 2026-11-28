@@ -586,6 +586,13 @@ func parsePublicKey(derBytes []byte, algorithm string) (crypto.PublicKey, error)
 		return nil, ErrInvalidPublicKey
 	}
 
+	// An ML-DSA algorithm requires an ML-DSA key.
+	if _, isMLDSA := mldsaParameters(algorithm); isMLDSA {
+		if _, ok := pubKey.(*mldsa.PublicKey); !ok {
+			return nil, ErrInvalidPublicKey
+		}
+	}
+
 	// Validate that the parsed key type is consistent with the algorithm.
 	switch pk := pubKey.(type) {
 	case *mldsa.PublicKey:

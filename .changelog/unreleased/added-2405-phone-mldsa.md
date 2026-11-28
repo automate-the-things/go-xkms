@@ -1,2 +1,3 @@
 - Phone protocol: the desktop accepts ML-DSA-44/65/87 keys from the phone (COSE -48/-49/-50): `local.generateKey` takes an optional `keyBacking` (`hardware` | `software`), `local.getCapabilities` adds `hardwareAlgorithms`, and the phone backend parses ML-DSA SubjectPublicKeyInfo keys and signs pure ML-DSA (#2405).
 - Phone backend: GenerateKey refuses a phone key whose algorithm or ML-DSA parameter set differs from the request, and Capabilities declares QuantumSigning with ML-DSA-44/65/87 (#2405).
+- Phone backend: a phone key named ML-DSA but carrying an RSA, ECDSA or Ed25519 SubjectPublicKeyInfo is refused (#2405).
