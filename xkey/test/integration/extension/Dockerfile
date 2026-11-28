@@ -56,7 +56,7 @@ RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-re
 # Install Google Chrome as root (needs apt for system deps), then fix ownership
 # so the non-root `node` user (UID 1000, provided by base image) can find it.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
-RUN npx playwright install --with-deps chrome && \
+RUN timeout 600 npx playwright install --with-deps chrome && \
     chmod -R o+rx /opt/pw-browsers
 
 # Copy xkey binary
