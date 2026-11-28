@@ -89,14 +89,14 @@ ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
 # ---------------------------------------------------------------------------
 # Node.js 20.x LTS (Svelte/Vite frontend build + Playwright runtime)
 # ---------------------------------------------------------------------------
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | timeout 300 bash - && \
     timeout 300 apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
 # Playwright system dependencies + Chromium browser
 # ---------------------------------------------------------------------------
-RUN npx playwright install --with-deps chromium
+RUN timeout 600 npx playwright install --with-deps chromium
 
 # ---------------------------------------------------------------------------
 # Wails CLI (needed for `wails dev`), rebuilt against a newer golang.org/x/tools.
