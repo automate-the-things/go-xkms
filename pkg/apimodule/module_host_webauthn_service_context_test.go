@@ -31,10 +31,8 @@ import (
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
-// TestModule_WebAuthnRunsOnTheServiceContext proves the self-built host
-// hands WithServiceContext's binder to the WebAuthn store: open sign-up on
-// an auth-enabled node succeeds.
-func TestModule_WebAuthnRunsOnTheServiceContext(t *testing.T) {
+// Without WithNodeUsers, the service context gives the WebAuthn ceremonies no user access on an auth-enabled node.
+func TestModule_WebAuthnWithoutNodeUsersFailsClosed(t *testing.T) {
 	cfg := qrdbsdk.DefaultDaemonConfig()
 	cfg.Auth.Enabled = qrdbsdk.BoolPtr(true)
 	cfg.Raft.DataDir = t.TempDir()
@@ -78,5 +76,11 @@ func TestModule_WebAuthnRunsOnTheServiceContext(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.NotEqual(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+
+	ctx, err := node.ServiceContext(context.Background())
+	require.NoError(t, err)
+	var denied *qrdbsdk.PermissionDeniedError
+	_, err = node.Client().Users().GetUserByEmail(ctx, "system", "anon@example.com")
+	require.ErrorAs(t, err, &denied, "the service principal reads users")
 }

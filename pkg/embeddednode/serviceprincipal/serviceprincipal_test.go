@@ -155,14 +155,14 @@ func TestGrant_IsLeastPrivilegeCopy(t *testing.T) {
 // TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet asserts the grant's
 // users permissions are exactly those the WebAuthn store's ceremonies call:
 // GetUser/GetUserByEmail (read), CreateUser (create), UpdateUser (update).
-func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
+func TestGrant_HoldsNoUsersPermission(t *testing.T) {
 	var users []string
 	for _, p := range Grant() {
 		if strings.HasPrefix(string(p), "users:") {
 			users = append(users, string(p))
 		}
 	}
-	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
+	assert.Empty(t, users, "WebAuthn reaches users through the node user service, not the principal")
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
