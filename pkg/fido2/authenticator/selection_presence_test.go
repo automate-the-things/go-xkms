@@ -610,3 +610,74 @@ func TestSelection_TwoAuthenticatorsOneHost(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, byte(StatusKeepaliveCancel), status)
 }
+
+// sendCBOR sends one CTAPHID_CBOR message, split into continuation packets
+// when it does not fit the initialization packet.
+func (d *selHIDDevice) sendCBOR(cmd byte, data []byte) {
+	msg := append([]byte{cmd}, data...)
+	first := msg
+	if len(first) > InitPacketPayloadSize {
+		first = msg[:InitPacketPayloadSize]
+	}
+	pkt := selHIDPacket(d.cid, CTAPHIDCBOR, first)
+	binary.BigEndian.PutUint16(pkt[5:7], uint16(len(msg)))
+	d.hid.HandleMessage(pkt)
+	rest := msg[len(first):]
+	for seq := byte(0); len(rest) > 0; seq++ {
+		n := min(len(rest), ContPacketPayloadSize)
+		cont := make([]byte, HIDPacketSize)
+		binary.BigEndian.PutUint32(cont[0:4], d.cid)
+		cont[4] = seq
+		copy(cont[5:], rest[:n])
+		d.hid.HandleMessage(cont)
+		rest = rest[n:]
+	}
+}
+
+// A CTAPHID_CANCEL that ends a no-credentials GetAssertion deferral also ends
+// the Selection grant, so the next MakeCredential on the channel prompts.
+func TestSelection_HIDCancelledDeferralEndsGrant(t *testing.T) {
+	t.Parallel()
+	d := newSelHIDDevice(t)
+	d.up.auto.Store(true)
+
+	d.sendCBOR(CmdSelection, nil)
+	status, ok := d.cborStatus()
+	require.True(t, ok)
+	require.Equal(t, byte(StatusOK), status)
+	require.Equal(t, int32(1), d.up.calls.Load())
+
+	clientDataHash := sha256.Sum256([]byte("absent"))
+	gaData, err := cbor.Marshal(map[int]interface{}{0x01: "test.example.com", 0x02: clientDataHash[:]})
+	require.NoError(t, err)
+	before := len(d.probe.keepaliveStatuses(d.cid))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.sendCBOR(CmdGetAssertion, gaData)
+	}()
+	require.Eventually(t, func() bool { return len(d.probe.keepaliveStatuses(d.cid)) > before },
+		5*time.Second, 10*time.Millisecond)
+	d.hid.HandleMessage(selHIDPacket(d.cid, CTAPHIDCancel, nil))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetAssertion deferral did not end on CANCEL")
+	}
+
+	d.probe.mu.Lock()
+	d.probe.pkts = nil
+	d.probe.mu.Unlock()
+	d.sendCBOR(CmdMakeCredential, selMakeCredentialData(t, false))
+	d.probe.mu.Lock()
+	var mcStatus []byte
+	for _, pkt := range d.probe.pkts {
+		if binary.BigEndian.Uint32(pkt[0:4]) == d.cid && pkt[4] == CTAPHIDCBOR {
+			mcStatus = append(mcStatus, pkt[7])
+			break
+		}
+	}
+	d.probe.mu.Unlock()
+	require.Equal(t, []byte{StatusOK}, mcStatus)
+	require.Equal(t, int32(2), d.up.calls.Load(), "a cancelled GetAssertion leaves no Selection grant")
+}
