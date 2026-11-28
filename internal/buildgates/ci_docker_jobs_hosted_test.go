@@ -305,6 +305,10 @@ func runsOnLabels(runsOn string, ev runnerEvent) ([]string, error) {
 // (ci-template v1.48 / #2346): the runs-on JSON of the Docker runner pool.
 const preflightRunnerDocker = "needs.preflight.outputs.runner_docker"
 
+// preflightRunnerIntegration is the preflight output main's integration job
+// reads instead of runner_docker since #2434.
+const preflightRunnerIntegration = "needs.preflight.outputs.runner_integration"
+
 // runsOnLabelsPool evaluates runsOn as runsOnLabels does, with the
 // preflight's runner_docker output set to runnerDocker when it is not empty.
 func runsOnLabelsPool(runsOn string, ev runnerEvent, runnerDocker string) ([]string, error) {
@@ -325,6 +329,9 @@ func runsOnLabelsPool(runsOn string, ev runnerEvent, runnerDocker string) ([]str
 	ctx := ev.context()
 	if runnerDocker != "" {
 		ctx[preflightRunnerDocker] = runnerDocker
+		// Main (#2434) routes the integration job by runner_integration,
+		// which ci_sched_devcontainer_test.go's TestCIRunnerSelection* pins.
+		ctx[preflightRunnerIntegration] = runnerDocker
 	}
 	p := &exprParser{toks: toks, ctx: ctx}
 	v, err := p.or()
