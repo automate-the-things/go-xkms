@@ -72,6 +72,18 @@ func (a *Authenticator) clearPresenceGrant() {
 	a.grantMu.Unlock()
 }
 
+// clearChannelPresenceGrant removes the grant bound to CTAPHID channel cid.
+func (a *Authenticator) clearChannelPresenceGrant(cid uint32) {
+	if a == nil {
+		return
+	}
+	a.grantMu.Lock()
+	defer a.grantMu.Unlock()
+	if a.presenceGrant != nil && a.presenceGrant.channel == cid {
+		a.presenceGrant = nil
+	}
+}
+
 // consumePresenceGrant reports whether a live grant exists for the channel of
 // ctx, and removes any grant it finds: a grant is used at most once.
 func (a *Authenticator) consumePresenceGrant(ctx context.Context) bool {
