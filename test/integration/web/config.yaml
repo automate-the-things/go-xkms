@@ -31,7 +31,7 @@ tls:
   # Request but do not require a client certificate: the suite's fixture
   # (tests/support/passkeyAccount.ts) presents the init-ceremony admin
   # credential (.runtime/storage/admin-cert.pem) to provision its operators,
-  # while the browser connects without one.
+  # while the browser connects without one (issue #2254).
   client_auth: verify
 
 # Composite auth, enforced: anonymous sign-up is refused (ruling 602, pending
