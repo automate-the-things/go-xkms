@@ -305,6 +305,26 @@ func runsOnLabels(runsOn string, ev runnerEvent) ([]string, error) {
 // (ci-template v1.48 / #2346): the runs-on JSON of the Docker runner pool.
 const preflightRunnerDocker = "needs.preflight.outputs.runner_docker"
 
+// preflightRunnerIntegration is the preflight output main's v1.60 runner
+// rule (#2434) gives the integration job alone.
+const preflightRunnerIntegration = "needs.preflight.outputs.runner_integration"
+
+// runnerIntegrationLabels is main's runner_integration rule on github.com,
+// whatever the pool balance: bigdisk-docker for a push to main or a
+// same-repository pull request, the hosted default for a fork and for an
+// event the self-hosted runners refuse. TestCIRunnerSelection covers the
+// preflight script that computes it.
+func runnerIntegrationLabels(ev runnerEvent) []string {
+	switch {
+	case ev.eventName == "push" && ev.ref == "refs/heads/main":
+		return bigdiskDockerLabels
+	case ev.eventName == "pull_request" && ev.headRepo == runnerRepository:
+		return bigdiskDockerLabels
+	default:
+		return hostedLabels
+	}
+}
+
 // runsOnLabelsPool evaluates runsOn as runsOnLabels does, with the
 // preflight's runner_docker output set to runnerDocker when it is not empty.
 func runsOnLabelsPool(runsOn string, ev runnerEvent, runnerDocker string) ([]string, error) {
@@ -325,6 +345,11 @@ func runsOnLabelsPool(runsOn string, ev runnerEvent, runnerDocker string) ([]str
 	ctx := ev.context()
 	if runnerDocker != "" {
 		ctx[preflightRunnerDocker] = runnerDocker
+		b, err := json.Marshal(runnerIntegrationLabels(ev))
+		if err != nil {
+			return nil, err
+		}
+		ctx[preflightRunnerIntegration] = string(b)
 	}
 	p := &exprParser{toks: toks, ctx: ctx}
 	v, err := p.or()
@@ -430,6 +455,8 @@ func TestCIDockerJobs_BigdiskForSameRepositoryHostedOtherwise(t *testing.T) {
 				switch {
 				case tc.ev.serverURL != runnerGitHub:
 					want = otherForgeLabels
+				case name == "integration":
+					want = runnerIntegrationLabels(tc.ev)
 				case pool:
 					want = ps.labels
 				default:
