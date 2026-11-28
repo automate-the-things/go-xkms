@@ -154,6 +154,7 @@ Usage: `xkey auth login [flags]`
 | `--piv` | bool | false | Authenticate with a PIV slot certificate over mTLS instead of WebAuthn |
 | `--server` | string |  | Server URL (required) |
 | `--slot` | string | 9a | PIV slot to authenticate with (used with --piv) |
+| `--tenant` | string |  | tenant whose accounts the login is scoped to (empty: the server's system tenant) |
 | `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth logout
