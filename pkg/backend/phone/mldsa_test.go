@@ -16,7 +16,12 @@ package phone
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -137,6 +142,44 @@ func TestParsePublicKey_MLDSA(t *testing.T) {
 	// An SPKI whose parameter set differs from the named algorithm is refused.
 	if _, err := parsePublicKey(der, "ML-DSA-44"); !errors.Is(err, ErrInvalidPublicKey) {
 		t.Errorf("parsePublicKey(87 key, ML-DSA-44) err = %v, want ErrInvalidPublicKey", err)
+	}
+}
+
+func TestParsePublicKey_MLDSA_ClassicalKeyRefused(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey: %v", err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	keys := map[string]crypto.PublicKey{
+		"RSA":     &rsaKey.PublicKey,
+		"ECDSA":   &ecKey.PublicKey,
+		"Ed25519": edPub,
+	}
+	labels := []string{
+		pairingproto.AlgorithmMLDSA44,
+		pairingproto.AlgorithmMLDSA65,
+		pairingproto.AlgorithmMLDSA87,
+	}
+	for name, pub := range keys {
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatalf("MarshalPKIXPublicKey(%s): %v", name, err)
+		}
+		for _, label := range labels {
+			t.Run(name+"/"+label, func(t *testing.T) {
+				if _, err := parsePublicKey(der, label); !errors.Is(err, ErrInvalidPublicKey) {
+					t.Errorf("parsePublicKey(%s SPKI, %s) err = %v, want ErrInvalidPublicKey", name, label, err)
+				}
+			})
+		}
 	}
 }
 
