@@ -43,6 +43,11 @@ func (s *hookedStorage) CompareAndDelete(ctx context.Context, key string, expect
 	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
 }
 
+// CompareAndDelete passes the guarded delete through to the wrapped storage.
+func (s *selectiveFailStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, key, expected)
+}
+
 func TestGenerateKey_FailedRollbackDoesNotInheritStaleExportable(t *testing.T) {
 	be, keyStorage := newOrphanTestBackend(t)
 	ctx := context.Background()
