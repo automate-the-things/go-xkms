@@ -337,6 +337,74 @@ func TestSaveKeyPair_ConcurrentRecoveriesLeaveOneMatchingPair(t *testing.T) {
 	require.Error(t, aErr)
 }
 
+// privateSwapPausingKeyBackend runs afterPrivateSwap once, after the first
+// successful compare-and-swap of the private blob.
+type privateSwapPausingKeyBackend struct {
+	store.KeyBackend
+	once             sync.Once
+	afterPrivateSwap func()
+}
+
+func (p *privateSwapPausingKeyBackend) CompareAndSwap(attrs *types.KeyAttributes, ext types.FSExtension, expected, next []byte) (bool, error) {
+	swapped, err := p.KeyBackend.(store.ConditionalKeyBackend).CompareAndSwap(attrs, ext, expected, next)
+	if err == nil && swapped && ext == store.FSEXT_PRIVATE_BLOB {
+		p.once.Do(p.afterPrivateSwap)
+	}
+	return swapped, err
+}
+
+// Two live recoveries of one incomplete key: A stores its private blob and
+// stalls before publishing, B takes the fence over and stores its pair, then
+// A resumes. The stored pair is B's, and A's public blob never lands.
+func TestSaveKeyPair_RecoveryOvertakenAfterPrivateWriteLeavesOneMatchingPair(t *testing.T) {
+	_, sim := createSim(t, false)
+	defer func() { _ = sim.Close() }()
+	tpmImpl := sim.(*TPM2)
+
+	factory, err := store.NewMemoryStorageFactory(slog.Default())
+	require.NoError(t, err)
+	defer func() { _ = factory.Close() }()
+	shared := factory.KeyBackend()
+
+	attrs := &types.KeyAttributes{CN: "recovered-key-overtaken", KeyType: types.KeyTypeTPM}
+	require.NoError(t, shared.Save(attrs, []byte("private-stale"), store.FSEXT_PRIVATE_BLOB, false))
+	privA := tpm2.TPM2BPrivate{Buffer: []byte("private-A")}
+	pubA := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-A"))
+	privB := tpm2.TPM2BPrivate{Buffer: []byte("private-B")}
+	pubB := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-B"))
+
+	resumeA := make(chan struct{})
+	aPaused := make(chan struct{})
+	aDone := make(chan error, 1)
+	recoverA := &privateSwapPausingKeyBackend{KeyBackend: shared, afterPrivateSwap: func() {
+		close(aPaused)
+		<-resumeA
+	}}
+	go func() { aDone <- tpmImpl.SaveKeyPair(attrs, privA, pubA, recoverA, false) }()
+	select {
+	case <-aPaused:
+	case aErr := <-aDone:
+		t.Fatalf("recoverer A returned before its private write: %v", aErr)
+	}
+
+	gotPriv, err := shared.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	require.Equal(t, "private-A", string(gotPriv), "fixture: A's private write landed before B starts")
+
+	bErr := tpmImpl.SaveKeyPair(attrs, privB, pubB, shared, false)
+	close(resumeA)
+	aErr := <-aDone
+
+	gotPriv, err = shared.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	gotPub, err := shared.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	require.NoError(t, err)
+	require.Equal(t, "public-B/private-B", string(gotPub)+"/"+string(gotPriv),
+		"mismatched key pair (A err=%v, B err=%v)", aErr, bErr)
+	require.NoError(t, bErr)
+	require.Error(t, aErr)
+}
+
 func TestSaveKeyPairWithNilBackend(t *testing.T) {
 	logger, tpm := createSim(t, false)
 	defer func() { _ = tpm.Close() }()
