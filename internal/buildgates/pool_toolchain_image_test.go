@@ -59,9 +59,9 @@ func dockerfileInstructions(src string) []string {
 	return out
 }
 
-// aptTimeoutProblems lists every apt-get call in a RUN instruction that is
+// aptTimeout300Problems lists every apt-get call in a RUN instruction that is
 // not preceded by `timeout 300`.
-func aptTimeoutProblems(name, src string) []string {
+func aptTimeout300Problems(name, src string) []string {
 	var problems []string
 	for _, ins := range dockerfileInstructions(src) {
 		if !strings.HasPrefix(strings.ToUpper(ins), "RUN ") {
@@ -115,7 +115,7 @@ func TestDockerfileAptGetRunsUnderTimeout(t *testing.T) {
 		}
 		seen++
 		rel, _ := filepath.Rel(root, path)
-		problems = append(problems, aptTimeoutProblems(rel, string(src))...)
+		problems = append(problems, aptTimeout300Problems(rel, string(src))...)
 		return nil
 	})
 	if err != nil {
@@ -131,11 +131,11 @@ func TestDockerfileAptGetRunsUnderTimeout(t *testing.T) {
 
 func TestAptTimeoutCheckCatchesARegression(t *testing.T) {
 	good := "FROM debian\nRUN p=\"-o A=1\"; \\\n    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y x\n# apt-get in a comment\n"
-	if p := aptTimeoutProblems("good", good); len(p) != 0 {
+	if p := aptTimeout300Problems("good", good); len(p) != 0 {
 		t.Fatalf("bounded apt-get flagged: %v", p)
 	}
 	bad := "FROM debian\nRUN timeout 300 apt-get update && \\\n    apt-get install -y x\n"
-	if p := aptTimeoutProblems("bad", bad); len(p) != 1 {
+	if p := aptTimeout300Problems("bad", bad); len(p) != 1 {
 		t.Fatalf("unbounded apt-get not flagged once: %v", p)
 	}
 }
