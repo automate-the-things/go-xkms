@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -88,4 +89,40 @@ func TestRegistryMaskCheckCatchesARegression(t *testing.T) {
 	if p := registryMaskProblems("build", ok); len(p) != 0 {
 		t.Errorf("a fully masked consumer failed: %q", p)
 	}
+}
+
+// jobSteps splits a job block into its steps (each "      - " item), with
+// comment lines dropped.
+func jobSteps(job string) []string {
+	var out []string
+	var cur []string
+	in := false
+	for _, line := range strings.Split(job, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "      - ") {
+			if len(cur) > 0 {
+				out = append(out, strings.Join(cur, "\n"))
+			}
+			cur, in = []string{line}, true
+			continue
+		}
+		if in {
+			cur = append(cur, line)
+		}
+	}
+	if len(cur) > 0 {
+		out = append(out, strings.Join(cur, "\n"))
+	}
+	return out
+}
+
+var stepName = regexp.MustCompile(`(?m)^      (?:- |  )name: (.*)$`)
+
+func stepTitle(step string) string {
+	if m := stepName.FindStringSubmatch(step); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return strings.TrimSpace(strings.SplitN(step, "\n", 2)[0])
 }
