@@ -106,21 +106,29 @@ func TestAutoInitialize_CustomDefaultBackend(t *testing.T) {
 	assert.NotNil(t, kp)
 }
 
-func TestAutoInitialize_InvalidDefaultBackendFallback(t *testing.T) {
+func TestAutoInitialize_InvalidDefaultBackendFails(t *testing.T) {
 	t.Cleanup(func() { Reset() })
 
 	// Request a backend that does not exist (not compiled in without build tag)
 	err := AutoInitialize(&AutoConfig{
 		DefaultBackend: "nonexistent-backend",
 	})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrFeatureNotCompiled)
 
-	assert.True(t, IsInitialized())
+	assert.False(t, IsInitialized())
+}
 
-	// Should have fallen back to an available backend
+func TestAutoInitialize_NoDefaultBackendSelectsSoftware(t *testing.T) {
+	t.Cleanup(func() { Reset() })
+
+	require.NoError(t, AutoInitialize(&AutoConfig{}))
+	require.True(t, IsInitialized())
+
 	b, err := DefaultBackend()
 	require.NoError(t, err)
-	assert.NotNil(t, b)
+	sw, err := GetBackend(string(BackendSoftware))
+	require.NoError(t, err)
+	assert.Same(t, sw, b)
 }
 
 func TestAutoInitialize_AlreadyInitialized(t *testing.T) {
