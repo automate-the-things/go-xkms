@@ -224,3 +224,17 @@ func TestWebAuthnFactorVerifier_Binding_OwnFactorPasses(t *testing.T) {
 		})
 	}
 }
+
+// TestWebAuthnFactorVerifier_Binding_UserMismatch refuses a factor that
+// names the verified credential but another account's user.
+func TestWebAuthnFactorVerifier_Binding_UserMismatch(t *testing.T) {
+	f := newBindingFixture(t)
+	sessionID, assertion := f.assert(t, "", f.a)
+	factor := *f.a.factor
+	factor.UserID = f.b.factor.UserID
+	err := f.verify(sessionID, assertion, &factor)
+	var userMismatch *FactorUserMismatchError
+	if !errors.As(err, &userMismatch) {
+		t.Fatalf("Verify = %v, want *FactorUserMismatchError", err)
+	}
+}
