@@ -72,6 +72,8 @@ var goldenRPCPermissions = map[string]string{
 	"GetPublicKey":               "keys:get",
 	"RevokeKey":                  "keys:delete",
 	"UpdateKeyStatus":            "keys:rotate",
+	"ScheduleKeyDeletion":        "keys:delete",
+	"CancelKeyDeletion":          "keys:delete",
 	"GetKeyMetadata":             "keys:get",
 	"UpdateKeyMetadata":          "keys:rotate",
 	"SetKeyPolicy":               "keys:rotate",

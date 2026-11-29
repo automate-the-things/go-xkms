@@ -55,14 +55,22 @@ func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKe
 	return c.UpdateKeyStatus(ctx, req)
 }
 
-// ScheduleKeyDeletion is not served over the unix socket yet.
-func (t *Transport) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
-	return nil, ErrNotSupported
+// ScheduleKeyDeletion puts a key in pending deletion until its deletion date.
+func (t *Transport) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	c, err := t.keyManagement()
+	if err != nil {
+		return nil, err
+	}
+	return c.ScheduleKeyDeletion(ctx, req)
 }
 
-// CancelKeyDeletion is not served over the unix socket yet.
-func (t *Transport) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
-	return nil, ErrNotSupported
+// CancelKeyDeletion takes a key out of pending deletion and restores its earlier state.
+func (t *Transport) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	c, err := t.keyManagement()
+	if err != nil {
+		return nil, err
+	}
+	return c.CancelKeyDeletion(ctx, req)
 }
 
 // GetKeyMetadata returns a key's metadata.

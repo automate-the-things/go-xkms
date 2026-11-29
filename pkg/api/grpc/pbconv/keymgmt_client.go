@@ -15,7 +15,6 @@ package pbconv
 
 import (
 	"context"
-	"errors"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -86,14 +85,45 @@ func (c KeyManagementClient) UpdateKeyStatus(ctx context.Context, req *transport
 	}, nil
 }
 
-// ScheduleKeyDeletion has no gRPC method yet.
-func (c KeyManagementClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
-	return nil, errors.ErrUnsupported
+// ScheduleKeyDeletion calls KeystoreService.ScheduleKeyDeletion.
+func (c KeyManagementClient) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	resp, err := c.Client.ScheduleKeyDeletion(ctx, &pb.ScheduleKeyDeletionRequest{
+		KeyId:         req.KeyID,
+		Backend:       req.Backend,
+		WindowSeconds: req.WindowSeconds,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return KeyDeletionResponseFromProto(resp), nil
 }
 
-// CancelKeyDeletion has no gRPC method yet.
-func (c KeyManagementClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
-	return nil, errors.ErrUnsupported
+// CancelKeyDeletion calls KeystoreService.CancelKeyDeletion.
+func (c KeyManagementClient) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	resp, err := c.Client.CancelKeyDeletion(ctx, &pb.CancelKeyDeletionRequest{
+		KeyId:   req.KeyID,
+		Backend: req.Backend,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return KeyDeletionResponseFromProto(resp), nil
+}
+
+// KeyDeletionResponseFromProto converts a schedule or cancel result.
+func KeyDeletionResponseFromProto(resp *pb.KeyDeletionResponse) *transport.KeyDeletionResponse {
+	return &transport.KeyDeletionResponse{
+		KeyID:        resp.GetKeyId(),
+		Status:       KeyStatusFromProto(resp.GetStatus()),
+		DeletionDate: resp.GetDeletionDate(),
+		Timestamp:    resp.GetTimestamp(),
+	}
 }
 
 // GetKeyMetadata calls KeystoreService.GetKeyMetadata.

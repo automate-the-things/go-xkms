@@ -219,6 +219,18 @@ service KeystoreService {
     option (qrdb.v1.permission) = "keys:rotate";
   }
 
+  // ScheduleKeyDeletion puts a key in pending deletion until its deletion
+  // date.
+  rpc ScheduleKeyDeletion(ScheduleKeyDeletionRequest) returns (KeyDeletionResponse) {
+    option (qrdb.v1.permission) = "keys:delete";
+  }
+
+  // CancelKeyDeletion takes a key out of pending deletion and restores its
+  // earlier state.
+  rpc CancelKeyDeletion(CancelKeyDeletionRequest) returns (KeyDeletionResponse) {
+    option (qrdb.v1.permission) = "keys:delete";
+  }
+
   // GetKeyMetadata retrieves metadata for a key without exposing key material.
   rpc GetKeyMetadata(GetKeyMetadataRequest) returns (GetKeyMetadataResponse) {
     option (qrdb.v1.permission) = "keys:get";
@@ -1969,6 +1981,24 @@ message UpdateKeyStatusResponse {
   int64 timestamp = 4;
 }
 
+message ScheduleKeyDeletionRequest {
+  string key_id = 1;
+  string backend = 2;
+  int64 window_seconds = 3; // Optional: 0 takes the default window
+}
+
+message CancelKeyDeletionRequest {
+  string key_id = 1;
+  string backend = 2;
+}
+
+message KeyDeletionResponse {
+  string key_id = 1;
+  KeyStatus status = 2;
+  int64 deletion_date = 3; // Unix timestamp, 0 when none is set
+  int64 timestamp = 4;
+}
+
 message GetKeyMetadataRequest {
   string key_id = 1;
   string backend = 2;
@@ -2236,6 +2266,7 @@ message KeyMetadata {
   RotationPolicy rotation_policy = 13;
   map<string, string> tags = 14;
   string owner = 15;
+  int64 deletion_date = 16; // Unix timestamp, 0 when none is set
 }
 
 // KeyPolicy defines access control and usage policies.

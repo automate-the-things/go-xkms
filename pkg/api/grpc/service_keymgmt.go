@@ -102,6 +102,56 @@ func (s *Service) UpdateKeyStatus(ctx context.Context, req *pb.UpdateKeyStatusRe
 	})
 }
 
+// ScheduleKeyDeletion puts a key in pending deletion until its deletion date.
+func (s *Service) ScheduleKeyDeletion(ctx context.Context, req *pb.ScheduleKeyDeletionRequest) (*pb.KeyDeletionResponse, error) {
+	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+		return nil, err
+	}
+	in := &transport.ScheduleKeyDeletionRequest{
+		Backend:       req.GetBackend(),
+		KeyID:         req.GetKeyId(),
+		WindowSeconds: req.GetWindowSeconds(),
+		TenantID:      callerTenantID(ctx),
+	}
+	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.KeyDeletionResponse, error) {
+		resp, err := x.ScheduleKeyDeletion(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return keyDeletionResponseToProto(resp), nil
+	})
+}
+
+// CancelKeyDeletion takes a key out of pending deletion and restores its
+// earlier state.
+func (s *Service) CancelKeyDeletion(ctx context.Context, req *pb.CancelKeyDeletionRequest) (*pb.KeyDeletionResponse, error) {
+	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+		return nil, err
+	}
+	in := &transport.KeyManagementRequest{
+		Backend:  req.GetBackend(),
+		KeyID:    req.GetKeyId(),
+		TenantID: callerTenantID(ctx),
+	}
+	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.KeyDeletionResponse, error) {
+		resp, err := x.CancelKeyDeletion(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return keyDeletionResponseToProto(resp), nil
+	})
+}
+
+// keyDeletionResponseToProto converts a schedule or cancel result.
+func keyDeletionResponseToProto(resp *transport.KeyDeletionResponse) *pb.KeyDeletionResponse {
+	return &pb.KeyDeletionResponse{
+		KeyId:        resp.KeyID,
+		Status:       pbconv.KeyStatusToProto(resp.Status),
+		DeletionDate: resp.DeletionDate,
+		Timestamp:    resp.Timestamp,
+	}
+}
+
 // GetKeyMetadata implements KeystoreService.GetKeyMetadata.
 func (s *Service) GetKeyMetadata(ctx context.Context, req *pb.GetKeyMetadataRequest) (*pb.GetKeyMetadataResponse, error) {
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
