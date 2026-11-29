@@ -209,30 +209,42 @@ func (l *Log) Entry(ctx context.Context, index uint64) (Entry, []byte, error) {
 // go-qrdb sign. Either way it first verifies the checkpoint under the CA
 // key, its origin, and that it describes the current head.
 func (l *Log) SignedTreeHead(ctx context.Context) (*TreeHead, error) {
-	if th, ok, err := l.latestTreeHead(ctx); ok || err != nil {
-		return th, err
-	}
-	res, err := l.client.VlogSignHead(ctx, &vlogwire.LogRequest{Log: l.name})
+	h, err := l.head(ctx)
 	if err != nil {
-		// go-qrdb keeps one checkpoint per tree size, so the request fails
-		// when a concurrent caller signed this size first: the checkpoint
-		// it made is the head.
-		if th, ok, herr := l.latestTreeHead(ctx); ok && herr == nil {
-			return th, nil
-		}
-		return nil, &errs.Joined{Lead: ErrLogRequest, Detail: "sign head", Cause: err}
+		return nil, err
 	}
-	return l.treeHead(res.Checkpoint, res.Head.Size, res.Head.Root)
+	for {
+		if th, ok, err := l.checkpointedHead(h); ok || err != nil {
+			return th, err
+		}
+		res, err := l.client.VlogSignHead(ctx, &vlogwire.LogRequest{Log: l.name})
+		if err == nil {
+			return l.treeHead(res.Checkpoint, res.Head.Size, res.Head.Root)
+		}
+		// go-qrdb keeps one checkpoint per tree size, so the request fails
+		// when a concurrent caller signed this size first. A checkpoint at
+		// or past the size read before signing shows that conflict: its head
+		// is returned, or the advanced head is signed until ctx is done.
+		next, herr := l.head(ctx)
+		if herr != nil || ctx.Err() != nil || len(next.Checkpoint) == 0 || next.CheckpointSize < h.Size {
+			return nil, &errs.Joined{Lead: ErrLogRequest, Detail: "sign head", Cause: err}
+		}
+		h = next
+	}
 }
 
-// latestTreeHead returns the log's latest checkpoint, verified, when it
-// covers the current head; ok is false when there is none yet or the log
-// has grown past it.
-func (l *Log) latestTreeHead(ctx context.Context) (th *TreeHead, ok bool, err error) {
+// head reads the log's current tree head and latest checkpoint.
+func (l *Log) head(ctx context.Context) (*vlogwire.Head, error) {
 	h, err := l.client.VlogHead(ctx, &vlogwire.LogRequest{Log: l.name})
 	if err != nil {
-		return nil, false, &errs.Joined{Lead: ErrLogRequest, Detail: "head", Cause: err}
+		return nil, &errs.Joined{Lead: ErrLogRequest, Detail: "head", Cause: err}
 	}
+	return h, nil
+}
+
+// checkpointedHead returns h's checkpoint as a tree head; ok is false when
+// no checkpoint covers h's current size.
+func (l *Log) checkpointedHead(h *vlogwire.Head) (th *TreeHead, ok bool, err error) {
 	if len(h.Checkpoint) == 0 || h.CheckpointSize != h.Size {
 		return nil, false, nil
 	}
