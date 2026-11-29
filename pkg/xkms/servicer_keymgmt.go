@@ -835,7 +835,26 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		RotationPolicy: rotationPolicyOf(rec.Rotation),
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,
+		UsageStats:     keyUsageStatsOf(rec),
 	}
+}
+
+// keyUsageStatsOf reports a record's usage counters and safety level.
+func keyUsageStatsOf(rec *keypolicy.Record) *transport.KeyUsageStats {
+	stats := &transport.KeyUsageStats{
+		Uses:             rec.Usage.Uses,
+		SafetyOperations: rec.Usage.Operations,
+		Bytes:            rec.Usage.Bytes,
+		SafetyLevel:      rec.Level(),
+		UsagePercent:     rec.UsagePercent(),
+	}
+	if len(rec.OperationCounts) > 0 {
+		stats.Operations = make(map[string]uint64, len(rec.OperationCounts))
+		for op, n := range rec.OperationCounts {
+			stats.Operations[string(op)] = n
+		}
+	}
+	return stats
 }
 
 // keyPolicyOf returns p as the policy of keyID, nil when p is.

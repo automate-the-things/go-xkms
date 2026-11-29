@@ -176,6 +176,9 @@ type Record struct {
 	Rotation     *Rotation         `json:"rotation,omitempty"`
 	Safety       *Safety           `json:"safety,omitempty"`
 	Usage        Usage             `json:"usage"`
+
+	// OperationCounts counts each operation across all key versions.
+	OperationCounts map[Operation]uint64 `json:"operation_counts,omitempty"`
 }
 
 // Implicit returns the record of a key that has none stored: enabled, with
@@ -253,6 +256,10 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 // Use records one use of the key for op over n bytes at now.
 func (r *Record) Use(op Operation, n uint64, now time.Time) {
 	r.Usage.Uses++
+	if r.OperationCounts == nil {
+		r.OperationCounts = make(map[Operation]uint64)
+	}
+	r.OperationCounts[op]++
 	if countsTowardSafety(op) {
 		r.Usage.Operations++
 		r.Usage.Bytes += n
