@@ -16,6 +16,8 @@ package auth_factors
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
@@ -72,6 +74,8 @@ func (v *WebAuthnFactorVerifier) Type() qrdbtransport.FactorType {
 //
 // The challenge MUST carry:
 //
+//   - challenge.Nonce: the login nonce BeginChallenge returned; the
+//     assertion's clientData challenge must be its base64url encoding.
 //   - challenge.MethodMetadata["session_id"]: the WebAuthn session id
 //     returned by an earlier BeginLogin call.
 //   - challenge.MethodMetadata["assertion"]: the base64url-encoded
@@ -122,6 +126,9 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 	parsed, err := protocol.ParseCredentialRequestResponseBytes([]byte(assertionRaw))
 	if err != nil {
 		return &SignatureVerifyError{Reason: "parse webauthn assertion: " + err.Error()}
+	}
+	if !nonceMatchesClientData(challenge.Nonce, parsed.Response.CollectedClientData.Challenge) {
+		return &NonceMismatchError{}
 	}
 
 	// FinishAssertion verifies the assertion signature, RP id/origin, and
@@ -243,6 +250,25 @@ type FactorUserMismatchError struct{}
 // Error implements error.
 func (e *FactorUserMismatchError) Error() string {
 	return "auth_factors: authenticated user does not own persisted factor"
+}
+
+// nonceMatchesClientData reports whether the clientData challenge is the
+// unpadded base64url encoding of a non-empty login nonce, in constant time.
+func nonceMatchesClientData(nonce []byte, clientChallenge string) bool {
+	if len(nonce) == 0 {
+		return false
+	}
+	want := base64.RawURLEncoding.EncodeToString(nonce)
+	return subtle.ConstantTimeCompare([]byte(want), []byte(clientChallenge)) == 1
+}
+
+// NonceMismatchError is returned when the assertion does not answer the
+// login challenge's nonce.
+type NonceMismatchError struct{}
+
+// Error implements error.
+func (e *NonceMismatchError) Error() string {
+	return "auth_factors: assertion does not answer the login nonce"
 }
 
 // MissingMethodMetadataError is returned when the challenge omits a
