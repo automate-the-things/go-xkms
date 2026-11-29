@@ -132,6 +132,18 @@ type AuthFactorOptions struct {
 	// FIDO2Verifier, when set, verifies fido2 logins in place of the
 	// WebAuthn verifier; set it instead of a separate WithFactorVerifier.
 	FIDO2Verifier embedded.FactorVerifier
+
+	// PIVVerifier, when set, verifies piv logins in place of the PIV
+	// verifier built from PIVRoots; set it instead of a separate WithFactorVerifier.
+	PIVVerifier embedded.FactorVerifier
+
+	// MTLSVerifier, when set, verifies mtls logins, which are otherwise
+	// refused; set it instead of a separate WithFactorVerifier.
+	MTLSVerifier embedded.FactorVerifier
+
+	// PKCS11Verifier, when set, verifies pkcs11 logins in place of the
+	// built-in PKCS#11 verifier; set it instead of a separate WithFactorVerifier.
+	PKCS11Verifier embedded.FactorVerifier
 }
 
 // WithXKMSFactorVerifiers builds the embedded-transport options that
@@ -193,19 +205,37 @@ func xkmsFactorVerifiers(o AuthFactorOptions) []embedded.FactorVerifier {
 	default:
 		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2})
 	}
-	if o.PIVRoots != nil {
+	switch {
+	case o.PIVVerifier != nil:
+		out = append(out, explicitVerifier(qrdbtransport.FactorTypePIV, o.PIVVerifier))
+	case o.PIVRoots != nil:
 		v, err := auth_factors.NewPIVHardwareFactorVerifier(o.PIVRoots, o.PIVIntermediates)
 		if err != nil {
 			out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV, cause: err})
 		} else {
 			out = append(out, verifierAdapter{piv: v})
 		}
-	} else {
+	default:
 		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV})
 	}
-	// No mtls login verifier is configurable here, so mtls logins are refused.
-	out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeMTLS})
+	if o.MTLSVerifier != nil {
+		out = append(out, explicitVerifier(qrdbtransport.FactorTypeMTLS, o.MTLSVerifier))
+	} else {
+		// No built-in mtls login verifier exists, so mtls logins are refused.
+		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeMTLS})
+	}
+	if o.PKCS11Verifier != nil {
+		return append(out, explicitVerifier(qrdbtransport.FactorTypePKCS11, o.PKCS11Verifier))
+	}
 	return append(out, verifierAdapter{pkcs11: auth_factors.NewPKCS11FactorVerifier()})
+}
+
+// explicitVerifier returns v when it verifies ft, otherwise a verifier that refuses ft.
+func explicitVerifier(ft qrdbtransport.FactorType, v embedded.FactorVerifier) embedded.FactorVerifier {
+	if t := v.Type(); t != ft {
+		return refusingVerifier{factorType: ft, cause: &qrdb.FactorTypeUnsupportedError{Type: string(t)}}
+	}
+	return v
 }
 
 // FactorVerifierNotConfiguredError reports a factor type whose verifier has no configured dependency.
