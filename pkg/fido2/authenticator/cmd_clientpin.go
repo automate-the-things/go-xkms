@@ -865,6 +865,25 @@ func uvConsentRPID(req *ClientPINRequest) string {
 	return req.RPID
 }
 
+// uvConsentDisplayName is the name the verifier shows for rpID: rpID itself
+// when it fits pairingproto.VerifyUserRPNameMaxLen, otherwise an ellipsis and
+// the longest dot-separated suffix that fits, so the registrable domain stays
+// visible. An over-long rpID with no such suffix is returned whole and fails
+// pairingproto.ValidateVerifyUserRPName. The token always binds the full rpID.
+func uvConsentDisplayName(rpID string) string {
+	if len(rpID) <= pairingproto.VerifyUserRPNameMaxLen {
+		return rpID
+	}
+	const ellipsis = "…"
+	start := len(rpID) - (pairingproto.VerifyUserRPNameMaxLen - len(ellipsis))
+	for i := start; i < len(rpID); i++ {
+		if rpID[i] == '.' && i+1 < len(rpID) {
+			return ellipsis + rpID[i:]
+		}
+	}
+	return rpID
+}
+
 // handleGetPinUvAuthTokenUsingUvWithPermissions mints a pinUvAuthToken on the
 // strength of the key backend's built-in user verification (CTAP 2.1
 // §6.5.5.7.3, ruling 167). The token is minted only after the backend's
@@ -889,7 +908,7 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *Clien
 	}
 
 	ctx := a.commandContext()
-	verifyErr := verifier.VerifyUser(ctx, uvConsentRPID(req))
+	verifyErr := verifier.VerifyUser(ctx, uvConsentDisplayName(uvConsentRPID(req)))
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -958,7 +977,7 @@ func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) (*pinSharedS
 	// verifier cannot name is refused here as a malformed request: refused
 	// by the verifier, it would count as a failed verification and spend
 	// uvRetries although the user was never asked.
-	if rpName := uvConsentRPID(req); rpName != "" {
+	if rpName := uvConsentDisplayName(uvConsentRPID(req)); rpName != "" {
 		if err := pairingproto.ValidateVerifyUserRPName(rpName); err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrInvalidParameter, Cause: err}
 		}
