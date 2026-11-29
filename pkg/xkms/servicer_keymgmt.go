@@ -214,8 +214,8 @@ func (s *XKMSService) UpdateKeyStatus(ctx context.Context, req *transport.Update
 		return nil, err
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		if rec.Status == keypolicy.StatusRevoked {
-			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(keypolicy.StatusRevoked), To: string(req.Status)}
+		if rec.Status == keypolicy.StatusRevoked || rec.Status == keypolicy.StatusPendingDeletion {
+			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(rec.Status), To: string(req.Status)}
 		}
 		rec.Status = status
 		return nil
