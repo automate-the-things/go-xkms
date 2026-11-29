@@ -289,9 +289,8 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 		return err
 	}
 
-	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
-	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
+	require.NoError(t, set(&transport.RotationPolicy{AutoRotate: true}))
+	require.NoError(t, set(&transport.RotationPolicy{RetainVersions: 3}))
 
 	var invalid *InvalidKeyPolicyError
 	require.ErrorAs(t, set(&transport.RotationPolicy{Enabled: true}), &invalid)
@@ -301,6 +300,33 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	_, err := svc.GetKeyRotationPolicy(ctxFor(""), nil)
 	var validation *ErrValidation
 	require.ErrorAs(t, err, &validation)
+}
+
+func TestKeyRotationPolicy_AutoRotateAndRetainVersionsReadBack(t *testing.T) {
+	svc := keyManagementService(t)
+	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
+		Backend: "software", KeyID: "signer",
+		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true, RetainVersions: 3},
+	})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyRotationPolicy(ctxFor(""), &transport.KeyManagementRequest{Backend: "software", KeyID: "signer"})
+	require.NoError(t, err)
+	require.NotNil(t, got.Policy)
+	require.True(t, got.Policy.AutoRotate)
+	require.EqualValues(t, 3, got.Policy.RetainVersions)
+	require.True(t, got.Policy.Enabled)
+	require.EqualValues(t, 3600, got.Policy.IntervalSeconds)
+}
+
+func TestKeyRotationPolicy_RefusesNegativeRetainVersions(t *testing.T) {
+	svc := keyManagementService(t)
+	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
+		Backend: "software", KeyID: "signer", Policy: &transport.RotationPolicy{RetainVersions: -1},
+	})
+	var invalid *InvalidKeyPolicyError
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, "retain_versions", invalid.Field)
 }
 
 func TestKeySafety_SetReportAndClear(t *testing.T) {
