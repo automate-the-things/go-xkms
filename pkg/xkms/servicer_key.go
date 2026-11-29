@@ -410,7 +410,14 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	tenantID := scopedTenantIDFromContext(ctx)
+	if s.keyPolicies.load() != nil {
+		// With a key-policy store the key waits out the default deletion window.
+		_, err = s.scheduleKeyDeletionIn(ctx, backendName, tenantID, keyID, 0)
+		return err
+	}
+
+	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
 	if err != nil {
 		return err
 	}

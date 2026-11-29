@@ -35,7 +35,7 @@ const (
 	// enabled too.
 	StatusEnabled Status = "enabled"
 
-	// StatusDisabled is a key refused for every operation until enabled.
+	// StatusDisabled is a key refused every operation but Verify until enabled.
 	StatusDisabled Status = "disabled"
 
 	// StatusRevoked is a key refused for every operation for good.
@@ -257,7 +257,7 @@ func (r *Record) Empty() bool {
 // checked, then an authenticated encryption of n bytes is checked against
 // the usage limits.
 func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) error {
-	if status := r.EffectiveStatus(); status != StatusEnabled {
+	if status := r.EffectiveStatus(); status != StatusEnabled && (status != StatusDisabled || op != OpVerify) {
 		return &KeyUnavailableError{KeyID: r.KeyID, Status: status}
 	}
 	if r.Policy != nil {
