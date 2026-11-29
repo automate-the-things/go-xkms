@@ -347,8 +347,10 @@ func (s *TPMPolicyService) GetPolicy(name string) (retVal *TPMPolicyInfo, retErr
 	return policyInfo(p, count), nil
 }
 
-// UpdatePolicy re-captures the policy's PCR values from the TPM and
-// re-approves it. No object is re-keyed; a revoked policy is approved again.
+// UpdatePolicy re-approves a policy with no PCR condition. A policy with a
+// PCR condition is refused with xkms.ErrTPMPolicyBranchUpdate: it changes only
+// through UpdateBranch and a signed CoRIM. No object is re-keyed; a revoked
+// policy is approved again.
 func (s *TPMPolicyService) UpdatePolicy(name string) (retVal *TPMPolicyInfo, retErr error) {
 	defer s.recoverPanic("UpdatePolicy", &retErr)
 	return s.changePolicy(name, func(b tpmPolicyBackend, ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
