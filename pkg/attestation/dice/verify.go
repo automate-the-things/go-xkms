@@ -220,7 +220,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 
 	// TcbInfo is OPTIONAL, per section 6.1.4. A certificate carrying only a
 	// UCCS evidence extension is conforming, and this used to refuse it -- so
-	// the verifier disagreed with the only profile a 4 KB-constrained device
+	// the verifier disagreed with the only profile a constrained device
 	// can mint, in the same change set that added both.
 	var info *TcbInfo
 	var err error

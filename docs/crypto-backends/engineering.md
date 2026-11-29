@@ -73,6 +73,11 @@ tag.
 
 ### Registering a backend from another module
 
+go-xkms ships no device backend. The AVR device backend lives in
+trusted-firmware as package `xkms/avr` (module tag `xkms/v0.2.0-alpha`,
+<https://github.com/jeremyhahn/trusted-firmware>) and registers through this
+hook.
+
 A backend that lives in another Go module registers from that module's
 `init()` with `xkms.RegisterExternalBackend(xkms.ExternalBackend{Type, Factory}) error`
 (`pkg/xkms/registry_external.go:56`; the type is at `:29`). The SDK
@@ -134,7 +139,6 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
 | frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
 | phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `../../xkey/docs/phone-hsm/` |
-| avr | — | **yes** (secure element) when the device reports that tier | no | **yes** (DICE alias certificate) | — | read-only device identity; see `../avr-device-backend/` |
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
@@ -516,10 +520,9 @@ What happens depends on the entry point:
   `xkms.ErrFeatureNotCompiled` with `errors.Is`. `xkms.RequireBackend`
   (`pkg/xkms/registry.go:242`) applies the same check to a direct factory
   lookup. The check covers any name with no registered factory: a
-  misspelled `BackendConfigs` key, and `avr`, which `pkg/xkms` never
-  registers (its `FeatureNotCompiledError` has an empty `Toggle`; the AVR
-  backend is constructed directly over a caller-opened link, see
-  [`../avr-device-backend/`](../avr-device-backend/)). A `DefaultBackend`
+  misspelled `BackendConfigs` key, and a name registered with
+  `xkms.RegisterBackend` but no factory (its `FeatureNotCompiledError` has
+  an empty `Toggle`). A `DefaultBackend`
   that is not a valid `BackendType` at all is not checked and falls back
   through `ResolveDefaultBackend` (`pkg/xkms/auto.go:84`, `:217`). Tests:
   `pkg/xkms/auto_test.go` `TestAutoInitialize_*FailsClosed`.
