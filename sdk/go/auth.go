@@ -128,6 +128,10 @@ type AuthFactorOptions struct {
 	// PIVIntermediates is the optional intermediate pool used during
 	// PIV chain verification.
 	PIVIntermediates *x509.CertPool
+
+	// FIDO2Verifier, when set, verifies fido2 logins in place of the
+	// WebAuthn verifier; set it instead of a separate WithFactorVerifier.
+	FIDO2Verifier embedded.FactorVerifier
 }
 
 // WithXKMSFactorVerifiers builds the embedded-transport options that
@@ -145,25 +149,108 @@ type AuthFactorOptions struct {
 // Verifiers are registered only when their dependencies are present.
 // The PKCS#11 verifier is always registered — it has no external
 // dependencies (the enrolled public key is embedded in the factor
-// record). Missing WebAuthn/PIV dependencies are not an error.
+// record). Missing WebAuthn/PIV dependencies are not an error: those
+// types, and mtls, get a verifier that refuses every login.
 func WithXKMSFactorVerifiers(o AuthFactorOptions) []embedded.Option {
 	var opts []embedded.Option
-	if o.WebAuthnService != nil {
-		v, err := auth_factors.NewWebAuthnFactorVerifier(o.WebAuthnService)
-		if err == nil {
-			opts = append(opts, embedded.WithFactorVerifier(verifierAdapter{webauthn: v}))
+	var base []embedded.Option
+	for _, v := range xkmsFactorVerifiers(o) {
+		if _, refusing := v.(refusingVerifier); refusing || isPKCS11Adapter(v) {
+			base = append(base, embedded.WithFactorVerifier(v))
+			continue
 		}
+		opts = append(opts, embedded.WithFactorVerifier(v))
+	}
+	// PKCS#11 and the refusing verifiers are applied together, after the configured ones.
+	opts = append(opts, func(t *embedded.Transport) {
+		for _, apply := range base {
+			apply(t)
+		}
+	})
+	return opts
+}
+
+// newWebAuthnFactorVerifier builds the fido2 verifier; tests replace it.
+var newWebAuthnFactorVerifier = auth_factors.NewWebAuthnFactorVerifier
+
+// xkmsFactorVerifiers returns the verifiers WithXKMSFactorVerifiers registers, one per factor type.
+func xkmsFactorVerifiers(o AuthFactorOptions) []embedded.FactorVerifier {
+	var out []embedded.FactorVerifier
+	switch {
+	case o.FIDO2Verifier != nil:
+		if t := o.FIDO2Verifier.Type(); t != qrdbtransport.FactorTypeFIDO2 {
+			out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2, cause: &qrdb.FactorTypeUnsupportedError{Type: string(t)}})
+		} else {
+			out = append(out, o.FIDO2Verifier)
+		}
+	case o.WebAuthnService != nil:
+		v, err := newWebAuthnFactorVerifier(o.WebAuthnService)
+		if err != nil {
+			out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2, cause: err})
+		} else {
+			out = append(out, verifierAdapter{webauthn: v})
+		}
+	default:
+		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2})
 	}
 	if o.PIVRoots != nil {
 		v, err := auth_factors.NewPIVHardwareFactorVerifier(o.PIVRoots, o.PIVIntermediates)
-		if err == nil {
-			opts = append(opts, embedded.WithFactorVerifier(verifierAdapter{piv: v}))
+		if err != nil {
+			out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV, cause: err})
+		} else {
+			out = append(out, verifierAdapter{piv: v})
+		}
+	} else {
+		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV})
+	}
+	// No mtls login verifier is configurable here, so mtls logins are refused.
+	out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeMTLS})
+	return append(out, verifierAdapter{pkcs11: auth_factors.NewPKCS11FactorVerifier()})
+}
+
+// FactorVerifierNotConfiguredError reports a factor type whose verifier has no configured dependency.
+type FactorVerifierNotConfiguredError struct {
+	Type qrdbtransport.FactorType
+	// Cause is the verifier constructor error, nil when the dependency is unset.
+	Cause error
+}
+
+func (e *FactorVerifierNotConfiguredError) Error() string {
+	if e.Cause != nil {
+		return "xkms: no verifier configured for factor type " + string(e.Type) + ": " + e.Cause.Error()
+	}
+	return "xkms: no verifier configured for factor type " + string(e.Type)
+}
+
+// Unwrap returns the verifier constructor error.
+func (e *FactorVerifierNotConfiguredError) Unwrap() error { return e.Cause }
+
+// refusingVerifier refuses every proof for one factor type.
+type refusingVerifier struct {
+	factorType qrdbtransport.FactorType
+	cause      error
+}
+
+func (r refusingVerifier) Type() qrdbtransport.FactorType { return r.factorType }
+
+func (r refusingVerifier) Verify(context.Context, *qrdb.AuthFactor, qrdbtransport.VerifyChallenge) error {
+	return &FactorVerifierNotConfiguredError{Type: r.factorType, Cause: r.cause}
+}
+
+// missingFactorVerifiers returns a refusing verifier for fido2 and piv when their dependency is unset or invalid.
+func missingFactorVerifiers(o AuthFactorOptions) []refusingVerifier {
+	var out []refusingVerifier
+	for _, v := range xkmsFactorVerifiers(o) {
+		if r, ok := v.(refusingVerifier); ok && r.factorType != qrdbtransport.FactorTypeMTLS {
+			out = append(out, r)
 		}
 	}
-	// PKCS#11 is always registered — it has no external dependencies.
-	pkcs11v := auth_factors.NewPKCS11FactorVerifier()
-	opts = append(opts, embedded.WithFactorVerifier(verifierAdapter{pkcs11: pkcs11v}))
-	return opts
+	return out
+}
+
+func isPKCS11Adapter(v embedded.FactorVerifier) bool {
+	a, ok := v.(verifierAdapter)
+	return ok && a.pkcs11 != nil
 }
 
 // verifierAdapter glues a single xkms factor verifier into qrdb's
