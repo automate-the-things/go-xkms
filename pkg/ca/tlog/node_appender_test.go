@@ -9,7 +9,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
@@ -31,7 +30,7 @@ type fakeVlog struct {
 func (f *fakeVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) (*vlogwire.CreateResult, error) {
 	f.created = append(f.created, req)
 	if f.exists[req.Log] {
-		return nil, &vlog.LogExistsError{}
+		return nil, &LogExistsError{}
 	}
 	f.exists[req.Log] = true
 	return &vlogwire.CreateResult{}, nil
@@ -40,7 +39,7 @@ func (f *fakeVlog) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest) 
 func (f *fakeVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
 	f.ctxVals = append(f.ctxVals, ctx.Value(ctxKey{}))
 	if !f.exists[req.Log] {
-		return nil, &vlog.LogNotFoundError{}
+		return nil, &LogNotFoundError{}
 	}
 	f.appended = append(f.appended, req)
 	return &vlogwire.AppendResult{}, nil

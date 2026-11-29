@@ -23,7 +23,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	"math/big"
 	"net"
 	"os"
@@ -994,11 +993,11 @@ func bindTestSessionSubject(t *testing.T, server *Server) {
 	if _, err := users.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, "e2e-operator"); err == nil {
 		return
 	}
-	_, err := users.CreateUser(ctx, &qrdbuser.CreateUserRequest{
+	_, err := users.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 		Username:  "e2e-operator",
 		TenantID:  qrdbsdk.SystemTenantID,
 		RoleIDs:   []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-		Lifecycle: qrdbuser.LifecycleActive,
+		Lifecycle: qrdbsdk.LifecycleActive,
 
 		WithoutEmailLoginKey: true,
 	})

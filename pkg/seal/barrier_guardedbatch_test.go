@@ -16,8 +16,7 @@ package seal
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -44,8 +43,8 @@ func TestBarrier_PutAllIfAllUnchanged_AppliesEveryWrite(t *testing.T) {
 	require.NoError(t, barrier.Put(ctx, "batch/old", []byte("gone")))
 
 	applied, err := barrier.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: "batch/entry", Value: []byte("v1")}, {Key: "batch/index"}},
-		[]kvstore.KV{
+		[]qrdbsdk.KVGuard{{Key: "batch/entry", Value: []byte("v1")}, {Key: "batch/index"}},
+		[]qrdbsdk.KVWrite{
 			{Key: "batch/entry", Value: []byte("v2")},
 			{Key: "batch/index", Value: []byte("ref")},
 			{Key: "batch/old", Delete: true},
@@ -69,8 +68,8 @@ func TestBarrier_PutAllIfAllUnchanged_StaleGuardWritesNothing(t *testing.T) {
 	require.NoError(t, barrier.Put(ctx, "batch/entry", []byte("v1")))
 
 	applied, err := barrier.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: "batch/entry", Value: []byte("stale")}},
-		[]kvstore.KV{
+		[]qrdbsdk.KVGuard{{Key: "batch/entry", Value: []byte("stale")}},
+		[]qrdbsdk.KVWrite{
 			{Key: "batch/entry", Value: []byte("v2")},
 			{Key: "batch/index", Value: []byte("ref")},
 		})
@@ -90,8 +89,8 @@ func TestBarrier_PutAllIfAllUnchanged_AbsentGuardOnPresentKeyRefuses(t *testing.
 	require.NoError(t, barrier.Put(ctx, "batch/entry", []byte("v1")))
 
 	applied, err := barrier.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: "batch/entry"}},
-		[]kvstore.KV{{Key: "batch/entry", Value: []byte("v2")}})
+		[]qrdbsdk.KVGuard{{Key: "batch/entry"}},
+		[]qrdbsdk.KVWrite{{Key: "batch/entry", Value: []byte("v2")}})
 	require.NoError(t, err)
 	assert.False(t, applied)
 
@@ -105,13 +104,13 @@ func TestBarrier_PutAllIfAllUnchanged_BackendWithoutBatchFailsClosed(t *testing.
 	barrier := newGuardedBatchBarrier(t, newMemoryBackend())
 
 	applied, err := barrier.PutAllIfAllUnchanged(ctx,
-		[]kvstore.Guard{{Key: "batch/entry"}},
-		[]kvstore.KV{{Key: "batch/entry", Value: []byte("v1")}})
+		[]qrdbsdk.KVGuard{{Key: "batch/entry"}},
+		[]qrdbsdk.KVWrite{{Key: "batch/entry", Value: []byte("v1")}})
 	require.Error(t, err)
 	assert.False(t, applied)
-	var unsupported *kvstore.GuardedBatchUnsupportedError
+	var unsupported *GuardedBatchUnsupportedError
 	require.ErrorAs(t, err, &unsupported)
-	assert.ErrorIs(t, err, qrdbseal.ErrGuardedBatchUnsupported)
+	assert.ErrorIs(t, err, ErrGuardedBatchUnsupported)
 
 	_, err = barrier.Get(ctx, "batch/entry")
 	assert.Error(t, err)

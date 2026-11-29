@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 	"github.com/stretchr/testify/require"
@@ -163,9 +162,9 @@ func TestEmbeddedNode_LogCheckpointSignedWithCAKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), signed.Head.Size)
 
-	require.NoError(t, vlog.VerifyHead(&trusted.clusterKey.PublicKey, origin, signed.Head),
+	require.NoError(t, tlog.VerifyHead(&trusted.clusterKey.PublicKey, origin, signed.Head),
 		"the checkpoint must verify under the cluster CA key")
-	require.Error(t, vlog.VerifyHead(&trusted.selectedKey.PublicKey, origin, signed.Head),
+	require.Error(t, tlog.VerifyHead(&trusted.selectedKey.PublicKey, origin, signed.Head),
 		"the checkpoint must not verify under the selected CA key")
 }
 
@@ -213,6 +212,6 @@ func TestEmbeddedNode_TransparencyLogAppendsToNodeLog(t *testing.T) {
 	require.Equal(t, before.Size+2, signed.Head.Size)
 	hs, err := s.headSignerProvider.HeadSigner(ctx, qrdbsdk.HeadSignerRequest{KeyRef: tlog.KeyRef})
 	require.NoError(t, err)
-	require.NoError(t, vlog.VerifyHead(hs.Public(), qrdbsdk.SystemTenantID+"/"+tlog.LogIssuance, signed.Head),
+	require.NoError(t, tlog.VerifyHead(hs.Public(), qrdbsdk.SystemTenantID+"/"+tlog.LogIssuance, signed.Head),
 		"the issuance checkpoint verifies under the server's CA key")
 }
