@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+)
+
+// KeyUseAuditAction is the audit action of a per-key policy gate decision.
+const KeyUseAuditAction = "key_use"
+
+// Reasons recorded on a key-use audit event.
+const (
+	KeyUseReasonAllowed        = "allowed"
+	KeyUseReasonPolicyDenied   = "policy_denied"
+	KeyUseReasonSafetyLimit    = "safety_limit"
+	KeyUseReasonKeyUnavailable = "key_unavailable"
+)
+
+// SetKeyUseAuditLogger sets the go-qrdb audit sink every decision of the
+// per-key policy gate is written to; nil writes none.
+func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
+	s.keyUseAudit.store(sink)
+}
+
+// keyUseDecision maps the gate's result to an audit outcome and reason; it
+// reports false for an error that is not a policy decision (a store or
+// resolution failure).
+func keyUseDecision(err error) (outcome, reason string, decided bool) {
+	if err == nil {
+		return audit.OutcomeAllow, KeyUseReasonAllowed, true
+	}
+	var denied *keypolicy.PolicyDeniedError
+	var limit *keypolicy.SafetyLimitError
+	var unavailable *keypolicy.KeyUnavailableError
+	switch {
+	case errors.As(err, &denied):
+		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
+	case errors.As(err, &limit):
+		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true
+	case errors.As(err, &unavailable):
+		return audit.OutcomeDeny, KeyUseReasonKeyUnavailable, true
+	}
+	return "", "", false
+}
+
+// auditKeyUse writes one key-use event for a gate decision on k. It carries
+// identifiers only, never key material.
+func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, outcome, reason string) error {
+	sink := s.keyUseAudit.load()
+	if sink == nil {
+		return nil
+	}
+	var version string
+	if k.record != nil {
+		version = fmt.Sprint(k.record.Current)
+	}
+	return audit.Emit(ctx, sink, &audit.Event{
+		Timestamp:  time.Now().UTC(),
+		Subject:    callerSubject(ctx),
+		Action:     KeyUseAuditAction,
+		Resource:   "keys",
+		ResourceID: k.keyID,
+		Outcome:    outcome,
+		Details: map[string]string{
+			"tenant":    qrdbsdk.NormalizeTenantID(k.tenant),
+			"backend":   k.backendName,
+			"key_id":    k.keyID,
+			"version":   version,
+			"operation": string(op),
+			"reason":    reason,
+		},
+	})
+}

@@ -116,7 +116,7 @@ type Deps struct {
 	// for. Empty leaves passkey factors unavailable.
 	PasskeyRelyingParty string
 
-	// Audit receives the OIDC credential events. Nil logs them only.
+	// Audit receives the OIDC credential and key-use events. Nil logs them only.
 	Audit qrdbsdk.NodeAuditLogger
 
 	// Logger receives one line per feature built or left off. Nil selects
@@ -157,6 +157,9 @@ type Stores struct {
 
 	// KeyPolicies is the key-policy record store.
 	KeyPolicies *keypolicy.Store
+
+	// KeyUseAudit receives one event per key-policy gate decision.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 
 	// OIDCCredentials is the server-side OIDC credential service, its
 	// refresh scheduler running.
@@ -278,6 +281,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		st.KeyPolicies = built(b, FeatureKeyPolicies, func() (*keypolicy.Store, error) {
 			return BuildKeyPolicyStore(d.DAOs)
 		})
+		st.KeyUseAudit = d.Audit
 	}
 
 	if b.need(FeatureTrustRoots, d.DAOs != nil, "DAO factory") {
@@ -334,6 +338,7 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
+		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)

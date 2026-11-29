@@ -138,6 +138,19 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	if store == nil {
 		return nil
 	}
+	err := s.admitKeyDecision(ctx, store, k, op, sizes...)
+	outcome, reason, decided := keyUseDecision(err)
+	if !decided {
+		return err
+	}
+	if auditErr := s.auditKeyUse(ctx, k, op, outcome, reason); auditErr != nil {
+		return auditErr
+	}
+	return err
+}
+
+// admitKeyDecision is the per-key policy gate's decision for one use of k.
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}

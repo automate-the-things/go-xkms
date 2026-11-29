@@ -108,6 +108,7 @@ type XKMSService struct {
 	tpmPolicies     subsystem[*tpmpolicy.Service]
 	keyVersions     subsystem[*keyversion.Store]
 	keyPolicies     subsystem[*keypolicy.Store]
+	keyUseAudit     subsystem[qrdbsdk.NodeAuditLogger]
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
