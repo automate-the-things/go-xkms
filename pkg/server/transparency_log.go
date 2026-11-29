@@ -19,6 +19,7 @@ import (
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	clustercapkg "github.com/jeremyhahn/go-xkms/pkg/trust/clusterca"
@@ -161,8 +162,12 @@ func (l *serviceTransparencyLog) SignedTreeHead(ctx context.Context) (*tlog.Tree
 	return l.log.SignedTreeHead(ctx)
 }
 
-// Entry returns the entry at index as the service principal.
+// Entry returns the entry at index as the service principal, once the caller
+// is admitted to the system tenant that owns the CA log.
 func (l *serviceTransparencyLog) Entry(ctx context.Context, index uint64) (tlog.Entry, []byte, error) {
+	if err := auth.AdmitTenant(ctx, "read the CA transparency log entry", ""); err != nil {
+		return nil, nil, err
+	}
 	ctx, err := l.callContext(ctx)
 	if err != nil {
 		return nil, nil, err
