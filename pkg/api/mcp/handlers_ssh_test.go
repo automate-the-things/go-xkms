@@ -218,6 +218,34 @@ func TestSSHKeys_SignUnknownKey(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestSSHKeys_SignWithAlgorithm proves the handler signs with the requested
+// algorithm and refuses one the key cannot use with a typed invalid-params error.
+func TestSSHKeys_SignWithAlgorithm(t *testing.T) {
+	server := newSSHServer(t)
+	ctx := context.Background()
+	key := generateSSHKey(t, server, "signing-key")
+	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(key.PublicKey))
+	require.NoError(t, err)
+
+	digest := sha256.Sum256([]byte("payload"))
+	result, err := server.handleSSHKeysSign(ctx, sshRequest(t, "ssh.keys.sign",
+		SSHSignParams{Scope: "user", Owner: "alice", Name: "signing-key", Digest: digest[:], Algorithm: pub.Type()}))
+	require.NoError(t, err)
+	sig := result.(SSHSignResult)
+	assert.Equal(t, pub.Type(), sig.Format)
+	require.NoError(t, pub.Verify(digest[:], &gossh.Signature{Format: sig.Format, Blob: sig.Blob, Rest: sig.Rest}))
+
+	_, err = server.handleSSHKeysSign(ctx, sshRequest(t, "ssh.keys.sign",
+		SSHSignParams{Scope: "user", Owner: "alice", Name: "signing-key", Digest: digest[:], Algorithm: gossh.KeyAlgoRSASHA256}))
+	require.Error(t, err)
+	var unsupported *sdkssh.UnsupportedSignatureAlgorithmError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, gossh.KeyAlgoRSASHA256, unsupported.Algorithm)
+	var opErr *KeyOpError
+	require.ErrorAs(t, err, &opErr)
+	assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
+}
+
 // TestSSHKeys_Import round-trips an OpenSSH private key through
 // ssh.keys.import, both unencrypted and passphrase-protected.
 func TestSSHKeys_Import(t *testing.T) {
