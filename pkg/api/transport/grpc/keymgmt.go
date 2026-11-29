@@ -55,6 +55,16 @@ func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKe
 	return c.UpdateKeyStatus(ctx, req)
 }
 
+// ScheduleKeyDeletion has no gRPC method yet.
+func (t *Transport) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, ErrNotSupported
+}
+
+// CancelKeyDeletion has no gRPC method yet.
+func (t *Transport) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, ErrNotSupported
+}
+
 // GetKeyMetadata returns a key's metadata.
 func (t *Transport) GetKeyMetadata(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	c, err := t.keyManagement()

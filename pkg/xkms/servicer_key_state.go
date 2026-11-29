@@ -19,18 +19,23 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
-// ScheduleKeyDeletion marks a key in the caller's tenant pending deletion
+// ScheduleKeyDeletionFor marks a key in the caller's tenant pending deletion
 // after window (zero is keypolicy.DefaultDeletionWindow). The key and its
 // versions stay until PurgeDueKeys runs after the deletion date, and every
 // operation with the key is refused meanwhile.
-func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, backendName, keyID string, window time.Duration) (*keypolicy.Record, error) {
+func (s *XKMSService) ScheduleKeyDeletionFor(ctx context.Context, backendName, keyID string, window time.Duration) (*keypolicy.Record, error) {
+	return s.scheduleKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID, window)
+}
+
+func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, tenantID, keyID string, window time.Duration) (*keypolicy.Record, error) {
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -39,13 +44,17 @@ func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, backendName, keyI
 	})
 }
 
-// CancelKeyDeletion returns a key pending deletion in the caller's tenant to
+// CancelKeyDeletionFor returns a key pending deletion in the caller's tenant to
 // disabled; an operator enables it again with UpdateKeyStatus.
-func (s *XKMSService) CancelKeyDeletion(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
+func (s *XKMSService) CancelKeyDeletionFor(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
+	return s.cancelKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+}
+
+func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tenantID, keyID string) (*keypolicy.Record, error) {
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +66,43 @@ func (s *XKMSService) CancelKeyDeletion(ctx context.Context, backendName, keyID 
 // PurgeDueKeys deletes every key of tenant whose deletion date has passed at
 // now, with all its versions and its record, and returns the purged key IDs.
 // The host calls it on a tick.
+// ScheduleKeyDeletion schedules a key for deletion after the request's
+// window, the default window when it is 0.
+func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil schedule key deletion request"}
+	}
+	if req.WindowSeconds < 0 {
+		return nil, &InvalidKeyPolicyError{Field: "window_seconds", Reason: "negative"}
+	}
+	rec, err := s.scheduleKeyDeletionIn(ctx, req.Backend, req.TenantID, req.KeyID, time.Duration(req.WindowSeconds)*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return keyDeletionResponseOf(req.KeyID, rec), nil
+}
+
+// CancelKeyDeletion takes a key out of pending deletion; it is left disabled.
+func (s *XKMSService) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil cancel key deletion request"}
+	}
+	rec, err := s.cancelKeyDeletionIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	return keyDeletionResponseOf(req.KeyID, rec), nil
+}
+
+func keyDeletionResponseOf(keyID string, rec *keypolicy.Record) *transport.KeyDeletionResponse {
+	return &transport.KeyDeletionResponse{
+		KeyID:        keyID,
+		Status:       keyStatusOf[rec.EffectiveStatus()],
+		DeletionDate: rec.DeletionDate,
+		Timestamp:    time.Now().Unix(),
+	}
+}
+
 func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
 	store, err := s.requirePolicyStore()
 	if err != nil {

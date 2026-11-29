@@ -29,7 +29,7 @@ func TestScheduleKeyDeletionKeepsTheKey(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := context.Background()
 
-	rec, err := svc.ScheduleKeyDeletion(ctx, "software", "signer", 0)
+	rec, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
 	assert.Equal(t, keypolicy.StatusPendingDeletion, rec.Status)
 	assert.InDelta(t, time.Now().Add(keypolicy.DefaultDeletionWindow).Unix(), rec.DeletionDate, 5)
@@ -37,7 +37,7 @@ func TestScheduleKeyDeletionKeepsTheKey(t *testing.T) {
 	_, err = svc.GetKey(ctx, "software", "signer")
 	require.NoError(t, err, "a key pending deletion stays until purged")
 
-	_, err = svc.ScheduleKeyDeletion(ctx, "software", "aead", time.Hour)
+	_, err = svc.ScheduleKeyDeletionFor(ctx, "software", "aead", time.Hour)
 	assert.ErrorIs(t, err, keypolicy.ErrDeletionWindowTooShort)
 }
 
@@ -45,12 +45,12 @@ func TestCancelKeyDeletion(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := context.Background()
 
-	_, err := svc.CancelKeyDeletion(ctx, "software", "signer")
+	_, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
 	assert.ErrorIs(t, err, keypolicy.ErrNotPendingDeletion)
 
-	_, err = svc.ScheduleKeyDeletion(ctx, "software", "signer", 0)
+	_, err = svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
-	rec, err := svc.CancelKeyDeletion(ctx, "software", "signer")
+	rec, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
 	require.NoError(t, err)
 	assert.Equal(t, keypolicy.StatusDisabled, rec.Status)
 	assert.Zero(t, rec.DeletionDate)
@@ -60,7 +60,7 @@ func TestUpdateKeyStatusRefusesPendingDeletion(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := context.Background()
 
-	_, err := svc.ScheduleKeyDeletion(ctx, "software", "signer", 0)
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
 	_, err = svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: transport.KeyStatusEnabled})
 	var transition *KeyStatusTransitionError
@@ -72,7 +72,7 @@ func TestPurgeDueKeys(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := context.Background()
 
-	_, err := svc.ScheduleKeyDeletion(ctx, "software", "signer", keypolicy.MinDeletionWindow)
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
 	require.NoError(t, err)
 
 	purged, err := svc.PurgeDueKeys(ctx, "", time.Now())

@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -44,6 +45,16 @@ func (t *Transport) RevokeKey(ctx context.Context, req *transport.RevokeKeyReque
 // UpdateKeyStatus enables or disables a key or one of its versions.
 func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
 	return keyManagementCall[transport.UpdateKeyStatusResponse](ctx, t, "xkms.updateKeyStatus", req)
+}
+
+// ScheduleKeyDeletion has no MCP tool yet.
+func (t *Transport) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CancelKeyDeletion has no MCP tool yet.
+func (t *Transport) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // GetKeyMetadata returns a key's metadata.

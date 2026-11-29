@@ -32,7 +32,7 @@ func TestPurgeAllDueKeysCoversEveryTenant(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
-	_, err := svc.ScheduleKeyDeletion(ctx, "software", "signer", keypolicy.MinDeletionWindow)
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
 	require.NoError(t, err)
 
 	store, err := svc.requirePolicyStore()
@@ -67,7 +67,7 @@ func TestRunKeyPurgePurgesOnEachTick(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_, err := svc.ScheduleKeyDeletion(ctx, "software", "signer", keypolicy.MinDeletionWindow)
+	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
 	require.NoError(t, err)
 
 	ticks := make(chan time.Time)

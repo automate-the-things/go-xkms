@@ -53,6 +53,8 @@ var keyStatusOf = map[keypolicy.Status]transport.KeyStatus{
 	keypolicy.StatusEnabled:  transport.KeyStatusEnabled,
 	keypolicy.StatusDisabled: transport.KeyStatusDisabled,
 	keypolicy.StatusRevoked:  transport.KeyStatusCompromised,
+
+	keypolicy.StatusPendingDeletion: transport.KeyStatusPendingDeletion,
 }
 
 // settableKeyStatus maps the statuses UpdateKeyStatus sets on a key to the
@@ -832,6 +834,7 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		CreatedAt:      rec.CreatedAt,
 		UpdatedAt:      rec.UpdatedAt,
 		LastUsedAt:     rec.LastUsedAt,
+		DeletionDate:   rec.DeletionDate,
 		RotationPolicy: rotationPolicyOf(rec.Rotation),
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,

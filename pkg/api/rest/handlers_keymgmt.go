@@ -117,6 +117,33 @@ func (h *HandlerContext) UpdateKeyStatusHandler(w http.ResponseWriter, r *http.R
 	respondKeyOp(w, resp, err)
 }
 
+// ScheduleKeyDeletionHandler handles POST /api/v1/keys/{id}/deletion.
+func (h *HandlerContext) ScheduleKeyDeletionHandler(w http.ResponseWriter, r *http.Request) {
+	keyID, ok := pathKeyID(w, r)
+	if !ok {
+		return
+	}
+	var req transport.ScheduleKeyDeletionRequest
+	if !h.decodeCryptoUtility(w, r, &req) {
+		return
+	}
+	req.KeyID = keyID
+	req.Backend = backendFromRequest(r, req.Backend)
+	req.TenantID = callerTenantID(r.Context())
+	resp, err := h.xkmsService.ScheduleKeyDeletion(r.Context(), &req)
+	respondKeyOp(w, resp, err)
+}
+
+// CancelKeyDeletionHandler handles DELETE /api/v1/keys/{id}/deletion.
+func (h *HandlerContext) CancelKeyDeletionHandler(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.keyManagementRequest(w, r)
+	if !ok {
+		return
+	}
+	resp, err := h.xkmsService.CancelKeyDeletion(r.Context(), req)
+	respondKeyOp(w, resp, err)
+}
+
 // GetKeyMetadataHandler handles GET /api/v1/keys/{id}/metadata.
 func (h *HandlerContext) GetKeyMetadataHandler(w http.ResponseWriter, r *http.Request) {
 	req, ok := h.keyManagementRequest(w, r)

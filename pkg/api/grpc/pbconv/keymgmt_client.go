@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"errors"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -83,6 +84,16 @@ func (c KeyManagementClient) UpdateKeyStatus(ctx context.Context, req *transport
 		Status:    KeyStatusFromProto(resp.GetStatus()),
 		Timestamp: resp.GetTimestamp(),
 	}, nil
+}
+
+// ScheduleKeyDeletion has no gRPC method yet.
+func (c KeyManagementClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CancelKeyDeletion has no gRPC method yet.
+func (c KeyManagementClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // GetKeyMetadata calls KeystoreService.GetKeyMetadata.

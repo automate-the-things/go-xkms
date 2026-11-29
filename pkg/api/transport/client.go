@@ -192,6 +192,14 @@ type KeyManagementService interface {
 	// UpdateKeyStatus enables or disables a key or one of its versions.
 	UpdateKeyStatus(ctx context.Context, req *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
 
+	// ScheduleKeyDeletion puts a key in pending deletion until its
+	// deletion date.
+	ScheduleKeyDeletion(ctx context.Context, req *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+
+	// CancelKeyDeletion takes a key out of pending deletion; it is left
+	// disabled.
+	CancelKeyDeletion(ctx context.Context, req *KeyManagementRequest) (*KeyDeletionResponse, error)
+
 	// GetKeyMetadata returns a key's metadata.
 	GetKeyMetadata(ctx context.Context, req *KeyManagementRequest) (*KeyMetadataResponse, error)
 
