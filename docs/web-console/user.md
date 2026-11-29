@@ -28,9 +28,10 @@ that auto-unseals at boot.
 
 **Prerequisites for the UI to actually be served:**
 
-- The `xkmsd` binary must be built with the `ui` tag (`make build-ui`). A
-  plain build serves the API only — the embed stub reports no UI and the
-  mount is skipped.
+- The `xkmsd` binary must not be built with the `noui` tag. Every default
+  build embeds the console; a `noui` build (`make build-server-noui`)
+  serves the API only — the embed stub reports no UI, the mount is skipped
+  and `/ui/` answers 404.
 - `protocols.rest: true` and a free REST port (default `8443`).
 - `ui.enabled` is true by default; nothing to set unless you want it off.
 
@@ -166,7 +167,7 @@ services and have no console page: use `xkmsctl cluster` and
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `https://host:8443/ui/` 404s | Binary built without the `ui` tag | Rebuild with `make build-ui` |
+| `https://host:8443/ui/` 404s | Headless binary built with the `noui` tag | Rebuild without `noui` (`make build-server`) |
 | Daemon exits at startup with a `gaps: [...]` log line | Secure-by-default refused an insecure config | Fix the named control, or run `xkmsd init` |
 | Login screen offers no passkey option | `webauthn_enabled: false` in `/api/v1/capabilities` | The server has no WebAuthn RP configured |
 | Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off, or `tls.client_auth` does not request client certs |
