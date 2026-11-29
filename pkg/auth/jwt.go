@@ -54,6 +54,9 @@ type JWTConfig struct {
 	Audience []string
 	// HeaderName is the HTTP header name (default: "Authorization")
 	HeaderName string
+	// Users binds each token subject to its go-qrdb user record, the only
+	// source of the identity's roles.
+	Users UserRecordLookup
 }
 
 // NewJWTAuthenticator creates a new JWT authenticator.
