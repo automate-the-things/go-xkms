@@ -43,8 +43,6 @@ type EmbeddedServiceConfig struct {
 	// KeyPolicies is the key-policy store the service enforces policies,
 	// rotation policies and safety limits from. Nil leaves them unconfigured.
 	KeyPolicies *KeyPolicyStore
-
-	// No audit logger: pkg/compose passes one only to the OIDC credential service, which the embedded service does not build.
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
