@@ -584,12 +584,20 @@ build-cli-gui:
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
 .PHONY: build-server
-## build-server: Build the unified xkmsd server binary (uses Docker for CGO deps)
+## build-server: Build the unified xkmsd server binary with the embedded web console (uses Docker for CGO deps)
 build-server: $(CGO_BUILDER_DEP)
 	@echo "$(CYAN)$(BOLD)→ Building unified xkmsd server...$(RESET)"
 	@mkdir -p $(BIN_DIR)
 	@$(CGO_RUN) "CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/xkmsd ./cmd/xkmsd/"
 	@echo "$(GREEN)✓ Unified server binary built: $(BIN_DIR)/xkmsd$(RESET)"
+
+.PHONY: build-server-noui
+## build-server-noui: Build the headless xkmsd (noui tag, no web console) as $(BIN_DIR)/xkmsd-noui (uses Docker for CGO deps)
+build-server-noui: $(CGO_BUILDER_DEP)
+	@echo "$(CYAN)$(BOLD)→ Building headless xkmsd server (noui)...$(RESET)"
+	@mkdir -p $(BIN_DIR)
+	@$(CGO_RUN) "CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS) noui)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/xkmsd-noui ./cmd/xkmsd/"
+	@echo "$(GREEN)✓ Headless server binary built: $(BIN_DIR)/xkmsd-noui$(RESET)"
 
 .PHONY: build-servers
 ## build-servers: Build server binary (alias for build-server)
@@ -692,14 +700,6 @@ else
 	@mkdir -p web/desktop/frontend/dist && rm -rf web/desktop/frontend/dist && mkdir -p web/desktop/frontend/dist && cp -r $(WEB_APP_DIR)/dist/. web/desktop/frontend/dist/
 	@echo "$(GREEN)✓ web UI built and staged (web/dist, web/desktop/frontend/dist)$(RESET)"
 endif
-
-.PHONY: build-ui
-## build-ui: Build xkmsd with the embedded web UI (requires build-web first)
-build-ui: build-web
-	@echo "$(CYAN)$(BOLD)→ Building xkmsd with embedded web UI...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@$(GO) build -tags "$(call go_tags,ui $(SERVER_BUILD_TAGS))" -o $(BIN_DIR)/xkmsd ./cmd/xkmsd
-	@echo "$(GREEN)✓ xkmsd (with web UI) built: $(BIN_DIR)/xkmsd$(RESET)"
 
 .PHONY: dev-web
 ## dev-web: Run the SPA dev server (proxies to XKMS_DEV_API, default :8443)
@@ -1033,7 +1033,7 @@ release-cli:
 	@echo "$(GREEN)✓ xkmsctl binaries built for all platforms$(RESET)"
 
 .PHONY: release-server
-## release-server: Build xkmsd for all platforms with ALL build tags (including pkcs11)
+## release-server: Build xkmsd with the embedded web console for all platforms with ALL build tags (including pkcs11)
 release-server:
 	@echo "$(CYAN)$(BOLD)→ Building xkmsd for all platforms (with all tags including pkcs11)...$(RESET)"
 	@mkdir -p $(BIN_DIR)/release
@@ -1050,6 +1050,17 @@ release-server:
 	@echo "$(CYAN)  Building windows/arm64...$(RESET)"
 	@GOOS=windows GOARCH=arm64 CGO_ENABLED=1 $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS))" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-windows-arm64.exe ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for windows/arm64 requires appropriate cross-compiler$(RESET)"
 	@echo "$(GREEN)✓ xkmsd binaries built for all platforms$(RESET)"
+
+.PHONY: release-server-noui
+## release-server-noui: Build the headless xkmsd (noui tag) for linux/amd64 and linux/arm64 as xkmsd-noui-linux-*
+release-server-noui:
+	@echo "$(CYAN)$(BOLD)→ Building headless xkmsd (noui) for linux...$(RESET)"
+	@mkdir -p $(BIN_DIR)/release
+	@echo "$(CYAN)  Building linux/amd64...$(RESET)"
+	@GOOS=linux GOARCH=amd64 CGO_ENABLED=1 $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-amd64 ./cmd/xkmsd/
+	@echo "$(CYAN)  Building linux/arm64...$(RESET)"
+	@GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for linux/arm64 requires aarch64-linux-gnu-gcc$(RESET)"
+	@echo "$(GREEN)✓ headless xkmsd binaries built$(RESET)"
 
 .PHONY: lib
 ## lib: Build shared library (libxkms-VERSION.so) using Docker for CGO deps
