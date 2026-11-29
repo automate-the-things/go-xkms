@@ -47,6 +47,20 @@ func (e *InvalidAlgorithmError) Error() string {
 	return "sdk/ssh: invalid algorithm: " + e.Value
 }
 
+// UnsupportedSignatureAlgorithmError is returned when a signature is
+// requested with an algorithm the key cannot sign with (for example
+// rsa-sha2-256 on an Ed25519 key). The signer never falls back to the
+// key's default algorithm.
+type UnsupportedSignatureAlgorithmError struct {
+	Algorithm string
+	KeyType   string
+}
+
+// Error implements the error interface.
+func (e *UnsupportedSignatureAlgorithmError) Error() string {
+	return "sdk/ssh: signature algorithm " + e.Algorithm + " is not usable with a " + e.KeyType + " key"
+}
+
 // BackendUnavailableError is returned when a GenerateRequest selects a
 // crypto backend but the embedded transport was constructed without a
 // BackendProvider (or a backend-backed key's signer is requested without

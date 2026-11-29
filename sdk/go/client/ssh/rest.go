@@ -373,10 +373,19 @@ func (s *restSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server and returns the assembled
 // *ssh.Signature.
-func (s *restSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
+func (s *restSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignWithAlgorithm(r, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *restSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
+		return nil, err
+	}
 	path := fmt.Sprintf("/keys/%s/%s/%s/sign",
 		url.PathEscape(s.scope), url.PathEscape(s.owner), url.PathEscape(s.name))
-	req := restSignRequest{Digest: data}
+	req := restSignRequest{Digest: data, Algorithm: algorithm}
 	body, err := s.c.do(context.Background(), http.MethodPost, path, req)
 	if err != nil {
 		return nil, err

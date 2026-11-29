@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+//  2. Commercial License
+//     Contact licensing@automatethethings.com for commercial licensing options.
+
+package ssh
+
+import (
+	"io"
+	"slices"
+
+	gossh "golang.org/x/crypto/ssh"
+)
+
+// signatureAlgorithms returns the signature algorithms a key of pub's type
+// can produce. A certificate signs with its underlying key's algorithms.
+func signatureAlgorithms(pub gossh.PublicKey) []string {
+	if cert, ok := pub.(*gossh.Certificate); ok {
+		pub = cert.Key
+	}
+	if pub.Type() == gossh.KeyAlgoRSA {
+		return []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, gossh.KeyAlgoRSA}
+	}
+	return []string{pub.Type()}
+}
+
+// CheckSignatureAlgorithm returns *UnsupportedSignatureAlgorithmError when
+// algorithm is set and a key of pub's type cannot sign with it. An empty
+// algorithm selects the key's default and is always accepted.
+func CheckSignatureAlgorithm(pub gossh.PublicKey, algorithm string) error {
+	if algorithm == "" {
+		return nil
+	}
+	if pub == nil || !slices.Contains(signatureAlgorithms(pub), algorithm) {
+		keyType := ""
+		if pub != nil {
+			keyType = pub.Type()
+		}
+		return &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: keyType}
+	}
+	return nil
+}
+
+// SignWithAlgorithm signs data with signer using algorithm, or the key's
+// default algorithm when algorithm is empty. An algorithm the key or signer
+// cannot use returns *UnsupportedSignatureAlgorithmError; it never falls
+// back to the default.
+func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if algorithm == "" {
+		return signer.Sign(rand, data)
+	}
+	pub := signer.PublicKey()
+	if err := CheckSignatureAlgorithm(pub, algorithm); err != nil {
+		return nil, err
+	}
+	unsupported := &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: pub.Type()}
+	as, ok := signer.(gossh.AlgorithmSigner)
+	if !ok {
+		return nil, unsupported
+	}
+	if ms, ok := signer.(gossh.MultiAlgorithmSigner); ok && !slices.Contains(ms.Algorithms(), algorithm) {
+		return nil, unsupported
+	}
+	sig, err := as.SignWithAlgorithm(rand, data, algorithm)
+	if err != nil {
+		return nil, err
+	}
+	if sig.Format != algorithm {
+		return nil, unsupported
+	}
+	return sig, nil
+}
