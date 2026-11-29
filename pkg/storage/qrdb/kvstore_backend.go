@@ -123,6 +123,20 @@ func (b *KVStoreBackend) CompareAndSwap(ctx context.Context, key string, expecte
 	return swapped, current, nil
 }
 
+// PutAllIfAllUnchanged implements storage.GuardedBatcher through the SDK's
+// MultiGuardedBatchKVStore; a store without it is refused.
+func (b *KVStoreBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	gb, ok := b.store.(qrdbsdk.MultiGuardedBatchKVStore)
+	if !ok {
+		return false, &BackendError{Op: "guarded-batch", Err: qrdbsdk.ErrKVAtomicWriteUnsupported}
+	}
+	applied, err := gb.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil {
+		return false, &BackendError{Op: "guarded-batch", Err: err}
+	}
+	return applied, nil
+}
+
 // CompareAndDelete removes key only when it holds expected, reporting
 // whether it deleted.
 func (b *KVStoreBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {

@@ -217,6 +217,56 @@ func (b *engineBackend) CompareAndSwap(_ context.Context, key string, expected, 
 	return true, nil, nil
 }
 
+// PutAllIfAllUnchanged implements GuardedBatcher: guards are checked and the
+// writes applied under the one write lock every other write takes.
+func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []BatchGuard, writes []BatchWrite) (bool, error) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+
+	for _, g := range guards {
+		exists, err := b.eng.Exists([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("guarded-batch", g.Key, err)
+		}
+		if g.Value == nil {
+			if exists {
+				return false, nil
+			}
+			continue
+		}
+		if !exists {
+			return false, nil
+		}
+		current, err := b.eng.Get([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("guarded-batch", g.Key, err)
+		}
+		if !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+
+	for _, w := range writes {
+		if !w.Delete {
+			if err := b.eng.Set([]byte(w.Key), w.Value); err != nil {
+				return false, mapErr("guarded-batch", w.Key, err)
+			}
+			continue
+		}
+		exists, err := b.eng.Exists([]byte(w.Key))
+		if err != nil {
+			return false, mapErr("guarded-batch", w.Key, err)
+		}
+		if !exists {
+			continue
+		}
+		if err := b.eng.Delete([]byte(w.Key)); err != nil {
+			return false, mapErr("guarded-batch", w.Key, err)
+		}
+	}
+	return true, nil
+}
+
 // CompareAndDelete atomically removes key only when its stored value still
 // equals expected, reporting deleted=false (with a nil error) when the key was
 // absent or held a different value.

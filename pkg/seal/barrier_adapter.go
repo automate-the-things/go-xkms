@@ -18,6 +18,8 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -196,6 +198,27 @@ func (g guardedStorageBackend) CompareAndSwap(ctx context.Context, key string, e
 	}
 	swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
 	return swapped, err
+}
+
+// PutAllIfAllUnchanged hands the barrier's guarded batch to a backend that
+// applies it atomically and refuses with GuardedBatchUnsupportedError otherwise.
+func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	gb, ok := g.Backend.(storage.GuardedBatcher)
+	if !ok {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: qrdbseal.ErrGuardedBatchUnsupported}
+	}
+	applied, err := gb.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err == nil {
+		return applied, nil
+	}
+	var unsupported *kvstore.GuardedBatchUnsupportedError
+	if errors.As(err, &unsupported) {
+		return false, err
+	}
+	if errors.Is(err, storage.ErrGuardedBatchUnsupported) || errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: errors.Join(qrdbseal.ErrGuardedBatchUnsupported, err)}
+	}
+	return false, err
 }
 
 // Barrier is a type alias for qrdbsdk.StorageBarrier. An xkms storage.Backend

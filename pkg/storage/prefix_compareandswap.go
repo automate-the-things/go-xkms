@@ -28,3 +28,21 @@ func (p *PrefixBackend) CompareAndSwap(ctx context.Context, key string, expected
 	}
 	return cas.CompareAndSwap(ctx, p.prefix+key, expected, newValue)
 }
+
+// PutAllIfAllUnchanged implements GuardedBatcher by prefixing every key and
+// delegating to the inner backend; an inner backend without it is refused.
+func (p *PrefixBackend) PutAllIfAllUnchanged(ctx context.Context, guards []BatchGuard, writes []BatchWrite) (bool, error) {
+	gb, ok := p.inner.(GuardedBatcher)
+	if !ok {
+		return false, ErrGuardedBatchUnsupported
+	}
+	pg := make([]BatchGuard, len(guards))
+	for i, g := range guards {
+		pg[i] = BatchGuard{Key: p.prefix + g.Key, Value: g.Value}
+	}
+	pw := make([]BatchWrite, len(writes))
+	for i, w := range writes {
+		pw[i] = BatchWrite{Key: p.prefix + w.Key, Value: w.Value, Delete: w.Delete}
+	}
+	return gb.PutAllIfAllUnchanged(ctx, pg, pw)
+}
