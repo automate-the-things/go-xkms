@@ -557,11 +557,16 @@ func BuildAuthenticator(p AuthenticatorParams) (auth.Authenticator, error) {
 	var chain []auth.Authenticator
 
 	if p.TokenIssuer != nil {
+		var users auth.UserRecordLookup
+		if p.QRDBClient != nil {
+			users = auth.UserClientRecords(p.QRDBClient.Users())
+		}
 		jwtAuth, err := auth.NewJWTAuthenticator(&auth.JWTConfig{
 			PublicKey:  p.TokenIssuer.PublicKey(),
 			Issuer:     p.TokenIssuer.IssuerName(),
 			Audience:   p.TokenIssuer.Audience(),
 			HeaderName: "Authorization",
+			Users:      users,
 		})
 		if err != nil {
 			return nil, &AuthenticatorBuildError{Err: err}

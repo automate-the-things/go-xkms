@@ -1969,7 +1969,21 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		Issuer:     issuer,
 		Audience:   audience,
 		HeaderName: "Authorization",
+		Users:      s.jwtUserRecords(),
 	})
+}
+
+// jwtUserRecords is the go-qrdb user store a bearer subject's roles are read from.
+func (s *Server) jwtUserRecords() auth.UserRecordLookup {
+	if s.qrdbNode != nil {
+		if users := s.qrdbNode.UserService(); users != nil {
+			return auth.UserServiceRecords(users)
+		}
+	}
+	if s.qrdbClient != nil {
+		return auth.UserClientRecords(s.qrdbClient.Users())
+	}
+	return nil
 }
 
 // parsePublicKey parses a PEM-encoded public key.

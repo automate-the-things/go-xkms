@@ -15,8 +15,10 @@ package auth
 
 import (
 	"context"
+
 	"crypto"
 	"fmt"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"strings"
 
@@ -42,6 +44,8 @@ type JWTAuthenticator struct {
 	audience []string
 	// headerName is the HTTP header containing the token (default: "Authorization")
 	headerName string
+	// users resolves a subject's go-qrdb user record, the source of its roles
+	users UserRecordLookup
 }
 
 // JWTConfig configures the JWT authenticator.
@@ -84,6 +88,7 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 		issuer:       config.Issuer,
 		audience:     config.Audience,
 		headerName:   headerName,
+		users:        config.Users,
 	}, nil
 }
 
@@ -231,10 +236,6 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		Metadata: make(map[string]string),
 	}
 
-	// Extract roles. Prefer the multi-role "roles" claim; fall back to a
-	// single-role "role" claim for OAuth2 deployments that emit one role.
-	identity.Roles = extractRolesClaim(claims)
-
 	// Extract username if present
 	if username, ok := claims["username"].(string); ok {
 		identity.Metadata["username"] = username
@@ -264,7 +265,39 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata["attest_level"] = level
 	}
 
+	if err := a.bindUserRecord(identity); err != nil {
+		return nil, err
+	}
 	return identity, nil
+}
+
+// bindUserRecord sets identity's roles from the go-qrdb user record its
+// username (or, without one, its subject) names; no record means no role.
+func (a *JWTAuthenticator) bindUserRecord(identity *Identity) error {
+	if a.users == nil {
+		return nil
+	}
+	tenantID := identity.TenantID
+	if tenantID == "" {
+		tenantID = qrdbsdk.SystemTenantID
+	}
+	username := identity.Metadata["username"]
+	if username == "" {
+		username = identity.Subject
+	}
+	rec, err := a.users.LookupUserRecord(context.Background(), tenantID, username)
+	if err != nil {
+		return &errs.Wrapped{Msg: "resolve user record", Err: err}
+	}
+	if rec == nil {
+		return nil
+	}
+	if !rec.Active {
+		return &errs.Message{Msg: "user account is not active"}
+	}
+	identity.TenantID = rec.TenantID
+	identity.Roles = rec.RoleIDs
+	return nil
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

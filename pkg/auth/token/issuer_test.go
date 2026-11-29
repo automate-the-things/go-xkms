@@ -21,6 +21,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -145,6 +147,9 @@ func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 		Issuer:     issuer.IssuerName(),
 		Audience:   issuer.Audience(),
 		HeaderName: "Authorization",
+		Users: auth.UserServiceRecords(authtest.NewFixedAuthenticator(&qrdbauth.Identity{
+			Subject: "alice", TenantID: "tenant-a", Roles: []string{"admin", "operator"},
+		}).Users()),
 	})
 	require.NoError(t, err)
 

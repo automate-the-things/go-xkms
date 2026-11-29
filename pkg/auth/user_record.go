@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -24,6 +25,12 @@ type UserRecordLookup interface {
 	LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error)
 }
 
+// userNotFound reports whether err says the account does not exist.
+func userNotFound(err error) bool {
+	var nf *qrdbtransport.UserNotFoundError
+	return errors.As(err, &nf)
+}
+
 // UserServiceRecords looks records up in an embedded node's user service.
 func UserServiceRecords(users qrdbuser.UserServicer) UserRecordLookup {
 	return userServiceRecords{users: users}
@@ -33,6 +40,9 @@ type userServiceRecords struct{ users qrdbuser.UserServicer }
 
 func (u userServiceRecords) LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error) {
 	rec, err := u.users.GetUserByUsername(ctx, tenantID, username)
+	if userNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +64,9 @@ type userClientRecords struct{ users qrdbtransport.UserClient }
 
 func (u userClientRecords) LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error) {
 	rec, err := u.users.GetUserByUsername(ctx, tenantID, username)
+	if userNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

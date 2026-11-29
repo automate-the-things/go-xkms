@@ -20,6 +20,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -623,6 +626,9 @@ func TestJWTAuthenticator_IdentityFields(t *testing.T) {
 
 	auth, err := NewJWTAuthenticator(&JWTConfig{
 		PublicKey: publicKey,
+		Users: UserServiceRecords(authtest.NewFixedAuthenticator(&qrdbauth.Identity{
+			Subject: "johndoe", TenantID: qrdbsdk.SystemTenantID, Roles: []string{"admin"},
+		}).Users()),
 	})
 	require.NoError(t, err)
 
