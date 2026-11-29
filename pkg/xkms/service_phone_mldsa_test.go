@@ -141,3 +141,25 @@ func TestSignVerify_PhoneMLDSA_RoundTrip(t *testing.T) {
 		t.Fatal("Verify over another message = nil, want error")
 	}
 }
+
+func TestSignVerify_PhoneMLDSA_ExplicitKeyID(t *testing.T) {
+	initPhoneMLDSAService(t)
+
+	for _, keyID := range []string{
+		":signing:ml-dsa-65:pq-key",
+		"phone:signing:ML-DSA-65:pq-key",
+		":signing:mldsa65:pq-key",
+	} {
+		msg := []byte("explicit ML-DSA key ID")
+		sig, err := xkms.Sign(context.Background(), keyID, msg, nil)
+		if err != nil {
+			t.Fatalf("Sign(%q): %v", keyID, err)
+		}
+		if err := xkms.Verify(context.Background(), keyID, msg, sig, nil); err != nil {
+			t.Fatalf("Verify(%q): %v", keyID, err)
+		}
+		if err := xkms.Verify(context.Background(), keyID, []byte("another message"), sig, nil); err == nil {
+			t.Fatalf("Verify(%q) over another message = nil, want error", keyID)
+		}
+	}
+}
