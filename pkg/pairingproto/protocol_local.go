@@ -193,6 +193,7 @@ type KeyInfo struct {
 	KeySizeBits       int    `json:"keySizeBits"`
 	Label             string `json:"label"`
 	StrongBoxBacked   bool   `json:"strongBoxBacked"`
+	SecurityLevel     string `json:"securityLevel,omitempty"` // "software", "tee", "strongbox"
 	BiometricRequired bool   `json:"biometricRequired"`
 	Exportable        bool   `json:"exportable"`
 	Shareable         bool   `json:"shareable"`

@@ -327,6 +327,61 @@ func TestBackend_GenerateKey_MLDSA_RequiresHardwareBacking(t *testing.T) {
 	}
 }
 
+// TestBackend_GetKey_MLDSA_RequiresHardwareBacking checks that GetKey refuses
+// an existing ML-DSA key the phone reports as software-backed.
+func TestBackend_GetKey_MLDSA_RequiresHardwareBacking(t *testing.T) {
+	_, der := mldsaTestKey(t, mldsa.MLDSA65())
+
+	tests := []struct {
+		name      string
+		level     string
+		strongBox bool
+		wantErr   bool
+	}{
+		{name: "software", level: pairingproto.SecurityLevelSoftware, wantErr: true},
+		{name: "unreported", level: "", wantErr: true},
+		{name: "unknown", level: "unknown", wantErr: true},
+		{name: "tee", level: "tee", wantErr: false},
+		{name: "trusted_environment", level: pairingproto.SecurityLevelTEE, wantErr: false},
+		{name: "strongbox", level: pairingproto.SecurityLevelStrongBox, wantErr: false},
+		{name: "strongbox flag", level: "", strongBox: true, wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					switch req.Method {
+					case pairingproto.MethodLocalGetKeyInfo:
+						return mockSuccessResponse(pairingproto.LocalGetKeyInfoResult{
+							KeyInfo: pairingproto.KeyInfo{
+								KeyID: "pq-key", KeyType: "signing", Algorithm: "ML-DSA-65",
+								StrongBoxBacked: tt.strongBox, SecurityLevel: tt.level,
+							},
+						}), nil
+					case pairingproto.MethodLocalGetPublicKey:
+						return mockSuccessResponse(pairingproto.LocalGetPublicKeyResult{
+							PublicKey: der, Format: "der", Algorithm: "ML-DSA-65",
+						}), nil
+					default:
+						return nil, errors.New("unexpected method " + req.Method)
+					}
+				},
+			}
+			b := newTestBackend(t, sender)
+			key, err := b.GetKey(context.Background(), mldsaAttrs("pq-key", types.QuantumAlgorithmMLDSA65))
+			if tt.wantErr {
+				if !errors.Is(err, ErrInsufficientSecurityLevel) {
+					t.Fatalf("GetKey = %T, %v; want ErrInsufficientSecurityLevel", key, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetKey: %v", err)
+			}
+		})
+	}
+}
+
 func TestBackend_Capabilities_MLDSA(t *testing.T) {
 	b := newTestBackend(t, &mockSender{})
 	caps := b.Capabilities()
