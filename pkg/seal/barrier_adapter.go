@@ -111,6 +111,12 @@ type guardedStorageBackend struct {
 // Backend is nil -- a deferred nil dereference on the first storage access,
 // with nothing wrong at the call site. Returning an untyped nil keeps the
 // sentinel intact and lets upstream answer as it always did.
+// GuardedBatchUnsupportedError is returned by PutAllIfAllUnchanged when the backend has no atomic guarded batch.
+type GuardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
+
+// ErrGuardedBatchUnsupported is the sentinel a GuardedBatchUnsupportedError wraps.
+var ErrGuardedBatchUnsupported = qrdbseal.ErrGuardedBatchUnsupported
+
 func guardStorage(base storage.Backend) qrdbsdk.StorageBackend {
 	if base == nil {
 		return nil
