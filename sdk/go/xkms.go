@@ -567,6 +567,7 @@ type (
 	UpdateKeyStatusRequest         = transport.UpdateKeyStatusRequest
 	UpdateKeyStatusResponse        = transport.UpdateKeyStatusResponse
 	KeyMetadata                    = transport.KeyMetadata
+	KeyUsageStats                  = transport.KeyUsageStats
 	KeyMetadataResponse            = transport.KeyMetadataResponse
 	UpdateKeyMetadataRequest       = transport.UpdateKeyMetadataRequest
 	KeyPolicy                      = transport.KeyPolicy
