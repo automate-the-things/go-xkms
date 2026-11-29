@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
@@ -53,6 +54,7 @@ func writePEMOutput(w io.Writer, path string, ders ...[]byte) error {
 
 func newACMERenewCmd(flags *acmeFlags) *cobra.Command {
 	var certFile, csrFile, domain, authzType, challenge, out, httpAddr string
+	var timeout time.Duration
 	c := &cobra.Command{
 		Use:   "renew",
 		Short: "Renew a certificate through the ACME account",
@@ -92,7 +94,9 @@ material is ever written.`,
 			}
 			defer stop()
 			return flags.withACMEClient(c, "", func(client acmeClient) error {
-				cert, err := client.RenewCertificate(c.Context(), oldCert, req)
+				ctx, cancel := services.ACMERenewContext(c.Context(), timeout)
+				defer cancel()
+				cert, err := client.RenewCertificate(ctx, oldCert, req)
 				if err != nil {
 					return fmt.Errorf("acme: renew certificate: %w", err)
 				}
@@ -110,5 +114,6 @@ material is ever written.`,
 	c.Flags().StringVar(&csrFile, "csr", "", "PEM or DER certificate signing request (required)")
 	c.Flags().StringVar(&out, "out", "", "file for the renewed PEM certificate (default stdout)")
 	c.Flags().StringVar(&httpAddr, "http-addr", services.DefaultACMEHTTP01Addr, "address the http-01 token is served on")
+	c.Flags().DurationVar(&timeout, "timeout", services.ACMEDefaultRenewTimeout, "deadline for the whole renewal")
 	return c
 }

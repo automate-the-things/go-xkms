@@ -58,6 +58,8 @@ type ACMERenewRequest struct {
 	// HTTPAddr is where an http-01 token is served (DefaultACMEHTTP01Addr
 	// when empty).
 	HTTPAddr string `json:"httpAddr"`
+	// TimeoutSeconds bounds the whole renewal (ACMEDefaultRenewTimeout when 0).
+	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
 }
 
 // ACMEEnrollRequest names the device challenge and its listener for
@@ -258,6 +260,19 @@ func ACMEEnrollContext(parent context.Context, timeout time.Duration) (context.C
 	return context.WithTimeout(parent, timeout)
 }
 
+// ACMEDefaultRenewTimeout bounds a renewal whose caller names no timeout.
+const ACMEDefaultRenewTimeout = 2 * time.Minute
+
+// ACMERenewContext bounds a whole renewal by its timeout, or by
+// ACMEDefaultRenewTimeout when timeout is 0, so a pending authorization
+// cannot keep the http-01 listener bound indefinitely.
+func ACMERenewContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = ACMEDefaultRenewTimeout
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
 // RegisterAccount registers the account key with the server, or finds the
 // existing account, with an optional contact email.
 func (s *ACMEService) RegisterAccount(conn ACMEConnection, contact string) (info *ACMEAccountInfo, err error) {
@@ -370,7 +385,9 @@ func (s *ACMEService) RenewCertificate(conn ACMEConnection, req ACMERenewRequest
 	}
 	defer stop()
 	err = s.withClient(conn, "", func(c ACMEClient) error {
-		cert, err := c.RenewCertificate(s.context(), oldCert, certReq)
+		ctx, cancel := ACMERenewContext(s.context(), time.Duration(req.TimeoutSeconds)*time.Second)
+		defer cancel()
+		cert, err := c.RenewCertificate(ctx, oldCert, certReq)
 		if err != nil {
 			return fmt.Errorf("acme: renew certificate: %w", err)
 		}

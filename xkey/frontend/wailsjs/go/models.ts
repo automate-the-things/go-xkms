@@ -957,6 +957,7 @@ export namespace services {
 	    challenge: string;
 	    csrPath: string;
 	    httpAddr: string;
+	    timeoutSeconds?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ACMERenewRequest(source);
@@ -970,6 +971,7 @@ export namespace services {
 	        this.challenge = source["challenge"];
 	        this.csrPath = source["csrPath"];
 	        this.httpAddr = source["httpAddr"];
+	        this.timeoutSeconds = source["timeoutSeconds"];
 	    }
 	}
 	export class AddFactorRequest {
