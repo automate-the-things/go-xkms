@@ -82,7 +82,7 @@ func (s *XKMSService) setKeyVersionState(ctx context.Context, req *transport.Key
 		return nil, ErrNilRequest
 	}
 	var changed bool
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersions(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		var err error
 		changed, err = k.record.SetState(req.Version, state)
 		return changed, err
@@ -100,7 +100,7 @@ func (s *XKMSService) RetireKeyVersion(ctx context.Context, req *transport.KeyVe
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersions(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		if err := k.record.Retire(req.Version); err != nil {
 			return false, err
 		}
@@ -140,7 +140,7 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 		return nil, ErrNilRequest
 	}
 	var changed []uint32
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersions(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		changed = k.record.SetAll(state)
 		return len(changed) > 0, nil
 	})
@@ -157,8 +157,8 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 // the key's lock, and stores the record when change reports a change. The
 // store is required, so a change the caller cannot persist is never
 // reported as made.
-func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+func (s *XKMSService) updateVersions(ctx context.Context, backendName, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +204,7 @@ func (s *XKMSService) RotateScopeKeys(ctx context.Context, req *transport.Rotate
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	tenant, err := ownTenant(ctx, "rotate scope keys", req.TenantID)
+	tenant, err := ownTenant(ctx, "rotate scope keys", "")
 	if err != nil {
 		return nil, err
 	}

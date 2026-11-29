@@ -51,7 +51,6 @@ func (s *XKMSService) Rewrap(ctx context.Context, req *transport.RewrapRequest) 
 		KeyID:          req.TargetKeyID,
 		Plaintext:      opened.Plaintext,
 		AdditionalData: req.Source.AdditionalData,
-		TenantID:       req.Source.TenantID,
 	}
 	if target.KeyID == "" {
 		target.KeyID = req.Source.KeyID
@@ -108,7 +107,6 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 			KeyID:          req.KeyID,
 			Plaintext:      item.Plaintext,
 			AdditionalData: item.AdditionalData,
-			TenantID:       req.TenantID,
 		})
 		if err != nil {
 			results[i].Error = err.Error()
@@ -157,7 +155,6 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			Tag:            item.Tag,
 			GCMNonceMode:   item.GCMNonceMode,
 			KeyVersion:     item.KeyVersion,
-			TenantID:       req.TenantID,
 		})
 		if err != nil {
 			results[i].Error = err.Error()
@@ -221,7 +218,6 @@ func (s *XKMSService) generateDataKey(ctx context.Context, req *transport.Genera
 		KeyID:          req.KeyID,
 		Plaintext:      plaintext,
 		AdditionalData: req.AdditionalData,
-		TenantID:       req.TenantID,
 	})
 	if err != nil {
 		secure.Wipe(plaintext)

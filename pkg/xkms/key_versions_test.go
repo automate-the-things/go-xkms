@@ -46,7 +46,7 @@ import (
 func genKey(t *testing.T, svc *XKMSService, tenant, keyID, algorithm string, size int) {
 	t.Helper()
 	_, err := svc.GenerateKey(ctxFor(tenant), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: keyID, KeyType: "signing", Algorithm: algorithm, KeySize: size, TenantID: tenant,
+		Backend: "software", KeyID: keyID, KeyType: "signing", Algorithm: algorithm, KeySize: size,
 	})
 	require.NoError(t, err)
 }
@@ -63,7 +63,7 @@ func ctxFor(tenant string) context.Context {
 // rotate rotates keyID in tenant and returns the new version.
 func rotate(t *testing.T, svc *XKMSService, tenant, keyID string) uint32 {
 	t.Helper()
-	resp, err := svc.RotateKey(ctxFor(tenant), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID, TenantID: tenant})
+	resp, err := svc.RotateKey(ctxFor(tenant), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID})
 	require.NoError(t, err)
 	return resp.KeyVersion
 }
@@ -492,13 +492,6 @@ func TestRotateScopeKeys_RotatesOnlyTheTargetTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), globex.KeyVersion, "another tenant's key is untouched")
 
-	_, err = svc.RotateScopeKeys(identityCtx("acme"), &transport.RotateScopeKeysRequest{TenantID: "globex"})
-	var binding *TenantBindingError
-	assert.ErrorAs(t, err, &binding, "a tenant cannot rotate another tenant")
-
-	_, err = svc.RotateScopeKeys(systemCtx(), &transport.RotateScopeKeysRequest{TenantID: "globex"})
-	assert.ErrorAs(t, err, &binding, "the system tenant cannot rotate another tenant")
-
 	resp, err = svc.RotateScopeKeys(identityCtx("globex"), &transport.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	require.Len(t, resp.Results, 1)
@@ -840,10 +833,10 @@ func TestRotateKey_TenantScoped(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, found)
 
-	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "software", KeyID: "k", TenantID: "globex"})
+	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "software", KeyID: "k"})
 	assert.ErrorIs(t, err, ErrKeyNotFound, "another tenant's key is not found")
 
-	sig, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "acme"})
+	sig, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d")})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), sig.KeyVersion)
 }
@@ -864,7 +857,7 @@ func TestGenerateKey_TenantSymmetricKeyStaysInTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, globex.Keys)
 
-	_, err = svc.Encrypt(identityCtx("globex"), &transport.EncryptRequest{Backend: "software", KeyID: "aes", Plaintext: []byte("x"), TenantID: "globex"})
+	_, err = svc.Encrypt(identityCtx("globex"), &transport.EncryptRequest{Backend: "software", KeyID: "aes", Plaintext: []byte("x")})
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 }
 

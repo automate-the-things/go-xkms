@@ -232,10 +232,9 @@ func (s *XKMSService) updateVersionStatus(ctx context.Context, req *transport.Up
 		return nil, &InvalidKeyPolicyError{Field: "status", Reason: "a key version is enabled or disabled"}
 	}
 	changed, err := s.setKeyVersionState(ctx, &transport.KeyVersionRequest{
-		Backend:  req.Backend,
-		KeyID:    req.KeyID,
-		Version:  uint32(req.Version),
-		TenantID: scopedTenantIDFromContext(ctx),
+		Backend: req.Backend,
+		KeyID:   req.KeyID,
+		Version: uint32(req.Version),
 	}, state)
 	if err != nil {
 		return nil, err

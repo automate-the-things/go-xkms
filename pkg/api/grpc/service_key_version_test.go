@@ -193,9 +193,6 @@ func TestKeyVersionRPCs_TenantBinding(t *testing.T) {
 	service, _ := keyVersionServer(t)
 	acme := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "u", TenantID: "acme"})
 
-	_, err := service.RotateScopeKeys(acme, &pb.RotateScopeKeysRequest{TenantId: "globex"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-
 	resp, err := service.RotateScopeKeys(acme, &pb.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", resp.GetTenantId())

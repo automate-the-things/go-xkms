@@ -250,7 +250,6 @@ func (s *Server) handleGenerateKey(ctx context.Context, req *JSONRPCRequest) (in
 		Exportable: params.Exportable,
 		Sensitive:  params.Sensitive,
 		TPMPolicy:  params.TPMPolicy,
-		TenantID:   callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -466,7 +465,6 @@ func (s *Server) handleSign(ctx context.Context, req *JSONRPCRequest) (interface
 		SaltLength:   params.SaltLength,
 		PreHash:      params.PreHash,
 		Context:      params.Context,
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -514,7 +512,6 @@ func (s *Server) handleVerify(ctx context.Context, req *JSONRPCRequest) (interfa
 		PreHash:      params.PreHash,
 		Context:      params.Context,
 		KeyVersion:   params.KeyVersion,
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -546,9 +543,8 @@ func (s *Server) handleRotateKey(ctx context.Context, req *JSONRPCRequest) (inte
 	}
 
 	resp, err := s.xkmsService.RotateKey(ctx, &transport.RotateKeyRequest{
-		KeyID:    params.KeyID,
-		Backend:  params.Backend,
-		TenantID: callerTenantID(ctx),
+		KeyID:   params.KeyID,
+		Backend: params.Backend,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -635,7 +631,6 @@ func (s *Server) handleDecrypt(ctx context.Context, req *JSONRPCRequest) (interf
 		Hash:           params.Hash,
 		Label:          params.Label,
 		KeyVersion:     params.KeyVersion,
-		TenantID:       callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -695,7 +690,6 @@ func (s *Server) handleEncrypt(ctx context.Context, req *JSONRPCRequest) (interf
 		Mode:           params.Mode,
 		IV:             params.IV,
 		TagSize:        params.TagSize,
-		TenantID:       callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -942,8 +936,7 @@ func (s *Server) handleGetImportParameters(ctx context.Context, req *JSONRPCRequ
 		return nil, err
 	}
 
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
+	if err := rejectSuppliedTenant(params.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -960,7 +953,6 @@ func (s *Server) handleGetImportParameters(ctx context.Context, req *JSONRPCRequ
 		KeyType:   params.KeyType,
 		KeySize:   params.KeySize,
 		Curve:     params.Curve,
-		TenantID:  tenantID,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -1007,7 +999,6 @@ func (s *Server) handleWrapKey(ctx context.Context, req *JSONRPCRequest) (interf
 		WrappingPublicKey: block.Bytes,
 		ImportToken:       params.ImportToken,
 		KeySpec:           params.KeySpec,
-		TenantID:          callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -1053,7 +1044,6 @@ func (s *Server) handleUnwrapKey(ctx context.Context, req *JSONRPCRequest) (inte
 		WrappingPublicKey:  block.Bytes,
 		KeySpec:            params.KeySpec,
 		Metadata:           params.Metadata,
-		TenantID:           callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -1102,8 +1092,7 @@ func (s *Server) handleImportKeyMaterial(ctx context.Context, req *JSONRPCReques
 		return nil, err
 	}
 
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
+	if err := rejectSuppliedTenant(params.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -1125,7 +1114,6 @@ func (s *Server) handleImportKeyMaterial(ctx context.Context, req *JSONRPCReques
 		Partition:  params.Partition,
 		Exportable: params.Exportable,
 		Sensitive:  params.Sensitive,
-		TenantID:   tenantID,
 	}); err != nil {
 		return nil, mapKeyOpError(err)
 	}
@@ -1258,17 +1246,28 @@ func (s *Server) refuseUnknownBackend(name string) error {
 	return nil
 }
 
-// tenantForRequest returns the tenant the operation must run under, which is
-// the one carried by the authenticated identity. It refuses a request that
-// supplied a tenant of its own.
-//
-// This mirrors the gRPC transport, where the tenant has only ever come from
-// callerTenantID and the wire format has no field for the caller to set.
-func tenantForRequest(ctx context.Context, supplied string) (string, error) {
+// rejectSuppliedTenant refuses a request whose params named a tenant_id; the
+// service takes the tenant from the authenticated identity.
+func rejectSuppliedTenant(supplied string) error {
 	if supplied != "" {
-		return "", &KeyOpError{Code: ErrCodeInvalidParams, Err: ErrTenantIDNotAccepted}
+		return &KeyOpError{Code: ErrCodeInvalidParams, Err: ErrTenantIDNotAccepted}
 	}
-	return callerTenantID(ctx), nil
+	return nil
+}
+
+// decodeTenantlessParams decodes req into dst and refuses params that name a
+// tenant_id.
+func decodeTenantlessParams(req *JSONRPCRequest, dst interface{}) error {
+	if err := decodeParams(req, dst); err != nil {
+		return err
+	}
+	var probe struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := decodeParams(req, &probe); err != nil {
+		return err
+	}
+	return rejectSuppliedTenant(probe.TenantID)
 }
 
 // handleAttestKey handles requesting a hardware attestation statement proving a
@@ -1281,15 +1280,9 @@ func tenantForRequest(ctx context.Context, supplied string) (string, error) {
 // operations of its own.
 func (s *Server) handleAttestKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.AttestKeyRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.AttestKey(ctx, &params)
 	if err != nil {
@@ -1305,15 +1298,9 @@ func (s *Server) handleAttestKey(ctx context.Context, req *JSONRPCRequest) (inte
 // types.KeyAgreementProvider, and performs the derivation.
 func (s *Server) handleDeriveKeyECDH(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.DeriveKeyECDHRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.DeriveKeyECDH(ctx, &params)
 	if err != nil {
@@ -1332,19 +1319,13 @@ func (s *Server) handleDeriveKeyECDH(ctx context.Context, req *JSONRPCRequest) (
 // (pkg/xkms/servicer_crypto.go).
 func (s *Server) handleDeriveKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.DeriveKeyRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
 
 	if params.Algorithm == "" {
 		return nil, &KeyOpError{Code: ErrCodeInvalidParams, Err: &errs.Message{Msg: "algorithm is required"}}
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.DeriveKey(ctx, &params)
 	if err != nil {
@@ -1363,15 +1344,9 @@ func (s *Server) handleDeriveKey(ctx context.Context, req *JSONRPCRequest) (inte
 // xkms.exportKey (handleExportKey) for secure key transport between backends.
 func (s *Server) handleExportKeyMaterial(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.ExportKeyMaterialRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.ExportKeyMaterial(ctx, &params)
 	if err != nil {
@@ -1388,15 +1363,9 @@ func (s *Server) handleExportKeyMaterial(ctx context.Context, req *JSONRPCReques
 // caller-supplied PEM public key.
 func (s *Server) handleWrapKeyByID(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.WrapKeyByIDRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.WrapKeyByID(ctx, &params)
 	if err != nil {
@@ -1413,15 +1382,9 @@ func (s *Server) handleWrapKeyByID(ctx context.Context, req *JSONRPCRequest) (in
 // wrapped material against a caller-supplied PEM public key.
 func (s *Server) handleUnwrapKeyByID(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params transport.UnwrapKeyByIDRequest
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
-
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
 
 	resp, err := s.xkmsService.UnwrapKeyByID(ctx, &params)
 	if err != nil {
@@ -1462,7 +1425,6 @@ func (s *Server) handleAsymmetricEncrypt(ctx context.Context, req *JSONRPCReques
 		KeyID:     params.KeyID,
 		Plaintext: params.Plaintext,
 		Hash:      params.Hash,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -1514,7 +1476,6 @@ func (s *Server) handleAsymmetricDecrypt(ctx context.Context, req *JSONRPCReques
 		Hash:       hash,
 		Label:      params.Label,
 		KeyVersion: params.KeyVersion,
-		TenantID:   callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)
@@ -1565,8 +1526,7 @@ func (s *Server) handleCopyKey(ctx context.Context, req *JSONRPCRequest) (interf
 	// caller's own tenant -- there are no cross-tenant copies on this
 	// transport, so a request naming a tenant of its own is refused rather
 	// than acted on (go-xkms#222).
-	tenantID, err := tenantForRequest(ctx, params.TenantID)
-	if err != nil {
+	if err := rejectSuppliedTenant(params.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -1576,7 +1536,6 @@ func (s *Server) handleCopyKey(ctx context.Context, req *JSONRPCRequest) (interf
 		DestBackend:   params.DestBackend,
 		DestKeyID:     params.DestKeyID,
 		Algorithm:     params.Algorithm,
-		TenantID:      tenantID,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(err)

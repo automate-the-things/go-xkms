@@ -66,7 +66,7 @@ func (h *HandlerContext) ListKeyVersionsHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 	resp, err := h.xkmsService.ListKeyVersions(r.Context(), &transport.ListKeyVersionsRequest{
-		Backend: backendID, KeyID: keyID, TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID,
 	})
 	respondKeyOp(w, resp, err)
 }
@@ -101,7 +101,7 @@ func (h *HandlerContext) keyVersionAction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp, err := action(r.Context(), &transport.KeyVersionRequest{
-		Backend: backendID, KeyID: keyID, Version: uint32(version), TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID, Version: uint32(version),
 	})
 	respondKeyOp(w, resp, err)
 }
@@ -125,7 +125,7 @@ func (h *HandlerContext) allKeyVersionsAction(w http.ResponseWriter, r *http.Req
 		return
 	}
 	resp, err := action(r.Context(), &transport.AllKeyVersionsRequest{
-		Backend: backendID, KeyID: keyID, TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID,
 	})
 	respondKeyOp(w, resp, err)
 }

@@ -49,10 +49,9 @@ type EncryptBatchItem struct {
 
 // EncryptBatchRequest encrypts up to MaxBatchItems plaintexts with one key.
 type EncryptBatchRequest struct {
-	Backend  string             `json:"backend"`
-	KeyID    string             `json:"key_id"`
-	Items    []EncryptBatchItem `json:"items"`
-	TenantID string             `json:"tenant_id,omitempty"`
+	Backend string             `json:"backend"`
+	KeyID   string             `json:"key_id"`
+	Items   []EncryptBatchItem `json:"items"`
 }
 
 // EncryptBatchResult is one item's outcome: Result on success, Error
@@ -80,10 +79,9 @@ type DecryptBatchItem struct {
 
 // DecryptBatchRequest decrypts up to MaxBatchItems ciphertexts with one key.
 type DecryptBatchRequest struct {
-	Backend  string             `json:"backend"`
-	KeyID    string             `json:"key_id"`
-	Items    []DecryptBatchItem `json:"items"`
-	TenantID string             `json:"tenant_id,omitempty"`
+	Backend string             `json:"backend"`
+	KeyID   string             `json:"key_id"`
+	Items   []DecryptBatchItem `json:"items"`
 }
 
 // DecryptBatchResult is one item's outcome: Plaintext and KeyVersion on
@@ -106,7 +104,6 @@ type GenerateDataKeyRequest struct {
 	KeyID          string `json:"key_id"`
 	KeySize        int    `json:"key_size,omitempty"`
 	AdditionalData []byte `json:"additional_data,omitempty"`
-	TenantID       string `json:"tenant_id,omitempty"`
 }
 
 // GenerateDataKeyResponse carries the data key in plaintext and wrapped.
@@ -123,11 +120,10 @@ type GenerateWrappedDataKeyResponse struct {
 // GenerateHMACRequest computes an HMAC of Data with a symmetric key. An
 // empty Hash selects SHA-256.
 type GenerateHMACRequest struct {
-	Backend  string `json:"backend"`
-	KeyID    string `json:"key_id"`
-	Data     []byte `json:"data"`
-	Hash     string `json:"hash,omitempty"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Backend string `json:"backend"`
+	KeyID   string `json:"key_id"`
+	Data    []byte `json:"data"`
+	Hash    string `json:"hash,omitempty"`
 }
 
 // GenerateHMACResponse carries the MAC, the key version that computed it and
@@ -147,7 +143,6 @@ type VerifyHMACRequest struct {
 	MAC        []byte `json:"mac"`
 	Hash       string `json:"hash,omitempty"`
 	KeyVersion uint32 `json:"key_version,omitempty"`
-	TenantID   string `json:"tenant_id,omitempty"`
 }
 
 // VerifyHMACResponse reports whether the MAC verified and, if so, under

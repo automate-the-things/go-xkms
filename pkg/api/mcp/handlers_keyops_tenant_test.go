@@ -51,6 +51,17 @@ func keyOpsRequest(t *testing.T, method string, params interface{}) *JSONRPCRequ
 	return &JSONRPCRequest{JSONRPC: "2.0", Method: method, Params: raw, ID: 1}
 }
 
+// withTenantID returns req's JSON fields with a tenant_id naming tenant.
+func withTenantID(t *testing.T, req any, tenant string) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(req)
+	require.NoError(t, err)
+	fields := map[string]any{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	fields["tenant_id"] = tenant
+	return fields
+}
+
 // TestHandler_KeyOps_RejectSuppliedTenant proves every key-operation handler
 // refuses a caller-supplied tenant, with the exact error, rather than acting
 // on it or quietly ignoring it.
@@ -65,7 +76,7 @@ func TestHandler_KeyOps_RejectSuppliedTenant(t *testing.T) {
 		{
 			name:   "attestKey",
 			method: "xkms.attestKey",
-			params: &transport.AttestKeyRequest{Backend: "tpm2", KeyID: "idevid", TenantID: "tenant-b"},
+			params: withTenantID(t, &transport.AttestKeyRequest{Backend: "tpm2", KeyID: "idevid"}, "tenant-b"),
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleAttestKey(ctx, r)
 			},
@@ -73,9 +84,9 @@ func TestHandler_KeyOps_RejectSuppliedTenant(t *testing.T) {
 		{
 			name:   "deriveKeyECDH",
 			method: "xkms.deriveKeyECDH",
-			params: &transport.DeriveKeyECDHRequest{
-				Backend: "tpm2", KeyID: "idevid", PeerPublicKey: []byte("peer"), TenantID: "tenant-b",
-			},
+			params: withTenantID(t, &transport.DeriveKeyECDHRequest{
+				Backend: "tpm2", KeyID: "idevid", PeerPublicKey: []byte("peer"),
+			}, "tenant-b"),
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleDeriveKeyECDH(ctx, r)
 			},
@@ -83,7 +94,7 @@ func TestHandler_KeyOps_RejectSuppliedTenant(t *testing.T) {
 		{
 			name:   "exportKeyMaterial",
 			method: "xkms.exportKeyMaterial",
-			params: &transport.ExportKeyMaterialRequest{Backend: "tpm2", KeyID: "idevid", TenantID: "tenant-b"},
+			params: withTenantID(t, &transport.ExportKeyMaterialRequest{Backend: "tpm2", KeyID: "idevid"}, "tenant-b"),
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleExportKeyMaterial(ctx, r)
 			},
@@ -91,11 +102,11 @@ func TestHandler_KeyOps_RejectSuppliedTenant(t *testing.T) {
 		{
 			name:   "wrapKeyByID",
 			method: "xkms.wrapKeyByID",
-			params: &transport.WrapKeyByIDRequest{
+			params: withTenantID(t, &transport.WrapKeyByIDRequest{
 				WrappingKeyID: "idevid", WrappingKeyBackend: "tpm2",
 				TargetKeyID: "idevid", TargetKeyBackend: "tpm2",
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
-			},
+				Algorithm: "RSAES_OAEP_SHA_256",
+			}, "tenant-b"),
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleWrapKeyByID(ctx, r)
 			},
@@ -103,11 +114,11 @@ func TestHandler_KeyOps_RejectSuppliedTenant(t *testing.T) {
 		{
 			name:   "unwrapKeyByID",
 			method: "xkms.unwrapKeyByID",
-			params: &transport.UnwrapKeyByIDRequest{
+			params: withTenantID(t, &transport.UnwrapKeyByIDRequest{
 				WrappedKey: []byte("blob"), UnwrappingKeyID: "idevid",
 				UnwrappingKeyBackend: "tpm2", Algorithm: "RSAES_OAEP_SHA_256",
-				TargetKeyID: "imported", TargetKeyBackend: "tpm2", TenantID: "tenant-b",
-			},
+				TargetKeyID: "imported", TargetKeyBackend: "tpm2",
+			}, "tenant-b"),
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleUnwrapKeyByID(ctx, r)
 			},

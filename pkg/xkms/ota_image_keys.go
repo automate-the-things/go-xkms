@@ -76,7 +76,6 @@ func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAI
 		KeyType:   "signing",
 		Algorithm: "ecdsa",
 		Curve:     "P-256",
-		TenantID:  req.TenantID,
 	})
 }
 
@@ -91,9 +90,8 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 		return nil, err
 	}
 	return s.RotateKey(ctx, &transport.RotateKeyRequest{
-		Backend:  req.Backend,
-		KeyID:    keyID,
-		TenantID: req.TenantID,
+		Backend: req.Backend,
+		KeyID:   keyID,
 	})
 }
 
@@ -119,7 +117,6 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 		Data:         req.Data,
 		Hash:         crypto.SHA256.String(),
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     req.TenantID,
 	})
 	if err != nil {
 		return nil, err

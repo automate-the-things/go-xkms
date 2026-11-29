@@ -209,7 +209,7 @@ var collectionRouteCases = []collectionRouteCase{
 		method: http.MethodPost,
 		base:   "/api/v1/keys/rotate-all",
 		call: func(ctx context.Context, tr *Transport) error {
-			_, err := tr.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{TenantID: "acme"})
+			_, err := tr.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 			return err
 		},
 	},

@@ -56,6 +56,17 @@ func tenantIdentityRequest(t *testing.T, method, path string, body interface{}, 
 	return req
 }
 
+// withTenantID returns req's JSON fields with a tenant_id naming tenant.
+func withTenantID(t *testing.T, req any, tenant string) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(req)
+	require.NoError(t, err)
+	fields := map[string]any{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	fields["tenant_id"] = tenant
+	return fields
+}
+
 // TestKeyOpsHandlers_RejectBodySuppliedTenant proves every handler that
 // decodes a request body refuses a caller-supplied tenant, with the exact
 // error, rather than acting on it or quietly ignoring it.
@@ -70,37 +81,37 @@ func TestKeyOpsHandlers_RejectBodySuppliedTenant(t *testing.T) {
 			name:    "attest",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.AttestKeyHandler },
 			path:    "/api/v1/attest",
-			body: &transport.AttestKeyRequest{
-				Backend: "hardware", KeyID: "idevid", TenantID: "tenant-b",
-			},
+			body: withTenantID(t, &transport.AttestKeyRequest{
+				Backend: "hardware", KeyID: "idevid",
+			}, "tenant-b"),
 		},
 		{
 			name:    "derive-ecdh",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.DeriveKeyECDHHandler },
 			path:    "/api/v1/keys/derive-ecdh",
-			body: &transport.DeriveKeyECDHRequest{
-				KeyID: "ecdh-key", Backend: "hardware", PeerPublicKey: []byte("peer"), TenantID: "tenant-b",
-			},
+			body: withTenantID(t, &transport.DeriveKeyECDHRequest{
+				KeyID: "ecdh-key", Backend: "hardware", PeerPublicKey: []byte("peer"),
+			}, "tenant-b"),
 		},
 		{
 			name:    "wrap-by-id",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.WrapKeyByIDHandler },
 			path:    "/api/v1/keys/wrap-by-id",
-			body: &transport.WrapKeyByIDRequest{
+			body: withTenantID(t, &transport.WrapKeyByIDRequest{
 				WrappingKeyID: "kek", WrappingKeyBackend: "hardware",
 				TargetKeyID: "target-key", TargetKeyBackend: "hardware",
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
-			},
+				Algorithm: "RSAES_OAEP_SHA_256",
+			}, "tenant-b"),
 		},
 		{
 			name:    "unwrap-by-id",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.UnwrapKeyByIDHandler },
 			path:    "/api/v1/keys/unwrap-by-id",
-			body: &transport.UnwrapKeyByIDRequest{
+			body: withTenantID(t, &transport.UnwrapKeyByIDRequest{
 				WrappedKey: []byte("blob"), UnwrappingKeyID: "kek",
 				UnwrappingKeyBackend: "hardware", Algorithm: "RSAES_OAEP_SHA_256",
-				TargetKeyID: "imported", TargetKeyBackend: "hardware", TenantID: "tenant-b",
-			},
+				TargetKeyID: "imported", TargetKeyBackend: "hardware",
+			}, "tenant-b"),
 		},
 	}
 

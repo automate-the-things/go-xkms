@@ -54,7 +54,7 @@ func (s *Service) ListKeyVersions(ctx context.Context, req *pb.ListKeyVersionsRe
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.ListKeyVersionsResponse, error) {
 		resp, err := x.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -112,7 +112,7 @@ func (s *Service) EnableAllKeyVersions(ctx context.Context, req *pb.EnableAllKey
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.EnableAllKeyVersionsResponse, error) {
 		resp, err := x.EnableAllKeyVersions(ctx, &transport.AllKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -128,7 +128,7 @@ func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllK
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.DisableAllKeyVersionsResponse, error) {
 		resp, err := x.DisableAllKeyVersions(ctx, &transport.AllKeyVersionsRequest{
-			Backend: req.GetBackend(), KeyID: req.GetKeyId(), TenantID: callerTenantID(ctx),
+			Backend: req.GetBackend(), KeyID: req.GetKeyId(),
 		})
 		if err != nil {
 			return nil, err
@@ -137,15 +137,14 @@ func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllK
 	})
 }
 
-// RotateScopeKeys rotates every key of a tenant. The tenant is the
-// request's, which the service binds to the caller: a tenant caller may name
-// only its own.
+// RotateScopeKeys rotates every key of the caller's tenant, taken from the
+// authenticated identity.
 func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRequest) (*pb.RotateScopeKeysResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetTenantId()); err != nil {
+	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, ""); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RotateScopeKeysResponse, error) {
-		resp, err := x.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{TenantID: req.GetTenantId()})
+		resp, err := x.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 		if err != nil {
 			return nil, err
 		}
@@ -157,9 +156,8 @@ func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRe
 // in the caller's tenant.
 func keyVersionRequest(ctx context.Context, backend, keyID string, version int32) *transport.KeyVersionRequest {
 	return &transport.KeyVersionRequest{
-		Backend:  backend,
-		KeyID:    keyID,
-		Version:  pbconv.KeyVersionFromProto(version),
-		TenantID: callerTenantID(ctx),
+		Backend: backend,
+		KeyID:   keyID,
+		Version: pbconv.KeyVersionFromProto(version),
 	}
 }

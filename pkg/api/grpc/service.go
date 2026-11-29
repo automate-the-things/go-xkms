@@ -404,7 +404,6 @@ func (s *Service) GenerateKey(ctx context.Context, req *pb.GenerateKeyRequest) (
 		Sensitive:  req.GetSensitive(),
 		TPMPolicy:  req.GetTpmPolicy(),
 		Partition:  req.Partition,
-		TenantID:   callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -538,7 +537,6 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 		Padding:      req.Padding,
 		SaltLength:   int(req.SaltLength),
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -577,7 +575,6 @@ func (s *Service) Verify(ctx context.Context, req *pb.VerifyRequest) (*pb.Verify
 		SaltLength:   int(req.SaltLength),
 		DataIsDigest: req.DataIsDigest,
 		KeyVersion:   req.GetKeyVersion(),
-		TenantID:     callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -647,9 +644,8 @@ func (s *Service) RotateKey(ctx context.Context, req *pb.RotateKeyRequest) (*pb.
 	}
 
 	resp, err := s.xkmsService.RotateKey(ctx, &transport.RotateKeyRequest{
-		Backend:  req.Backend,
-		KeyID:    req.KeyId,
-		TenantID: callerTenantID(ctx),
+		Backend: req.Backend,
+		KeyID:   req.KeyId,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -695,7 +691,6 @@ func (s *Service) Encrypt(ctx context.Context, req *pb.EncryptRequest) (*pb.Encr
 		Mode:           req.Mode,
 		IV:             req.Iv,
 		TagSize:        int(req.TagSize),
-		TenantID:       callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -750,7 +745,6 @@ func (s *Service) Decrypt(ctx context.Context, req *pb.DecryptRequest) (*pb.Decr
 		Label:          req.Label,
 		TagSize:        int(req.TagSize),
 		KeyVersion:     req.GetKeyVersion(),
-		TenantID:       callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1022,7 +1016,6 @@ func (s *Service) GetImportParameters(ctx context.Context, req *pb.GetImportPara
 		KeyType:   req.KeyType,
 		KeySize:   int(req.KeySize),
 		Curve:     req.Curve,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1096,7 +1089,6 @@ func (s *Service) WrapKey(ctx context.Context, req *pb.WrapKeyRequest) (*pb.Wrap
 		WrappingPublicKey: req.WrappingPublicKey,
 		ImportToken:       req.ImportToken,
 		KeySpec:           req.KeySpec,
-		TenantID:          callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1161,7 +1153,6 @@ func (s *Service) UnwrapKey(ctx context.Context, req *pb.UnwrapKeyRequest) (*pb.
 		WrappingPublicKey:  req.WrappingPublicKey,
 		KeySpec:            req.KeySpec,
 		Metadata:           req.Metadata,
-		TenantID:           callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1224,7 +1215,6 @@ func (s *Service) ImportKey(ctx context.Context, req *pb.ImportKeyRequest) (*pb.
 		Metadata:           req.Metadata,
 		Exportable:         req.Exportable,
 		Sensitive:          req.GetSensitive(),
-		TenantID:           callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1265,7 +1255,6 @@ func (s *Service) ExportKey(ctx context.Context, req *pb.ExportKeyRequest) (*pb.
 		Backend:   req.Backend,
 		KeyID:     req.KeyId,
 		Algorithm: req.WrappingAlgorithm,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1296,9 +1285,8 @@ func (s *Service) ExportKeyMaterial(ctx context.Context, req *pb.ExportKeyMateri
 	}
 
 	resp, err := s.xkmsService.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{
-		KeyID:    req.GetKeyId(),
-		Backend:  req.GetBackend(),
-		TenantID: callerTenantID(ctx),
+		KeyID:   req.GetKeyId(),
+		Backend: req.GetBackend(),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1348,7 +1336,6 @@ func (s *Service) WrapKeyByID(ctx context.Context, req *pb.WrapKeyByIDRequest) (
 		AAD:                req.GetAad(),
 		TagBits:            int(req.GetTagBits()),
 		OAEPLabel:          req.GetOaepLabel(),
-		TenantID:           callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1395,7 +1382,6 @@ func (s *Service) UnwrapKeyByID(ctx context.Context, req *pb.UnwrapKeyByIDReques
 		TargetPartition:      req.GetTargetPartition(),
 		TargetExportable:     req.GetTargetExportable(),
 		UnwrappingKeyVersion: req.GetUnwrappingKeyVersion(),
-		TenantID:             callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1450,7 +1436,6 @@ func (s *Service) CopyKey(ctx context.Context, req *pb.CopyKeyRequest) (*pb.Copy
 		DestBackend:   req.DestBackend,
 		DestKeyID:     req.DestKeyId,
 		Algorithm:     req.WrappingAlgorithm,
-		TenantID:      callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1508,7 +1493,6 @@ func (s *Service) EncryptAsym(ctx context.Context, req *pb.EncryptAsymRequest) (
 		Plaintext: req.Plaintext,
 		Hash:      req.Hash,
 		Label:     req.Label,
-		TenantID:  callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1620,10 +1604,9 @@ func (s *Service) AttestKey(ctx context.Context, req *pb.AttestKeyRequest) (*pb.
 	}
 
 	resp, err := s.xkmsService.AttestKey(ctx, &transport.AttestKeyRequest{
-		Backend:  req.GetBackend(),
-		KeyID:    req.GetKeyId(),
-		Nonce:    req.GetNonce(),
-		TenantID: callerTenantID(ctx),
+		Backend: req.GetBackend(),
+		KeyID:   req.GetKeyId(),
+		Nonce:   req.GetNonce(),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1684,7 +1667,6 @@ func (s *Service) DeriveKey(ctx context.Context, req *pb.DeriveKeyRequest) (*pb.
 		DerivedKeyID:     req.GetDerivedKeyId(),
 		DerivedKeyType:   req.GetDerivedKeyType(),
 		KeyVersion:       req.GetKeyVersion(),
-		TenantID:         callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
@@ -1721,7 +1703,6 @@ func (s *Service) DeriveKeyECDH(ctx context.Context, req *pb.DeriveKeyECDHReques
 		KDFLabel:      req.GetKdfLabel(),
 		KeyLength:     int(req.GetKeyLength()),
 		KeyVersion:    req.GetKeyVersion(),
-		TenantID:      callerTenantID(ctx),
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)

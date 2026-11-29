@@ -152,11 +152,6 @@ func TestKeyVersionTools_MapErrors(t *testing.T) {
 	_, err = invokeAs(t, server, "", "xkms.disableKeyVersion", transport.KeyVersionRequest{Backend: "software", KeyID: "k", Version: 2})
 	_, message := ClientError(err)
 	assert.Contains(t, message, "current version")
-
-	_, err = invokeAs(t, server, "acme", "xkms.rotateScopeKeys", transport.RotateScopeKeysRequest{TenantID: "globex"})
-	require.Error(t, err)
-	code, _ := ClientError(err)
-	assert.Equal(t, sdkssh.JSONRPCCodeNotFound, code, "a tenant cannot rotate another tenant")
 }
 
 // TestKeyVersionTools_UseTheCallersTenant proves the per-key tools act in
@@ -166,7 +161,7 @@ func TestKeyVersionTools_UseTheCallersTenant(t *testing.T) {
 	_, err := mcpCall(t, server.handleGenerateKey, "xkms.generateKey", GenerateKeyParams{KeyID: "platform-key", Backend: "software", KeyType: "signing", Algorithm: "ecdsa"})
 	require.NoError(t, err)
 
-	_, err = invokeAs(t, server, "acme", "xkms.listKeyVersions", transport.ListKeyVersionsRequest{Backend: "software", KeyID: "platform-key", TenantID: ""})
+	_, err = invokeAs(t, server, "acme", "xkms.listKeyVersions", transport.ListKeyVersionsRequest{Backend: "software", KeyID: "platform-key"})
 	require.Error(t, err)
 	code, _ := ClientError(err)
 	assert.Equal(t, sdkssh.JSONRPCCodeNotFound, code, "acme does not see the platform's key")

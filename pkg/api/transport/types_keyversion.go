@@ -55,8 +55,6 @@ type KeyVersionInfo struct {
 type ListKeyVersionsRequest struct {
 	Backend string `json:"backend"`
 	KeyID   string `json:"key_id"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ListKeyVersionsResponse lists a key's versions, oldest first.
@@ -75,8 +73,6 @@ type KeyVersionRequest struct {
 	KeyID   string `json:"key_id"`
 	// Version is the version number, counted from 1.
 	Version uint32 `json:"version"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // KeyVersionStateResponse reports one version's state after a change.
@@ -95,8 +91,6 @@ type KeyVersionStateResponse struct {
 type AllKeyVersionsRequest struct {
 	Backend string `json:"backend"`
 	KeyID   string `json:"key_id"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // AllKeyVersionsResponse reports the versions a bulk state change reached.
@@ -117,7 +111,6 @@ type AllKeyVersionsResponse struct {
 // only a system caller may name another tenant, and an empty TenantID from a
 // system caller is the system tenant's own keys.
 type RotateScopeKeysRequest struct {
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // Key rotation result states.
