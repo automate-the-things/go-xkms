@@ -509,17 +509,15 @@ func Routes() []RouteSpec {
 	permIf("POST", "/peer-attestation/challenge", auth.ResourcePeerAttestation, auth.ActionChallenge, hasPeerAttestation, func(s *Server) http.HandlerFunc { return s.peerAttestationHandlers.ChallengeHandler })
 	permIf("POST", "/peer-attestation/evidence", auth.ResourcePeerAttestation, auth.ActionSubmit, hasPeerAttestation, func(s *Server) http.HandlerFunc { return s.peerAttestationHandlers.EvidenceHandler })
 
-	// --- Credentials. submit and strategy carry the credentials:* pairs
-	// the MCP credentials.* methods are gated with; neither is on the
-	// pre-operational ceremony allowlist, so gating them never blocks an
-	// account-less officer. GET /credentials has no counterpart on any
-	// other transport, so it has no canonical pair to adopt and stays
-	// session-authenticated until one is defined. It is the collection path
-	// with no trailing slash, the one xkmsctl calls (go-xkms#1464). ---
+	// --- Credentials. submit, strategy and list carry the credentials:*
+	// pairs go-qrdb defines; none is on the pre-operational ceremony
+	// allowlist, so gating them never blocks an account-less officer.
+	// GET /credentials is the collection path with no trailing slash, the
+	// one xkmsctl calls (go-xkms#1464). ---
 	hasCreds := func(s *Server) bool { return s.credentialHandlers != nil }
 	permIf("POST", "/credentials/submit", auth.ResourceCredentials, auth.ActionSubmit, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleSubmit })
 	permIf("GET", "/credentials/strategy", auth.ResourceCredentials, auth.ActionStrategy, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleGetStrategy })
-	session("GET", "/credentials", hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleList })
+	permIf("GET", "/credentials", auth.ResourceCredentials, auth.ActionList, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleList })
 
 	// --- Session endpoints. Exchange endpoints are unauthenticated (they
 	// ARE the authentication); introspection requires a live session. ---

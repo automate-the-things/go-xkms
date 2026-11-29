@@ -78,6 +78,7 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/certs/{id}":                                     "certs:read",
 	"GET /api/v1/certs/{id}/chain":                               "certs:read",
 	"GET /api/v1/credentials/strategy":                           "credentials:strategy",
+	"GET /api/v1/credentials":                                    "credentials:list",
 	"GET /api/v1/frost/keys":                                     "keys:list",
 	"GET /api/v1/frost/keys/{id}":                                "keys:get",
 	"GET /api/v1/keys":                                           "keys:list",
