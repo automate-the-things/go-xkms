@@ -77,7 +77,7 @@ env:
     ./pkg/acme/challenges/http-01 ./pkg/acme/common ./pkg/acme/server/handlers
     ./pkg/acme/server/metrics ./pkg/acme/storage ./pkg/api/grpc ./pkg/api/rest
     ./pkg/attestation ./pkg/attestation/android ./pkg/attestation/dice
-    ./pkg/backend ./pkg/backend/avr ./pkg/correlation ./pkg/crypto/aead
+    ./pkg/backend ./pkg/correlation ./pkg/crypto/aead
     ./pkg/crypto/chacha20poly1305 ./pkg/crypto/ecies ./pkg/crypto/ecpoint
     ./pkg/crypto/kdf ./pkg/crypto/rand ./pkg/crypto/wrapping
     ./pkg/encoding/jwe ./pkg/encoding/jwk ./pkg/keyprovider/pkcs8

@@ -1489,26 +1489,6 @@ test-chacha20poly1305:
 	@echo "$(CYAN)→ Testing ChaCha20-Poly1305 package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/crypto/chacha20poly1305/...
 
-.PHONY: test-avr
-## test-avr: Run AVR device backend unit tests
-test-avr:
-	@echo "$(CYAN)→ Testing AVR device backend...$(RESET)"
-	@$(GOTEST) $(TEST_FLAGS) ./pkg/backend/avr/...
-
-.PHONY: bench-avr
-## bench-avr: Run AVR device backend benchmarks
-bench-avr:
-	@echo "$(CYAN)→ Benchmarking AVR device backend...$(RESET)"
-	@$(GO) test $(TAG_FLAGS) ./pkg/backend/avr/... -bench=. -benchmem -run=^$$
-
-.PHONY: coverage-avr
-## coverage-avr: Generate coverage report for the AVR device backend
-coverage-avr:
-	@echo "$(CYAN)→ Generating AVR device backend coverage...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@$(GO) test $(TAG_FLAGS) ./pkg/backend/avr/... -coverprofile=$(COVERAGE_DIR)/avr.out -covermode=atomic
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/avr.out -o $(COVERAGE_DIR)/avr-coverage.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/avr.out > $(COVERAGE_DIR)/avr.txt
 	@TOTAL=$$(grep '^total:' $(COVERAGE_DIR)/avr.txt | awk '{print $$NF}'); \
 	echo "$(CYAN)avr coverage: $${TOTAL}$(RESET)"
 
