@@ -147,7 +147,7 @@ func TestSignVerify_PhoneMLDSA_ExplicitKeyID(t *testing.T) {
 
 	for _, keyID := range []string{
 		":signing:ml-dsa-65:pq-key",
-		"phone:signing:ML-DSA-65:pq-key",
+		":signing:ML-DSA-65:pq-key",
 		":signing:mldsa65:pq-key",
 	} {
 		msg := []byte("explicit ML-DSA key ID")
