@@ -149,3 +149,48 @@ func TestRunHIDEventLoop_CancelDuringSelection(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond, "the event loop never read CTAPHID_CANCEL")
 	require.Equal(t, byte(loopStatusKeepaliveCancel), status[0])
 }
+
+func TestRunHIDEventLoop_CancelRightAfterSelection(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		presence := &loopPresence{started: make(chan struct{}, 4)}
+		auth, err := authenticator.NewAuthenticator(&authenticator.Config{
+			AAGUID:              authenticator.DefaultAAGUID,
+			Storage:             authenticator.NewMemoryStorage(),
+			UserPresenceHandler: presence,
+			UserPresenceTimeout: time.Minute,
+		})
+		require.NoError(t, err)
+
+		handler := authenticator.NewCTAPHIDHandler(auth)
+		responses := &loopResponses{}
+		handler.SetResponseHandler(responses.add)
+
+		src := &loopPacketSource{in: make(chan []byte, 8)}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { _ = runHIDEventLoop(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), src, handler) }()
+
+		src.in <- loopPacket(loopCIDBroadcast, loopCTAPHIDInit, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+		var initResp []byte
+		require.Eventually(t, func() bool {
+			var ok bool
+			initResp, ok = responses.first(loopCIDBroadcast, loopCTAPHIDInit)
+			return ok
+		}, 5*time.Second, 5*time.Millisecond)
+		cid := binary.BigEndian.Uint32(initResp[8:12])
+
+		// CANCEL follows Selection at once, before the presence handler runs.
+		src.in <- loopPacket(cid, loopCTAPHIDCBOR, []byte{loopCmdSelection})
+		src.in <- loopPacket(cid, ctaphidCancel, nil)
+		var status []byte
+		require.Eventually(t, func() bool {
+			var ok bool
+			status, ok = responses.first(cid, loopCTAPHIDCBOR)
+			return ok
+		}, 5*time.Second, 5*time.Millisecond, "iteration %d: CANCEL right after Selection was lost", i)
+		require.Equal(t, byte(loopStatusKeepaliveCancel), status[0])
+
+		cancel()
+		_ = handler.Close()
+		_ = auth.Close()
+	}
+}
