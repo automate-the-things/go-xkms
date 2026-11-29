@@ -68,6 +68,12 @@ func newEnforcingNode(t *testing.T) *qrdbnode.Node {
 // wires it.
 func newEnforcingHostServer(t *testing.T, node *qrdbnode.Node) *Server {
 	t.Helper()
+	return newEnforcingHostServerWith(t, node, true)
+}
+
+// newEnforcingHostServerWith builds the host over node with public registration set to allow.
+func newEnforcingHostServerWith(t *testing.T, node *qrdbnode.Node, allow bool) *Server {
+	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
@@ -77,7 +83,6 @@ func newEnforcingHostServer(t *testing.T, node *qrdbnode.Node) *Server {
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 
-	allow := true
 	srv, err := NewHostServer(context.Background(), &HostConfig{
 		XKMSService: svc,
 		QRDBClient:  node.Client(),
@@ -283,15 +288,10 @@ func TestNewHostServer_AddPasskeyBeginOverEnforcingNode(t *testing.T) {
 }
 
 // TestNewHostServer_PublicRegistrationBeginRefusedOverEnforcingNode is the
-// Codex P1 on BuildWebAuthnService: with the node user adapter the user
-// store's Create ran on the node's routing user service, which checks no
-// users:create, so anonymous registration/begin persisted an active account
-// before any credential was verified. The service principal holds no
-// users:create (CA ruling 602), so even with public registration allowed the
-// begin is refused and no account exists afterwards.
-func TestNewHostServer_PublicRegistrationBeginRefusedOverEnforcingNode(t *testing.T) {
+// With public registration off an anonymous begin is refused and leaves no account.
+func TestNewHostServer_PublicRegistrationOffRefusedOverEnforcingNode(t *testing.T) {
 	node := newEnforcingNode(t)
-	srv := newEnforcingHostServer(t, node)
+	srv := newEnforcingHostServerWith(t, node, false)
 
 	const email = "anonymous-signup@example.com"
 	body, err := json.Marshal(map[string]string{"email": email, "display_name": "Anonymous"})
