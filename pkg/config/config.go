@@ -147,7 +147,8 @@ type CryptoConfig struct {
 
 	// KeyRotationTick is how often xkmsd runs the key rotator over keys whose
 	// rotation policy sets AutoRotate. Unset selects
-	// DefaultKeyRotationTick; zero or a negative value disables the rotator.
+	// DefaultKeyRotationTick; zero disables the rotator and Validate refuses a
+	// negative value.
 	KeyRotationTick *time.Duration `yaml:"key_rotation_tick,omitempty"`
 }
 
@@ -1639,6 +1640,10 @@ func (c *Config) Validate() error {
 
 	if _, err := c.Barrier.SealedWindowTimeoutDuration(); err != nil {
 		return err
+	}
+
+	if t := c.Crypto.KeyRotationTick; t != nil && *t < 0 {
+		return &errs.Message{Msg: fmt.Sprintf("crypto.key_rotation_tick: %q must not be negative (0s disables the rotator)", t.String())}
 	}
 
 	// credentials.seal_strategy "barrier" is refused unless this deployment
