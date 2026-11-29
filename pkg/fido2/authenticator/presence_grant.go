@@ -55,15 +55,21 @@ func (a *Authenticator) grantNow() time.Time {
 
 // grantPresence records an approved selection for the channel of ctx. A
 // command without a CTAPHID channel leaves no grant.
-func (a *Authenticator) grantPresence(ctx context.Context) {
+func (a *Authenticator) grantPresence(ctx context.Context) bool {
 	cid, ok := ctaphidChannelFrom(ctx)
 	a.grantMu.Lock()
 	defer a.grantMu.Unlock()
+	// A cancel clears the grant under grantMu after cancelling ctx, so checking ctx here closes the race.
+	if ctx.Err() != nil {
+		a.presenceGrant = nil
+		return false
+	}
 	if !ok {
 		a.presenceGrant = nil
-		return
+		return true
 	}
 	a.presenceGrant = &selectionGrant{channel: cid, expires: a.grantNow().Add(SelectionPresenceWindow)}
+	return true
 }
 
 func (a *Authenticator) clearPresenceGrant() {
@@ -167,10 +173,9 @@ func (a *Authenticator) waitForSelectionPresence(ctx context.Context, rpID, rpNa
 
 	err := a.askUserPresence(waitCtx, rpID, rpName, userName, operation)
 	switch {
-	case err == nil:
-		a.grantPresence(ctx)
+	case err == nil && a.grantPresence(ctx):
 		return nil
-	case ctx.Err() != nil:
+	case err == nil, ctx.Err() != nil:
 		// The host cancelled the command (CTAPHID_CANCEL).
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
