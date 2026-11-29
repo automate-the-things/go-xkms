@@ -89,3 +89,51 @@ func TestListKeys_DigestlessSchema2RecordStillLoads(t *testing.T) {
 		t.Error("DeleteKey left the metadata record behind")
 	}
 }
+
+func TestGenerateKey_FailedRollbackDoesNotInheritDigestlessSchema2Record(t *testing.T) {
+	be, keyStorage := newOrphanTestBackend(t)
+	ctx := context.Background()
+
+	fresh := tenantRSAAttrs("tenant-a", "schema2-inherit.com")
+	fresh.Exportable = false
+	keyID := fresh.ID()
+
+	previous, err := json.Marshal(map[string]interface{}{
+		"schema_version": 2,
+		"cn":             fresh.CN,
+		"key_type":       fresh.KeyType.String(),
+		"store_type":     string(fresh.StoreType),
+		"key_algorithm":  fresh.KeyAlgorithm.String(),
+		"tenant_id":      "tenant-a",
+		"exportable":     true,
+		"key_origin":     string(types.KeyOriginImported),
+	})
+	if err != nil {
+		t.Fatalf("marshal previous-format metadata: %v", err)
+	}
+	if err := keyStorage.Put(ctx, metadataPath(keyID), previous); err != nil {
+		t.Fatalf("Put previous-format metadata failed: %v", err)
+	}
+
+	be.storage = &interruptingStorage{Backend: keyStorage, failMetaPut: true, failMetaDelete: true}
+	if _, err := be.GenerateKey(ctx, fresh); err == nil {
+		t.Fatal("GenerateKey must report the failed metadata write")
+	}
+
+	be.storage = keyStorage
+	listed, err := be.ListKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListKeys failed: %v", err)
+	}
+	for _, attrs := range listed {
+		if attrs.CN != fresh.CN {
+			continue
+		}
+		if attrs.Exportable {
+			t.Error("a key generated non-exportable is listed exportable under a digestless schema-2 record")
+		}
+		if attrs.KeyOrigin == types.KeyOriginImported {
+			t.Error("a generated key carries the provenance of a digestless schema-2 record")
+		}
+	}
+}
