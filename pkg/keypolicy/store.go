@@ -181,6 +181,34 @@ func (s *Store) List(ctx context.Context, tenant string) ([]*Record, error) {
 	return records, nil
 }
 
+// Tenants returns, sorted, each tenant holding at least one record; the
+// system tenant is reported as "".
+func (s *Store) Tenants(ctx context.Context) ([]string, error) {
+	seen := map[string]struct{}{}
+	err := s.records.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: listPageSize}, func(page qrdbsdk.PageResult[*Entity]) error {
+		for _, e := range page.Entities {
+			segment, _, ok := strings.Cut(e.Name, "/")
+			if !ok {
+				continue
+			}
+			if segment == SystemTenant {
+				segment = ""
+			}
+			seen[segment] = struct{}{}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "tenants", Err: err}
+	}
+	tenants := make([]string, 0, len(seen))
+	for tenant := range seen {
+		tenants = append(tenants, tenant)
+	}
+	sort.Strings(tenants)
+	return tenants, nil
+}
+
 // Lock acquires the lock serializing changes to the record of keyID in
 // backend for tenant and returns the function that releases it. A use of a
 // tracked key holds it from reading the record until its count is written,

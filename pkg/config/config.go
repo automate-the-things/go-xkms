@@ -35,20 +35,22 @@ import (
 
 // Config represents the complete server configuration
 type Config struct {
-	Server      ServerConfig              `yaml:"server"`
-	Protocols   ProtocolsConfig           `yaml:"protocols"`
-	Unix        UnixConfig                `yaml:"unix"`
-	Logging     LoggingConfig             `yaml:"logging"`
-	TLS         TLSConfig                 `yaml:"tls"`
-	Auth        AuthConfig                `yaml:"auth"`
-	WebAuthn    *WebAuthnConfig           `yaml:"webauthn,omitempty"`
-	CORS        CORSConfig                `yaml:"cors"`
-	UI          UIConfig                  `yaml:"ui"`
-	RateLimit   RateLimitConfig           `yaml:"ratelimit"`
-	Metrics     MetricsConfig             `yaml:"metrics"`
-	Health      HealthConfig              `yaml:"health"`
-	Datastore   DatastoreConfig           `yaml:"datastore"`
-	Crypto      CryptoConfig              `yaml:"crypto"`
+	Server    ServerConfig    `yaml:"server"`
+	Protocols ProtocolsConfig `yaml:"protocols"`
+	Unix      UnixConfig      `yaml:"unix"`
+	Logging   LoggingConfig   `yaml:"logging"`
+	TLS       TLSConfig       `yaml:"tls"`
+	Auth      AuthConfig      `yaml:"auth"`
+	WebAuthn  *WebAuthnConfig `yaml:"webauthn,omitempty"`
+	CORS      CORSConfig      `yaml:"cors"`
+	UI        UIConfig        `yaml:"ui"`
+	RateLimit RateLimitConfig `yaml:"ratelimit"`
+	Metrics   MetricsConfig   `yaml:"metrics"`
+	Health    HealthConfig    `yaml:"health"`
+	Datastore DatastoreConfig `yaml:"datastore"`
+	Crypto    CryptoConfig    `yaml:"crypto"`
+	// Keys configures the key lifecycle tasks the daemon runs.
+	Keys        KeysConfig                `yaml:"keys"`
 	Cluster     ClusterConfig             `yaml:"cluster"`
 	RNG         RNGConfig                 `yaml:"rng"`
 	Default     DefaultConfig             `yaml:"default_backend"`
@@ -672,6 +674,17 @@ type RateLimitConfig struct {
 }
 
 // MetricsConfig controls metrics endpoint
+// DefaultKeyPurgeInterval is how often the daemon purges keys past their
+// deletion date when keys.purge_interval is not set.
+const DefaultKeyPurgeInterval = time.Hour
+
+// KeysConfig configures the key lifecycle tasks the daemon runs.
+type KeysConfig struct {
+	// PurgeInterval is how often keys past their deletion date are purged;
+	// zero or negative disables the purge.
+	PurgeInterval time.Duration `yaml:"purge_interval"`
+}
+
 type MetricsConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Path    string `yaml:"path"`

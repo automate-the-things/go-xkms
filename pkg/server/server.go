@@ -2552,6 +2552,9 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -2592,6 +2595,22 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	go func() {
 		defer s.wg.Done()
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// startKeyPurge purges keys past their deletion date every
+// keys.purge_interval until Shutdown; each node purges and a purge is idempotent.
+func (s *Server) startKeyPurge() {
+	interval := s.config.Keys.PurgeInterval
+	if s.xkmsService == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
 	}()
 }
 
