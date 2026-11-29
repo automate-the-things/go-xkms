@@ -98,24 +98,51 @@ type migrator struct {
 // the other records still migrate. Run stops early, returning ctx's error,
 // when ctx is done.
 //
-// legacy must be a backend the old stores wrote through unpartitioned,
-// with every tenant's "{tenant}/" prefix in its keys: the root backend, or
-// the "ssh/" feature namespace view (a *storage.PrefixBackend whose Prefix
-// is "ssh/") that xkey/pkg/sshstore.ResolveBackend returns over the
-// barrier. Any other *storage.PrefixBackend is a tenant-scoped view and is
-// refused with ErrPartitionedSource before anything is listed. A tenant
-// view is never a valid source, including one for a tenant named "ssh",
-// whose prefix "ssh/" Run cannot tell from the namespace view.
+// legacy must be the root backend the old stores wrote through
+// unpartitioned, with every tenant's "{tenant}/" prefix in its keys. Every
+// *storage.PrefixBackend is refused with ErrPartitionedSource before
+// anything is listed: a tenant view, including one for the tenant named
+// "ssh", cannot be told from the "ssh/" feature namespace view by its
+// prefix. Use RunNamespace for a store written through the namespace view.
 func Run(ctx context.Context, legacy storage.Backend, daos *qrdbsdk.DAOFactory) (Report, error) {
-	if legacy == nil {
-		return Report{}, &NilInputError{Field: "legacy"}
+	if err := checkSource(legacy, daos); err != nil {
+		return Report{}, err
 	}
-	if view, ok := legacy.(*storage.PrefixBackend); ok && view.Prefix() != sshPrefix {
-		return Report{}, ErrPartitionedSource
+	return run(ctx, legacy, daos)
+}
+
+// RunNamespace is Run for a store the old stores wrote through the "ssh/"
+// feature namespace view (xkey/pkg/sshstore.ResolveBackend over the
+// barrier). root is the backend under that view; RunNamespace builds the
+// view itself, so a tenant view can never be taken for it. A root that is
+// itself a *storage.PrefixBackend is refused with ErrPartitionedSource.
+func RunNamespace(ctx context.Context, root storage.Backend, daos *qrdbsdk.DAOFactory) (Report, error) {
+	if err := checkSource(root, daos); err != nil {
+		return Report{}, err
+	}
+	view, err := storage.NewPrefixBackend(root, sshPrefix)
+	if err != nil {
+		return Report{}, err
+	}
+	return run(ctx, view, daos)
+}
+
+// checkSource refuses a nil input and any prefixed view as the source.
+func checkSource(legacy storage.Backend, daos *qrdbsdk.DAOFactory) error {
+	if legacy == nil {
+		return &NilInputError{Field: "legacy"}
+	}
+	if _, ok := legacy.(*storage.PrefixBackend); ok {
+		return ErrPartitionedSource
 	}
 	if daos == nil {
-		return Report{}, &NilInputError{Field: "daos"}
+		return &NilInputError{Field: "daos"}
 	}
+	return nil
+}
+
+// run migrates every SSH record listed by legacy.
+func run(ctx context.Context, legacy storage.Backend, daos *qrdbsdk.DAOFactory) (Report, error) {
 	m, err := open(daos)
 	if err != nil {
 		return Report{}, err

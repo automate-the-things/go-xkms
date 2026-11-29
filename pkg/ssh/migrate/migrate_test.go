@@ -529,7 +529,7 @@ func TestRun_MigratesThroughTheSSHNamespaceView(t *testing.T) {
 	}
 	daos := testutil.NewMemoryDAOFactory()
 
-	report, err := migrate.Run(ctx, view, daos)
+	report, err := migrate.RunNamespace(ctx, mem, daos)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
