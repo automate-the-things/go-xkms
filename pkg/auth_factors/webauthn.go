@@ -150,6 +150,19 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 	return nil
 }
 
+// VerifyTenant implements the qrdb embedded TenantFactorVerifier capability:
+// it refuses a login whose tenant is not the WebAuthn service's tenant, then
+// runs Verify.
+func (v *WebAuthnFactorVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
+	if v.service == nil {
+		return &NilServiceError{Adapter: "webauthn"}
+	}
+	if tenantID == "" || tenantID != v.service.TenantID() {
+		return &TenantMismatchError{}
+	}
+	return v.Verify(ctx, factor, challenge)
+}
+
 // BeginChallenge implements the qrdb embedded FactorChallenger capability so
 // WebAuthn login flows through the unified qrdb Begin/Finish ceremony. It opens
 // a WebAuthn assertion ceremony on the relying-party service and returns the
@@ -269,6 +282,15 @@ type NonceMismatchError struct{}
 // Error implements error.
 func (e *NonceMismatchError) Error() string {
 	return "auth_factors: assertion does not answer the login nonce"
+}
+
+// TenantMismatchError is returned when a login's tenant is not the tenant
+// the WebAuthn service is bound to.
+type TenantMismatchError struct{}
+
+// Error implements error.
+func (e *TenantMismatchError) Error() string {
+	return "auth_factors: login tenant does not match the webauthn service tenant"
 }
 
 // MissingMethodMetadataError is returned when the challenge omits a

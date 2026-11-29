@@ -285,6 +285,17 @@ func (v verifierAdapter) Verify(ctx context.Context, factor *qrdb.AuthFactor, ch
 	return v.pkcs11.Verify(ctx, factor, challenge)
 }
 
+// VerifyTenant implements qrdb's embedded.TenantFactorVerifier. WebAuthn
+// refuses a tenant other than its service's; PIV and PKCS#11 run Verify.
+func (v verifierAdapter) VerifyTenant(ctx context.Context, tenantID string, factor *qrdb.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
+	if v.webauthn != nil {
+		return v.webauthn.VerifyTenant(ctx, tenantID, factor, challenge)
+	}
+	return v.Verify(ctx, factor, challenge)
+}
+
+var _ embedded.TenantFactorVerifier = verifierAdapter{}
+
 // BeginChallenge implements qrdb's embedded.FactorChallenger so the unified
 // login ceremony can obtain a per-method challenge during BeginLogin. WebAuthn
 // returns an RP-bound assertion ceremony (options + session); PIV and PKCS#11

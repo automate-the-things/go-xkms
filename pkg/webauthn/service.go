@@ -832,6 +832,15 @@ func (s *Service) Config() *Config {
 	return s.config
 }
 
+// TenantID returns the tenant of the service's user store, or "" when the
+// store is not tenant-scoped.
+func (s *Service) TenantID() string {
+	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
+		return scoped.TenantID()
+	}
+	return ""
+}
+
 // generateToken creates a token for the authenticated user.
 func (s *Service) generateToken(ctx context.Context, user User) (string, error) {
 	if s.jwtGen != nil {
