@@ -395,8 +395,6 @@ func keyIDToBackendType(backendStr string) (types.BackendType, error) {
 		return types.BackendTypeQuantum, nil
 	case "frost":
 		return types.BackendTypeFrost, nil
-	case "avr":
-		return types.BackendTypeAVR, nil
 	default:
 		if bt := types.BackendType(backendStr); types.IsRegisteredBackendType(bt) {
 			return bt, nil
@@ -513,8 +511,6 @@ func backendTypeToStoreType(bt types.BackendType) types.StoreType {
 		return types.StoreFrost
 	case types.BackendTypePhone:
 		return types.StorePhone
-	case types.BackendTypeAVR:
-		return types.StoreAVR
 	default:
 		// A registered external backend's keys carry its own name as their
 		// store type (types.RegisterBackendType).
