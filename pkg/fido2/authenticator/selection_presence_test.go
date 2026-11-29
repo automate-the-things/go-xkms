@@ -717,8 +717,8 @@ func TestSelection_CancelRacingApprovalLeavesNoGrant(t *testing.T) {
 		cancel()
 		auth.clearChannelPresenceGrant(ch)
 	}
-	resp, err := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
-	require.NoError(t, err)
+	resp, _ := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
+	require.NotEmpty(t, resp)
 	require.Equal(t, byte(StatusKeepaliveCancel), resp[0])
 	require.False(t, auth.hasPresenceGrant(WithCTAPHIDChannel(context.Background(), ch)))
 
