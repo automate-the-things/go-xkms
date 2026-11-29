@@ -1,2 +1,3 @@
 - DeleteKey schedules deletion after the deletion window (default 30 days) when a key-policy store is configured; Verify is allowed on a disabled key, every private-key use stays refused (#2416)
 - Cancelling a key deletion restores the key's earlier state, and a revoked key stays revoked (#2416)
+- Key deletion can be scheduled and cancelled over gRPC and the unix socket transport, and key metadata carries the deletion date (#2416)
