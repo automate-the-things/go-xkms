@@ -47,12 +47,11 @@ func (c *countingNodeUsers) UserService() qrdbsdk.UserServicer {
 // registrationBegin builds a self-hosted module over an authentication-
 // enforcing node with the given extra options and posts a WebAuthn
 // registration begin to it.
-func registrationBegin(t *testing.T, extra func(node ServiceModuleNodeUserSource) []ServiceModuleOption) *httptest.ResponseRecorder {
+func registrationBegin(t *testing.T, allow bool, extra func(node ServiceModuleNodeUserSource) []ServiceModuleOption) *httptest.ResponseRecorder {
 	t.Helper()
 	svc := hostdeps.NewService(t)
 	node := barriertest.NewPrincipalNode(t)
 	opts := extra(node)
-	allow := true
 	base := []ServiceModuleOption{
 		WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return node.Client() }),
 		WithServiceModuleServiceContext(node.ServiceContext),
@@ -93,20 +92,29 @@ func registrationBegin(t *testing.T, extra func(node ServiceModuleNodeUserSource
 // administrator and enrolled by invitation.
 func TestWithServiceModuleNodeUsers_WiresNodeUserSource(t *testing.T) {
 	users := &countingNodeUsers{}
-	w := registrationBegin(t, func(node ServiceModuleNodeUserSource) []ServiceModuleOption {
+	w := registrationBegin(t, true, func(node ServiceModuleNodeUserSource) []ServiceModuleOption {
+		users.inner = node
+		return []ServiceModuleOption{WithServiceModuleNodeUsers(users)}
+	})
+	require.Equal(t, http.StatusOK, w.Code, "registration/begin: %s", w.Body.String())
+	assert.Positive(t, users.calls.Load(), "the module must resolve users through the wired source")
+}
+
+func TestWithServiceModuleNodeUsers_RefusesWhenPublicRegistrationOff(t *testing.T) {
+	users := &countingNodeUsers{}
+	w := registrationBegin(t, false, func(node ServiceModuleNodeUserSource) []ServiceModuleOption {
 		users.inner = node
 		return []ServiceModuleOption{WithServiceModuleNodeUsers(users)}
 	})
 	require.Equal(t, http.StatusForbidden, w.Code, "registration/begin: %s", w.Body.String())
 	assert.Contains(t, w.Body.String(), "registration_refused")
-	assert.Positive(t, users.calls.Load(), "the module must resolve users through the wired source")
 }
 
 // TestWithServiceModuleNodeUsers_UnsetLeavesNone is the negative case: a
 // module built without the option never consults the source.
 func TestWithServiceModuleNodeUsers_UnsetLeavesNone(t *testing.T) {
 	users := &countingNodeUsers{}
-	registrationBegin(t, func(node ServiceModuleNodeUserSource) []ServiceModuleOption {
+	registrationBegin(t, true, func(node ServiceModuleNodeUserSource) []ServiceModuleOption {
 		users.inner = node
 		return nil
 	})

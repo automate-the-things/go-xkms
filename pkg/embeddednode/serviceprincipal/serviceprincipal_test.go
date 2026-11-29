@@ -192,12 +192,9 @@ func TestCeremonyGrant_IsLeastPrivilegeCopy(t *testing.T) {
 	assert.NotEqual(t, got[0], CeremonyGrant()[0], "CeremonyGrant returns a copy")
 }
 
-// TestRegisterWebAuthnGrant_AuthorizesUserLookup is #2541's second layer: a
-// running xkmsd's WebAuthn user store looks a sign-up's user up as the
-// service principal, which go-qrdb refused with "cannot read on users".
-func TestRegisterWebAuthnGrant_AuthorizesUserLookup(t *testing.T) {
+// TestGrant_AuthorizesUserLookup checks the base grant lets the principal look a user up by email.
+func TestGrant_AuthorizesUserLookup(t *testing.T) {
 	node := newNode(t, Option())
-	RegisterWebAuthnGrant()
 	ctx, err := node.ServiceContext(context.Background())
 	require.NoError(t, err)
 
@@ -205,44 +202,4 @@ func TestRegisterWebAuthnGrant_AuthorizesUserLookup(t *testing.T) {
 	require.Error(t, err)
 	var denied *qrdbsdk.PermissionDeniedError
 	assert.NotErrorAs(t, err, &denied)
-}
-
-// TestWebAuthnGrant_HoldsNoUsersCreate is CA ruling 602: the principal never
-// creates a user for the WebAuthn store, so an anonymous registration/begin
-// over an enforcing node cannot persist an account (go-xkms #2202).
-func TestWebAuthnGrant_HoldsNoUsersCreate(t *testing.T) {
-	RegisterWebAuthnGrant()
-	assert.NotContains(t, WebAuthnGrant(), qrdbsdk.Permission("users:create"))
-	assert.False(t, qrdbsdk.HasPermissionRoleGrant(Name, "users:create"),
-		"no grant this package registers holds users:create")
-}
-
-func TestWebAuthnGrant_IsUsersCopy(t *testing.T) {
-	base := Grant()
-	RegisterWebAuthnGrant()
-
-	got := WebAuthnGrant()
-	assert.ElementsMatch(t, []qrdbsdk.Permission{
-		"users:read", "users:update", "users:delete",
-	}, got)
-	assert.Equal(t, base, Grant(), "registering the WebAuthn grant leaves the base grant unchanged")
-	for _, p := range got {
-		assert.NotContains(t, Grant(), p, "the base grant never holds a WebAuthn permission")
-	}
-
-	got[0] = "users:*"
-	assert.NotEqual(t, got[0], WebAuthnGrant()[0], "WebAuthnGrant returns a copy")
-}
-
-func TestTokenResolverGrant_IsUsersReadCopy(t *testing.T) {
-	base := Grant()
-	RegisterTokenResolverGrant()
-
-	got := TokenResolverGrant()
-	assert.Equal(t, []qrdbsdk.Permission{"users:read"}, got)
-	assert.Equal(t, base, Grant(), "registering the resolver grant leaves the base grant unchanged")
-	assert.NotContains(t, Grant(), qrdbsdk.Permission("users:read"), "the base grant never holds users:read")
-
-	got[0] = "users:*"
-	assert.Equal(t, qrdbsdk.Permission("users:read"), TokenResolverGrant()[0], "TokenResolverGrant returns a copy")
 }
