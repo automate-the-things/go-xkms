@@ -79,6 +79,7 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
+  client_auth: "verify"
 
 auth:
   enabled: true
