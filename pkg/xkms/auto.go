@@ -81,7 +81,8 @@ func AutoInitialize(config *AutoConfig) error {
 			return err
 		}
 	}
-	if bt := BackendType(config.DefaultBackend); bt.IsValid() {
+	if config.DefaultBackend != "" {
+		bt := BackendType(config.DefaultBackend)
 		if _, err := RequireBackend(bt); err != nil {
 			return err
 		}
