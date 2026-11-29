@@ -7,16 +7,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TestCredentialsList_RequiresListPermission proves GET /api/v1/credentials
 // is gated by credentials:list: a session alone is refused, the grant admits.
 func TestCredentialsList_RequiresListPermission(t *testing.T) {
-	const tenantID = "tenant-a"
-	authn := tenantScopedAuthenticator{tenantID: tenantID}
+	// Listing credentials is a system-tenant operation; the caller is an operator.
+	authn := tenantScopedAuthenticator{tenantID: qrdbsdk.SystemTenantID}
 	rbac := &routeAuthzRecordingClient{}
-	server := newGatedRouteServer(t, rbac, authn, &mockTCGCAServicer{}, tenantID)
+	server := newGatedRouteServer(t, rbac, authn, &mockTCGCAServicer{}, "")
 
 	svc, err := xkms.Get()
 	require.NoError(t, err)
