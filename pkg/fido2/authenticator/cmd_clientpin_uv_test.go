@@ -291,6 +291,26 @@ func TestGetPinUvAuthTokenUsingUv_OverlongRPIDSpendsNoRetry(t *testing.T) {
 	require.Equal(t, DefaultUVRetries, auth.state.UVRetries())
 }
 
+func TestGetPinUvAuthTokenUsingUv_LongDomainRPIDMintsToken(t *testing.T) {
+	backend := &verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}}
+	auth := newVerifyingAuthenticator(t, backend)
+	rpID := "login." + strings.Repeat("a", 60) + ".example.com"
+	require.Greater(t, len(rpID), pairingproto.VerifyUserRPNameMaxLen)
+
+	reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionGetAssertion, rpID)
+	resp, err := auth.ProcessCBOR(CmdClientPIN, reqBytes)
+	require.NoError(t, err)
+	require.Equal(t, byte(StatusOK), resp[0])
+	require.Equal(t, 1, backend.calls)
+	require.NoError(t, pairingproto.ValidateVerifyUserRPName(backend.rpID))
+	require.True(t, strings.HasSuffix(backend.rpID, ".example.com"), "the prompt keeps the registrable domain")
+
+	auth.mu.RLock()
+	tokenRPID := auth.pinState.protocol.tokenRPID
+	auth.mu.RUnlock()
+	require.Equal(t, rpID, tokenRPID, "the token binds the full RP ID")
+}
+
 // TestGetPinUvAuthTokenUsingUv_VerifierRefusalBlocksMinting pins that a
 // refused verification mints nothing, answers CTAP2_ERR_UV_INVALID, spends a
 // retry, and leaves an outstanding token as it was.
