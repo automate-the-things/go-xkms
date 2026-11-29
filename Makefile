@@ -1290,7 +1290,7 @@ coverage-gate:
 # never finished on a GitHub-hosted runner, so CI runs the unit suite as
 # SHARDS jobs. Shard SHARD tests every SHARDS-th package of test-go's sorted
 # list (round robin) with test-go's flags into $(COVERAGE_DIR)/shard-$(SHARD).out.
-# make test's other parts (shell, !frost, pkcs11, web, wailsjs) run as two
+# make test's other parts (shell, !frost, noui, pkcs11, web, wailsjs) run as two
 # extras shards, SHARD=extras-nofrost and SHARD=extras-other (make
 # coverage-extras, the parts in COVERAGE_EXTRAS_$(SHARD)): in shard 1 they made
 # it run 85+ min against 22-27 for the others (#2042). On 4 pinned CPUs
@@ -1303,7 +1303,7 @@ SHARD ?= 1
 SHARDS ?= 1
 # make test's parts beside test-go, each in one extras shard (coverage-extras).
 COVERAGE_EXTRAS_extras-nofrost := test-nofrost
-COVERAGE_EXTRAS_extras-other := test-scripts test-pkcs11 test-web check-wailsjs
+COVERAGE_EXTRAS_extras-other := test-scripts test-noui test-pkcs11 test-web check-wailsjs
 
 .PHONY: coverage-shard-pkgs coverage-shard coverage-extras coverage-merge
 ## coverage-shard-pkgs: Print shard SHARD of SHARDS of test-go's package list
