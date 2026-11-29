@@ -260,6 +260,11 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		params.KeySizeBits = attrs.RSAAttributes.KeySize
 	}
 
+	_, isMLDSA := mldsaParameters(algorithm)
+	if isMLDSA {
+		params.KeyBacking = pairingproto.KeyBackingHardware
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
@@ -271,6 +276,11 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	result, err := pairingproto.DecodeResult[pairingproto.LocalGenerateKeyResult](resp)
 	if err != nil {
 		return nil, ErrInvalidResponse
+	}
+
+	// An ML-DSA key must live in the phone's TEE or StrongBox.
+	if isMLDSA && !hardwareSecurityLevel(result.SecurityLevel) {
+		return nil, ErrInsufficientSecurityLevel
 	}
 
 	// The phone must return a key of the requested algorithm.
@@ -686,6 +696,17 @@ func mldsaParameters(algorithm string) (mldsa.Parameters, bool) {
 		return mldsa.MLDSA87(), true
 	default:
 		return mldsa.Parameters{}, false
+	}
+}
+
+// hardwareSecurityLevel reports whether a phone security level names a
+// hardware keystore (TEE or StrongBox).
+func hardwareSecurityLevel(level string) bool {
+	switch level {
+	case "tee", pairingproto.SecurityLevelTEE, pairingproto.SecurityLevelStrongBox:
+		return true
+	default:
+		return false
 	}
 }
 
