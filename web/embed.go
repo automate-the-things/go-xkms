@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build ui
+//go:build !noui
 
 package web
 
@@ -24,8 +24,8 @@ import (
 var dist embed.FS
 
 // Assets returns the embedded web UI filesystem rooted at the vite dist
-// output. The boolean reports whether assets are available; with the "ui"
-// build tag it is false only if the embedded tree is unreadable.
+// output. The boolean reports whether assets are available; in a build
+// without the "noui" tag it is false only if the embedded tree is unreadable.
 func Assets() (fs.FS, bool) {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {
