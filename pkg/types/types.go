@@ -24,6 +24,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -3655,6 +3656,11 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 	case ed25519.PublicKey:
 		if !ed25519.Verify(pub, digest, signature) {
 			sigErr = &errs.Message{Msg: "Ed25519 signature verification failed"}
+		}
+	case *mldsa.PublicKey:
+		// Pure ML-DSA verifies the message itself, with an empty context.
+		if err := mldsa.Verify(pub, digest, signature, nil); err != nil {
+			sigErr = &errs.Message{Msg: "ML-DSA signature verification failed"}
 		}
 	default:
 		return &errs.Message{Msg: fmt.Sprintf("unsupported public key type: %T", publicKey)}

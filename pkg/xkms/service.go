@@ -1717,7 +1717,9 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 	// against the raw message, not a hash. A local copy carries BlobCN,
 	// IntegrityCheck and ChecksumProvider through without mutating the
 	// caller's opts.
-	if attrs.KeyAlgorithm == x509.Ed25519 {
+	// Pure ML-DSA (FIPS 204) also verifies the message itself.
+	_, isMLDSA := pubKey.(*mldsa.PublicKey)
+	if attrs.KeyAlgorithm == x509.Ed25519 || attrs.KeyAlgorithm == x509.MLDSA || isMLDSA {
 		edOpts := *opts
 		edOpts.Hash = crypto.Hash(0)
 		verifier := types.NewVerifier(&edOpts)
