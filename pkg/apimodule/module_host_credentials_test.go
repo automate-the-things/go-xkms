@@ -45,8 +45,6 @@ func TestModule_HostMount_BarrierCredentialsUseNodeService(t *testing.T) {
 			}
 			return node
 		}))
-	_ = h.module.HostStores()
-	require.NotNil(t, node)
 
 	w := h.call(t, http.MethodGet, "/api/v1/credentials/strategy", "/api/v1/credentials/strategy", nil, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -63,6 +61,7 @@ func TestModule_HostMount_BarrierCredentialsUseNodeService(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
 	assert.Contains(t, list.Names, "hsm-pin")
 
+	require.NotNil(t, node)
 	names, err := node.CredentialList(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, names, "hsm-pin")
