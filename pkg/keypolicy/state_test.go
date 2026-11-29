@@ -125,7 +125,7 @@ func TestDeletionStatePersists(t *testing.T) {
 }
 
 func TestCheckByState(t *testing.T) {
-	refused := []Operation{OpEncrypt, OpDecrypt, OpSign, OpWrapKey, OpUnwrapKey}
+	refused := []Operation{OpEncrypt, OpDecrypt, OpSign, OpWrapKey, OpUnwrapKey, OpDeriveKey, OpGenerateMAC, OpVerifyMAC, OpExportKey}
 	for _, status := range []Status{StatusDisabled, StatusRevoked, StatusPendingDeletion} {
 		r := &Record{KeyID: "k1", Status: status}
 		for _, op := range refused {
@@ -134,5 +134,14 @@ func TestCheckByState(t *testing.T) {
 				t.Errorf("%s %s: err = %v, want KeyUnavailableError", status, op, err)
 			}
 		}
+	}
+	for _, status := range []Status{StatusRevoked, StatusPendingDeletion} {
+		var ue *KeyUnavailableError
+		if err := (&Record{KeyID: "k1", Status: status}).Check("alice", OpVerify, 1, now); !errors.As(err, &ue) {
+			t.Errorf("%s verify: err = %v, want KeyUnavailableError", status, err)
+		}
+	}
+	if err := (&Record{KeyID: "k1", Status: StatusDisabled}).Check("alice", OpVerify, 1, now); err != nil {
+		t.Errorf("disabled verify: err = %v, want nil", err)
 	}
 }

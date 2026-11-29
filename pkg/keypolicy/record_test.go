@@ -39,10 +39,13 @@ func TestCheckStatus(t *testing.T) {
 	for _, status := range []Status{StatusDisabled, StatusRevoked} {
 		rec := &Record{KeyID: "k", Status: status}
 		var unavailable *KeyUnavailableError
-		require.ErrorAs(t, rec.Check("alice", OpVerify, 0, now), &unavailable)
+		require.ErrorAs(t, rec.Check("alice", OpSign, 0, now), &unavailable)
 		assert.Equal(t, status, unavailable.Status)
 		assert.Contains(t, unavailable.Error(), string(status))
 	}
+	assert.NoError(t, (&Record{KeyID: "k", Status: StatusDisabled}).Check("alice", OpVerify, 0, now), "a disabled key still verifies")
+	var unavailable *KeyUnavailableError
+	require.ErrorAs(t, (&Record{KeyID: "k", Status: StatusRevoked}).Check("alice", OpVerify, 0, now), &unavailable)
 	assert.NoError(t, (&Record{KeyID: "k", Status: StatusEnabled}).Check("alice", OpSign, 0, now))
 }
 
