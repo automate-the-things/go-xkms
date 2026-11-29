@@ -44,9 +44,16 @@ func (p *phoneServiceBackend) Signer(ctx context.Context, attrs *types.KeyAttrib
 	return p.phone.Signer(ctx, attrs)
 }
 
+func (p *phoneServiceBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return p.phone.GetKey(ctx, attrs)
+}
+
 // TestSign_PhoneMLDSA_PureMessage checks that the service Sign helper hands a
 // phone ML-DSA key the original message with crypto.Hash(0).
-func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {
+// initPhoneMLDSAService initialises the service with a phone backend whose
+// ML-DSA-65 key "pq-key" is held by the returned private key.
+func initPhoneMLDSAService(t *testing.T) *mldsa.PrivateKey {
+	t.Helper()
 	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa.GenerateKey: %v", err)
@@ -59,7 +66,9 @@ func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {
 	sender := phone.SenderFunc(func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
 		switch req.Method {
 		case pairingproto.MethodLocalGetKeyInfo:
-			return phoneResult(t, pairingproto.LocalGetKeyInfoResult{Algorithm: pairingproto.AlgorithmMLDSA65}), nil
+			return phoneResult(t, pairingproto.LocalGetKeyInfoResult{KeyInfo: pairingproto.KeyInfo{
+				Algorithm: pairingproto.AlgorithmMLDSA65, SecurityLevel: pairingproto.SecurityLevelStrongBox,
+			}}), nil
 		case pairingproto.MethodLocalGetPublicKey:
 			return phoneResult(t, pairingproto.LocalGetPublicKeyResult{PublicKey: der}), nil
 		case pairingproto.MethodLocalSign:
@@ -99,6 +108,11 @@ func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
+	return priv
+}
+
+func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {
+	priv := initPhoneMLDSAService(t)
 
 	msg := []byte("phone ML-DSA service message")
 	sig, err := xkms.Sign(context.Background(), "pq-key", msg, nil)
@@ -107,5 +121,23 @@ func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {
 	}
 	if err := mldsa.Verify(priv.PublicKey(), msg, sig, nil); err != nil {
 		t.Fatalf("mldsa.Verify over the message: %v", err)
+	}
+}
+
+// TestSignVerify_PhoneMLDSA_RoundTrip checks that Verify accepts a pure
+// ML-DSA signature from Sign and refuses it over another message.
+func TestSignVerify_PhoneMLDSA_RoundTrip(t *testing.T) {
+	initPhoneMLDSAService(t)
+
+	msg := []byte("phone ML-DSA round trip")
+	sig, err := xkms.Sign(context.Background(), "pq-key", msg, nil)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := xkms.Verify(context.Background(), "pq-key", msg, sig, nil); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if err := xkms.Verify(context.Background(), "pq-key", []byte("another message"), sig, nil); err == nil {
+		t.Fatal("Verify over another message = nil, want error")
 	}
 }
