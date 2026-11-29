@@ -93,7 +93,7 @@ func TestCopyKeyTenantScoped(t *testing.T) {
 	svc := setupDeriveService(t)
 	source := storeExportableRSAKey(t, svc, "acme", "payments-kek")
 
-	resp, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	resp, err := svc.CopyKey(identityCtx("acme"), &transport.CopyKeyRequest{
 		SourceBackend: "software",
 		SourceKeyID:   "payments-kek",
 		DestBackend:   "software",
@@ -147,7 +147,7 @@ func TestCopyKeyRefusesAnotherTenantsKey(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "acme", "payments-kek")
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(identityCtx("globex"), &transport.CopyKeyRequest{
 		SourceBackend: "software",
 		SourceKeyID:   "payments-kek",
 		DestBackend:   "software",
@@ -173,7 +173,7 @@ func TestCopyKeyRejectsAnInvalidTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "", "shared-kek")
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(identityCtx("acme:evil"), &transport.CopyKeyRequest{
 		SourceBackend: "software",
 		SourceKeyID:   "shared-kek",
 		DestBackend:   "software",

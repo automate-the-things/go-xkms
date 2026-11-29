@@ -277,8 +277,8 @@ func (k *versionedKey) listingMisses() bool {
 
 // resolveKeyIn resolves keyID in the view of backendName for tenantID. An
 // empty backendName is the default backend.
-func (s *XKMSService) resolveKeyIn(ctx context.Context, backendName, tenantID, keyID string) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+func (s *XKMSService) resolveKeyIn(ctx context.Context, backendName, keyID string) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
