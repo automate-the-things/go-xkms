@@ -96,6 +96,11 @@ func (t *Transport) SignImage(ctx context.Context, req *transport.SignImageReque
 	if !t.IsConnected() {
 		return nil, ErrNotConnected
 	}
+	if req != nil && req.Registry != nil {
+		if err := t.config.RequireSecureChannel("mcp", !t.core.SecureChannel()); err != nil {
+			return nil, err
+		}
+	}
 	var resp transport.SignedImage
 	if err := t.rpcCall(ctx, "attestation.signing_key.sign_image", req, &resp); err != nil {
 		return nil, err

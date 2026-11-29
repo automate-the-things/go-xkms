@@ -116,7 +116,7 @@ transit they are as safe as the transport:
 | Transport | Carries the credentials over |
 |---|---|
 | Embedded | No wire: an in-process call (`pkg/api/transport/embedded/transport_signing_key.go:75`) |
-| MCP | mTLS only; the client has no plaintext mode (`pkg/api/transport/mcp/transport.go:17`) |
+| MCP | TLS when `TLSEnabled`; `SignImage` refuses to send `Registry` credentials unless the established connection uses TLS (`pkg/api/transport/mcp/transport_signing_key.go:98`) |
 | QUIC | TLS 1.3 always (`pkg/api/transport/quic/transport.go:193`) |
 | Unix socket | A local socket (`pkg/api/unix/grpc_server.go:261`), TLS 1.3 on top when `TLSEnabled` (`pkg/api/transport/unix/transport.go:101`) |
 | gRPC | TLS 1.3 (`pkg/api/transport/grpc/transport.go:115`, `:122`); a TLS-disabled TCP endpoint is refused (`:95`) |
