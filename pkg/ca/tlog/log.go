@@ -123,7 +123,14 @@ func OpenOrCreate(ctx context.Context, client transport.VlogClient, cfg Config, 
 	}
 	head, err := client.VlogHead(ctx, &vlogwire.LogRequest{Log: cfg.Name})
 	if err != nil {
-		return Create(ctx, client, cfg, signers)
+		created, cerr := Create(ctx, client, cfg, signers)
+		if cerr == nil {
+			return created, nil
+		}
+		// A concurrent opener may have created the log after the read above.
+		if head, err = client.VlogHead(ctx, &vlogwire.LogRequest{Log: cfg.Name}); err != nil {
+			return nil, cerr
+		}
 	}
 	if err := l.checkExisting(ctx, head.Checkpoint); err != nil {
 		return nil, err
