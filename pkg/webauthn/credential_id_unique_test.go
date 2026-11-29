@@ -34,7 +34,7 @@ type overwritingCredentialStore struct {
 func (s *overwritingCredentialStore) Save(ctx context.Context, cred *Credential) error {
 	s.saves++
 	if _, err := s.CredentialStore.GetByCredentialID(ctx, cred.ID); err == nil {
-		if err := s.CredentialStore.Delete(ctx, cred.ID); err != nil {
+		if err := s.Delete(ctx, cred.ID); err != nil {
 			return err
 		}
 	}
