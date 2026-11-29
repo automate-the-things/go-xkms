@@ -144,6 +144,26 @@ type CryptoConfig struct {
 	// In FIPS mode it is ignored, and it never re-admits RSAES_OAEP_SHA_1,
 	// which stays refused in both postures.
 	AllowLegacyKeyWrap bool `yaml:"allow_legacy_key_wrap"`
+
+	// KeyRotationTick is how often xkmsd runs the key rotator over keys whose
+	// rotation policy sets AutoRotate. Unset selects
+	// DefaultKeyRotationTick; zero or a negative value disables the rotator.
+	KeyRotationTick *time.Duration `yaml:"key_rotation_tick,omitempty"`
+}
+
+// DefaultKeyRotationTick is the key rotator's interval when
+// crypto.key_rotation_tick is unset.
+const DefaultKeyRotationTick = time.Minute
+
+// KeyRotationInterval returns the key rotator's interval, zero when disabled.
+func (c CryptoConfig) KeyRotationInterval() time.Duration {
+	if c.KeyRotationTick == nil {
+		return DefaultKeyRotationTick
+	}
+	if *c.KeyRotationTick <= 0 {
+		return 0
+	}
+	return *c.KeyRotationTick
 }
 
 // BarrierConfig configures the barrier (seal/unseal) subsystem. The barrier is
