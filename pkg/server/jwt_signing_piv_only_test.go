@@ -23,7 +23,7 @@ import (
 const pivOnlyRefreshChildEnv = "XKMS_TEST_PIV_ONLY_REFRESH_CHILD"
 
 // TestInitializeTokenIssuer_PIVOnlyRefreshOverNode proves a PIV/mTLS-only
-// deployment (no WebAuthn, so RegisterWebAuthnGrant never runs) refreshes a
+// deployment (no WebAuthn) refreshes a
 // session over an enforcing embedded node: the issuer's user resolver runs
 // as the service principal, which needs users:read for the current-account
 // check. go-qrdb's role grants are process-global and registered once, so a
