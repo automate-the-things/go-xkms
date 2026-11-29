@@ -84,8 +84,13 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, err
 	}
 
+	release, err := s.reserveKey(ctx, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	privKey, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
 	if err != nil {
+		release()
 		return nil, err
 	}
 
@@ -410,7 +415,8 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	tenantID := scopedTenantIDFromContext(ctx)
+	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
 	if err != nil {
 		return err
 	}
@@ -418,6 +424,7 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 	if err := s.deleteAllVersions(ctx, k); err != nil {
 		return err
 	}
+	s.releaseKey(ctx, tenantID)
 	if err := s.deletePolicyRecord(ctx, k); err != nil {
 		return err
 	}
@@ -473,7 +480,12 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		Metadata:    req.Metadata,
 	}
 
+	release, err := s.reserveKey(ctx, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
+		release()
 		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 	}
 
@@ -817,17 +829,24 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
+	release, err := s.reserveKey(ctx, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
 	if err != nil {
+		release()
 		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
 	}
 
 	wrappedKey, err := srcExporter.ExportKeyTo(ctx, srcAttrs, dstParams)
 	if err != nil {
+		release()
 		return nil, &ErrKeyOperation{Operation: "export key", Err: err}
 	}
 
 	if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
+		release()
 		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
