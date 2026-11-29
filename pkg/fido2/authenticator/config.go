@@ -662,7 +662,8 @@ func (c *Config) SupportsAlgorithm(algorithm int) bool {
 // isSupportedAlgorithm checks if an algorithm is one we can implement.
 func isSupportedAlgorithm(algorithm int) bool {
 	switch algorithm {
-	case COSEAlgES256, COSEAlgES384, COSEAlgES512, COSEAlgEdDSA:
+	case COSEAlgES256, COSEAlgES384, COSEAlgES512, COSEAlgEdDSA,
+		COSEAlgMLDSA44, COSEAlgMLDSA65, COSEAlgMLDSA87:
 		return true
 	default:
 		return false

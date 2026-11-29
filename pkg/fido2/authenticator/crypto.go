@@ -50,6 +50,11 @@ const (
 	COSEAlgES512 = -36  // ECDSA w/ SHA-512 on P-521
 	COSEAlgRS256 = -257 // RSASSA-PKCS1-v1_5 w/ SHA-256 (not implemented)
 	COSEAlgEdDSA = -8   // EdDSA (Ed25519)
+
+	// ML-DSA (FIPS 204); keys come only from a key backend that generates them.
+	COSEAlgMLDSA44 = -48
+	COSEAlgMLDSA65 = -49
+	COSEAlgMLDSA87 = -50
 )
 
 // COSE key type constants.
