@@ -52,7 +52,7 @@ func TestCancelKeyDeletion(t *testing.T) {
 	require.NoError(t, err)
 	rec, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
 	require.NoError(t, err)
-	assert.Equal(t, keypolicy.StatusDisabled, rec.Status)
+	assert.Equal(t, keypolicy.StatusEnabled, rec.EffectiveStatus())
 	assert.Zero(t, rec.DeletionDate)
 }
 

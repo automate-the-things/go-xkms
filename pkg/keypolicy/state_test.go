@@ -82,11 +82,66 @@ func TestCancelDeletion(t *testing.T) {
 	if err := r.CancelDeletion(now); err != nil {
 		t.Fatalf("CancelDeletion: %v", err)
 	}
-	if got := r.EffectiveStatus(); got != StatusDisabled {
-		t.Fatalf("status after cancel = %q, want %q", got, StatusDisabled)
+	if got := r.EffectiveStatus(); got != StatusEnabled {
+		t.Fatalf("status after cancel = %q, want %q", got, StatusEnabled)
 	}
 	if r.DeletionDate != 0 {
 		t.Fatalf("DeletionDate after cancel = %d, want 0", r.DeletionDate)
+	}
+}
+
+// TestDeletionStateMachine runs every key state through schedule and cancel
+// and checks cancel restores the exact pre-deletion state.
+func TestDeletionStateMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status Status
+		want   Status
+	}{
+		{"implicit enabled", "", StatusEnabled},
+		{"enabled", StatusEnabled, StatusEnabled},
+		{"disabled", StatusDisabled, StatusDisabled},
+		{"revoked", StatusRevoked, StatusRevoked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Record{KeyID: "k1", Status: tc.status}
+			if err := r.ScheduleDeletion(0, now); err != nil {
+				t.Fatalf("ScheduleDeletion: %v", err)
+			}
+			if got := r.EffectiveStatus(); got != StatusPendingDeletion {
+				t.Fatalf("status after schedule = %q, want %q", got, StatusPendingDeletion)
+			}
+			if err := r.ScheduleDeletion(0, now); !errors.Is(err, ErrDeletionPending) {
+				t.Fatalf("second schedule: err = %v, want ErrDeletionPending", err)
+			}
+			if err := r.CancelDeletion(now); err != nil {
+				t.Fatalf("CancelDeletion: %v", err)
+			}
+			if got := r.EffectiveStatus(); got != tc.want {
+				t.Fatalf("status after cancel = %q, want %q", got, tc.want)
+			}
+			if r.DeletionDate != 0 {
+				t.Fatalf("DeletionDate after cancel = %d, want 0", r.DeletionDate)
+			}
+			if err := r.CancelDeletion(now); !errors.Is(err, ErrNotPendingDeletion) {
+				t.Fatalf("second cancel: err = %v, want ErrNotPendingDeletion", err)
+			}
+			if got := r.EffectiveStatus(); got != tc.want {
+				t.Fatalf("status after second cancel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCancelDeletion_NoStoredStateFailsClosed checks a pending record with no
+// stored pre-deletion state cancels to disabled, never enabled.
+func TestCancelDeletion_NoStoredStateFailsClosed(t *testing.T) {
+	r := &Record{KeyID: "k1", Status: StatusPendingDeletion, DeletionDate: now.Unix()}
+	if err := r.CancelDeletion(now); err != nil {
+		t.Fatalf("CancelDeletion: %v", err)
+	}
+	if got := r.EffectiveStatus(); got != StatusDisabled {
+		t.Fatalf("status after cancel = %q, want %q", got, StatusDisabled)
 	}
 }
 

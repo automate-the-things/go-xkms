@@ -75,7 +75,7 @@ func TestDeleteKey_CancelRestoresTheKey(t *testing.T) {
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 	rec, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
 	require.NoError(t, err)
-	assert.Equal(t, keypolicy.StatusDisabled, rec.Status)
+	assert.Equal(t, keypolicy.StatusEnabled, rec.EffectiveStatus())
 	assert.Zero(t, rec.DeletionDate)
 
 	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
@@ -152,4 +152,87 @@ func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: data})
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
+}
+
+// TestKeyState_DeleteThenCancelRestoresState runs every key state through
+// DeleteKey and CancelKeyDeletion and checks the state after each step.
+func TestKeyState_DeleteThenCancelRestoresState(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T, svc *XKMSService)
+		want keypolicy.Status
+	}{
+		{"enabled", func(*testing.T, *XKMSService) {}, keypolicy.StatusEnabled},
+		{"disabled", func(t *testing.T, svc *XKMSService) {
+			_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: transport.KeyStatusDisabled})
+			require.NoError(t, err)
+		}, keypolicy.StatusDisabled},
+		{"revoked", func(t *testing.T, svc *XKMSService) {
+			_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "test"})
+			require.NoError(t, err)
+		}, keypolicy.StatusRevoked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := keyManagementService(t)
+			ctx := context.Background()
+			tc.set(t, svc)
+
+			require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
+			rec, found, err := svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, keypolicy.StatusPendingDeletion, rec.Status)
+
+			rec, err = svc.CancelKeyDeletionFor(ctx, "software", "signer")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rec.EffectiveStatus())
+			assert.Zero(t, rec.DeletionDate)
+
+			rec, found, err = svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, tc.want, rec.EffectiveStatus(), "stored state after cancel")
+		})
+	}
+}
+
+// TestRevokedKey_NoPathLeavesRevoked checks every state-changing call on a
+// revoked key is refused or leaves it revoked.
+func TestRevokedKey_NoPathLeavesRevoked(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+	_, err := svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "test"})
+	require.NoError(t, err)
+
+	revoked := func(step string) {
+		t.Helper()
+		rec, found, err := svc.KeyPolicyStore().Load(ctx, "", "software", "signer")
+		require.NoError(t, err, step)
+		require.True(t, found, step)
+		assert.Equal(t, keypolicy.StatusRevoked, rec.EffectiveStatus(), step)
+	}
+
+	for _, status := range []transport.KeyStatus{transport.KeyStatusEnabled, transport.KeyStatusDisabled} {
+		_, err := svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: status})
+		require.Error(t, err, status)
+		revoked("update " + string(status))
+	}
+
+	_, err = svc.CancelKeyDeletionFor(ctx, "software", "signer")
+	require.ErrorIs(t, err, keypolicy.ErrNotPendingDeletion)
+	revoked("cancel without schedule")
+
+	_, err = svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "again"})
+	require.NoError(t, err)
+	revoked("revoke again")
+
+	_, err = svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
+	require.NoError(t, err)
+	for _, status := range []transport.KeyStatus{transport.KeyStatusEnabled, transport.KeyStatusDisabled} {
+		_, err := svc.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: status})
+		require.Error(t, err, status)
+	}
+	_, err = svc.CancelKeyDeletionFor(ctx, "software", "signer")
+	require.NoError(t, err)
+	revoked("cancel after schedule")
 }
