@@ -12,7 +12,6 @@ import (
 
 	"github.com/descope/virtualwebauthn"
 	"github.com/go-webauthn/webauthn/protocol"
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
@@ -113,7 +112,7 @@ func TestWebAuthnCeremony_CrossTenantSameUsernameAndEmail(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, u := range []*qrdbtransport.User{aliceA, aliceB} {
-		_, err = users.UpdateUser(qrdbtenant.WithTenantID(ctx, u.TenantID), &qrdbtransport.UpdateUserRequest{ID: u.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
+		_, err = users.UpdateUser(qrdbsdk.ContextWithTenant(ctx, u.TenantID), &qrdbtransport.UpdateUserRequest{ID: u.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
 		require.NoError(t, err, "activate alice in %s", u.TenantID)
 	}
 

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +39,7 @@ var crossTenantRecords = map[string][]qrdbsdk.User{
 var errCrossTenantNotFound = errors.New("user not found")
 
 func (crossTenantUsers) find(ctx context.Context, requested string, match func(qrdbsdk.User) bool) (*qrdbsdk.User, error) {
-	eff, err := qrdbtenant.EffectiveTenant(ctx, requested, "get user")
+	eff, err := qrdbsdk.EffectiveTenant(ctx, requested, "get user")
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +107,7 @@ func TestNodeUserClient_CrossTenantSameUsernameAndEmail(t *testing.T) {
 // tenant A's "alice".
 func TestNodeUserClient_CrossTenantBoundContextWins(t *testing.T) {
 	c := NewNodeUserClient(crossTenantSource{})
-	ctxA := qrdbtenant.WithTenantID(context.Background(), crossTenantA)
+	ctxA := qrdbsdk.ContextWithTenant(context.Background(), crossTenantA)
 
 	u, err := c.GetUser(ctxA, 11)
 	require.NoError(t, err)

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +22,7 @@ type routingUsers struct {
 }
 
 func (routingUsers) lookup(ctx context.Context, requested string) (*qrdbsdk.User, error) {
-	eff, err := qrdbtenant.EffectiveTenant(ctx, requested, "get user")
+	eff, err := qrdbsdk.EffectiveTenant(ctx, requested, "get user")
 	if err != nil {
 		return nil, err
 	}
