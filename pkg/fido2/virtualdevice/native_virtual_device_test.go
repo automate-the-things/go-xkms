@@ -17,6 +17,7 @@ package virtualdevice
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"sync"
 	"testing"
@@ -647,6 +648,84 @@ done:
 
 	if drainedCount == 0 {
 		t.Error("expected to drain some responses")
+	}
+}
+
+// blockingPresence waits for the command context or for release.
+type blockingPresence struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingPresence) RequestUserPresence(ctx context.Context, _ *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.release:
+		return nil, authenticator.ErrUserPresenceRequired
+	}
+}
+
+func (p *blockingPresence) RequestUserVerification(context.Context, *authenticator.UserVerificationRequest) (*authenticator.UserVerificationResult, error) {
+	return nil, authenticator.ErrUserVerificationDenied
+}
+
+func TestNativeVirtualDevice_CancelDuringSelection(t *testing.T) {
+	presence := &blockingPresence{started: make(chan struct{}, 1), release: make(chan struct{})}
+	device, err := NewNativeVirtualDevice(&NativeVirtualDeviceConfig{UserPresenceHandler: presence})
+	if err != nil {
+		t.Fatalf("failed to create device: %v", err)
+	}
+	t.Cleanup(func() { _ = device.Close() })
+	t.Cleanup(func() { close(presence.release) })
+
+	cid := initializeChannel(t, device)
+
+	selectionPacket := make([]byte, xkms.FIDO2HIDPacketSize)
+	binary.BigEndian.PutUint32(selectionPacket[0:4], cid)
+	selectionPacket[4] = xkms.FIDO2CTAPHIDCBOR
+	binary.BigEndian.PutUint16(selectionPacket[5:7], 1)
+	selectionPacket[7] = authenticator.CmdSelection
+	cancelPacket := make([]byte, xkms.FIDO2HIDPacketSize)
+	binary.BigEndian.PutUint32(cancelPacket[0:4], cid)
+	cancelPacket[4] = authenticator.CTAPHIDCancel
+
+	// One writer goroutine, as the GUI bridge loop has.
+	go func() {
+		_, _ = device.Write(selectionPacket)
+		select {
+		case <-presence.started:
+		case <-time.After(5 * time.Second):
+			return
+		}
+		_, _ = device.Write(cancelPacket)
+	}()
+
+	status := make(chan byte, 1)
+	go func() {
+		for {
+			resp := make([]byte, xkms.FIDO2HIDPacketSize)
+			if _, err := device.Read(resp); err != nil {
+				return
+			}
+			if binary.BigEndian.Uint32(resp[0:4]) == cid && resp[4] == xkms.FIDO2CTAPHIDCBOR {
+				status <- resp[7]
+				return
+			}
+		}
+	}()
+
+	select {
+	case s := <-status:
+		if s != authenticator.StatusKeepaliveCancel {
+			t.Fatalf("Selection status = 0x%02X, want KEEPALIVE_CANCEL", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CANCEL during Selection never reached the authenticator")
 	}
 }
 
