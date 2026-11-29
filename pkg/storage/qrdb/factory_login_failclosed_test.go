@@ -35,6 +35,7 @@ func newFactoryEmbeddedTransport(t *testing.T) *embedded.Transport {
 	return tr
 }
 
+// This pins the unconfigured factory transport only; it never reaches factor verification.
 func TestFactoryEmbeddedTransport_LoginRefusedForEveryFactorType(t *testing.T) {
 	types := []transport.FactorType{
 		transport.FactorTypeMTLS,
