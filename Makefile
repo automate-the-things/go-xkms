@@ -480,6 +480,8 @@ TEST_FLAGS_FIPS := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,
 # excluded by every other test lane, which always carries frost (go-xkms#1249).
 TEST_TAGS_NOFROST := $(filter-out frost,$(TEST_TAGS))
 TEST_FLAGS_NOFROST := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS_NOFROST))"
+# Headless variant: TEST_TAGS plus noui, so the noui-tagged tests (no console at /ui/) build and run.
+TEST_FLAGS_NOUI := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) noui)"
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 # Where `make agsim` puts the trusted-firmware host simulators. Exported so every
 # go test the Makefile runs finds them (sdk/go/tfwsim reads TFWSIM_DIR).
@@ -1087,6 +1089,7 @@ test:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-go
 	@$(MAKE) --no-print-directory test-nofrost
+	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@$(MAKE) --no-print-directory check-wailsjs
@@ -1195,6 +1198,15 @@ test-nofrost:
 	@echo "$(CYAN)$(BOLD)→ Running !frost stub unit tests...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_NOFROST) ./pkg/api/rest/... ./pkg/api/mcp/... ./pkg/api/grpc/... ./pkg/server/...
 	@echo "$(GREEN)✓ !frost stub unit tests complete$(RESET)"
+
+.PHONY: test-noui
+## test-noui: Run the headless (noui) unit tests of pkg/api/rest and web with
+## the CI tags plus noui; test-go builds without noui, so without this lane the
+## noui-tagged tests never build in CI.
+test-noui:
+	@echo "$(CYAN)$(BOLD)→ Running noui (headless) unit tests...$(RESET)"
+	@$(GOTEST) $(TEST_FLAGS_NOUI) ./pkg/api/rest/... ./web/...
+	@echo "$(GREEN)✓ noui unit tests complete$(RESET)"
 
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
