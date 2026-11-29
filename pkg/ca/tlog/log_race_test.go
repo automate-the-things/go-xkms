@@ -81,3 +81,62 @@ func TestSignedTreeHead_ConflictAfterTheLogAdvances(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), c.Size)
 }
+
+// missingHeadBarrier holds each of the first n VlogHead reads until all n
+// have read, so every opener sees the log missing before any creates it.
+type missingHeadBarrier struct {
+	transport.VlogClient
+	mu      sync.Mutex
+	pending int
+	read    sync.WaitGroup
+}
+
+func newMissingHeadBarrier(inner transport.VlogClient, n int) *missingHeadBarrier {
+	b := &missingHeadBarrier{VlogClient: inner, pending: n}
+	b.read.Add(n)
+	return b
+}
+
+func (b *missingHeadBarrier) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+	b.mu.Lock()
+	held := b.pending > 0
+	if held {
+		b.pending--
+	}
+	b.mu.Unlock()
+	h, err := b.VlogClient.VlogHead(ctx, req)
+	if held {
+		b.read.Done()
+		b.read.Wait()
+	}
+	return h, err
+}
+
+func TestOpenOrCreate_ConcurrentFirstOpens(t *testing.T) {
+	signer := newEd25519(t)
+	p := newProvider(t, signer)
+	inner, ctx := newVlogClient(t, p)
+	const openers = 2
+	client := newMissingHeadBarrier(inner, openers)
+	cfg := Config{Name: "certs", Origin: testOrigin}
+
+	logs := make([]*Log, openers)
+	failures := make([]error, openers)
+	var wg sync.WaitGroup
+	for i := range openers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logs[i], failures[i] = OpenOrCreate(ctx, client, cfg, p)
+		}()
+	}
+	wg.Wait()
+	for i := range openers {
+		require.NoError(t, failures[i], "opener %d", i)
+	}
+	_, err := logs[0].AppendRevoked(ctx, Revoked{Serial: big.NewInt(9), Reason: 0})
+	require.NoError(t, err)
+	head, err := logs[1].SignedTreeHead(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), head.Checkpoint.Size)
+}
