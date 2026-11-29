@@ -200,7 +200,7 @@ func TestBackend_GenerateKey_MLDSA_SignVerify(t *testing.T) {
 					t.Errorf("generateKey algorithm = %q, want ML-DSA-65", p.Algorithm)
 				}
 				return mockSuccessResponse(pairingproto.LocalGenerateKeyResult{
-					KeyID: p.KeyID, PublicKeyDER: der, Algorithm: "ML-DSA-65",
+					KeyID: p.KeyID, PublicKeyDER: der, Algorithm: "ML-DSA-65", SecurityLevel: "strongbox",
 				}), nil
 			case pairingproto.MethodLocalSign:
 				var p pairingproto.LocalSignParams
@@ -275,6 +275,51 @@ func TestBackend_GenerateKey_MLDSA_ParameterSetMismatch(t *testing.T) {
 			key, err := b.GenerateKey(context.Background(), mldsaAttrs("pq-key", types.QuantumAlgorithmMLDSA87))
 			if err == nil {
 				t.Fatalf("GenerateKey(ML-DSA-87) = %T, want error", key)
+			}
+		})
+	}
+}
+
+// TestBackend_GenerateKey_MLDSA_RequiresHardwareBacking checks that ML-DSA
+// generation asks the phone for a hardware-backed key and refuses a result
+// whose security level is not TEE or StrongBox.
+func TestBackend_GenerateKey_MLDSA_RequiresHardwareBacking(t *testing.T) {
+	_, der := mldsaTestKey(t, mldsa.MLDSA65())
+
+	tests := []struct {
+		level   string
+		wantErr bool
+	}{
+		{level: "software", wantErr: true},
+		{level: "", wantErr: true},
+		{level: "unknown", wantErr: true},
+		{level: "tee", wantErr: false},
+		{level: "strongbox", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run("level="+tt.level, func(t *testing.T) {
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					var p pairingproto.LocalGenerateKeyParams
+					decodeParams(t, req, &p)
+					if p.KeyBacking != pairingproto.KeyBackingHardware {
+						t.Errorf("generateKey keyBacking = %q, want %q", p.KeyBacking, pairingproto.KeyBackingHardware)
+					}
+					return mockSuccessResponse(pairingproto.LocalGenerateKeyResult{
+						KeyID: p.KeyID, PublicKeyDER: der, Algorithm: "ML-DSA-65", SecurityLevel: tt.level,
+					}), nil
+				},
+			}
+			b := newTestBackend(t, sender)
+			_, err := b.GenerateKey(context.Background(), mldsaAttrs("pq-key", types.QuantumAlgorithmMLDSA65))
+			if tt.wantErr {
+				if !errors.Is(err, ErrInsufficientSecurityLevel) {
+					t.Fatalf("GenerateKey err = %v, want ErrInsufficientSecurityLevel", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
 			}
 		})
 	}
