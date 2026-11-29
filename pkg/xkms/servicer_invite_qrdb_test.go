@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -142,9 +141,9 @@ func (f *qrdbInviteFixture) disable(t *testing.T) func() {
 
 // usersAdminAuthorizer grants every action on users, so the test caller acts
 // as both the service and the administrator; other resources defer to inner.
-type usersAdminAuthorizer struct{ inner qrdbauth.Authorizer }
+type usersAdminAuthorizer struct{ inner qrdbsdk.Authorizer }
 
-func (a usersAdminAuthorizer) Authorize(ctx context.Context, identity *qrdbauth.Identity, resource, action string) error {
+func (a usersAdminAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	if resource == "users" {
 		return nil
 	}
@@ -172,7 +171,7 @@ func newInviteQRDBNode(t *testing.T) *qrdbnode.Node {
 	cfg.Seal.Strategy = "none"
 
 	node, err := qrdbnode.NewStandaloneNode(ctx, cfg, nil, serviceprincipal.Option(),
-		qrdbnode.WithAuthorizerWrapper(func(inner qrdbauth.Authorizer) qrdbauth.Authorizer {
+		qrdbnode.WithAuthorizerWrapper(func(inner qrdbsdk.Authorizer) qrdbsdk.Authorizer {
 			return usersAdminAuthorizer{inner: inner}
 		}))
 	require.NoError(t, err)
