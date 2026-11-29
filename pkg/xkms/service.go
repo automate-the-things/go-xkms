@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -1639,7 +1640,9 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	// expects the raw message and crypto.Hash(0) as SignerOpts; the digest
 	// persisted for BlobCN is the raw message itself in this case, matching
 	// how signing.SignerOpts.GetDigest treats a zero Hash.
-	if attrs.KeyAlgorithm == x509.Ed25519 {
+	// Pure ML-DSA (FIPS 204) also signs the message itself with a zero Hash.
+	_, isMLDSA := signer.Public().(*mldsa.PublicKey)
+	if attrs.KeyAlgorithm == x509.Ed25519 || attrs.KeyAlgorithm == x509.MLDSA || isMLDSA {
 		digest = data
 		signature, err = signer.Sign(nil, data, crypto.Hash(0))
 	} else {
