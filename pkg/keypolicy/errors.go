@@ -24,6 +24,15 @@ var (
 
 	// ErrNilRecord is returned by Store.Put for a nil record.
 	ErrNilRecord = errors.New("keypolicy: record is nil")
+
+	// ErrDeletionWindowTooShort is returned for a deletion window under MinDeletionWindow.
+	ErrDeletionWindowTooShort = errors.New("keypolicy: deletion window is shorter than the minimum")
+
+	// ErrDeletionPending is returned when scheduling the deletion of a key already pending deletion.
+	ErrDeletionPending = errors.New("keypolicy: key is already pending deletion")
+
+	// ErrNotPendingDeletion is returned when cancelling the deletion of a key not pending deletion.
+	ErrNotPendingDeletion = errors.New("keypolicy: key is not pending deletion")
 )
 
 // KeyUnavailableError reports a key whose record is disabled or revoked, so

@@ -41,6 +41,18 @@ const (
 	// StatusRevoked is a key refused for every operation for good.
 	// Revocation is terminal.
 	StatusRevoked Status = "revoked"
+
+	// StatusPendingDeletion is a key refused for every operation until its
+	// deletion date, when the host purges it, unless the deletion is cancelled.
+	StatusPendingDeletion Status = "pending_deletion"
+)
+
+const (
+	// DefaultDeletionWindow is the deletion window used when none is given.
+	DefaultDeletionWindow = 30 * 24 * time.Hour
+
+	// MinDeletionWindow is the shortest deletion window accepted.
+	MinDeletionWindow = 7 * 24 * time.Hour
 )
 
 // Operation names a cryptographic use of a key a policy can allow.
@@ -168,6 +180,7 @@ type Record struct {
 	Tags         map[string]string `json:"tags,omitempty"`
 	Status       Status            `json:"status,omitempty"`
 	RevokeReason string            `json:"revoke_reason,omitempty"`
+	DeletionDate int64             `json:"deletion_date,omitempty"`
 	Owner        string            `json:"owner,omitempty"`
 	CreatedAt    int64             `json:"created_at"`
 	UpdatedAt    int64             `json:"updated_at"`
@@ -190,6 +203,40 @@ func (r *Record) EffectiveStatus() Status {
 		return StatusEnabled
 	}
 	return r.Status
+}
+
+// ScheduleDeletion marks the key pending deletion at now plus window; a zero
+// window is DefaultDeletionWindow and one under MinDeletionWindow is refused.
+func (r *Record) ScheduleDeletion(window time.Duration, now time.Time) error {
+	if window == 0 {
+		window = DefaultDeletionWindow
+	}
+	if window < MinDeletionWindow {
+		return ErrDeletionWindowTooShort
+	}
+	if r.EffectiveStatus() == StatusPendingDeletion {
+		return ErrDeletionPending
+	}
+	r.Status = StatusPendingDeletion
+	r.DeletionDate = now.Add(window).Unix()
+	r.UpdatedAt = now.Unix()
+	return nil
+}
+
+// CancelDeletion returns a key pending deletion to disabled.
+func (r *Record) CancelDeletion(now time.Time) error {
+	if r.EffectiveStatus() != StatusPendingDeletion {
+		return ErrNotPendingDeletion
+	}
+	r.Status = StatusDisabled
+	r.DeletionDate = 0
+	r.UpdatedAt = now.Unix()
+	return nil
+}
+
+// PurgeDue reports whether the key is pending deletion and its deletion date has passed.
+func (r *Record) PurgeDue(now time.Time) bool {
+	return r.EffectiveStatus() == StatusPendingDeletion && now.Unix() >= r.DeletionDate
 }
 
 // Tracks reports whether the record counts the key's uses: only a key with
