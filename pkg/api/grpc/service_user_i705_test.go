@@ -128,6 +128,14 @@ func (f *grpcFakeUserClient) ListUsers(context.Context, *qrdbtransport.ListUsers
 	return &qrdbtransport.ListUsersResponse{Users: users, Total: len(users)}, nil
 }
 
+func (f *grpcFakeUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (f *grpcFakeUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (f *grpcFakeUserClient) EnableUser(_ context.Context, id uint64) error {
 	u, ok := f.byID[id]
 	if !ok {

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -453,6 +454,16 @@ func (f *QRDBFakeTransport) EnableUser(ctx context.Context, id uint64) error {
 	}
 	u.Lifecycle = string(qrdbsdk.LifecycleActive)
 	return nil
+}
+
+// ActivatePending is not supported by the fake.
+func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ActivateWithCertBinding is not supported by the fake.
+func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // DisableUser implements transport.UserClient.

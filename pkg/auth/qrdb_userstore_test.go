@@ -97,6 +97,14 @@ func (f *fakeQRDBUserClient) ListUsers(ctx context.Context, req *qrdbtransport.L
 	return f.listResp, nil
 }
 
+func (f *fakeQRDBUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (f *fakeQRDBUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (f *fakeQRDBUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return errors.New("not implemented in fake")
 }
