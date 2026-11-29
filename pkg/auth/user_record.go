@@ -3,9 +3,14 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc/metadata"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // UserRecord is the part of a go-qrdb user record an authenticated
@@ -24,6 +29,83 @@ type UserRecord struct {
 type UserRecordLookup interface {
 	LookupUserRecord(ctx context.Context, tenantID, username string) (*UserRecord, error)
 }
+
+// bindToUserRecord replaces identity's roles with those of the go-qrdb user
+// record its username (or, without one, its subject) names in its tenant.
+// No lookup or no record leaves it with no role; an inactive record fails.
+func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Identity) error {
+	identity.Roles = nil
+	if users == nil {
+		return nil
+	}
+	tenantID := identity.TenantID
+	if tenantID == "" {
+		tenantID = qrdbsdk.SystemTenantID
+	}
+	username := identity.Metadata["username"]
+	if username == "" {
+		username = identity.Subject
+	}
+	rec, err := users.LookupUserRecord(ctx, tenantID, username)
+	if err != nil {
+		return &errs.Wrapped{Msg: "resolve user record", Err: err}
+	}
+	if rec == nil {
+		return nil
+	}
+	if !rec.Active {
+		return &errs.Message{Msg: "user account is not active"}
+	}
+	identity.TenantID = rec.TenantID
+	identity.Roles = append([]string(nil), rec.RoleIDs...)
+	return nil
+}
+
+// BindUserRecords wraps base so each identity it authenticates holds only
+// the roles of its go-qrdb user record; users is called per request.
+func BindUserRecords(base Authenticator, users func() UserRecordLookup) Authenticator {
+	return &userRecordBinder{base: base, users: users}
+}
+
+type userRecordBinder struct {
+	base  Authenticator
+	users func() UserRecordLookup
+}
+
+func (b *userRecordBinder) bind(ctx context.Context, id *Identity) (*Identity, error) {
+	bound := *id
+	if id.Metadata != nil {
+		bound.Metadata = make(map[string]string, len(id.Metadata))
+		for k, v := range id.Metadata {
+			bound.Metadata[k] = v
+		}
+	}
+	if err := bindToUserRecord(ctx, b.users(), &bound); err != nil {
+		return nil, err
+	}
+	return &bound, nil
+}
+
+// AuthenticateHTTP authenticates with base and binds the identity's roles.
+func (b *userRecordBinder) AuthenticateHTTP(r *http.Request) (*Identity, error) {
+	id, err := b.base.AuthenticateHTTP(r)
+	if err != nil {
+		return nil, err
+	}
+	return b.bind(r.Context(), id)
+}
+
+// AuthenticateGRPC authenticates with base and binds the identity's roles.
+func (b *userRecordBinder) AuthenticateGRPC(ctx context.Context, md metadata.MD) (*Identity, error) {
+	id, err := b.base.AuthenticateGRPC(ctx, md)
+	if err != nil {
+		return nil, err
+	}
+	return b.bind(ctx, id)
+}
+
+// Name names the wrapped authenticator.
+func (b *userRecordBinder) Name() string { return b.base.Name() }
 
 // userNotFound reports whether err says the account does not exist.
 func userNotFound(err error) bool {

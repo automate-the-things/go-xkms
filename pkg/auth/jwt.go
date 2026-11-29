@@ -15,10 +15,8 @@ package auth
 
 import (
 	"context"
-
 	"crypto"
 	"fmt"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"strings"
 
@@ -274,30 +272,7 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 // bindUserRecord sets identity's roles from the go-qrdb user record its
 // username (or, without one, its subject) names; no record means no role.
 func (a *JWTAuthenticator) bindUserRecord(identity *Identity) error {
-	if a.users == nil {
-		return nil
-	}
-	tenantID := identity.TenantID
-	if tenantID == "" {
-		tenantID = qrdbsdk.SystemTenantID
-	}
-	username := identity.Metadata["username"]
-	if username == "" {
-		username = identity.Subject
-	}
-	rec, err := a.users.LookupUserRecord(context.Background(), tenantID, username)
-	if err != nil {
-		return &errs.Wrapped{Msg: "resolve user record", Err: err}
-	}
-	if rec == nil {
-		return nil
-	}
-	if !rec.Active {
-		return &errs.Message{Msg: "user account is not active"}
-	}
-	identity.TenantID = rec.TenantID
-	identity.Roles = rec.RoleIDs
-	return nil
+	return bindToUserRecord(context.Background(), a.users, identity)
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

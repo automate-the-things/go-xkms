@@ -94,3 +94,32 @@ func TestJWTAuthenticator_RolesComeOnlyFromBoundUserRecord(t *testing.T) {
 		require.NoError(t, authorizeThroughQRDB(t, id))
 	})
 }
+
+func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
+	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	owner := Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}}
+	static := NewStaticTokenAuthenticator("per-launch", owner)
+
+	t.Run("no record holds no role and is denied", func(t *testing.T) {
+		other := authtest.NewFixedAuthenticator(&qrdbauth.Identity{Subject: "someone-else", TenantID: qrdbsdk.SystemTenantID})
+		a := BindUserRecords(static, func() UserRecordLookup { return UserServiceRecords(other.Users()) })
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Header.Set("Authorization", "Bearer per-launch")
+		id, err := a.AuthenticateHTTP(r)
+		require.NoError(t, err)
+		require.Empty(t, id.Roles)
+		require.Error(t, authorizeThroughQRDB(t, id))
+	})
+
+	t.Run("record holding system Admin is allowed", func(t *testing.T) {
+		bound := authtest.NewFixedAuthenticator(&qrdbauth.Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}})
+		a := BindUserRecords(static, func() UserRecordLookup { return UserServiceRecords(bound.Users()) })
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Header.Set("Authorization", "Bearer per-launch")
+		id, err := a.AuthenticateHTTP(r)
+		require.NoError(t, err)
+		require.NoError(t, authorizeThroughQRDB(t, id))
+	})
+}

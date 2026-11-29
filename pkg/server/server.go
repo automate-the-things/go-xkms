@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -1969,12 +1970,35 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		Issuer:     issuer,
 		Audience:   audience,
 		HeaderName: "Authorization",
-		Users:      s.jwtUserRecords(),
+		Users:      s.UserRecords(),
 	})
 }
 
-// jwtUserRecords is the go-qrdb user store a bearer subject's roles are read from.
-func (s *Server) jwtUserRecords() auth.UserRecordLookup {
+// EnsureUserRecord creates an active go-qrdb user record for username in
+// tenantID holding roleIDs unless one exists; without a node it does nothing.
+func (s *Server) EnsureUserRecord(ctx context.Context, tenantID, username string, roleIDs []string) error {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	users := s.qrdbNode.UserService()
+	if users == nil {
+		return nil
+	}
+	if _, err := users.GetUserByUsername(ctx, tenantID, username); err == nil {
+		return nil
+	}
+	_, err := users.CreateUser(ctx, &qrdbuser.CreateUserRequest{
+		Username:             username,
+		TenantID:             tenantID,
+		RoleIDs:              roleIDs,
+		Lifecycle:            qrdbuser.LifecycleActive,
+		WithoutEmailLoginKey: true,
+	})
+	return err
+}
+
+// UserRecords is the go-qrdb user store an authenticated principal's roles are read from.
+func (s *Server) UserRecords() auth.UserRecordLookup {
 	if s.qrdbNode != nil {
 		if users := s.qrdbNode.UserService(); users != nil {
 			return auth.UserServiceRecords(users)
