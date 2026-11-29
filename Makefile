@@ -1512,9 +1512,6 @@ test-chacha20poly1305:
 	@echo "$(CYAN)→ Testing ChaCha20-Poly1305 package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/crypto/chacha20poly1305/...
 
-	@TOTAL=$$(grep '^total:' $(COVERAGE_DIR)/avr.txt | awk '{print $$NF}'); \
-	echo "$(CYAN)avr coverage: $${TOTAL}$(RESET)"
-
 .PHONY: test-software
 ## test-software: Run unified software backend unit tests
 test-software:
