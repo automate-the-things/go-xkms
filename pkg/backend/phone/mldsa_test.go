@@ -252,13 +252,14 @@ func TestBackend_GenerateKey_MLDSA_ParameterSetMismatch(t *testing.T) {
 	_, der87 := mldsaTestKey(t, mldsa.MLDSA87())
 
 	tests := []struct {
-		name  string
-		der   []byte
-		label string
+		name    string
+		der     []byte
+		label   string
+		wantErr error
 	}{
-		{name: "ML-DSA-44 key labelled ML-DSA-44", der: der44, label: "ML-DSA-44"},
-		{name: "ML-DSA-44 key labelled ML-DSA-87", der: der44, label: "ML-DSA-87"},
-		{name: "ML-DSA-87 key labelled ML-DSA-44", der: der87, label: "ML-DSA-44"},
+		{name: "ML-DSA-44 key labelled ML-DSA-44", der: der44, label: "ML-DSA-44", wantErr: ErrInvalidResponse},
+		{name: "ML-DSA-44 key labelled ML-DSA-87", der: der44, label: "ML-DSA-87", wantErr: ErrInvalidPublicKey},
+		{name: "ML-DSA-87 key labelled ML-DSA-44", der: der87, label: "ML-DSA-44", wantErr: ErrInvalidResponse},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -268,13 +269,14 @@ func TestBackend_GenerateKey_MLDSA_ParameterSetMismatch(t *testing.T) {
 					decodeParams(t, req, &p)
 					return mockSuccessResponse(pairingproto.LocalGenerateKeyResult{
 						KeyID: p.KeyID, PublicKeyDER: tt.der, Algorithm: tt.label,
+						SecurityLevel: pairingproto.SecurityLevelStrongBox,
 					}), nil
 				},
 			}
 			b := newTestBackend(t, sender)
 			key, err := b.GenerateKey(context.Background(), mldsaAttrs("pq-key", types.QuantumAlgorithmMLDSA87))
-			if err == nil {
-				t.Fatalf("GenerateKey(ML-DSA-87) = %T, want error", key)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("GenerateKey(ML-DSA-87) = %T, %v; want %v", key, err, tt.wantErr)
 			}
 		})
 	}
