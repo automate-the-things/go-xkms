@@ -328,6 +328,9 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil {
 		return nil, err
 	}
+	if err := b.releaseDigestlessMetadata(ctx, keyID); err != nil {
+		return nil, err
+	}
 	stored, err := storage.SaveKeyIfAbsent(ctx, b.storage, keyID, keyData)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store key", Err: err}
@@ -467,6 +470,36 @@ func (b *PKCS8Backend) releaseStaleMetadata(ctx context.Context, keyID string) (
 		return false, &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
 	}
 	return deleted, nil
+}
+
+// releaseDigestlessMetadata removes a digestless schema-2 record left with no
+// key blob, so it cannot describe a blob stored under the same ID later. A
+// record that cannot be removed refuses the generation before any blob is kept.
+func (b *PKCS8Backend) releaseDigestlessMetadata(ctx context.Context, keyID string) error {
+	metaKey := metadataPath(keyID)
+	data, err := b.storage.Get(ctx, metaKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
+	}
+	metadata, err := decodeKeyMetadata(data)
+	if err != nil || metadata.SchemaVersion != unboundKeyMetadataSchemaVersion || metadata.BlobDigest != "" {
+		return nil
+	}
+	if _, err := storage.GetKey(ctx, b.storage, keyID); err == nil {
+		return nil
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to read key", Err: err}
+	}
+	if err := requireGuardedDelete(b.storage); err != nil {
+		return err
+	}
+	if _, err := b.storage.(storage.CompareAndDeleter).CompareAndDelete(ctx, metaKey, data); err != nil {
+		return &errs.Wrapped{Msg: "failed to release stale key metadata", Err: err}
+	}
+	return nil
 }
 
 // storageKeyID holds the attribute segments recovered from a stored key
