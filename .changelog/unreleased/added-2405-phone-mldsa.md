@@ -2,3 +2,4 @@
 - Phone backend: GenerateKey refuses a phone key whose algorithm or ML-DSA parameter set differs from the request, and Capabilities declares QuantumSigning with ML-DSA-44/65/87 (#2405).
 - Phone backend: a phone key named ML-DSA but carrying an RSA, ECDSA or Ed25519 SubjectPublicKeyInfo is refused (#2405).
 - Phone backend: `local.getKeyInfo` carries `securityLevel`, and GetKey refuses an ML-DSA key that is neither TEE- nor StrongBox-backed; the service Verify checks pure ML-DSA signatures over the message (#2405).
+- FIDO2 authenticator: the config accepts ML-DSA-44/65/87 (COSE -48/-49/-50), so a phone-backed authenticator creates ML-DSA credentials; key IDs name ML-DSA explicitly (`:signing:ml-dsa-65:<name>`) for service Sign and Verify (#2405).
