@@ -181,6 +181,7 @@ type Record struct {
 	Status       Status            `json:"status,omitempty"`
 	RevokeReason string            `json:"revoke_reason,omitempty"`
 	DeletionDate int64             `json:"deletion_date,omitempty"`
+	PriorStatus  Status            `json:"prior_status,omitempty"`
 	Owner        string            `json:"owner,omitempty"`
 	CreatedAt    int64             `json:"created_at"`
 	UpdatedAt    int64             `json:"updated_at"`
@@ -217,18 +218,26 @@ func (r *Record) ScheduleDeletion(window time.Duration, now time.Time) error {
 	if r.EffectiveStatus() == StatusPendingDeletion {
 		return ErrDeletionPending
 	}
+	r.PriorStatus = r.EffectiveStatus()
 	r.Status = StatusPendingDeletion
 	r.DeletionDate = now.Add(window).Unix()
 	r.UpdatedAt = now.Unix()
 	return nil
 }
 
-// CancelDeletion returns a key pending deletion to disabled.
+// CancelDeletion returns a key pending deletion to the state it had when
+// deletion was scheduled; a record without that state returns to disabled.
 func (r *Record) CancelDeletion(now time.Time) error {
 	if r.EffectiveStatus() != StatusPendingDeletion {
 		return ErrNotPendingDeletion
 	}
-	r.Status = StatusDisabled
+	switch r.PriorStatus {
+	case StatusEnabled, StatusDisabled, StatusRevoked:
+		r.Status = r.PriorStatus
+	default:
+		r.Status = StatusDisabled
+	}
+	r.PriorStatus = ""
 	r.DeletionDate = 0
 	r.UpdatedAt = now.Unix()
 	return nil
