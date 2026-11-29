@@ -1,0 +1,256 @@
+package xkms
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+)
+
+// KeyRotator rotates the keys whose rotation policy asks for automatic
+// rotation. It starts no goroutine: its host calls Tick on its own schedule.
+type KeyRotator struct {
+	svc *XKMSService
+}
+
+// NewKeyRotator returns a rotator over svc's keys and key policies.
+func NewKeyRotator(svc *XKMSService) *KeyRotator {
+	return &KeyRotator{svc: svc}
+}
+
+// KeyRotatorResult is the outcome of one due key in a tick.
+type KeyRotatorResult struct {
+	transport.KeyRotationResult
+	// TenantID is the key's tenant; empty for the system tenant.
+	TenantID string
+	// Retired lists the versions retired because the key holds more than
+	// its policy's RetainVersions, oldest first.
+	Retired []uint32
+}
+
+// KeyRotationTick is the outcome of a tick: one result per due key.
+type KeyRotationTick struct {
+	Results []KeyRotatorResult
+	Rotated int
+	Skipped int
+	Failed  int
+}
+
+func (t *KeyRotationTick) add(r KeyRotatorResult) {
+	t.Results = append(t.Results, r)
+	switch r.State {
+	case transport.KeyRotationRotated:
+		t.Rotated++
+	case transport.KeyRotationSkipped:
+		t.Skipped++
+	default:
+		t.Failed++
+	}
+}
+
+// Tick rotates, in every tenant, each key whose policy is enabled, asks for
+// AutoRotate and whose next rotation is at or before now. A key pinned by
+// exact name or holding a certificate is skipped with the reason. A rotated
+// key's next rotation moves one interval past now, and its versions beyond
+// RetainVersions, when set, are retired. A due key is claimed by advancing
+// its next rotation before it is rotated, so ticks running at once rotate
+// it once; a failed rotation gives the claim back for the next tick.
+func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick, error) {
+	store, err := r.svc.requirePolicyStore()
+	if err != nil {
+		return nil, err
+	}
+	tenants, err := r.tenants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tick := &KeyRotationTick{Results: []KeyRotatorResult{}}
+	for _, tenant := range tenants {
+		records, err := store.List(ctx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		certified := map[string]map[string]struct{}{}
+		for _, rec := range records {
+			if !rotationDue(rec.Rotation, now) {
+				continue
+			}
+			tick.add(r.rotateDue(ctx, store, tenant, rec, now, certified))
+		}
+	}
+	return tick, nil
+}
+
+// tenants returns the system tenant and every tenant holding a key in a
+// registered backend, sorted.
+func (r *KeyRotator) tenants(ctx context.Context) ([]string, error) {
+	seen := map[string]struct{}{"": {}}
+	for _, name := range r.svc.sortedBackendNames() {
+		b, err := r.svc.LookupBackend(name)
+		if err != nil {
+			return nil, err
+		}
+		keys, err := b.ListKeys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, attrs := range keys {
+			if attrs != nil {
+				seen[recordTenant(attrs.TenantID)] = struct{}{}
+			}
+		}
+	}
+	tenants := make([]string, 0, len(seen))
+	for t := range seen {
+		tenants = append(tenants, t)
+	}
+	sort.Strings(tenants)
+	return tenants, nil
+}
+
+// rotationDue reports whether rot asks for an automatic rotation by now.
+func rotationDue(rot *keypolicy.Rotation, now time.Time) bool {
+	return rot != nil && rot.Enabled && rot.AutoRotate && rot.IntervalSeconds > 0 && rot.NextRotation <= now.Unix()
+}
+
+// rotateDue rotates the due key rec names in tenant. certified caches, per
+// backend, the keys holding a certificate.
+func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tenant string, rec *keypolicy.Record, now time.Time, certified map[string]map[string]struct{}) KeyRotatorResult {
+	result := KeyRotatorResult{TenantID: tenant, KeyRotationResult: transport.KeyRotationResult{Backend: rec.Backend, KeyID: rec.KeyID}}
+	fail := func(err error) KeyRotatorResult {
+		result.State, result.Error = transport.KeyRotationFailed, err.Error()
+		return result
+	}
+	b, backendName, err := r.svc.resolveTenantBackendWithName(rec.Backend, tenant)
+	if err != nil {
+		return fail(err)
+	}
+	if reason, pinned := pinnedKeyReason(b, rec.KeyID); pinned {
+		result.State, result.Reason = transport.KeyRotationSkipped, reason
+		return result
+	}
+	certs, ok := certified[backendName]
+	if !ok {
+		if certs, err = certifiedKeys(ctx, b); err != nil {
+			return fail(err)
+		}
+		certified[backendName] = certs
+	}
+	if _, ok := certs[rec.KeyID]; ok {
+		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonCertificate
+		return result
+	}
+
+	claimed, retain, err := claimRotation(ctx, store, tenant, rec.Backend, rec.KeyID, now)
+	if err != nil {
+		return fail(err)
+	}
+	if claimed == nil {
+		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRotationClaimed
+		return result
+	}
+	rotated, err := r.svc.rotateKey(ctx, b, backendName, rec.KeyID)
+	if err != nil {
+		return fail(errors.Join(err, releaseRotation(ctx, store, tenant, rec.Backend, rec.KeyID, claimed)))
+	}
+	result.State, result.KeyVersion = transport.KeyRotationRotated, rotated.version
+	if err := settleRotation(ctx, store, tenant, rec.Backend, rec.KeyID, claimed); err != nil {
+		result.Error = err.Error()
+	}
+	if retain > 0 {
+		retired, err := r.svc.retireBeyond(ctx, backendName, tenant, rec.KeyID, int(retain))
+		result.Retired = retired
+		if err != nil {
+			result.Error = err.Error()
+		}
+	}
+	return result
+}
+
+// SkipReasonRotationClaimed says another tick claimed the key's rotation.
+const SkipReasonRotationClaimed = "another tick is rotating the key"
+
+// rotationClaim is the next rotation a claim replaced and the one it set.
+type rotationClaim struct {
+	previous, claimed int64
+}
+
+// claimRotation advances the key's next rotation one interval past now when
+// it is still due, and returns the claim and the policy's RetainVersions. A
+// nil claim means the key is no longer due.
+func claimRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, now time.Time) (*rotationClaim, int32, error) {
+	unlock := store.Lock(tenant, backend, keyID)
+	defer unlock()
+	rec, found, err := store.Load(ctx, tenant, backend, keyID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !found || !rotationDue(rec.Rotation, now) {
+		return nil, 0, nil
+	}
+	claim := &rotationClaim{previous: rec.Rotation.NextRotation, claimed: now.Unix() + rec.Rotation.IntervalSeconds}
+	rec.Rotation.NextRotation = claim.claimed
+	rec.UpdatedAt = now.Unix()
+	if err := store.Put(ctx, tenant, rec); err != nil {
+		return nil, 0, err
+	}
+	return claim, rec.Rotation.RetainVersions, nil
+}
+
+// releaseRotation restores the next rotation a claim replaced, unless the
+// policy changed since.
+func releaseRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, claim *rotationClaim) error {
+	unlock := store.Lock(tenant, backend, keyID)
+	defer unlock()
+	rec, found, err := store.Load(ctx, tenant, backend, keyID)
+	if err != nil || !found || rec.Rotation == nil || rec.Rotation.NextRotation != claim.claimed {
+		return err
+	}
+	rec.Rotation.NextRotation = claim.previous
+	return store.Put(ctx, tenant, rec)
+}
+
+// settleRotation sets the next rotation a claim chose, measured from the
+// tick's now, over the one a rotation sets from the wall clock.
+func settleRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, claim *rotationClaim) error {
+	unlock := store.Lock(tenant, backend, keyID)
+	defer unlock()
+	rec, found, err := store.Load(ctx, tenant, backend, keyID)
+	if err != nil || !found || rec.Rotation == nil || !rec.Rotation.AutoRotate || rec.Rotation.NextRotation == claim.claimed {
+		return err
+	}
+	rec.Rotation.NextRotation = claim.claimed
+	return store.Put(ctx, tenant, rec)
+}
+
+// retireBeyond retires every version of keyID older than its newest retain
+// versions, and returns the versions it retired, oldest first.
+func (s *XKMSService) retireBeyond(ctx context.Context, backendName, tenant, keyID string, retain int) ([]uint32, error) {
+	var retired []uint32
+	_, err := s.updateVersions(ctx, backendName, tenant, keyID, func(k *versionedKey) (bool, error) {
+		if len(k.record.Versions) <= retain {
+			return false, nil
+		}
+		for _, v := range k.record.Versions[:len(k.record.Versions)-retain] {
+			if v.State == keyversion.StateRetired || v.Number == k.record.Current {
+				continue
+			}
+			// The key material goes before the record says so, as RetireKeyVersion does.
+			if attrs, ok := k.present[v.Number]; ok {
+				if err := k.backend.DeleteKey(ctx, attrs); err != nil {
+					return false, &ErrKeyOperation{Operation: "retire key version", KeyID: keyversion.Name(k.keyID, v.Number), Err: err}
+				}
+			}
+			if err := k.record.Retire(v.Number); err != nil {
+				return false, err
+			}
+			retired = append(retired, v.Number)
+		}
+		return len(retired) > 0, nil
+	})
+	return retired, err
+}
