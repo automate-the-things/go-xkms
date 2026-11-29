@@ -98,6 +98,18 @@ func TestHeadSignerProvider_Refusals(t *testing.T) {
 		var unsupported *UnsupportedKeyError
 		assert.True(t, errors.As(err, &unsupported))
 	})
+	t.Run("ECDSA P-384 CA key", func(t *testing.T) {
+		p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		require.NoError(t, err)
+		p := NewHeadSignerProvider()
+		require.NoError(t, p.Bind(fakeCA{signer: p384Key}))
+		require.NotPanics(t, func() {
+			_, err = p.CreateKey(ctx, createReq(qrdbsdk.HeadSignatureECDSAP256SHA256))
+		})
+		var unsupported *UnsupportedKeyError
+		require.True(t, errors.As(err, &unsupported))
+		assert.Equal(t, "ECDSA P-384", unsupported.Key)
+	})
 	t.Run("type mismatch", func(t *testing.T) {
 		p := NewHeadSignerProvider()
 		require.NoError(t, p.Bind(fakeCA{signer: ecKey}))
