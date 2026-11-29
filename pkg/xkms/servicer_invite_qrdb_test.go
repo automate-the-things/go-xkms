@@ -76,6 +76,7 @@ type qrdbInviteFixture struct {
 	userID uint64
 	token  string
 	store  *invitetest.Store
+	creds  webauthn.CredentialStore
 }
 
 // newQRDBInviteFixture wires the invite flow to a real standalone qrdb node
@@ -125,7 +126,7 @@ func newQRDBInviteFixture(t *testing.T) *qrdbInviteFixture {
 
 	info, err := svc.createInvite(ctx, qrdbInviteTenant, u.ID, time.Hour)
 	require.NoError(t, err)
-	return &qrdbInviteFixture{inviteFixture: base, ctx: ctx, real: real, hooked: hooked, userID: u.ID, token: info.Token, store: store}
+	return &qrdbInviteFixture{inviteFixture: base, ctx: ctx, real: real, hooked: hooked, userID: u.ID, token: info.Token, store: store, creds: waStores.Credentials}
 }
 
 func (f *qrdbInviteFixture) account(t *testing.T) *qrdbtransport.User {
@@ -336,5 +337,8 @@ func TestFinishInviteRegistration_QRDB_AdminDisableBeforeActivateWins(t *testing
 	})
 	assert.Equal(t, string(qrdbsdk.LifecycleDisabled), f.account(t).Lifecycle, "the activation must not overwrite the disable")
 	assert.ErrorIs(t, err, ErrInviteUnusable)
+	creds, credErr := f.creds.GetByUserID(f.ctx, webauthn.HandleFromUserID(f.userID))
+	require.NoError(t, credErr)
+	assert.Empty(t, creds, "the rejected activation must leave no passkey bound to the disabled account")
 	f.requireNotRedeemed(t)
 }
