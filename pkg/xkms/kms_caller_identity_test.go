@@ -47,3 +47,24 @@ func TestKMSCallerIdentity_RequestTenantIgnored(t *testing.T) {
 		assert.ErrorIs(t, err, ErrKeyNotFound, "%s by globex must not reach acme's key", name)
 	}
 }
+
+// TestKMSCallerIdentity_RotateScopeKeysOwnTenant proves RotateScopeKeys
+// resolves its tenant from the caller identity: an acme caller with an empty
+// request rotates acme's keys and never globex's.
+func TestKMSCallerIdentity_RotateScopeKeysOwnTenant(t *testing.T) {
+	svc := setupDeriveService(t)
+	genKey(t, svc, "acme", "acme-aead", "aes-256-gcm", 0)
+	genKey(t, svc, "globex", "globex-aead", "aes-256-gcm", 0)
+
+	resp, err := svc.RotateScopeKeys(identityCtx("acme"), &transport.RotateScopeKeysRequest{})
+	if !assert.NoError(t, err) {
+		return
+	}
+	var ids []string
+	for _, r := range resp.Results {
+		ids = append(ids, r.KeyID)
+	}
+	assert.Equal(t, "acme", resp.TenantID)
+	assert.Contains(t, ids, "acme-aead")
+	assert.NotContains(t, ids, "globex-aead")
+}
