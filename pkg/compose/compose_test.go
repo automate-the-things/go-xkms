@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/nodecreds"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	tpmstore "github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -82,11 +83,13 @@ func platformCtx() context.Context {
 func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 	t.Helper()
 	leases, _ := barriertest.NewStandaloneCoordinator(t)
+	registry := hostdeps.NewBarrierRegistry(t)
 	return Deps{
 		Service:            svc,
 		Storage:            memoryStorage(t),
 		DAOs:               testutil.NewMemoryDAOFactory(),
-		BarrierRegistry:    hostdeps.NewBarrierRegistry(t),
+		BarrierRegistry:    registry,
+		NodeCredentials:    nodecreds.FromBarrier(t, registry.SystemBarrier()),
 		TenantStores:       testutil.NewTenantStores(),
 		PIN:                hostdeps.NewPINBackend(t, "so-pin-123456", "user-pin-654321"),
 		PlatformSealer:     &PlatformSealer{Strategy: "passphrase", Sealer: hostdeps.NewSealer(t)},

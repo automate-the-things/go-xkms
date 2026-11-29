@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/nodecreds"
 )
 
 // errGeneric is a sentinel error used in mock stores to simulate failures
@@ -172,7 +173,7 @@ func TestNewService_ManualStrategy_NilLogger(t *testing.T) {
 
 func TestNewService_BarrierStrategy(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -395,7 +396,7 @@ func TestSubmitCredential_EmptyValue(t *testing.T) {
 
 func TestSubmitCredential_NonManual_DelegatesToStore(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -481,7 +482,7 @@ func TestAutoUnsealAvailable_Manual(t *testing.T) {
 
 func TestAutoUnsealAvailable_Barrier(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -531,7 +532,7 @@ func TestStrategy(t *testing.T) {
 				store = newTestPlatformStore(t, barrier)
 			}
 
-			svc, err := New(&Config{Strategy: tt.strategy}, store, barrier, testLogger())
+			svc, err := New(&Config{Strategy: tt.strategy}, store, nodecreds.FromBarrier(t, barrier), testLogger())
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -546,7 +547,7 @@ func TestStrategy(t *testing.T) {
 
 func TestStoreRetrieveCredential_Barrier(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -569,7 +570,7 @@ func TestStoreRetrieveCredential_Barrier(t *testing.T) {
 
 func TestRetrieveCredential_Barrier_NotFound(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -684,7 +685,7 @@ func TestStoreCredential_Manual_Overwrite(t *testing.T) {
 
 func TestStoreCredential_Barrier_Overwrite(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -826,7 +827,7 @@ func TestRetrieveCredential_Manual_ReturnIsolation(t *testing.T) {
 // Using a sealed (not-yet-unsealed) barrier guarantees ErrSealed is returned.
 func TestStoreCredential_Barrier_BackendError(t *testing.T) {
 	barrier := newSealedBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -848,7 +849,7 @@ func TestStoreCredential_Barrier_BackendError(t *testing.T) {
 // branch when barrier.Delete returns a non-ErrNotFound error.
 func TestDeleteCredential_Barrier_BackendError(t *testing.T) {
 	barrier := newSealedBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -988,7 +989,7 @@ func TestListCredentials_NeverReturnsValues(t *testing.T) {
 // stored, with the storage namespace stripped back off.
 func TestListCredentials_Barrier(t *testing.T) {
 	barrier := newTestBarrier(t)
-	svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+	svc, err := New(&Config{Strategy: "barrier"}, nil, nodecreds.FromBarrier(t, barrier), testLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

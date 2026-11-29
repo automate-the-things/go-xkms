@@ -267,6 +267,9 @@ type Server struct {
 	// a node seal.
 	barrierRegistry *seal.BarrierRegistry
 
+	// nodeCredentials is the embedded qrdb node's credential service.
+	nodeCredentials credentialspkg.NodeCredentials
+
 	// tenantStores resolves each tenant's system-database store, behind that
 	// tenant's barrier; nil without a node seal.
 	tenantStores qrdbsdk.TenantStoreResolver
@@ -1808,7 +1811,7 @@ func (s *Server) detachAEADNonceStore() {
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.nodeCredentials)
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}

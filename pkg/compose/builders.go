@@ -187,11 +187,11 @@ func BuildPlatformStore(logger *slog.Logger, open StorageFactory, ps PlatformSea
 // BuildCredentialService builds the backend credential service for strategy
 // ("" selects "manual"). The "barrier" strategy stores in barrier; every
 // other non-manual strategy stores in platformStore.
-func BuildCredentialService(logger *slog.Logger, strategy string, platformStore seal.PlatformStore, barrier *seal.Barrier) (*credentialspkg.Service, error) {
+func BuildCredentialService(logger *slog.Logger, strategy string, platformStore seal.PlatformStore, node credentialspkg.NodeCredentials) (*credentialspkg.Service, error) {
 	if strategy == "" {
 		strategy = defaultCredentialMode
 	}
-	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: strategy}, platformStore, barrier, orDefault(logger))
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: strategy}, platformStore, node, orDefault(logger))
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureCredentials, Err: err}
 	}
