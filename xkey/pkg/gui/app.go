@@ -2608,6 +2608,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	}
 	if factory != nil {
 		tpmParams.Backend = factory.KeyBackend()
+		tpmParams.CertStore = xkmssdk.NewTPMBlobCertStore(a.log, factory.KeyBackend())
 	}
 
 	tpm, err := a.newTPM(tpmParams)

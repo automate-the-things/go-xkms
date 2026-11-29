@@ -257,6 +257,10 @@ type TPMStorageFactory = store.StorageFactory
 // DAO factory.
 var NewTPMStorageFactory = store.NewStorageFactory
 
+// NewTPMBlobCertStore builds the TPM certificate store over a key backend,
+// where certificates whose config names no NV handle are kept.
+var NewTPMBlobCertStore = store.NewBlobCertStore
+
 // TPMBlobStore keeps TPM key blobs as TPMBlob entities in the tpm2 database
 // of a DAO factory, one tenant per store.
 type TPMBlobStore = store.BlobStore
