@@ -681,3 +681,50 @@ func TestSelection_HIDCancelledDeferralEndsGrant(t *testing.T) {
 	require.Equal(t, []byte{StatusOK}, mcStatus)
 	require.Equal(t, int32(2), d.up.calls.Load(), "a cancelled GetAssertion leaves no Selection grant")
 }
+
+// racingUPHandler approves every request after running onApprove once.
+type racingUPHandler struct {
+	calls     atomic.Int32
+	onApprove func()
+}
+
+func (h *racingUPHandler) RequestUserPresence(_ context.Context, _ *UserPresenceRequest) (*UserPresenceResult, error) {
+	if h.calls.Add(1) == 1 && h.onApprove != nil {
+		h.onApprove()
+	}
+	return &UserPresenceResult{Approved: true}, nil
+}
+
+func (h *racingUPHandler) RequestUserVerification(context.Context, *UserVerificationRequest) (*UserVerificationResult, error) {
+	return nil, ErrUserVerificationDenied
+}
+
+func TestSelection_CancelRacingApprovalLeavesNoGrant(t *testing.T) {
+	t.Parallel()
+	const ch = uint32(0x01000003)
+	h := &racingUPHandler{}
+	config := DefaultConfig()
+	config.Storage = NewMemoryStorage()
+	config.UserPresenceHandler = h
+	auth, err := NewAuthenticator(config)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auth.Close() })
+
+	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), ch))
+	defer cancel()
+	// The CANCEL lands after the user approved but before the handler returns.
+	h.onApprove = func() {
+		cancel()
+		auth.clearChannelPresenceGrant(ch)
+	}
+	resp, err := auth.ProcessCBORWithContext(ctx, CmdSelection, nil)
+	require.NoError(t, err)
+	require.Equal(t, byte(StatusKeepaliveCancel), resp[0])
+	require.False(t, auth.hasPresenceGrant(WithCTAPHIDChannel(context.Background(), ch)))
+
+	resp, err = auth.ProcessCBORWithContext(WithCTAPHIDChannel(context.Background(), ch),
+		CmdMakeCredential, selMakeCredentialData(t, false))
+	require.NoError(t, err)
+	require.Equal(t, byte(StatusOK), resp[0])
+	require.Equal(t, int32(2), h.calls.Load(), "a cancelled Selection leaves no grant")
+}
