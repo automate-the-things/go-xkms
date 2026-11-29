@@ -15,9 +15,9 @@ shipped once.
 `web/app/` is a single Svelte 5 SPA. It is served three ways from the same
 build:
 
-1. **Server-hosted** — embedded in `xkmsd` and mounted at `/ui/` when the
-   binary is built with the `ui` build tag (`web/embed.go`,
-   `pkg/webui.MountChi`).
+1. **Server-hosted** — embedded in every default `xkmsd` build and mounted
+   at `/ui/` (`web/embed.go`, `pkg/webui.MountChi`). The `noui` build tag
+   gives the headless binary, which answers 404 at `/ui/`.
 2. **Desktop, remote** — the Wails v2 shell in `web/desktop/` (its own Go
    module, command `xkms-console`) points the same SPA at a remote `xkmsd`
    over `XKMS_SERVER_URL` or a saved bookmark.
@@ -58,7 +58,7 @@ and xkey's Wails shell look similar from the outside.
 | Piece | Package |
 |---|---|
 | The SPA | `web/app/` (Svelte 5 + Vite 6 + Tailwind 4 + daisyUI) |
-| Server-hosted embed | `web/embed.go` (`//go:build ui`), `web/embed_stub.go` (`//go:build !ui`) |
+| Server-hosted embed | `web/embed.go` (`//go:build !noui`), `web/embed_stub.go` (`//go:build noui`) |
 | SPA file server | `pkg/webui` (`NewHandler`, `MountChi`, `NormalizePrefix`) — the same package a chi router in `pkg/acme/gui/webui` wraps for the ACME client's own SPA |
 | Desktop shell | `web/desktop/` (own `go.mod`, command `xkms-console`) |
 | Loopback engine launcher | `pkg/server/loopback` |
