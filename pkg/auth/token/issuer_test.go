@@ -21,8 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,6 +42,46 @@ func testKeyAttrs() *types.KeyAttributes {
 		SignatureAlgorithm: x509.ECDSAWithSHA256,
 		Hash:               stdcrypto.SHA256,
 	}
+}
+
+// fixedQRDBAuthenticator authenticates every request as one identity.
+type fixedQRDBAuthenticator struct {
+	id *qrdbsdk.Identity
+}
+
+func newFixedQRDBAuthenticator(id *qrdbsdk.Identity) *fixedQRDBAuthenticator {
+	return &fixedQRDBAuthenticator{id: id}
+}
+
+func (a *fixedQRDBAuthenticator) Authenticate(context.Context) (*qrdbsdk.Identity, error) {
+	cp := *a.id
+	return &cp, nil
+}
+
+func (a *fixedQRDBAuthenticator) Name() string { return "fixed" }
+
+// Users returns a read-only store holding only the identity's own active account.
+func (a *fixedQRDBAuthenticator) Users() qrdbsdk.UserServicer {
+	return fixedQRDBUsers{id: a.id}
+}
+
+type fixedQRDBUsers struct {
+	qrdbsdk.UserServicer
+	id *qrdbsdk.Identity
+}
+
+func (u fixedQRDBUsers) GetUserByUsername(_ context.Context, tenantID, username string) (*qrdbsdk.User, error) {
+	if tenantID != u.id.TenantID || username != u.id.Subject {
+		return nil, &qrdbsdk.UserNotFoundError{}
+	}
+	return &qrdbsdk.User{
+		ID:         1,
+		Username:   u.id.Subject,
+		TenantID:   u.id.TenantID,
+		RoleIDs:    append([]string(nil), u.id.Roles...),
+		Attributes: u.id.Attributes,
+		Lifecycle:  qrdbsdk.LifecycleActive,
+	}, nil
 }
 
 // newTestIssuer builds an issuer over a fresh software ECDSA P-256 key and an
@@ -147,7 +186,7 @@ func TestMint_AccessTokenVerifiesThroughJWTAuthenticator(t *testing.T) {
 		Issuer:     issuer.IssuerName(),
 		Audience:   issuer.Audience(),
 		HeaderName: "Authorization",
-		Users: auth.UserServiceRecords(authtest.NewFixedAuthenticator(&qrdbauth.Identity{
+		Users: auth.UserServiceRecords(newFixedQRDBAuthenticator(&qrdbsdk.Identity{
 			Subject: "alice", TenantID: "tenant-a", Roles: []string{"admin", "operator"},
 		}).Users()),
 	})

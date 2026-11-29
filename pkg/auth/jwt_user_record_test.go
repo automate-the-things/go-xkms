@@ -11,9 +11,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
-	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 )
@@ -53,12 +50,95 @@ func signUserRecordTestJWT(t *testing.T, subject string, roles []string) string 
 // established may list backends.
 func authorizeThroughQRDB(t *testing.T, id *Identity) error {
 	t.Helper()
-	authz := rbac.New(authtest.BuiltInRoles(t, qrdbsdk.SystemTenantID))
-	return authz.Authorize(context.Background(), &qrdbauth.Identity{
+	authz := qrdbsdk.NewRBACAuthorizer(newBuiltInRoleStore(qrdbsdk.SystemTenantID))
+	return authz.Authorize(context.Background(), &qrdbsdk.Identity{
 		Subject:  id.Subject,
 		TenantID: id.TenantID,
 		Roles:    id.Roles,
 	}, "backends", "list")
+}
+
+// fixedQRDBAuthenticator authenticates every request as one identity.
+type fixedQRDBAuthenticator struct {
+	id *qrdbsdk.Identity
+}
+
+func newFixedQRDBAuthenticator(id *qrdbsdk.Identity) *fixedQRDBAuthenticator {
+	return &fixedQRDBAuthenticator{id: id}
+}
+
+func (a *fixedQRDBAuthenticator) Authenticate(context.Context) (*qrdbsdk.Identity, error) {
+	cp := *a.id
+	return &cp, nil
+}
+
+func (a *fixedQRDBAuthenticator) Name() string { return "fixed" }
+
+// Users returns a read-only store holding only the identity's own active account.
+func (a *fixedQRDBAuthenticator) Users() qrdbsdk.UserServicer {
+	return fixedQRDBUsers{id: a.id}
+}
+
+type fixedQRDBUsers struct {
+	qrdbsdk.UserServicer
+	id *qrdbsdk.Identity
+}
+
+func (u fixedQRDBUsers) GetUserByUsername(_ context.Context, tenantID, username string) (*qrdbsdk.User, error) {
+	if tenantID != u.id.TenantID || username != u.id.Subject {
+		return nil, &qrdbsdk.UserNotFoundError{}
+	}
+	return &qrdbsdk.User{
+		ID:         1,
+		Username:   u.id.Subject,
+		TenantID:   u.id.TenantID,
+		RoleIDs:    append([]string(nil), u.id.Roles...),
+		Attributes: u.id.Attributes,
+		Lifecycle:  qrdbsdk.LifecycleActive,
+	}, nil
+}
+
+// builtInRoleStore is a read-only role store holding one tenant's built-in roles.
+type builtInRoleStore struct {
+	qrdbsdk.RoleServicer
+	roles []*qrdbsdk.Role
+}
+
+func newBuiltInRoleStore(tenantID string) *builtInRoleStore {
+	return &builtInRoleStore{roles: qrdbsdk.BuiltInRoles(tenantID)}
+}
+
+func (s *builtInRoleStore) find(match func(*qrdbsdk.Role) bool) (*qrdbsdk.Role, bool) {
+	for _, r := range s.roles {
+		if match(r) {
+			return r, true
+		}
+	}
+	return nil, false
+}
+
+func (s *builtInRoleStore) GetRole(_ context.Context, id string) (*qrdbsdk.Role, error) {
+	if r, ok := s.find(func(r *qrdbsdk.Role) bool { return r.ID == id || r.Name == id }); ok {
+		return r, nil
+	}
+	return nil, &qrdbsdk.RoleNotFoundError{ID: id}
+}
+
+func (s *builtInRoleStore) GetRoleByName(_ context.Context, tenantID, name string) (*qrdbsdk.Role, error) {
+	if r, ok := s.find(func(r *qrdbsdk.Role) bool { return r.TenantID == tenantID && r.Name == name }); ok {
+		return r, nil
+	}
+	return nil, &qrdbsdk.RoleNotFoundError{ID: name}
+}
+
+func (s *builtInRoleStore) ResolvePermissions(_ context.Context, roleIDs []string) ([]qrdbsdk.Permission, error) {
+	var perms []qrdbsdk.Permission
+	for _, id := range roleIDs {
+		if r, ok := s.find(func(r *qrdbsdk.Role) bool { return r.ID == id || r.Name == id }); ok && !r.Deleting {
+			perms = append(perms, r.Permissions...)
+		}
+	}
+	return perms, nil
 }
 
 func TestJWTAuthenticator_RolesComeOnlyFromBoundUserRecord(t *testing.T) {
@@ -67,7 +147,7 @@ func TestJWTAuthenticator_RolesComeOnlyFromBoundUserRecord(t *testing.T) {
 
 	t.Run("claims-only admin is denied", func(t *testing.T) {
 		// The user store holds another account; subject has no record.
-		other := authtest.NewFixedAuthenticator(&qrdbauth.Identity{
+		other := newFixedQRDBAuthenticator(&qrdbsdk.Identity{
 			Subject: "someone-else", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole},
 		})
 		a := newUserRecordJWTAuthenticator(t, UserServiceRecords(other.Users()))
@@ -81,7 +161,7 @@ func TestJWTAuthenticator_RolesComeOnlyFromBoundUserRecord(t *testing.T) {
 	})
 
 	t.Run("subject bound to a record holding system Admin is allowed", func(t *testing.T) {
-		bound := authtest.NewFixedAuthenticator(&qrdbauth.Identity{
+		bound := newFixedQRDBAuthenticator(&qrdbsdk.Identity{
 			Subject: subject, TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole},
 		})
 		a := newUserRecordJWTAuthenticator(t, UserServiceRecords(bound.Users()))
@@ -101,7 +181,7 @@ func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
 	static := NewStaticTokenAuthenticator("per-launch", owner)
 
 	t.Run("no record holds no role and is denied", func(t *testing.T) {
-		other := authtest.NewFixedAuthenticator(&qrdbauth.Identity{Subject: "someone-else", TenantID: qrdbsdk.SystemTenantID})
+		other := newFixedQRDBAuthenticator(&qrdbsdk.Identity{Subject: "someone-else", TenantID: qrdbsdk.SystemTenantID})
 		a := BindUserRecords(static, func() UserRecordLookup { return UserServiceRecords(other.Users()) })
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = "127.0.0.1:50000"
@@ -113,7 +193,7 @@ func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
 	})
 
 	t.Run("record holding system Admin is allowed", func(t *testing.T) {
-		bound := authtest.NewFixedAuthenticator(&qrdbauth.Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}})
+		bound := newFixedQRDBAuthenticator(&qrdbsdk.Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}})
 		a := BindUserRecords(static, func() UserRecordLookup { return UserServiceRecords(bound.Users()) })
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = "127.0.0.1:50000"
