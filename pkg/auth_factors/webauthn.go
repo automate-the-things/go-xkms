@@ -16,7 +16,6 @@ package auth_factors
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
@@ -94,23 +93,13 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 		return &qrdbsdk.FactorTypeUnsupportedError{Type: string(factor.Type)}
 	}
 
-	// Confirm the credential id matches what was enrolled. The challenge
-	// either passes the credential id explicitly (preferred — the WebAuthn
-	// assertion itself carries it) or we trust the FactorID alone.
+	// Early refusal only: the binding decision uses the verified credential.
 	if credID := challenge.MethodMetadata["credential_id"]; credID != "" {
 		if !bytes.Equal([]byte(credID), factor.Credential) && credID != string(factor.Credential) {
 			return &CredentialMismatchError{}
 		}
 	}
 
-	// Look up the underlying webauthn user by handle. The factor's
-	// UserID is the qrdb uint64 user id; xkms webauthn uses an 8-byte
-	// big-endian byte handle. xkmswebauthn.HandleFromUserID is the single
-	// source of truth for that encoding (see pkg/webauthn/qrdb_userstore.go).
-	// A caller that passes an opaque handle through
-	// MethodMetadata["user_handle_b64"] wins out; otherwise we derive the
-	// handle from factor.UserID so the assertion is scoped to the owning
-	// user rather than relying solely on the discoverable-credential flow.
 	if challenge.MethodMetadata == nil {
 		return &MissingMethodMetadataError{Field: "session_id"}
 	}
@@ -135,26 +124,21 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 		return &SignatureVerifyError{Reason: "parse webauthn assertion: " + err.Error()}
 	}
 
-	// Resolve the WebAuthn user handle. An explicit caller-supplied handle
-	// wins; otherwise we derive it from the factor's qrdb uint64 user id so
-	// the assertion is bound to the owning user. A zero UserID leaves the
-	// handle nil, driving the discoverable-credential flow where the
-	// assertion's credential id identifies the user within the session.
-	var userID []byte
-	if uh := challenge.MethodMetadata["user_handle_b64"]; uh != "" {
-		if decoded, derr := base64.RawURLEncoding.DecodeString(uh); derr == nil {
-			userID = decoded
-		}
-	}
-	if userID == nil && factor.UserID != 0 {
-		userID = xkmswebauthn.HandleFromUserID(factor.UserID)
+	// FinishAssertion verifies the assertion signature, RP id/origin, and
+	// sign counter against the stored credential and consumes the session.
+	// The session alone decides the ceremony; caller metadata is not used.
+	user, verifiedCredID, ferr := v.service.FinishAssertion(ctx, sessionID, parsed)
+	if ferr != nil {
+		return &SignatureVerifyError{Reason: "webauthn assertion verification failed: " + ferr.Error()}
 	}
 
-	// FinishLogin verifies the assertion signature, RP id/origin, and sign
-	// counter against the stored credential and consumes the session. A nil
-	// error means the proof-of-possession is valid.
-	if _, _, ferr := v.service.FinishLogin(ctx, sessionID, userID, parsed); ferr != nil {
-		return &SignatureVerifyError{Reason: "webauthn assertion verification failed: " + ferr.Error()}
+	// A valid assertion satisfies only the factor that names the credential
+	// go-webauthn verified, owned by the user that credential belongs to.
+	if len(verifiedCredID) == 0 || !bytes.Equal(verifiedCredID, factor.Credential) {
+		return &CredentialMismatchError{}
+	}
+	if factor.UserID == 0 || user == nil || !bytes.Equal(user.WebAuthnID(), xkmswebauthn.HandleFromUserID(factor.UserID)) {
+		return &FactorUserMismatchError{}
 	}
 	return nil
 }
@@ -250,6 +234,15 @@ type CredentialMismatchError struct{}
 // Error implements error.
 func (e *CredentialMismatchError) Error() string {
 	return "auth_factors: challenge credential does not match persisted factor"
+}
+
+// FactorUserMismatchError is returned when the user a verified assertion
+// authenticated is not the user that owns the persisted factor.
+type FactorUserMismatchError struct{}
+
+// Error implements error.
+func (e *FactorUserMismatchError) Error() string {
+	return "auth_factors: authenticated user does not own persisted factor"
 }
 
 // MissingMethodMetadataError is returned when the challenge omits a
