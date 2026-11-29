@@ -160,10 +160,59 @@ func WithXKMSFactorVerifiers(o AuthFactorOptions) []embedded.Option {
 			opts = append(opts, embedded.WithFactorVerifier(verifierAdapter{piv: v}))
 		}
 	}
-	// PKCS#11 is always registered — it has no external dependencies.
-	pkcs11v := auth_factors.NewPKCS11FactorVerifier()
-	opts = append(opts, embedded.WithFactorVerifier(verifierAdapter{pkcs11: pkcs11v}))
+	// PKCS#11 is always registered, together with a refusing verifier for each factor type whose dependency is unset.
+	base := []embedded.Option{embedded.WithFactorVerifier(verifierAdapter{pkcs11: auth_factors.NewPKCS11FactorVerifier()})}
+	for _, r := range missingFactorVerifiers(o) {
+		base = append(base, embedded.WithFactorVerifier(r))
+	}
+	opts = append(opts, func(t *embedded.Transport) {
+		for _, apply := range base {
+			apply(t)
+		}
+	})
 	return opts
+}
+
+// FactorVerifierNotConfiguredError reports a factor type whose verifier has no configured dependency.
+type FactorVerifierNotConfiguredError struct {
+	Type qrdbtransport.FactorType
+}
+
+func (e *FactorVerifierNotConfiguredError) Error() string {
+	return "xkms: no verifier configured for factor type " + string(e.Type)
+}
+
+// refusingVerifier refuses every proof for one factor type.
+type refusingVerifier struct {
+	factorType qrdbtransport.FactorType
+}
+
+func (r refusingVerifier) Type() qrdbtransport.FactorType { return r.factorType }
+
+func (r refusingVerifier) Verify(context.Context, *qrdb.AuthFactor, qrdbtransport.VerifyChallenge) error {
+	return &FactorVerifierNotConfiguredError{Type: r.factorType}
+}
+
+// missingFactorVerifiers returns a refusing verifier for fido2 and piv when their dependency is unset or invalid.
+func missingFactorVerifiers(o AuthFactorOptions) []refusingVerifier {
+	var out []refusingVerifier
+	webauthnOK := false
+	if o.WebAuthnService != nil {
+		_, err := auth_factors.NewWebAuthnFactorVerifier(o.WebAuthnService)
+		webauthnOK = err == nil
+	}
+	if !webauthnOK {
+		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2})
+	}
+	pivOK := false
+	if o.PIVRoots != nil {
+		_, err := auth_factors.NewPIVHardwareFactorVerifier(o.PIVRoots, o.PIVIntermediates)
+		pivOK = err == nil
+	}
+	if !pivOK {
+		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV})
+	}
+	return out
 }
 
 // verifierAdapter glues a single xkms factor verifier into qrdb's
