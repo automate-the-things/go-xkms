@@ -404,6 +404,10 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("%v", err)}
 	}
 
+	if err := requireGuardedDelete(b.storage); err != nil {
+		return err
+	}
+
 	keyID := attrs.ID()
 
 	// Blob first, ownership record second; a retry tolerates a missing blob.
@@ -427,6 +431,14 @@ func (b *PKCS8Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes
 // releaseStaleMetadata removes the metadata record of keyID only while it is
 // not bound to a stored blob, through a compare-and-delete on the bytes read,
 // so a key another instance creates under the same ID keeps its record.
+// requireGuardedDelete refuses storage that cannot compare-and-delete the metadata record a delete releases.
+func requireGuardedDelete(s storage.Backend) error {
+	if _, ok := s.(storage.CompareAndDeleter); !ok || !storage.GuardedWritesAvailable(s) {
+		return &errs.Wrapped{Msg: "key storage cannot release key metadata", Err: storage.ErrCompareAndDeleteUnsupported}
+	}
+	return nil
+}
+
 func (b *PKCS8Backend) releaseStaleMetadata(ctx context.Context, keyID string) (bool, error) {
 	metaKey := metadataPath(keyID)
 	data, err := b.storage.Get(ctx, metaKey)
@@ -447,11 +459,10 @@ func (b *PKCS8Backend) releaseStaleMetadata(ctx context.Context, keyID string) (
 		}
 	}
 
-	cad, ok := b.storage.(storage.CompareAndDeleter)
-	if !ok {
-		return false, &errs.Wrapped{Msg: "failed to delete key metadata", Err: errors.New("storage backend does not support compare-and-delete")}
+	if err := requireGuardedDelete(b.storage); err != nil {
+		return false, err
 	}
-	deleted, err := cad.CompareAndDelete(ctx, metaKey, data)
+	deleted, err := b.storage.(storage.CompareAndDeleter).CompareAndDelete(ctx, metaKey, data)
 	if err != nil {
 		return false, &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
 	}
