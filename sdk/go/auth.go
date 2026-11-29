@@ -149,7 +149,8 @@ type AuthFactorOptions struct {
 // Verifiers are registered only when their dependencies are present.
 // The PKCS#11 verifier is always registered — it has no external
 // dependencies (the enrolled public key is embedded in the factor
-// record). Missing WebAuthn/PIV dependencies are not an error.
+// record). Missing WebAuthn/PIV dependencies are not an error: those
+// types, and mtls, get a verifier that refuses every login.
 func WithXKMSFactorVerifiers(o AuthFactorOptions) []embedded.Option {
 	var opts []embedded.Option
 	var base []embedded.Option
@@ -202,6 +203,8 @@ func xkmsFactorVerifiers(o AuthFactorOptions) []embedded.FactorVerifier {
 	} else {
 		out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypePIV})
 	}
+	// No mtls login verifier is configurable here, so mtls logins are refused.
+	out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeMTLS})
 	return append(out, verifierAdapter{pkcs11: auth_factors.NewPKCS11FactorVerifier()})
 }
 
@@ -238,7 +241,7 @@ func (r refusingVerifier) Verify(context.Context, *qrdb.AuthFactor, qrdbtranspor
 func missingFactorVerifiers(o AuthFactorOptions) []refusingVerifier {
 	var out []refusingVerifier
 	for _, v := range xkmsFactorVerifiers(o) {
-		if r, ok := v.(refusingVerifier); ok {
+		if r, ok := v.(refusingVerifier); ok && r.factorType != qrdbtransport.FactorTypeMTLS {
 			out = append(out, r)
 		}
 	}
