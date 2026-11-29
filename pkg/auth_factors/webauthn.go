@@ -134,18 +134,23 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 	// FinishAssertion verifies the assertion signature, RP id/origin, and
 	// sign counter against the stored credential and consumes the session.
 	// The session alone decides the ceremony; caller metadata is not used.
-	user, verifiedCredID, ferr := v.service.FinishAssertion(ctx, sessionID, parsed)
-	if ferr != nil {
+	// The binding check runs inside FinishAssertion, before the stored sign
+	// counter and LastUsedAt move: a valid assertion satisfies only the factor
+	// that names the credential go-webauthn verified, owned by its user.
+	var bindErr error
+	bind := func(user xkmswebauthn.User, verifiedCredID []byte) error {
+		if len(verifiedCredID) == 0 || !bytes.Equal(verifiedCredID, factor.Credential) {
+			bindErr = &CredentialMismatchError{}
+		} else if factor.UserID == 0 || user == nil || !bytes.Equal(user.WebAuthnID(), xkmswebauthn.HandleFromUserID(factor.UserID)) {
+			bindErr = &FactorUserMismatchError{}
+		}
+		return bindErr
+	}
+	if _, _, ferr := v.service.FinishAssertion(ctx, sessionID, parsed, bind); ferr != nil {
+		if bindErr != nil {
+			return bindErr
+		}
 		return &SignatureVerifyError{Reason: "webauthn assertion verification failed: " + ferr.Error()}
-	}
-
-	// A valid assertion satisfies only the factor that names the credential
-	// go-webauthn verified, owned by the user that credential belongs to.
-	if len(verifiedCredID) == 0 || !bytes.Equal(verifiedCredID, factor.Credential) {
-		return &CredentialMismatchError{}
-	}
-	if factor.UserID == 0 || user == nil || !bytes.Equal(user.WebAuthnID(), xkmswebauthn.HandleFromUserID(factor.UserID)) {
-		return &FactorUserMismatchError{}
 	}
 	return nil
 }

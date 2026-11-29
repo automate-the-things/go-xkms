@@ -596,7 +596,7 @@ func (s *Service) FinishLogin(ctx context.Context, sessionID string, userID []by
 		return "", nil, ErrNotConfigured
 	}
 
-	user, _, err := s.finishLoginUser(ctx, sessionID, response)
+	user, _, err := s.finishLoginUser(ctx, sessionID, response, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -614,7 +614,7 @@ func (s *Service) FinishLogin(ctx context.Context, sessionID string, userID []by
 // token pair. The refresh token is empty when the configured generator does
 // not implement TokenPairGenerator. userID is advisory only; see FinishLogin.
 func (s *Service) FinishLoginPair(ctx context.Context, sessionID string, userID []byte, response *protocol.ParsedCredentialAssertionData) (*TokenPair, User, error) {
-	user, _, err := s.finishLoginUser(ctx, sessionID, response)
+	user, _, err := s.finishLoginUser(ctx, sessionID, response, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -631,14 +631,19 @@ func (s *Service) FinishLoginPair(ctx context.Context, sessionID string, userID 
 // returns the authenticated user with the ID of the credential go-webauthn
 // verified. Callers that bind the assertion to an enrolled factor compare
 // against these values, never against caller-supplied identifiers.
-func (s *Service) FinishAssertion(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData) (User, []byte, error) {
-	return s.finishLoginUser(ctx, sessionID, response)
+func (s *Service) FinishAssertion(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData, bind AssertionBindingCheck) (User, []byte, error) {
+	return s.finishLoginUser(ctx, sessionID, response, bind)
 }
+
+// AssertionBindingCheck decides whether a verified assertion's user and
+// credential id satisfy the caller; a non-nil error refuses the login before
+// the stored credential is updated.
+type AssertionBindingCheck func(user User, credentialID []byte) error
 
 // finishLoginUser runs the login ceremony through credential-counter update,
 // returning the authenticated user and the verified credential ID. Token
 // minting is the caller's choice.
-func (s *Service) finishLoginUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData) (User, []byte, error) {
+func (s *Service) finishLoginUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData, bind AssertionBindingCheck) (User, []byte, error) {
 	if !s.configured {
 		return nil, nil, ErrNotConfigured
 	}
@@ -720,6 +725,11 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	if standingErr := CheckAccountStanding(user); standingErr != nil {
 		s.logStandingRefusal("finish login", standingErr)
 		return nil, nil, NewVerificationError("validate login", nil)
+	}
+	if bind != nil {
+		if err := bind(user, credential.ID); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Update credential sign counter
