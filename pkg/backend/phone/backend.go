@@ -323,6 +323,12 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrInvalidResponse
 	}
 
+	// An ML-DSA key must live in the phone's TEE or StrongBox.
+	if _, isMLDSA := mldsaParameters(keyInfo.Algorithm); isMLDSA &&
+		!keyInfo.StrongBoxBacked && !hardwareSecurityLevel(keyInfo.SecurityLevel) {
+		return nil, ErrInsufficientSecurityLevel
+	}
+
 	// Retrieve the public key in DER format.
 	pubResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
 		KeyID:  attrs.CN,
