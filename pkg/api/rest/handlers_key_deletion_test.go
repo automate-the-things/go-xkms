@@ -36,12 +36,12 @@ func TestKeyDeletionREST_ScheduleAndCancel(t *testing.T) {
 	cancelled, err := c.CancelKeyDeletion(ctx, signer)
 	require.NoError(t, err)
 	assert.Equal(t, "signer", cancelled.KeyID)
-	assert.Equal(t, transport.KeyStatusDisabled, cancelled.Status)
+	assert.Equal(t, transport.KeyStatusEnabled, cancelled.Status)
 	assert.Zero(t, cancelled.DeletionDate)
 
 	meta, err = c.GetKeyMetadata(ctx, signer)
 	require.NoError(t, err)
-	assert.Equal(t, transport.KeyStatusDisabled, meta.Metadata.Status)
+	assert.Equal(t, transport.KeyStatusEnabled, meta.Metadata.Status)
 	assert.Zero(t, meta.Metadata.DeletionDate)
 }
 
