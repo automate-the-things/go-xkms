@@ -82,8 +82,13 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 
 func enrolBindingAccount(t *testing.T, svc *xkmswebauthn.Service, rp virtualwebauthn.RelyingParty, email, factorID string) bindingAccount {
 	t.Helper()
+	return enrolBindingAccountWithCredential(t, svc, rp, email, factorID, newEC2Credential(t))
+}
+
+func enrolBindingAccountWithCredential(t *testing.T, svc *xkmswebauthn.Service, rp virtualwebauthn.RelyingParty, email, factorID string, cred virtualwebauthn.Credential) bindingAccount {
+	t.Helper()
 	ctx := context.Background()
-	acct := bindingAccount{email: email, credential: newEC2Credential(t)}
+	acct := bindingAccount{email: email, credential: cred}
 
 	regOptions, regSessionID, err := svc.BeginRegistration(ctx, email, "Passkey User")
 	if err != nil {
