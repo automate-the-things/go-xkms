@@ -56,7 +56,6 @@ func runImportCeremony(t *testing.T, svc *XKMSService, tenantID, keyID, keyType 
 		KeyType:   keyType,
 		KeySize:   keySize,
 		Curve:     curve,
-		TenantID:  tenantID,
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, params.WrappingPublicKey)
@@ -68,7 +67,6 @@ func runImportCeremony(t *testing.T, svc *XKMSService, tenantID, keyID, keyType 
 		WrappingPublicKey: params.WrappingPublicKey,
 		ImportToken:       params.ImportToken,
 		KeySpec:           params.KeySpec,
-		TenantID:          tenantID,
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, wrapped.WrappedKeyMaterial)
@@ -82,7 +80,6 @@ func runImportCeremony(t *testing.T, svc *XKMSService, tenantID, keyID, keyType 
 		WrappedKeyMaterial: wrapped.WrappedKeyMaterial,
 		Algorithm:          wrapped.Algorithm,
 		ImportToken:        params.ImportToken,
-		TenantID:           tenantID,
 	})
 	return err
 }
@@ -185,7 +182,6 @@ func TestImportKeyTenantScoped(t *testing.T) {
 		Backend:   "software",
 		KeyID:     cn,
 		Algorithm: wrapAlg,
-		TenantID:  "acme",
 	})
 	require.NoError(t, err)
 	assert.NotEmpty(t, exported.WrappedKeyMaterial)
@@ -194,7 +190,6 @@ func TestImportKeyTenantScoped(t *testing.T) {
 		Backend:   "software",
 		KeyID:     cn,
 		Algorithm: wrapAlg,
-		TenantID:  "globex",
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrKeyNotFound)
@@ -231,10 +226,9 @@ func TestImportKeyTenantMetadataRoundTrip(t *testing.T) {
 	// verifies under the public key generated outside the service.
 	message := []byte("tenant metadata round trip")
 	signResp, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{
-		Backend:  "software",
-		KeyID:    cn,
-		Data:     message,
-		TenantID: "acme",
+		Backend: "software",
+		KeyID:   cn,
+		Data:    message,
 	})
 	require.NoError(t, err, "the importing tenant must be able to use its own key")
 	digest := sha256.Sum256(message)
@@ -242,10 +236,9 @@ func TestImportKeyTenantMetadataRoundTrip(t *testing.T) {
 
 	// And by nobody else's scope.
 	_, err = svc.Sign(identityCtx("globex"), &transport.SignRequest{
-		Backend:  "software",
-		KeyID:    cn,
-		Data:     message,
-		TenantID: "globex",
+		Backend: "software",
+		KeyID:   cn,
+		Data:    message,
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrKeyNotFound)
@@ -326,7 +319,6 @@ func TestImportKeyUnsupportedProvider(t *testing.T) {
 				WrappedKeyMaterial: []byte("wrapped"),
 				Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
 				ImportToken:        []byte("token"),
-				TenantID:           tenantID,
 			})
 			require.Error(t, err)
 			assert.ErrorIs(t, err, ErrOperationNotSupported)

@@ -223,7 +223,7 @@ func TestSigningPublicKey_EachTenantResolvesItsOwnKey(t *testing.T) {
 func generateSigningKey(t *testing.T, svc *XKMSService, tenant, keyID string) crypto.PublicKey {
 	t.Helper()
 	resp, err := svc.GenerateKey(identityCtx(tenant), &transport.GenerateKeyRequest{
-		KeyID: keyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: tenant,
+		KeyID: keyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))

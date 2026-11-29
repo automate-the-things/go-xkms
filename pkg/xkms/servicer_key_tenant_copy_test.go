@@ -99,7 +99,6 @@ func TestCopyKeyTenantScoped(t *testing.T) {
 		DestBackend:   "software",
 		DestKeyID:     "payments-kek-copy",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "acme",
 	})
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
@@ -153,7 +152,6 @@ func TestCopyKeyRefusesAnotherTenantsKey(t *testing.T) {
 		DestBackend:   "software",
 		DestKeyID:     "stolen-kek",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "globex",
 	})
 	require.Error(t, err, "a key owned by another tenant must not be copyable")
 	assert.True(t, errors.Is(err, ErrKeyNotFound), "unexpected error: %v", err)
@@ -179,7 +177,6 @@ func TestCopyKeyRejectsAnInvalidTenant(t *testing.T) {
 		DestBackend:   "software",
 		DestKeyID:     "shared-kek-copy",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "acme:evil",
 	})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrTenantIDRequired), "unexpected error: %v", err)

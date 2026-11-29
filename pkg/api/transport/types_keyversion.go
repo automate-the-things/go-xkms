@@ -106,10 +106,7 @@ type AllKeyVersionsResponse struct {
 	Count int `json:"count"`
 }
 
-// RotateScopeKeysRequest names the tenant whose keys RotateScopeKeys rotates.
-// A tenant-scoped caller rotates its own tenant and may leave TenantID empty;
-// only a system caller may name another tenant, and an empty TenantID from a
-// system caller is the system tenant's own keys.
+// RotateScopeKeysRequest asks RotateScopeKeys to rotate the caller's tenant keys.
 type RotateScopeKeysRequest struct {
 }
 
