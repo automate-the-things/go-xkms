@@ -1,0 +1,1 @@
+- DeleteKey schedules deletion after the deletion window (default 30 days) when a key-policy store is configured; Verify is allowed on a disabled key, every private-key use stays refused (#2416)
