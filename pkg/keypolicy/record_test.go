@@ -14,6 +14,7 @@
 package keypolicy
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -129,6 +130,20 @@ func TestUse(t *testing.T) {
 	counted := &Record{Policy: &Policy{MaxUsageCount: 1}}
 	assert.True(t, counted.Tracks())
 	assert.False(t, (&Record{Policy: &Policy{}}).Tracks())
+}
+
+func TestUse_CountsEachOperation(t *testing.T) {
+	rec := &Record{KeyID: "k"}
+	rec.Use(OpEncrypt, 5, now)
+	rec.Use(OpEncrypt, 5, now)
+	rec.Use(OpSign, 32, now)
+	assert.Equal(t, map[Operation]uint64{OpEncrypt: 2, OpSign: 1}, rec.OperationCounts)
+
+	data, err := json.Marshal(rec)
+	require.NoError(t, err)
+	var back Record
+	require.NoError(t, json.Unmarshal(data, &back))
+	assert.Equal(t, rec.OperationCounts, back.OperationCounts, "per-operation counts persist with the record")
 }
 
 // TestLevel proves the usage percentage takes the tightest limit and maps

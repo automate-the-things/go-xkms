@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+)
+
+func TestKeyMetadata_ReportsUsageCounters(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 4, WarningPercent: 50})
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+		require.NoError(t, err)
+	}
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(2), stats.Uses)
+	assert.Equal(t, map[string]uint64{string(keypolicy.OpEncrypt): 2}, stats.Operations)
+	assert.Equal(t, uint64(2), stats.SafetyOperations)
+	assert.Equal(t, uint64(12), stats.Bytes)
+	assert.Equal(t, keypolicy.LevelWarning, stats.SafetyLevel)
+	assert.InDelta(t, 50.0, stats.UsagePercent, 0.001)
+	assert.NotZero(t, got.Metadata.LastUsedAt)
+}
+
+func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
+	svc := keyManagementService(t)
+	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("signer"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Zero(t, stats.Uses)
+	assert.Empty(t, stats.Operations)
+	assert.Empty(t, stats.SafetyLevel, "a key without a safety limit has no safety level")
+}
