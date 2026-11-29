@@ -1,0 +1,1 @@
+- **Key metadata usage counters (#2421)** — `KeyMetadata.UsageStats` (`transport.KeyUsageStats`) reports a key's uses, per-operation counts, safety-counted operations and bytes, safety level and usage percent; per-operation counts persist in the key's policy record (`keypolicy.Record.OperationCounts`).
