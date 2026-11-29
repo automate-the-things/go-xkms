@@ -30,6 +30,7 @@ import (
 	"github.com/transparency-dev/merkle/rfc6962"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -262,6 +263,28 @@ func TestWireTransparencyLog_ServesReadsAsServicePrincipal(t *testing.T) {
 	consistency, err := svc.GetTransparencyLogConsistencyProof(ctx, &transport.GetTransparencyLogConsistencyProofRequest{FirstSize: before.Size, SecondSize: head.Size})
 	require.NoError(t, err)
 	require.NoError(t, proof.VerifyConsistency(rfc6962.DefaultHasher, before.Size, head.Size, consistency.Hashes, before.RootHash, head.RootHash))
+}
+
+// A data-tenant User is refused an entry of the system-tenant CA log, while a
+// system-tenant User reads it.
+func TestServiceTransparencyLog_EntryRefusesDataTenantUser(t *testing.T) {
+	s := newTLogCAServer(t, true)
+	opts, err := s.transparencyLogNodeOptions()
+	require.NoError(t, err)
+	startTLogNode(t, s, opts)
+	require.NoError(t, s.initializeCA())
+	_, err = s.ca.IssueCertificate(context.Background(), &ca.CertificateRequest{
+		Subject: ca.Subject{CommonName: "tlog-tenant-b"}, Valid: 30, TenantID: "tenant-b"})
+	require.NoError(t, err)
+
+	dataUser := auth.WithIdentity(context.Background(), &auth.Identity{TenantID: "tenant-a", Roles: []string{"user"}})
+	_, _, err = s.tlogService.Entry(dataUser, 0)
+	var denied *qrdbsdk.CrossTenantDeniedError
+	require.ErrorAs(t, err, &denied)
+
+	systemUser := auth.WithIdentity(context.Background(), &auth.Identity{TenantID: qrdbsdk.SystemTenantID, Roles: []string{"user"}})
+	_, _, err = s.tlogService.Entry(systemUser, 0)
+	require.NoError(t, err)
 }
 
 // TestServiceTransparencyLog_ReadWithoutServiceContext proves a read whose
