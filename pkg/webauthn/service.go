@@ -435,6 +435,12 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 
 	// Convert and store credential
 	cred := FromWebAuthnCredential(user.WebAuthnID(), credential)
+	// The service refuses a registered ID itself, whatever the configured store does on Save.
+	if _, err := s.creds.GetByCredentialID(ctx, cred.ID); err == nil {
+		return nil, WrapError("save credential", ErrCredentialAlreadyExists)
+	} else if !errors.Is(err, ErrCredentialNotFound) {
+		return nil, WrapError("get credential", err)
+	}
 	if err := s.creds.Save(ctx, cred); err != nil {
 		return nil, WrapError("save credential", err)
 	}

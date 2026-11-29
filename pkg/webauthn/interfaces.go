@@ -91,6 +91,7 @@ type SessionStore interface {
 // Credentials are the public key records stored by the Relying Party.
 type CredentialStore interface {
 	// Save stores a new credential.
+	// Returns ErrCredentialAlreadyExists if a credential with the same ID exists.
 	Save(ctx context.Context, cred *Credential) error
 
 	// GetByUserID retrieves all credentials for a user.
