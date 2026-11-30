@@ -160,8 +160,8 @@ services:
       - BOOTSTRAP_DNS_SERVER=coredns:1053
       - BOOTSTRAP_HOSTNAME=bootstrap.test
       - BOOTSTRAP_TLS_CA=/etc/xkms/certs/ca.crt
-      - BOOTSTRAP_ADMIN_CERT=/data/storage/admin-cert.pem
-      - BOOTSTRAP_ADMIN_KEY=/data/storage/admin-key.pem
+      - BOOTSTRAP_ADMIN_CERT=/etc/xkms/certs/admin-client.crt
+      - BOOTSTRAP_ADMIN_KEY=/etc/xkms/certs/admin-client.key
     working_dir: /workspace
     networks:
       - bootstrap-net
@@ -206,8 +206,8 @@ services:
       - BOOTSTRAP_DNS_SERVER=coredns:1053
       - BOOTSTRAP_HOSTNAME=bootstrap.test
       - BOOTSTRAP_TLS_CA=/etc/xkms/certs/ca.crt
-      - BOOTSTRAP_ADMIN_CERT=/data/storage/admin-cert.pem
-      - BOOTSTRAP_ADMIN_KEY=/data/storage/admin-key.pem
+      - BOOTSTRAP_ADMIN_CERT=/etc/xkms/certs/admin-client.crt
+      - BOOTSTRAP_ADMIN_KEY=/etc/xkms/certs/admin-client.key
     working_dir: /workspace/xkey
     networks:
       - bootstrap-net
