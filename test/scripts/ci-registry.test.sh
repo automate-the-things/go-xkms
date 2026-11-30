@@ -51,6 +51,19 @@ cat >"$FAKE_BIN/docker" <<'FAKE'
 #!/bin/bash
 # Fake docker: record each invocation and answer from FAKE_* variables.
 echo "docker $*" >>"$FAKE_LOG"
+# A pull or push records whether the Docker client config it would read holds
+# a stored credential (auths or a credential helper), as the real client would
+# send it: "creds stored" or "creds none".
+case "$1" in
+  pull | push)
+    cfg=${DOCKER_CONFIG:-$HOME/.docker}/config.json
+    if [ -s "$cfg" ] && grep -Eq '"(auths|credsStore|credHelpers)"' "$cfg"; then
+      echo "creds stored $1" >>"$FAKE_LOG"
+    else
+      echo "creds none $1" >>"$FAKE_LOG"
+    fi
+    ;;
+esac
 case "$1" in
   login)
     stdin=$(cat)
@@ -821,6 +834,41 @@ start_case "use: the pool reference on a self-hosted forge runner pulls the pool
 run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted
 called "docker pull --quiet reg.example:5000/ci/$POOL_REF"
 not_called "make "
+
+# A runner's own Docker config with a stored credential for the pool registry
+# and a credential helper: pool operations are anonymous and must not read it
+# (#2302 Codex round 5).
+HOST_DOCKER="$WORK_DIR/host-docker"
+mkdir -p "$HOST_DOCKER"
+printf '%s\n' '{"auths":{"reg.example:5000":{"auth":"aG9zdDpzM2NyM3Q="}},"credsStore":"desktop"}' >"$HOST_DOCKER/config.json"
+
+start_case "use: the pool pull ignores the runner's stored Docker credentials (#2302 Codex round 5)"
+run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted DOCKER_CONFIG="$HOST_DOCKER"
+called "docker pull --quiet reg.example:5000/ci/$POOL_REF"
+called "creds none pull"
+not_called "creds stored"
+
+start_case "pool: a pool image already published is pulled without the runner's stored Docker credentials (#2302 Codex round 5)"
+run_script 0 pool toolchain -- "${POOL_ENV[@]}" DOCKER_CONFIG="$HOST_DOCKER"
+called "docker pull --quiet reg.example:5000/ci/go-xkms-ci-toolchain:0123456789abcdef"
+called "creds none pull"
+not_called "creds stored"
+not_called "make "
+
+start_case "pool: a missing pool image is built and pushed without the runner's stored Docker credentials (#2302 Codex round 5)"
+run_script 0 pool toolchain -- "${POOL_ENV[@]}" DOCKER_CONFIG="$HOST_DOCKER" FAKE_PULL_RC=1
+called "docker push reg.example:5000/ci/go-xkms-ci-toolchain:0123456789abcdef"
+called "creds none push"
+not_called "creds stored"
+
+start_case "pool: with no DOCKER_CONFIG, the runner's ~/.docker credentials are not read either"
+mkdir -p "$WORK_DIR/home/.docker"
+cp "$HOST_DOCKER/config.json" "$WORK_DIR/home/.docker/config.json"
+run_script 0 pool toolchain -- "${POOL_ENV[@]}" FAKE_PULL_RC=1
+called "creds none pull"
+called "creds none push"
+not_called "creds stored"
+rm -rf "$WORK_DIR/home/.docker"
 
 start_case "use: no reference on a push to main fails rather than rebuild"
 run_script 1 use toolchain "" -- CI_PUBLISH=true
