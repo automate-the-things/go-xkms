@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -54,4 +55,27 @@ func TestBuildTokenIssuer_MintOnAuthEnforcingNode(t *testing.T) {
 	t.Run("anonymous context is refused", func(t *testing.T) {
 		require.Error(t, build(t, nil))
 	})
+}
+
+// A disable served on a non-system tenant's request revokes the account's
+// refresh sessions, so re-enabling it revives none of them.
+func TestBuildTokenIssuer_TenantRequestRevokeOnAuthEnforcingNode(t *testing.T) {
+	node := barriertest.NewPrincipalNode(t)
+	issuer, err := BuildTokenIssuer(context.Background(), TokenIssuerParams{
+		Backend:     xkmsmocks.NewMockKeyStore(),
+		BackendName: "test",
+		QRDBClient:  node.Client(),
+		CallContext: node.ServiceContext,
+	})
+	require.NoError(t, err)
+	pair, err := issuer.Mint(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	require.NoError(t, err)
+
+	// The disable runs on the administrator's request, bound to its tenant.
+	request := qrdbtenant.WithTenantID(context.Background(), "acme")
+	require.NoError(t, issuer.RevokeBySubject(request, "acme", "alice"))
+
+	// Re-enabled, the account's old refresh token stays revoked.
+	_, err = issuer.Refresh(context.Background(), pair.RefreshToken)
+	require.Error(t, err)
 }
