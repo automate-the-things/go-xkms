@@ -1153,6 +1153,108 @@ func TestActivateInvitePIV_ClaimRecoveredAfterCommitOneWinner(t *testing.T) {
 	}
 }
 
+// lostResponseUsers reports a transport error from ActivatePendingUser
+// whether or not the write committed; before runs once ahead of the write.
+type lostResponseUsers struct {
+	InviteUserClient
+	before func()
+}
+
+func (u *lostResponseUsers) ActivatePendingUser(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	if hook := u.before; hook != nil {
+		u.before = nil
+		hook()
+	}
+	_, _ = u.InviteUserClient.ActivatePendingUser(ctx, userID)
+	return nil, errors.New("connection reset")
+}
+
+// A PIV activation whose claim lease ran out and was taken over by a
+// WebAuthn finish still activates the account first; the finish's own
+// activation then errors without saying why. The finish is refused and its
+// passkey is not readable.
+func TestFinishInviteRegistration_ActivationErrorAfterPIVWonRemovesPasskey(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	atActivate := make(chan struct{})
+	pivDone := make(chan struct{})
+	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: f.users, before: func() {
+		close(atActivate)
+		<-pivDone
+	}})
+	saved := make(chan struct{})
+	close(saved)
+	store := &raceClaimStore{
+		CredentialStore: f.credentials,
+		saving:          make(chan struct{}),
+		release:         saved,
+	}
+	finishDone := make(chan error, 1)
+	store.afterCommit = func() {
+		// The PIV claim's lease ran out: a WebAuthn finish takes it over and
+		// reaches its activation before PIV resumes.
+		require.NoError(t, store.claim.Release(context.Background()))
+		begin, err := f.beginRegistration(inviteFixtureTenant, token)
+		require.NoError(t, err)
+		attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+		go func() {
+			_, err := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+			finishDone <- err
+		}()
+		select {
+		case <-atActivate:
+		case err := <-finishDone:
+			finishDone <- err
+		}
+	}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config: &webauthn.Config{
+			RPID:          f.rp.ID,
+			RPDisplayName: f.rp.Name,
+			RPOrigins:     []string{f.rp.Origin},
+		},
+		UserStore:       webauthntest.NewStoresFor(t, f.users).Users,
+		SessionStore:    webauthn.NewMemorySessionStore(),
+		CredentialStore: store,
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	_, pivErr := f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	close(pivDone)
+	finishErr := <-finishDone
+
+	require.NoError(t, pivErr, "the PIV activation committed first")
+	assert.Error(t, finishErr, "the WebAuthn finish lost the account")
+	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1)
+	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Empty(t, creds, "the losing passkey cannot authenticate")
+}
+
+// A WebAuthn finish whose activation committed but whose response was lost
+// still holds the first-credential claim: it succeeds and keeps its passkey.
+func TestFinishInviteRegistration_LostActivationResponseKeepsWinningPasskey(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: f.users})
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+	_, err = f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+	require.NoError(t, err, "the finish holding the claim owns the activation")
+
+	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Len(t, creds, 1, "the winning passkey stays")
+}
+
 // A request whose chain fails verification does not claim the invitation:
 // a following valid request still activates.
 func TestActivateInvitePIV_RejectedChainLeavesInvitationRedeemable(t *testing.T) {
