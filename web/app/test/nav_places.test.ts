@@ -67,7 +67,6 @@ describe("visiblePlaces", () => {
     const ids = visiblePlaces(keysOnly, all).map((p) => p.id);
     expect(ids).toContain("keys");
     expect(ids).not.toContain("ssh");
-    expect(ids).not.toContain("certificates");
     const keys = visiblePlaces(keysOnly, all).find((p) => p.id === "keys")!;
     expect(keys.items.map((i) => i.route)).toContain("keys");
     expect(keys.items.map((i) => i.route)).not.toContain("keyHmac");

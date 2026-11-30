@@ -27,13 +27,13 @@ vi.mock("../src/stores/session.svelte.ts", () => ({
 }));
 vi.mock("../src/stores/sdkClient.ts", () => ({ getSDKClient: () => ({}) }));
 
-import { navSections, itemVisible, type NavItem } from "../src/lib/nav.ts";
+import { navPlaces, itemVisible, type NavItem } from "../src/lib/nav.ts";
 import KeyHmacView from "../src/views/KeyHmacView.svelte";
 import KeyBatchView from "../src/views/KeyBatchView.svelte";
 import KeyLifecycleView from "../src/views/KeyLifecycleView.svelte";
 
 function item(route: string): NavItem {
-  const found = navSections.flatMap((s) => s.items).find((i) => i.route === route);
+  const found = navPlaces.flatMap((s) => s.items).find((i) => i.route === route);
   if (!found) throw new Error(`no nav item ${route}`);
   return found;
 }

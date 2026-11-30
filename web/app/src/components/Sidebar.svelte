@@ -24,7 +24,7 @@
     ScrollText,
     LogIn,
   } from "lucide-svelte";
-  import { navSections, itemVisible, type NavItem } from "$lib/nav.ts";
+  import { navPlaces, itemVisible, type NavItem } from "$lib/nav.ts";
   import { routerStore, navigateTo } from "$stores/router.svelte.ts";
   import { can, hasCapability } from "$stores/session.svelte.ts";
 
@@ -51,12 +51,12 @@
 <aside class="w-60 shrink-0 bg-base-200 h-full overflow-y-auto border-r border-base-300">
   <div class="p-4 text-lg font-semibold tracking-tight">xKMS Console</div>
   <nav class="px-2 pb-6" aria-label="Primary">
-    {#each navSections as section (section.heading)}
+    {#each navPlaces as section (section.id)}
       {@const items = section.items.filter(visible)}
-      {@const groupId = `nav-group-${section.heading.toLowerCase().replace(/\s+/g, "-")}`}
+      {@const groupId = `nav-group-${section.label.toLowerCase().replace(/\s+/g, "-")}`}
       {#if items.length > 0}
         <div id={groupId} class="mt-4 mb-1 px-2 text-xs uppercase tracking-wide text-base-content/50">
-          {section.heading}
+          {section.label}
         </div>
         <ul class="menu menu-sm gap-0.5" aria-labelledby={groupId}>
           {#each items as item (item.route)}
