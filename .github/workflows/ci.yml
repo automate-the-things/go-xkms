@@ -67,6 +67,7 @@
 #   - v1.30 fix 1 is ci-images (above): no publish-images job, no scripts/ci-image-cache.sh, and no separate lint job. The image job keeps Lint and the releasability test (and deps-check until the v1.42 hermetic gate moved it to scans.yml), so it runs on a docs-only PR (its build and coverage steps skip there) and CI Gate checks it as `pr`, not `code`; gosec joins it on the PR tier (`make gosec`, v1.30 fix 5).
 #   - the internal-name gate (v1.31 to v1.33.2) is a step of the lint-gates job, which is path-scoped by LINT_GATES_PATTERN (v1.30 fix 3, `scoped` in CI Gate).
 #   - v1.34's preflight job runs the steps of changes, schedule-guard and arch-gates (on ubuntu-latest since v1.48); arch-gates' layering steps are its last steps. v1.34's unit/race shard merge has nothing to merge: go-xkms has no shards.
+#   - GitHub-hosted first (ci-template v1.43, rulings 833, 921 and 1002): every job prefers ubuntu-latest; a runs-on that can reach a self-hosted pool (the v1.48 preflight's `runner` / `runner_docker` overflow, or the forge's release and bigdisk labels) states why with `# self-hosted: <hardware|oversize|credential>: <reason>` on its runs-on line (internal/buildgates/ci_runners_test.go).
 #   - the CUSTOMIZE full-tier jobs need ci-images, which carries the guard's verdict, so they skip with it on a refused, busy or proven run (v1.29.2 note).
 # v1.34.1 (2026-11-08, Company Agent m2226 item 2, ruling 377): one change.
 # GO_BUILD_PROXY is <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
@@ -802,7 +803,7 @@ jobs:
     # repository while the bigdisk pool has no online runner for 10 minutes,
     # and unsets it when the pool is back; go-xkms keeps ubuntu-latest as the
     # default when it is unset (ruling 999).
-    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest' }}   # v1.52
+    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest' }}   # self-hosted: oversize: v1.52, only a set CI_PREFLIGHT_RUNS_ON moves a same-repository run off ubuntu-latest (ruling 999)
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -1286,9 +1287,10 @@ jobs:
     # schedule guard's `run`; every CUSTOMIZE job needs this one, so it skips
     # with it.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
-    # v1.48: publishes to the registry, so it never overflows to a pool runner
-    # (as the template's publish-images); ubuntu-latest on github.com.
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk' }}
+    # github.com: preflight's runner_docker like the image job (DS-10474, Tenant),
+    # a pool only for a push to main or a same-repository pull request; the forge
+    # keeps release/bigdisk. Pinned by internal/buildgates/ci_image_digest_test.go.
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk' }}   # self-hosted: oversize: preflight's runner_docker like the image job, bigdisk-docker only when the balanced pool picks it; release or bigdisk on the forge
     timeout-minutes: 120
     permissions:
       contents: read
@@ -1393,7 +1395,7 @@ jobs:
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
     # never overflows. Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     needs: [preflight, ci-images] # v1.24 (CA m749, m751 (a)); v1.29.3; v1.34; CUSTOMIZE (go-xkms, ruling 169): ci-images
     # v1.29.3: on a schedule run, only on the schedule guard's `run`.
     # v1.30: only on the guard's `run` (not `refused`, not `proven`). It keeps
@@ -1612,7 +1614,7 @@ jobs:
   # XKMS_NATIVE_BUILD=1). The probe and the releasability gate run on both.
   lint-gates:
     name: Lint Gates [toolchain image]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     needs: [preflight, ci-images] # v1.29.3; v1.30; v1.34; CUSTOMIZE (go-xkms, ruling 169): ci-images
     # v1.26: never on a draft. v1.29.3: on a schedule run, only on the
     # schedule guard's `run`.
@@ -1881,7 +1883,7 @@ jobs:
     # preflight's `runner_integration`), whatever the balance picks: a
     # hosted runner's disk is too small for the integration image build. A
     # fork pull request and a refused event stay on ubuntu-latest.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # self-hosted: oversize: the integration image build outgrows a hosted runner's disk, so bigdisk-docker on a push to main or a same-repository pull request; bigdisk on the forge
     timeout-minutes: 180      # CUSTOMIZE (go-xkms): the Integration job's bound before v1.25
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -2015,7 +2017,7 @@ jobs:
     # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     timeout-minutes: 210      # CUSTOMIZE (go-xkms): SOAK_MINUTES (30) plus one 180-minute iteration
     env:
       SOAK_MINUTES: 30        # CUSTOMIZE
@@ -2188,7 +2190,7 @@ jobs:
   # `runner_docker`.
   static-analysis:
     name: Static Analysis
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     timeout-minutes: 120  # #1587: ~2x 58m, slowest green (forge API, last 60 CI runs, 2026-10-17)
     # DS-3164: a docs-only PR compiles nothing, so the sweeps skip at step
     # level and the job still reports success to CI Gate.
@@ -2306,7 +2308,7 @@ jobs:
   # `runner_docker`.
   build:
     name: Build (all backends, acme-client GUI)
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     if: ${{ !github.event.pull_request.draft }}   # v1.26
     needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
@@ -2461,7 +2463,7 @@ jobs:
   # `runner_docker`.
   nested-module-build:
     name: Nested Module Build (sdk/go, xkey, web/desktop)
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     if: ${{ !github.event.pull_request.draft }}   # v1.26
     needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
@@ -2575,7 +2577,7 @@ jobs:
   # `runner_docker`.
   nested-module-test:
     name: Nested Module Tests (sdk/go, xkey, web/desktop)
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     # v1.26: never on a draft PR, ci:full or not.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
     needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
@@ -2727,7 +2729,7 @@ jobs:
   # `runner_docker`.
   build-raft:
     name: Build & Test (raft tag matrix, ${{ matrix.tags }})
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     # v1.26: never on a draft PR, ci:full or not.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
     # #1587: ~2x 13m, slowest green (forge API, last 60 CI runs, 2026-10-17;
@@ -2844,7 +2846,7 @@ jobs:
   # `runner_docker`.
   race:
     name: Race Detector
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     # v1.26: never on a draft PR, ci:full or not.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
     needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
@@ -2972,7 +2974,7 @@ jobs:
   # `runner_docker`.
   tpm2-simulator:
     name: TPM2 Simulator Tests
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); bigdisk on the forge
     # v1.26: never on a draft PR, ci:full or not.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
     needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
@@ -3078,7 +3080,7 @@ jobs:
     # ubuntu-latest, or the bigdisk pool when the hosted pool is full. The
     # guard keeps ubuntu-latest when preflight was skipped or failed, and the
     # gate then fails on its own. Replaces CA m2475 (2h)'s bigdisk routing.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # self-hosted: oversize: v1.48 overflow to the bigdisk pool only when preflight reports the hosted pool full (ruling 1024); ci-gate on the forge
     # v1.29.3: on a schedule run the schedule guard decides. `busy` skips the
     # gate, so `CI / CI Gate (schedule)` posts `skipped` (Gitea 1.27.1 posts a
     # skipped job as `skipped`, not `success`), never a green nightly. Every
