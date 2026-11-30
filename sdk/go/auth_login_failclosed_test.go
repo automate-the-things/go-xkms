@@ -10,6 +10,9 @@ import (
 	"time"
 
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
+	qrdbstatemachine "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -76,7 +79,7 @@ func TestWithXKMSFactorVerifiers_EmbeddedLoginWithoutProofRefusedAtVerification(
 				qrdbembedded.WithLoginResolver(qrdb.NewLoginResolver(store, loginTestUsers{})),
 				qrdbembedded.WithSessionIssuer(issuer),
 			}, WithXKMSFactorVerifiers(AuthFactorOptions{})...)
-			host := qrdb.NewLocalBackend(qrdb.NewFastStateMachine(1, 1, qrdb.NewMemoryStorage()))
+			host := qrdbbackend.NewLocalBackend(qrdbstatemachine.NewFastStateMachine(1, 1, qrdbstorage.NewMemoryStorage()))
 			tr, err := qrdbembedded.New(qrdb.NewKVService(host, 1), qrdb.NewAdminService(host), opts...)
 			if err != nil {
 				t.Fatalf("embedded.New: %v", err)
@@ -124,7 +127,7 @@ func TestWithXKMSFactorVerifiers_EmbeddedPKCS11LoginEmptyProofRefused(t *testing
 		qrdbembedded.WithLoginResolver(qrdb.NewLoginResolver(store, loginTestUsers{})),
 		qrdbembedded.WithSessionIssuer(issuer),
 	}, WithXKMSFactorVerifiers(AuthFactorOptions{})...)
-	host := qrdb.NewLocalBackend(qrdb.NewFastStateMachine(1, 1, qrdb.NewMemoryStorage()))
+	host := qrdbbackend.NewLocalBackend(qrdbstatemachine.NewFastStateMachine(1, 1, qrdbstorage.NewMemoryStorage()))
 	tr, err := qrdbembedded.New(qrdb.NewKVService(host, 1), qrdb.NewAdminService(host), opts...)
 	if err != nil {
 		t.Fatalf("embedded.New: %v", err)
