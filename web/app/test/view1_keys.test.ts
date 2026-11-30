@@ -28,6 +28,7 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 const canMock = vi.fn<(resource: string, action: string) => boolean>();
 vi.mock("../src/stores/session.svelte.ts", () => ({
   can: (resource: string, action: string) => canMock(resource, action),
+  lacks: (resource: string, action: string) => !canMock(resource, action),
   hasCapability: () => false,
 }));
 
@@ -271,6 +272,7 @@ describe("KeysView", () => {
     await fireEvent.click(screen.getByText("ec-1"));
     await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() => expect(rotate).toHaveBeenCalledWith("ec-1", "tpm2"));

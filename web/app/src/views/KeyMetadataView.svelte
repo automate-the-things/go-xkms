@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
   import PageHeader from "$components/PageHeader.svelte";
   import StatusBadge from "$components/StatusBadge.svelte";
   import Alert from "$components/Alert.svelte";
@@ -16,8 +18,8 @@
     value: string;
   }
 
-  let keyId = $state("");
-  let backend = $state("");
+  let keyId = $state(untrack(() => presetKeyId));
+  let backend = $state(untrack(() => presetBackend));
   let md = $state<KeyMetadata | null>(null);
   // The key and backend the shown metadata belongs to; Save targets these,
   // not whatever the inputs hold now.

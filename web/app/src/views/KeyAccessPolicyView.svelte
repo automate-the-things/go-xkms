@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
   import Modal from "$components/Modal.svelte";
@@ -12,8 +14,8 @@
     type KeyUsage,
   } from "$lib/keyAccessPolicy.ts";
 
-  let keyId = $state("");
-  let backend = $state("");
+  let keyId = $state(untrack(() => presetKeyId));
+  let backend = $state(untrack(() => presetBackend));
   let busy = $state(false);
   let error = $state<string | null>(null);
   let formError = $state<string | null>(null);

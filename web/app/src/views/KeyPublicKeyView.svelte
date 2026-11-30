@@ -1,12 +1,14 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
   import StatusBadge from "$components/StatusBadge.svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { getPublicKey, toPem, type GetPublicKeyResponse } from "$lib/keyPublicKey.ts";
 
-  let keyId = $state("");
-  let backend = $state("");
+  let keyId = $state(untrack(() => presetKeyId));
+  let backend = $state(untrack(() => presetBackend));
   let version = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);

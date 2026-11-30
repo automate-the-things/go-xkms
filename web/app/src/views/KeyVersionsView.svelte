@@ -20,7 +20,9 @@
   let showRotate = $state(false);
   let rotation = $state<RotateScopeKeysResponse | null>(null);
 
-  const key = $derived(selected === "" ? null : (keys[Number(selected)] ?? null));
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
+  const preset = $derived(presetKeyId !== "" ? { key_id: presetKeyId, backend: presetBackend } : null);
+  const key = $derived(preset ?? (selected === "" ? null : (keys[Number(selected)] ?? null)));
 
   function msg(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
@@ -155,21 +157,25 @@
   }
 
   onMount(() => {
-    void loadBackends();
+    if (preset) void load();
+    else void loadBackends();
   });
 </script>
 
+{#if !preset}
 <PageHeader title="Key Versions" subtitle="List, enable, disable and retire a key's versions">
   {#snippet actions()}
     <button class="btn btn-warning btn-sm" onclick={() => (showRotate = true)}>Rotate all keys</button>
   {/snippet}
 </PageHeader>
+{/if}
 
 {#if keysError}
   <Alert kind="error" class="mb-3"><span>{keysError}</span></Alert>
 {/if}
 
 <div class="flex flex-wrap items-center gap-2 mb-4">
+  {#if !preset}
   <select class="select select-bordered select-sm" aria-label="Backend" value={backend} onchange={(e) => void pickBackend(e.currentTarget.value)}>
     <option value="" disabled>Choose a backend</option>
     {#each backends as b (b.id)}
@@ -182,6 +188,7 @@
       <option value={String(i)}>{k.key_id} ({k.backend})</option>
     {/each}
   </select>
+  {/if}
   {#if shown}
     <button class="btn btn-ghost btn-sm" onclick={() => setAll(true)} disabled={busy}>Enable all</button>
     <button class="btn btn-ghost btn-sm" onclick={() => setAll(false)} disabled={busy}>Disable all</button>

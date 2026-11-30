@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
   import StatusBadge from "$components/StatusBadge.svelte";
@@ -6,8 +8,8 @@
   import { textToB64 } from "$lib/b64.ts";
   import { generateWrappedDataKey, type EncryptResponse } from "$lib/wrappedDataKey.ts";
 
-  let keyId = $state("");
-  let backend = $state("");
+  let keyId = $state(untrack(() => presetKeyId));
+  let backend = $state(untrack(() => presetBackend));
   let keySize = $state("32");
   let aad = $state("");
   let busy = $state(false);

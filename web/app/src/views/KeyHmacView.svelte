@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from "svelte";
+  let { keyId: presetKeyId = "", backend: presetBackend = "" }: { keyId?: string; backend?: string } = $props();
   import PageHeader from "$components/PageHeader.svelte";
   import StatusBadge from "$components/StatusBadge.svelte";
   import Alert from "$components/Alert.svelte";
@@ -7,8 +9,8 @@
   import { isB64, textToB64 } from "$lib/b64.ts";
   import { b64ToHex, computeHmac, macToB64, verifyHmac, type GenerateHMACResponse } from "$lib/keyHmac.ts";
 
-  let keyId = $state("");
-  let backend = $state("");
+  let keyId = $state(untrack(() => presetKeyId));
+  let backend = $state(untrack(() => presetBackend));
   let data = $state("");
   let dataIsB64 = $state(false);
   let hash = $state("");

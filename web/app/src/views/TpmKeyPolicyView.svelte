@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
@@ -6,7 +7,8 @@
 
   type Kind = "key" | "sealed";
 
-  let objectId = $state("");
+  let { keyId: presetKeyId = "" }: { keyId?: string } = $props();
+  let objectId = $state(untrack(() => presetKeyId));
   let kind = $state<Kind>("key");
   let tenantId = $state("");
   let busy = $state(false);
