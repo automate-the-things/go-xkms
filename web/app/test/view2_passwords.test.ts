@@ -43,6 +43,12 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+  hasCapability: () => true,
+  sessionStore: { roles: [] },
+}));
+
 import PasswordsView from "../src/views/PasswordsView.svelte";
 
 function entry(over: Partial<PasswordInfo> = {}): PasswordInfo {
@@ -94,7 +100,7 @@ describe("PasswordsView", () => {
 
     render(PasswordsView);
 
-    expect(await screen.findByText("No entries.")).toBeInTheDocument();
+    expect(await screen.findByText("No entries yet")).toBeInTheDocument();
   });
 
   it("surfaces a status error instead of a blank page", async () => {
@@ -102,7 +108,7 @@ describe("PasswordsView", () => {
 
     render(PasswordsView);
 
-    expect(await screen.findByText("vault backend unreachable")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the vault: vault backend unreachable")).toBeInTheDocument();
   });
 
   it("unlocks with the entered passphrase and reloads the entry list", async () => {
@@ -143,13 +149,13 @@ describe("PasswordsView", () => {
     add.mockResolvedValue({ id: "pw-2", name: "gitlab", message: "" });
 
     render(PasswordsView);
-    await screen.findByText("No entries.");
+    await screen.findByText("No entries yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "gitlab" } });
     await fireEvent.input(screen.getByPlaceholderText("Username"), { target: { value: "bob" } });
     await fireEvent.input(screen.getByPlaceholderText("Password"), { target: { value: "s3cret" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Add", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Add entry", hidden: true }).at(-1)!);
 
     await waitFor(() => expect(add).toHaveBeenCalledOnce());
     expect(add.mock.calls[0]![0]).toEqual({ name: "gitlab", username: "bob", password: "s3cret" });
@@ -161,12 +167,12 @@ describe("PasswordsView", () => {
     add.mockRejectedValue(new Error("name already exists"));
 
     render(PasswordsView);
-    await screen.findByText("No entries.");
+    await screen.findByText("No entries yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add entry" }));
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "dup" } });
     await fireEvent.input(screen.getByPlaceholderText("Password"), { target: { value: "pw" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Add", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Add entry", hidden: true }).at(-1)!);
 
     expect(await screen.findByText("name already exists")).toBeInTheDocument();
     // The dialog stays open on failure.
@@ -181,7 +187,9 @@ describe("PasswordsView", () => {
     render(PasswordsView);
     await screen.findByText("github");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete github" }));
+    await fireEvent.input(screen.getByLabelText("Type github to confirm"), { target: { value: "github" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete entry", hidden: true }));
 
     await waitFor(() => expect(del).toHaveBeenCalledWith("pw-9"));
   });
