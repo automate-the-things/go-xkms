@@ -1302,7 +1302,7 @@ coverage-gate:
 SHARD ?= 1
 SHARDS ?= 1
 # make test's parts beside test-go, each in one extras shard (coverage-extras).
-COVERAGE_EXTRAS_extras-nofrost := test-nofrost
+COVERAGE_EXTRAS_extras-nofrost := test-nofrost test-noui
 COVERAGE_EXTRAS_extras-other := test-scripts test-pkcs11 test-web check-wailsjs
 
 .PHONY: coverage-shard-pkgs coverage-shard coverage-extras coverage-merge
