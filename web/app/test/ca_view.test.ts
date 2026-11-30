@@ -264,3 +264,48 @@ describe("Issue flow", () => {
     expect(m.issue).not.toHaveBeenCalled();
   });
 });
+
+const CSR = "-----BEGIN CERTIFICATE REQUEST-----\nMIIC\n-----END CERTIFICATE REQUEST-----";
+
+describe("Sign flow", () => {
+  it("signs a pasted request and offers the certificate and chain for download", async () => {
+    m.signCSR.mockResolvedValue({ certificate_pem: textToB64(PEM), chain_pem: textToB64(PEM), serial_number: "0b" });
+    await rendered();
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Sign CSR" }));
+    await fireEvent.input(screen.getByLabelText("Certificate signing request (PEM)"), { target: { value: CSR } });
+    await fireEvent.click(screen.getByRole("button", { name: "Sign CSR" }));
+
+    await waitFor(() => expect(m.signCSR).toHaveBeenCalledOnce());
+    expect(m.signCSR.mock.calls[0]![0]).toEqual({ csr_pem: textToB64(CSR), profile: "server", validity_days: 365 });
+    const result = await screen.findByRole("region", { name: "Signed certificate" });
+    expect(result.textContent).toContain("Serial 0b");
+    await fireEvent.click(within(result).getByRole("button", { name: "Download chain" }));
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
+  });
+
+  it("says what failed and how to fix it when signing is refused", async () => {
+    m.signCSR.mockRejectedValue(new Error("unsupported key type"));
+    await rendered();
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Sign CSR" }));
+    await fireEvent.input(screen.getByLabelText("Certificate signing request (PEM)"), { target: { value: CSR } });
+    await fireEvent.click(screen.getByRole("button", { name: "Sign CSR" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not sign the request: unsupported key type");
+    expect(alert.textContent).toContain("Check the request and profile");
+  });
+
+  it("disables signing with the reason and makes no call when the role lacks certs:issue", async () => {
+    allow("certs:read");
+    await rendered();
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Sign CSR" }));
+    await fireEvent.input(screen.getByLabelText("Certificate signing request (PEM)"), { target: { value: CSR } });
+    const button = screen.getByRole("button", { name: "Sign CSR" });
+    expectGated(button, /Your role cannot sign certificate requests/);
+    await fireEvent.click(button);
+    expect(m.signCSR).not.toHaveBeenCalled();
+  });
+});
