@@ -5,7 +5,8 @@
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
   import Alert from "$components/Alert.svelte";
-  import { certTabPath } from "$lib/certDetail.ts";
+  import { certTabPath, formatCertDate } from "$lib/certDetail.ts";
+  import { certExpiry, sortByExpiry } from "$lib/certExpiry.ts";
   import type { CertificateInfo } from "@go-xkms/sdk";
 
   let certs = $state<CertificateInfo[]>([]);
@@ -16,8 +17,13 @@
     { key: "key_id", label: "Key ID" },
     { key: "subject", label: "Subject" },
     { key: "issuer", label: "Issuer" },
+    { key: "state", label: "State" },
     { key: "not_after", label: "Expires" },
   ];
+
+  const now = new Date();
+  const rows = $derived(sortByExpiry(certs).map((c) => ({ ...c, not_after: formatCertDate(c.not_after) })));
+  const expiryById = $derived(new Map(certs.map((c) => [c.key_id, certExpiry(c.not_after, now)])));
 
   async function load(): Promise<void> {
     loading = true;
@@ -53,9 +59,16 @@
 {:else}
   <DataTable
     {columns}
-    rows={certs.map((c) => ({ ...c }))}
+    {rows}
     emptyMessage="No certificates stored."
     onRowClick={open}
-    caption="Stored certificates"
+    caption="Stored certificates, soonest expiry first"
+    lead={expiryCell}
+    leadColumn="state"
   />
 {/if}
+
+{#snippet expiryCell(row: Record<string, unknown>)}
+  {@const e = expiryById.get(String(row.key_id))}
+  {#if e}<span class={e.textClass}>{e.label}</span>{/if}
+{/snippet}

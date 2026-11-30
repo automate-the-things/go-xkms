@@ -5,6 +5,7 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
   import { downloadText } from "$lib/pem.ts";
+  import { certExpiry } from "$lib/certExpiry.ts";
   import { certTabs, certTabPath, chainEntries, formatCertDate, type CertTab } from "$lib/certDetail.ts";
   import type { CertificateInfo } from "@go-xkms/sdk";
 
@@ -26,6 +27,7 @@
   let tabEls = $state<HTMLAnchorElement[]>([]);
 
   const entries = $derived(chainEntries(chain, listed));
+  const expiry = $derived(certExpiry(info?.not_after));
 
   async function load(certId: string): Promise<void> {
     loading = true;
@@ -139,6 +141,7 @@
         <dt class="text-base-content/70">Serial</dt><dd class="font-id">{info?.serial_number ?? "Not reported"}</dd>
         <dt class="text-base-content/70">Valid from</dt><dd>{formatCertDate(info?.not_before)}</dd>
         <dt class="text-base-content/70">Valid until</dt><dd>{formatCertDate(info?.not_after)}</dd>
+        <dt class="text-base-content/70">State</dt><dd><span class={expiry.textClass}>{expiry.label}</span></dd>
         <dt class="text-base-content/70">Key usage</dt><dd class="text-base-content/70">Not reported by the server</dd>
         <dt class="text-base-content/70">Subject alternative names</dt><dd class="text-base-content/70">Not reported by the server</dd>
         <dt class="text-base-content/70">Key</dt>
