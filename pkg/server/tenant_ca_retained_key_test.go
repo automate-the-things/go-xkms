@@ -9,68 +9,85 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
 )
 
-// retainingKeyBackend behaves like Cloud KMS: DeleteKey destroys the key's
-// version but the key resource stays listed, has no usable version, and its
-// name cannot be created again; RotateKey gives it a fresh version.
-type retainingKeyBackend struct {
-	xkms.Backend
+// retainingKeyProvider is a key provider that behaves like Cloud KMS:
+// DeleteKey destroys the key's version but the key resource stays listed, has
+// no usable version, and its name cannot be created again; the provider's
+// RotateKey gives it a fresh version. It sits under the real composite
+// backend xkms.New returns, whose own RotateKey deletes and generates the
+// name again, so the tests drive the stack a cloud-backed node runs.
+type retainingKeyProvider struct {
+	types.KeyProvider
 	mu        sync.Mutex
 	destroyed map[string]bool
 }
 
 var errRetainedNoUsableVersion = errors.New("crypto key has no enabled version")
 
-func (b *retainingKeyBackend) isDestroyed(cn string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.destroyed[cn]
+func (p *retainingKeyProvider) isDestroyed(cn string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.destroyed[cn]
 }
 
-func (b *retainingKeyBackend) DeleteKey(_ context.Context, attrs *types.KeyAttributes) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.destroyed == nil {
-		b.destroyed = map[string]bool{}
+func (p *retainingKeyProvider) DeleteKey(_ context.Context, attrs *types.KeyAttributes) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.destroyed == nil {
+		p.destroyed = map[string]bool{}
 	}
-	b.destroyed[attrs.CN] = true
+	p.destroyed[attrs.CN] = true
 	return nil
 }
 
-func (b *retainingKeyBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	if b.isDestroyed(attrs.CN) {
+func (p *retainingKeyProvider) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if p.isDestroyed(attrs.CN) {
 		return nil, backend.ErrKeyAlreadyExists
 	}
-	return b.Backend.GenerateECDSA(ctx, attrs)
+	return p.KeyProvider.GenerateKey(ctx, attrs)
 }
 
-func (b *retainingKeyBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	key, err := b.Backend.RotateKey(ctx, attrs)
-	if err == nil {
-		b.mu.Lock()
-		delete(b.destroyed, attrs.CN)
-		b.mu.Unlock()
+func (p *retainingKeyProvider) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if err := p.KeyProvider.RotateKey(ctx, attrs); err != nil {
+		return err
 	}
-	return key, err
+	p.mu.Lock()
+	delete(p.destroyed, attrs.CN)
+	p.mu.Unlock()
+	return nil
 }
 
-func (b *retainingKeyBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	if b.isDestroyed(attrs.CN) {
+func (p *retainingKeyProvider) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if p.isDestroyed(attrs.CN) {
 		return nil, errRetainedNoUsableVersion
 	}
-	return b.Backend.GetKey(ctx, attrs)
+	return p.KeyProvider.GetKey(ctx, attrs)
 }
 
-func (b *retainingKeyBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
-	if b.isDestroyed(attrs.CN) {
+func (p *retainingKeyProvider) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if p.isDestroyed(attrs.CN) {
 		return nil, errRetainedNoUsableVersion
 	}
-	return b.Backend.Signer(ctx, attrs)
+	return p.KeyProvider.Signer(ctx, attrs)
+}
+
+// newRetainingCompositeBackend is the composite backend xkms.New builds over
+// a retainingKeyProvider.
+func newRetainingCompositeBackend(t *testing.T) xkms.Backend {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: &retainingKeyProvider{KeyProvider: provider}, CertStorage: storage.New()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = base.Close() })
+	return base
 }
 
 // failAfterKeyTenantCAKeys provisions the login CA key, then reports the
@@ -86,10 +103,9 @@ func (k failAfterKeyTenantCAKeys) EnsureTenant(ctx context.Context, tenantID str
 	return errors.New("provisioning failed after the key")
 }
 
-func newRetainingKeyServer(t *testing.T) (*retainingKeyBackend, *tenantCAKeyFactory, *fakeTenantService) {
+func newRetainingKeyServer(t *testing.T) (xkms.Backend, *tenantCAKeyFactory, *fakeTenantService) {
 	t.Helper()
-	_, inner := newTenantCAKeyTestFactory(t)
-	base := &retainingKeyBackend{Backend: inner}
+	base := newRetainingCompositeBackend(t)
 	f := newTenantCAKeyFactory()
 	native := &fakeTenantService{}
 	s := &Server{
@@ -161,7 +177,7 @@ func TestTenantLoginCA_ReclaimWithRetainedKeyDoesNotBlockBoot(t *testing.T) {
 
 // outageKeyBackend fails every Signer call while down is set.
 type outageKeyBackend struct {
-	*retainingKeyBackend
+	xkms.Backend
 	mu   sync.Mutex
 	down bool
 }
@@ -181,15 +197,14 @@ func (b *outageKeyBackend) Signer(ctx context.Context, attrs *types.KeyAttribute
 	if down {
 		return nil, errSignerOutage
 	}
-	return b.retainingKeyBackend.Signer(ctx, attrs)
+	return b.Backend.Signer(ctx, attrs)
 }
 
 // TestTenantLoginCA_SignerOutageKeepsLiveKey fails the Signer of a live
 // tenant's login CA key and checks the key and its claim are kept.
 func TestTenantLoginCA_SignerOutageKeepsLiveKey(t *testing.T) {
 	ctx := context.Background()
-	_, inner := newTenantCAKeyTestFactory(t)
-	base := &outageKeyBackend{retainingKeyBackend: &retainingKeyBackend{Backend: inner}}
+	base := &outageKeyBackend{Backend: newRetainingCompositeBackend(t)}
 	f := newTenantCAKeyFactory()
 	native := &fakeTenantService{}
 	s := &Server{
