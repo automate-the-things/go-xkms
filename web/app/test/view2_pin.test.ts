@@ -19,9 +19,10 @@ const lockoutStatus = vi.fn<() => Promise<LockoutStatusResponse>>();
 const changeSO = vi.fn();
 const changeUser = vi.fn();
 const resetLockout = vi.fn();
+const authMe = vi.fn();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ pin: { lockoutStatus, changeSO, changeUser, resetLockout } }),
+  getSDKClient: () => ({ auth: { me: authMe }, pin: { lockoutStatus, changeSO, changeUser, resetLockout } }),
   resetSDKClient: () => {},
 }));
 
@@ -32,11 +33,14 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+import { loadSession } from "../src/stores/session.svelte.ts";
 import PinView from "../src/views/PinView.svelte";
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   toasts.length = 0;
+  authMe.mockResolvedValue({ subject: "u", username: "u", roles: [], permissions: { "pin:read": true, "pin:write": true }, capabilities: {} });
+  await loadSession();
 });
 
 describe("PinView", () => {
@@ -63,7 +67,7 @@ describe("PinView", () => {
 
     render(PinView);
 
-    expect(await screen.findByText("pin subsystem unavailable")).toBeInTheDocument();
+    expect(await screen.findByText(/pin subsystem unavailable/)).toBeInTheDocument();
   });
 
   it("changes the SO PIN with the current/new pair and nothing else", async () => {
@@ -71,11 +75,11 @@ describe("PinView", () => {
     changeSO.mockResolvedValue({ message: "changed" });
 
     render(PinView);
-    await screen.findByText("Change SO PIN");
+    await screen.findByRole("button", { name: "Change SO PIN" });
 
     await fireEvent.input(screen.getByPlaceholderText("Current SO PIN"), { target: { value: "old-so" } });
     await fireEvent.input(screen.getByPlaceholderText("New SO PIN"), { target: { value: "new-so" } });
-    await fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]!);
+    await fireEvent.click(screen.getByRole("button", { name: "Change SO PIN" }));
 
     await waitFor(() => expect(changeSO).toHaveBeenCalledOnce());
     expect(changeSO.mock.calls[0]![0]).toEqual({ current_so_pin: "old-so", new_so_pin: "new-so" });
@@ -88,11 +92,11 @@ describe("PinView", () => {
     changeUser.mockResolvedValue({ message: "changed" });
 
     render(PinView);
-    await screen.findByText("Change User PIN");
+    await screen.findByRole("button", { name: "Change user PIN" });
 
     await fireEvent.input(screen.getByPlaceholderText("Current user PIN"), { target: { value: "old-user" } });
     await fireEvent.input(screen.getByPlaceholderText("New user PIN"), { target: { value: "new-user" } });
-    await fireEvent.click(screen.getAllByRole("button", { name: "Change" })[1]!);
+    await fireEvent.click(screen.getByRole("button", { name: "Change user PIN" }));
 
     await waitFor(() => expect(changeUser).toHaveBeenCalledOnce());
     expect(changeUser.mock.calls[0]![0]).toEqual({ current_user_pin: "old-user", new_user_pin: "new-user" });
@@ -104,12 +108,12 @@ describe("PinView", () => {
     changeSO.mockRejectedValue(new Error("current PIN incorrect"));
 
     render(PinView);
-    await screen.findByText("Change SO PIN");
+    await screen.findByRole("button", { name: "Change SO PIN" });
 
     await fireEvent.input(screen.getByPlaceholderText("New SO PIN"), { target: { value: "new-so" } });
-    await fireEvent.click(screen.getAllByRole("button", { name: "Change" })[0]!);
+    await fireEvent.click(screen.getByRole("button", { name: "Change SO PIN" }));
 
-    await waitFor(() => expect(toasts).toContainEqual({ kind: "error", message: "current PIN incorrect" }));
+    await waitFor(() => expect(toasts).toContainEqual({ kind: "error", message: "Could not change the SO PIN: current PIN incorrect. Check the current SO PIN and try again." }));
   });
 
   it("resets the lockout counter with the SO PIN and reloads status", async () => {
@@ -118,10 +122,10 @@ describe("PinView", () => {
     lockoutStatus.mockResolvedValueOnce({ failed_attempts: 0, max_attempts: 5, is_locked: false, recovery_seconds: 0 });
 
     render(PinView);
-    await screen.findByText("Reset lockout");
+    await screen.findByRole("button", { name: "Reset lockout" });
 
     await fireEvent.input(screen.getByPlaceholderText("SO PIN"), { target: { value: "so-pin-1" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Reset counter" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Reset lockout" }));
 
     await waitFor(() => expect(resetLockout).toHaveBeenCalledOnce());
     expect(resetLockout.mock.calls[0]![0]).toEqual({ so_pin: "so-pin-1" });

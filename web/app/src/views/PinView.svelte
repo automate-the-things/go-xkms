@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import StatCard from "$components/StatCard.svelte";
+  import EmptyState from "$components/EmptyState.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
+  import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
   import type { LockoutStatusResponse } from "@go-xkms/sdk";
@@ -12,14 +14,18 @@
   let loading = $state(true);
   let busy = $state(false);
 
-  // SO PIN change form.
   let soCurrent = $state("");
   let soNew = $state("");
-  // User PIN change form.
   let userCurrent = $state("");
   let userNew = $state("");
-  // Lockout reset.
   let resetSO = $state("");
+
+  const writeReason = "Your role does not allow changing PINs (pin:write).";
+  const canWrite = $derived(can("pin", "write"));
+
+  function message(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+  }
 
   async function load(): Promise<void> {
     loading = true;
@@ -27,97 +33,144 @@
     try {
       lockout = await getSDKClient().pin.lockoutStatus();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      error = message(e);
     } finally {
       loading = false;
     }
   }
 
-  async function changeSO(): Promise<void> {
+  async function run(action: () => Promise<unknown>, done: string, what: string, fix: string): Promise<boolean> {
+    if (!canWrite) return false;
     busy = true;
     try {
-      await getSDKClient().pin.changeSO({ current_so_pin: soCurrent, new_so_pin: soNew });
-      showToast("success", "SO PIN changed.");
-      soCurrent = ""; soNew = "";
+      await action();
+      showToast("success", done);
+      return true;
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      showToast("error", `Could not ${what}: ${message(e)}. ${fix}`);
+      return false;
     } finally {
       busy = false;
+    }
+  }
+
+  async function changeSO(): Promise<void> {
+    const ok = await run(
+      () => getSDKClient().pin.changeSO({ current_so_pin: soCurrent, new_so_pin: soNew }),
+      "SO PIN changed.",
+      "change the SO PIN",
+      "Check the current SO PIN and try again.",
+    );
+    if (ok) {
+      soCurrent = "";
+      soNew = "";
     }
   }
 
   async function changeUser(): Promise<void> {
-    busy = true;
-    try {
-      await getSDKClient().pin.changeUser({ current_user_pin: userCurrent, new_user_pin: userNew });
-      showToast("success", "User PIN changed.");
-      userCurrent = ""; userNew = "";
-    } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
-    } finally {
-      busy = false;
+    const ok = await run(
+      () => getSDKClient().pin.changeUser({ current_user_pin: userCurrent, new_user_pin: userNew }),
+      "User PIN changed.",
+      "change the user PIN",
+      "Check the current PIN and try again.",
+    );
+    if (ok) {
+      userCurrent = "";
+      userNew = "";
     }
   }
 
   async function resetLockout(): Promise<void> {
-    busy = true;
-    try {
-      await getSDKClient().pin.resetLockout({ so_pin: resetSO });
-      showToast("success", "Lockout counter reset.");
+    const ok = await run(
+      () => getSDKClient().pin.resetLockout({ so_pin: resetSO }),
+      "Lockout counter reset.",
+      "reset the lockout",
+      "Check the SO PIN and try again.",
+    );
+    if (ok) {
       resetSO = "";
       await load();
-    } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
-    } finally {
-      busy = false;
     }
   }
 
-  // Mount-time load: the view has no reactive inputs, so onMount is both
-  // correct and immune to an $effect re-running on unrelated state.
+  // Mount-time load: the view has no reactive inputs.
   onMount(() => {
     void load();
   });
+
+  const focus = "focus-visible:outline-2 focus-visible:outline-offset-2";
 </script>
 
-<PageHeader title="PIN" subtitle="Security Officer and user PIN management" />
+<PageHeader title="PIN" subtitle="Security officer and user PINs of the token" />
 
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div class="flex items-center justify-center gap-3 py-12" role="status" aria-label="Loading PIN status">
+    <span class="loading loading-spinner loading-lg motion-reduce:hidden" aria-hidden="true"></span>
+    <span class="text-base-content/80">Loading PIN status…</span>
+  </div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error" class="mb-6">
+    <span>Could not load PIN status: {error}. Check that the token is connected, then try again.</span>
+    <button class="btn btn-sm {focus}" onclick={() => void load()}>Try again</button>
+  </Alert>
 {:else if lockout}
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
     <StatCard label="Failed attempts" value={lockout.failed_attempts} />
     <StatCard label="Max attempts" value={lockout.max_attempts} />
     <StatCard label="Locked" value={lockout.is_locked ? "yes" : "no"} />
   </div>
+{:else}
+  <EmptyState
+    title="No PIN status reported."
+    message="Set an SO PIN on the token, then reload this page to see its lockout counters."
+  />
 {/if}
 
+<span id="pin-write-reason" class="sr-only">{writeReason}</span>
+
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-  <div class="card bg-base-200">
-    <div class="card-body">
-      <h2 class="card-title text-base">Change SO PIN</h2>
-      <input type="password" class="input input-bordered" aria-label="Current SO PIN" placeholder="Current SO PIN" bind:value={soCurrent} />
-      <input type="password" class="input input-bordered" aria-label="New SO PIN" placeholder="New SO PIN" bind:value={soNew} />
-      <button class="btn btn-primary btn-sm w-fit" onclick={changeSO} disabled={busy || soNew === ""}>Change</button>
+  <section class="card bg-base-200" aria-labelledby="pin-so-title">
+    <div class="card-body gap-3">
+      <h2 id="pin-so-title" class="card-title text-base">SO PIN</h2>
+      <input type="password" class="input input-bordered {focus}" aria-label="Current SO PIN" placeholder="Current SO PIN" bind:value={soCurrent} />
+      <input type="password" class="input input-bordered {focus}" aria-label="New SO PIN" placeholder="New SO PIN" bind:value={soNew} />
+      <button
+        class="btn btn-primary btn-sm w-fit {focus}"
+        onclick={changeSO}
+        disabled={!canWrite || busy || soNew === ""}
+        title={canWrite ? undefined : writeReason}
+        aria-describedby={canWrite ? undefined : "pin-write-reason"}>Change SO PIN</button
+      >
     </div>
-  </div>
+  </section>
 
-  <div class="card bg-base-200">
-    <div class="card-body">
-      <h2 class="card-title text-base">Change User PIN</h2>
-      <input type="password" class="input input-bordered" aria-label="Current user PIN" placeholder="Current user PIN" bind:value={userCurrent} />
-      <input type="password" class="input input-bordered" aria-label="New user PIN" placeholder="New user PIN" bind:value={userNew} />
-      <button class="btn btn-primary btn-sm w-fit" onclick={changeUser} disabled={busy || userNew === ""}>Change</button>
+  <section class="card bg-base-200" aria-labelledby="pin-user-title">
+    <div class="card-body gap-3">
+      <h2 id="pin-user-title" class="card-title text-base">User PIN</h2>
+      <input type="password" class="input input-bordered {focus}" aria-label="Current user PIN" placeholder="Current user PIN" bind:value={userCurrent} />
+      <input type="password" class="input input-bordered {focus}" aria-label="New user PIN" placeholder="New user PIN" bind:value={userNew} />
+      <button
+        class="btn btn-primary btn-sm w-fit {focus}"
+        onclick={changeUser}
+        disabled={!canWrite || busy || userNew === ""}
+        title={canWrite ? undefined : writeReason}
+        aria-describedby={canWrite ? undefined : "pin-write-reason"}>Change user PIN</button
+      >
     </div>
-  </div>
+  </section>
 
-  <div class="card bg-base-200">
-    <div class="card-body">
-      <h2 class="card-title text-base">Reset lockout</h2>
-      <input type="password" class="input input-bordered" aria-label="SO PIN" placeholder="SO PIN" bind:value={resetSO} />
-      <button class="btn btn-warning btn-sm w-fit" onclick={resetLockout} disabled={busy || resetSO === ""}>Reset counter</button>
+  <section class="card bg-base-200" aria-labelledby="pin-lockout-title">
+    <div class="card-body gap-3">
+      <h2 id="pin-lockout-title" class="card-title text-base">Lockout</h2>
+      <p class="text-sm text-base-content/80">Clears the failed-attempt counter. Needs the SO PIN.</p>
+      <input type="password" class="input input-bordered {focus}" aria-label="SO PIN" placeholder="SO PIN" bind:value={resetSO} />
+      <button
+        class="btn btn-warning btn-sm w-fit {focus}"
+        onclick={resetLockout}
+        disabled={!canWrite || busy || resetSO === ""}
+        title={canWrite ? undefined : writeReason}
+        aria-describedby={canWrite ? undefined : "pin-write-reason"}>Reset lockout</button
+      >
     </div>
-  </div>
+  </section>
 </div>
