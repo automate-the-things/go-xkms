@@ -60,24 +60,34 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string, useSimulator
 		return nil, nil, fmt.Errorf("acme: open tpm: %w", err)
 	}
 	keys := factory.KeyBackend()
-	tpm, err := xkms.NewTPM2(&xkms.TPMParams{
+	tpm, err := newACMETPM(&xkms.TPMParams{
 		Logger:    logger,
 		Config:    config,
 		Backend:   keys,
 		CertStore: xkms.NewTPMBlobCertStore(logger, keys),
 	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("acme: open tpm: %w", errors.Join(err, factory.Close()))
+	}
+	release := func() error { return errors.Join(tpm.Close(), factory.Close()) }
+	return sdkacme.NewACMEXKMSTPMAdapter(tpm, keys), release, nil
+}
+
+// newACMETPM opens the TPM the ACME client enrolls with.
+func newACMETPM(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+	config := params.Config
+	tpm, err := xkms.NewTPM2(params)
 	// An unprovisioned TPM still serves the ACME client; provisioning is an operator action.
 	unprovisioned := errors.Is(err, xkms.ErrTPMNotInitialized) && tpm != nil
 	if err != nil && !unprovisioned {
 		if tpm != nil {
 			err = errors.Join(err, tpm.Close())
 		}
-		return nil, nil, fmt.Errorf("acme: open tpm: %w", errors.Join(err, factory.Close()))
+		return nil, err
 	}
 	// A TPM the GUI provisioned holds its IAK under the GUI's handle.
 	xkms.ResolveIAKHandle(tpm, config)
-	release := func() error { return errors.Join(tpm.Close(), factory.Close()) }
-	return sdkacme.NewACMEXKMSTPMAdapter(tpm, keys), release, nil
+	return tpm, nil
 }
 
 // tcpTPMDevicePrefix marks a TPM device reached over TCP (a swtpm command port).
