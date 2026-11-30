@@ -202,3 +202,65 @@ describe("CA certificate expiry state", () => {
     expect(el.className).toContain("badge-success");
   });
 });
+
+function expectGated(button: HTMLElement, reason: RegExp): void {
+  expect(button).toBeDisabled();
+  expect(button.getAttribute("title")).toMatch(reason);
+  const id = button.getAttribute("aria-describedby");
+  expect(id).toBeTruthy();
+  expect(document.getElementById(id!)?.textContent).toMatch(reason);
+}
+
+async function rendered(): Promise<void> {
+  m.certificate.mockResolvedValue(caCert());
+  render(CaView);
+  await screen.findByRole("region", { name: "CA certificate" });
+}
+
+describe("Issue flow", () => {
+  it("issues a certificate from the labelled form and shows its serial", async () => {
+    m.issue.mockResolvedValue({ certificate_pem: textToB64(PEM), chain_pem: textToB64(PEM), serial_number: "0a" });
+    await rendered();
+
+    await fireEvent.input(screen.getByLabelText("Common name"), { target: { value: "host.example.com" } });
+    await fireEvent.input(screen.getByLabelText(/Subject alternative names/), {
+      target: { value: "a.example.com, b.example.com" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Issue certificate" }));
+
+    await waitFor(() => expect(m.issue).toHaveBeenCalledOnce());
+    expect(m.issue.mock.calls[0]![0]).toEqual({
+      profile: "server",
+      common_name: "host.example.com",
+      organization: undefined,
+      sans: ["a.example.com", "b.example.com"],
+      validity_days: 365,
+    });
+    const result = await screen.findByRole("region", { name: "Issued certificate" });
+    expect(result.textContent).toContain("Serial 0a");
+  });
+
+  it("says what failed and how to fix it when the issue is refused", async () => {
+    m.issue.mockRejectedValue(new Error("profile not permitted"));
+    await rendered();
+
+    await fireEvent.input(screen.getByLabelText("Common name"), { target: { value: "host.example.com" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Issue certificate" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not issue the certificate: profile not permitted");
+    expect(alert.textContent).toContain("Check the common name and profile");
+    expect((screen.getByLabelText("Common name") as HTMLInputElement).value).toBe("host.example.com");
+  });
+
+  it("disables issue with the reason and makes no call when the role lacks certs:issue", async () => {
+    allow("certs:read");
+    await rendered();
+
+    await fireEvent.input(screen.getByLabelText("Common name"), { target: { value: "host.example.com" } });
+    const button = screen.getByRole("button", { name: "Issue certificate" });
+    expectGated(button, /Your role cannot issue certificates/);
+    await fireEvent.click(button);
+    expect(m.issue).not.toHaveBeenCalled();
+  });
+});
