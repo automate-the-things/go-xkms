@@ -22,6 +22,12 @@
   } from "@go-xkms/sdk";
 
   const canRead = can("certs", "read");
+  const canIssue = can("certs", "issue");
+  const ISSUE_REASON = "Your role cannot issue certificates. Ask an administrator for the certs:issue permission.";
+
+  function errText(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+  }
 
   let caCert = $state<GetCACertificateResponse | null>(null);
   let fingerprint = $state<string | null>(null);
@@ -80,6 +86,7 @@
   }
 
   async function issue(): Promise<void> {
+    if (!canIssue) return;
     iBusy = true;
     iErr = null;
     issued = null;
@@ -96,7 +103,7 @@
       });
       showToast("success", `Certificate issued (serial ${issued.serial_number}).`);
     } catch (e) {
-      iErr = e instanceof Error ? e.message : String(e);
+      iErr = `Could not issue the certificate: ${errText(e)}. Check the common name and profile, then try again.`;
     } finally {
       iBusy = false;
     }
@@ -296,20 +303,30 @@
             <input type="number" class="input input-bordered input-sm" bind:value={iValidity} />
           </label>
         </div>
-        <button class="btn btn-primary btn-sm w-fit" onclick={issue} disabled={iBusy || iCN === ""}>
+        {#if !canIssue}
+          <p id="ca-issue-reason" class="text-sm text-base-content/80">{ISSUE_REASON}</p>
+        {/if}
+        <button
+          class="btn btn-primary btn-sm w-fit"
+          onclick={issue}
+          disabled={!canIssue || iBusy || iCN === ""}
+          title={canIssue ? undefined : ISSUE_REASON}
+          aria-describedby={canIssue ? undefined : "ca-issue-reason"}
+        >
           {iBusy ? "Issuing…" : "Issue certificate"}
         </button>
         {#if issued}
-          <div>
-            <div class="flex items-center justify-between mb-1">
-              <span class="text-xs uppercase text-base-content/60">Certificate · serial {issued.serial_number}</span>
+          <section aria-labelledby="ca-issued-title">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h3 id="ca-issued-title" class="text-sm font-semibold">Issued certificate</h3>
+              <span class="text-sm text-base-content/80">Serial <span class="font-mono">{issued.serial_number}</span></span>
               <button
                 class="btn btn-ghost btn-xs"
                 onclick={() => downloadText(`${iCN || "certificate"}.pem`, decodePEM(issued!.certificate_pem))}
               >Download</button>
             </div>
             <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-64">{decodePEM(issued.certificate_pem)}</pre>
-          </div>
+          </section>
         {/if}
       </div>
     </div>

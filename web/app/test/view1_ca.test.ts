@@ -155,7 +155,7 @@ describe("CaView", () => {
     await fireEvent.input(cnInput!, { target: { value: "host.example.com" } });
     await fireEvent.click(screen.getByRole("button", { name: "Issue certificate" }));
 
-    expect(await screen.findByText("profile not permitted")).toBeInTheDocument();
+    expect(await screen.findByText(/profile not permitted/)).toBeInTheDocument();
   });
 
   it("refuses to sign text that is not a PEM CSR", async () => {
