@@ -769,7 +769,19 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		return err
 	}
 	if existing != nil {
+		if err := ca.reconcileRevocationAppend(ctx, serial, existing.Reason); err != nil {
+			return err
+		}
 		return alreadyRevokedError(existing)
+	}
+
+	// The pending append is durable before the revocation, so a failed
+	// append or a stop between the writes leaves it for a retry to finish.
+	logged := ca.currentTransparencyLog() != nil
+	if logged {
+		if _, err := ca.revocationStore.PutIfAbsent(ctx, revocationPendingAppendKey(serial), []byte(key)); err != nil {
+			return &errs.Joined{Lead: ErrStorageError, Detail: "persist pending revocation append", Cause: err}
+		}
 	}
 
 	now := time.Now()
@@ -819,8 +831,50 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 
 	// Revoke and RevokeCert both record here, once. The revocation above is
 	// never undone: a failed append returns ErrTransparencyLogEntryMissing
-	// with the revocation in place.
-	return ca.appendRevoked(ctx, serial, reason)
+	// with the revocation and its pending append in place.
+	if !logged {
+		return nil
+	}
+	return ca.reconcileRevocationAppend(ctx, serial, reason)
+}
+
+// revocationPendingAppendPrefix keys the revocations whose transparency
+// log entry is not yet appended. It is outside revocationKeyPrefix, so
+// revocation listings never read these records.
+const revocationPendingAppendPrefix = "revocation-pending-append/"
+
+// revocationPendingAppendKey is the pending-append record key for serial.
+func revocationPendingAppendKey(serial *big.Int) string {
+	return revocationPendingAppendPrefix + serial.Text(10)
+}
+
+// reconcileRevocationAppend appends the revoked entry for serial when its
+// pending-append record exists, then removes the record, so each pending
+// append is made once. A failed read, append or removal is returned and the
+// record stays for the next retry, as it does while no log is attached.
+func (ca *CA) reconcileRevocationAppend(ctx context.Context, serial *big.Int, reason int) error {
+	ca.revocationAppendMu.Lock()
+	defer ca.revocationAppendMu.Unlock()
+
+	l := ca.currentTransparencyLog()
+	if l == nil {
+		return nil
+	}
+
+	key := revocationPendingAppendKey(serial)
+	if _, err := ca.revocationStore.Get(ctx, key); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return &errs.Joined{Lead: ErrStorageError, Detail: "read pending revocation append", Cause: err}
+	}
+	if err := appendRevokedTo(ctx, l, serial, reason); err != nil {
+		return err
+	}
+	if err := ca.revocationStore.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "remove pending revocation append", Cause: err}
+	}
+	return nil
 }
 
 // alreadyRevokedError renders ErrAlreadyRevoked carrying info's original

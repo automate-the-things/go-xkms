@@ -100,15 +100,10 @@ func (ca *CA) appendCertIssued(ctx context.Context, cert *x509.Certificate, prof
 	return nil
 }
 
-// appendRevoked records a revocation in the transparency log. It runs after
-// the revocation is recorded, which it never undoes: an error reports that
-// the revocation stands without its log entry. With no log configured it
-// does nothing.
-func (ca *CA) appendRevoked(ctx context.Context, serial *big.Int, reason int) error {
-	l := ca.currentTransparencyLog()
-	if l == nil {
-		return nil
-	}
+// appendRevokedTo records a revocation in the transparency log l. It runs
+// after the revocation is recorded, which it never undoes: an error reports
+// that the revocation stands without its log entry.
+func appendRevokedTo(ctx context.Context, l TransparencyLog, serial *big.Int, reason int) error {
 	detail := "revoked serial " + serial.Text(10)
 	if reason < 0 || reason > math.MaxUint8 {
 		return &errs.Detail{Err: ErrTransparencyLogEntryMissing, Detail: detail + ": reason " + strconv.Itoa(reason) + " out of range"}

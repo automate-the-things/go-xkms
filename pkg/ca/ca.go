@@ -296,6 +296,10 @@ type CA struct {
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
 
+	// revocationAppendMu serializes revocation log appends with the
+	// removal of their pending-append records.
+	revocationAppendMu sync.Mutex
+
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
 	// back to time.Now(); tests inject a fixed/advancing clock to make
