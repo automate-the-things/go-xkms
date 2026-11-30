@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/require"
@@ -91,7 +90,7 @@ func TestNewHostServer_PasskeyPrincipalReferencesSurviveAccountBinding(t *testin
 		Permissions: []qrdbsdk.Permission{qrdbsdk.Permission("keys:read")},
 	})
 	require.NoError(t, err)
-	carol, err := node.UserService().CreateUser(ctx, &qrdbuser.CreateUserRequest{
+	carol, err := node.UserService().CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 		Username: "carol",
 		Email:    "carol@example.com",
 		Name:     "carol",

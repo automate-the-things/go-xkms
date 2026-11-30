@@ -7,7 +7,6 @@ import (
 	"context"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
@@ -23,7 +22,7 @@ func TestGetInvite_NonSystemTenantBindsInviteTenant(t *testing.T) {
 	const tenantID = "acme"
 	f := newInviteFixture(t)
 	f.users.getUser = func(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
-		if got := qrdbtenant.CallerTenant(ctx); got != tenantID || id != inviteFixtureQRDBUserID {
+		if got := inviteCallerTenant(ctx); got != tenantID || id != inviteFixtureQRDBUserID {
 			return nil, &qrdbtransport.UserNotFoundError{ID: id}
 		}
 		return &qrdbtransport.User{ID: id, Email: inviteFixtureEmail, Name: "Invitee", TenantID: tenantID}, nil
@@ -40,7 +39,7 @@ func TestGetInvite_NonSystemTenantBindsInviteTenant(t *testing.T) {
 // inviteCallerTenant is the tenant a go-qrdb routing user service acts on:
 // the one bound on ctx, else system.
 func inviteCallerTenant(ctx context.Context) string {
-	if id, ok := qrdbtenant.IDFromContext(ctx); ok && id != "" {
+	if id, ok := qrdbsdk.TenantFromContext(ctx); ok && id != "" {
 		return id
 	}
 	return "system"
@@ -66,7 +65,7 @@ func TestInviteRegistration_OutsideRPTenantRefused(t *testing.T) {
 	_, err = f.finishRegistration(tenant, token, "no-session", `{}`)
 	require.ErrorIs(t, err, ErrInviteTenantNotServed)
 
-	u, err := f.users.GetUser(qrdbtenant.WithTenantID(context.Background(), tenant), inviteFixtureQRDBUserID)
+	u, err := f.users.GetUser(qrdbsdk.ContextWithTenant(context.Background(), tenant), inviteFixtureQRDBUserID)
 	require.NoError(t, err)
 	require.Equal(t, string(qrdbsdk.LifecyclePending), u.Lifecycle, "a refused enrolment activates nothing")
 

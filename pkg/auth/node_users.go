@@ -209,6 +209,12 @@ func nodeUser(u *qrdbsdk.User, err error) (*qrdbtransport.User, error) {
 	return out, nil
 }
 
+// AccountNotPendingError is go-qrdb's refusal of an activation over an
+// account that is not pending, or that already holds a certificate binding
+// (ActivatePendingUser, ActivateWithCertBinding). Callers match it with
+// errors.As.
+type AccountNotPendingError = qrdbuser.AccountNotPendingError
+
 // ActivatePendingUser moves a pending account to active in one conditional
 // write. The node judges the account it commits over with requirePending,
 // so an account that left pending after the caller's check (an

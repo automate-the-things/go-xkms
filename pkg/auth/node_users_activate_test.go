@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,7 +48,7 @@ type certActivatingUsers struct {
 
 func (c *certActivatingUsers) ActivateWithCertBinding(_ context.Context, userID uint64, thumbprint string, _ int64) (*qrdbsdk.User, error) {
 	if c.account.ID != userID || c.account.Lifecycle != qrdbsdk.LifecyclePending || c.bound != "" {
-		return nil, &qrdbuser.AccountNotPendingError{ID: userID, Lifecycle: c.account.Lifecycle}
+		return nil, &auth.AccountNotPendingError{ID: userID, Lifecycle: c.account.Lifecycle}
 	}
 	c.bound = thumbprint
 	c.account.Lifecycle = qrdbsdk.LifecycleActive
@@ -74,7 +73,7 @@ func TestNodeUserClient_ActivatePendingUserIsGuarded(t *testing.T) {
 
 	disabled := &guardedUsers{account: qrdbsdk.User{ID: 7, Lifecycle: qrdbsdk.LifecycleDisabled}}
 	_, err = auth.NewNodeUserClient(fixedSource{users: disabled}).ActivatePendingUser(ctx, 7)
-	var notPending *qrdbuser.AccountNotPendingError
+	var notPending *auth.AccountNotPendingError
 	require.True(t, errors.As(err, &notPending), "want *AccountNotPendingError, got %v", err)
 	assert.Equal(t, qrdbsdk.LifecycleDisabled, disabled.account.Lifecycle)
 }
@@ -93,6 +92,6 @@ func TestNodeUserClient_ActivateWithCertBinding(t *testing.T) {
 	plain := &guardedUsers{account: qrdbsdk.User{ID: 7, Lifecycle: qrdbsdk.LifecyclePending}}
 	_, err = auth.NewNodeUserClient(fixedSource{users: plain}).ActivateWithCertBinding(ctx, 7, "tp", 0)
 	require.ErrorIs(t, err, auth.ErrNodeUsersNoCertActivator)
-	require.ErrorIs(t, err, qrdbuser.ErrActivationUnsupported)
+	require.ErrorIs(t, err, auth.ErrNodeUsersNoCertActivator)
 	assert.Equal(t, qrdbsdk.LifecyclePending, plain.account.Lifecycle)
 }

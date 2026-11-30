@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"testing"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/assert"
@@ -63,7 +62,7 @@ func pivOnlyRefreshOverNode(t *testing.T) {
 	require.NotNil(t, s.tokenIssuer)
 
 	ctx := context.Background()
-	u, err := node.UserService().CreateUser(ctx, &qrdbuser.CreateUserRequest{
+	u, err := node.UserService().CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 		Username: "piv-alice",
 		Email:    "piv-alice@example.com",
 		Name:     "piv-alice",
