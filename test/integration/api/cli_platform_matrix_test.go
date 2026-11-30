@@ -124,7 +124,7 @@ func TestCLIPlatformMatrix(t *testing.T) {
 // clusterMembers parses the member count "cluster status" prints.
 var clusterMembers = regexp.MustCompile(`(?:Members:\s+|"member_count":\s*)(\d+)`)
 
-// TestCLIClusterMatrix runs cluster status, members, add, remove and
+// TestCLIClusterMatrix runs cluster status, members, remove, add and
 // rebalance stats, plan, execute, report in order on every transport the
 // qrdb control plane serves. add, remove and execute skip on a one-node
 // cluster, naming that reason.
