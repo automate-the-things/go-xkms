@@ -72,3 +72,20 @@ func TestTPM2DuplicateAreas_AttributesFollowKeyPurpose(t *testing.T) {
 		}
 	}
 }
+
+// TestTPM2DuplicateAreas_RefusesRSABelowFloor checks the duplicate is built
+// from the actual modulus size, so legacy 1024-bit material is refused.
+func TestTPM2DuplicateAreas_RefusesRSABelowFloor(t *testing.T) {
+	legacy, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	_, _, err = tpm2DuplicateAreas(legacy, types.KeyTypeSigning)
+	if err == nil {
+		t.Fatal("tpm2DuplicateAreas accepted a 1024-bit RSA key")
+	}
+	var sizeErr *types.RSAKeySizeError
+	if !errors.As(err, &sizeErr) {
+		t.Fatalf("error = %v, want a types.RSAKeySizeError", err)
+	}
+}
