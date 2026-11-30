@@ -99,7 +99,7 @@
       <BackendsView />
     {:else if routerStore.name === "sshKeyImport"}<SshKeyImportView />
     {:else if routerStore.name === "keys"}
-      <KeysView />
+      <KeysView id={routerStore.params.id} />
     {:else if routerStore.name === "keyVersions"}<KeyVersionsView />
     {:else if routerStore.name === "certificates"}
       {#if routerStore.params.id}
