@@ -337,6 +337,55 @@ func TestSaveKeyPair_ConcurrentRecoveriesLeaveOneMatchingPair(t *testing.T) {
 	require.Error(t, aErr)
 }
 
+// TestSaveKeyPair_RecoveryOvertakenByRetryReusingPrivateKeepsThePair starts
+// from an incomplete pair holding private-B: recoverer A fences the pair and
+// pauses, a retry of the original save takes the fence over with the same
+// private-B bytes and publishes, and A, resumed, must leave public-B/private-B.
+func TestSaveKeyPair_RecoveryOvertakenByRetryReusingPrivateKeepsThePair(t *testing.T) {
+	_, sim := createSim(t, false)
+	defer func() { _ = sim.Close() }()
+	tpmImpl := sim.(*TPM2)
+
+	factory, err := store.NewMemoryStorageFactory(slog.Default())
+	require.NoError(t, err)
+	defer func() { _ = factory.Close() }()
+	shared := factory.KeyBackend()
+
+	attrs := &types.KeyAttributes{CN: "recovered-key", KeyType: types.KeyTypeTPM}
+	require.NoError(t, shared.Save(attrs, []byte("private-B"), store.FSEXT_PRIVATE_BLOB, false))
+	privA := tpm2.TPM2BPrivate{Buffer: []byte("private-A")}
+	pubA := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-A"))
+	privB := tpm2.TPM2BPrivate{Buffer: []byte("private-B")}
+	pubB := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-B"))
+
+	resumeA := make(chan struct{})
+	aPaused := make(chan struct{})
+	aDone := make(chan error, 1)
+	recoverA := &fencePausingKeyBackend{KeyBackend: shared, afterFence: func() {
+		close(aPaused)
+		<-resumeA
+	}}
+	go func() { aDone <- tpmImpl.SaveKeyPair(attrs, privA, pubA, recoverA, false) }()
+	select {
+	case <-aPaused:
+	case aErr := <-aDone:
+		t.Fatalf("recoverer A returned before installing its fence: %v", aErr)
+	}
+
+	bErr := tpmImpl.SaveKeyPair(attrs, privB, pubB, shared, false)
+	close(resumeA)
+	aErr := <-aDone
+
+	gotPriv, err := shared.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	gotPub, err := shared.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	require.NoError(t, err)
+	require.Equal(t, "public-B/private-B", string(gotPub)+"/"+string(gotPriv),
+		"mismatched key pair (A err=%v, B err=%v)", aErr, bErr)
+	require.NoError(t, bErr)
+	require.Error(t, aErr)
+}
+
 // privateSwapPausingKeyBackend runs afterPrivateSwap once, after the first
 // successful compare-and-swap of the private blob.
 type privateSwapPausingKeyBackend struct {
