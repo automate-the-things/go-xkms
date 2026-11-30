@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator/keybackend"
@@ -610,6 +611,11 @@ func (c *Config) Validate() error {
 		if !isSupportedAlgorithm(alg) {
 			return ErrUnsupportedAlgorithm
 		}
+		// The legacy key path has no ML-DSA; the key backend must advertise it.
+		if isMLDSAAlgorithm(alg) && (c.KeyBackend == nil ||
+			!slices.Contains(c.KeyBackend.Capabilities().SupportedAlgorithms, alg)) {
+			return ErrUnsupportedAlgorithm
+		}
 	}
 
 	if c.MaxCredentials <= 0 {
@@ -664,6 +670,16 @@ func isSupportedAlgorithm(algorithm int) bool {
 	switch algorithm {
 	case COSEAlgES256, COSEAlgES384, COSEAlgES512, COSEAlgEdDSA,
 		COSEAlgMLDSA44, COSEAlgMLDSA65, COSEAlgMLDSA87:
+		return true
+	default:
+		return false
+	}
+}
+
+// isMLDSAAlgorithm reports whether algorithm is an ML-DSA COSE algorithm.
+func isMLDSAAlgorithm(algorithm int) bool {
+	switch algorithm {
+	case COSEAlgMLDSA44, COSEAlgMLDSA65, COSEAlgMLDSA87:
 		return true
 	default:
 		return false
