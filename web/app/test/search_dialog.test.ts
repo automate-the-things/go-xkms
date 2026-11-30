@@ -105,7 +105,7 @@ describe("Ctrl K search", () => {
     await waitFor(() => expect(screen.getByRole("option", { name: /boot-pcrs/ })).toBeTruthy());
     expect(screen.queryByRole("option", { name: /ops-signing/ })).toBeNull();
     await fireEvent.input(input, { target: { value: "system" } });
-    await waitFor(() => expect(screen.getByRole("option", { name: /^System/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("option", { name: "System Place" })).toBeTruthy());
   });
 
   it("moves with the arrow keys and navigates on Enter", async () => {
