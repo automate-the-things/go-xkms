@@ -30,7 +30,7 @@ import (
 // service clock's time. The values of the branch's pcr condition become those
 // attestation.PredictPCRs predicts the platform will hold once the images
 // the CoRIM describes are booted, and the branch records the CoRIM as its
-// Reference. Like UpdatePolicy, it then moves the scope's counter to its next
+// Reference. Like ReapprovePolicy, it then moves the scope's counter to its next
 // epoch and re-signs every approved policy of the scope at it; the policy's
 // other branches keep their values.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
