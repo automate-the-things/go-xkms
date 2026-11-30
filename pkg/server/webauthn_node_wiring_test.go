@@ -26,10 +26,15 @@ import (
 // handler plus an administrator access token from a PIV login.
 func publicRouteWiring(t *testing.T) (do func(*http.Request) *httptest.ResponseRecorder, adminToken string) {
 	t.Helper()
+	return publicRouteWiringWith(t, true)
+}
+
+// publicRouteWiringWith builds the wiring with public registration set to openRegistration.
+func publicRouteWiringWith(t *testing.T, openRegistration bool) (do func(*http.Request) *httptest.ResponseRecorder, adminToken string) {
+	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 
-	openRegistration := true
 	cfg := qrdbBarrierConfig(t)
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 	cfg.Auth.Type = "composite"
@@ -96,16 +101,14 @@ func jsonRequest(t *testing.T, method, path string, payload any) *http.Request {
 // unauthenticated", because the WebAuthn user store looked users up through
 // the datastore client with the anonymous request context.
 func TestPublicRouteWiring_WebAuthnBeginOverAuthNode(t *testing.T) {
-	do, _ := publicRouteWiring(t)
+	do, _ := publicRouteWiringWith(t, false)
 
 	const email = "passkey-user@example.com"
 	w := do(jsonRequest(t, http.MethodPost, "/api/v1/webauthn/registration/begin", map[string]string{
 		"email":        email,
 		"display_name": "Passkey User",
 	}))
-	// The lookup no longer fails unauthenticated (ruling 973); the
-	// anonymous create is then refused for want of users:create (CA
-	// ruling 602), never a server fault.
+	// With public registration off the anonymous begin is refused, never unauthenticated or a server fault.
 	require.Equal(t, http.StatusForbidden, w.Code, "registration/begin: %s", w.Body.String())
 	require.NotContains(t, w.Body.String(), "unauthenticated")
 
