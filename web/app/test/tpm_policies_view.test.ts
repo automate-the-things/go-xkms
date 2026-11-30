@@ -316,3 +316,73 @@ describe("TpmPoliciesView create", () => {
     expect(create).not.toHaveBeenCalled();
   });
 });
+
+describe("TpmPoliciesView delete", () => {
+  it("asks for the policy name before Delete policy is enabled, then deletes and reloads", async () => {
+    list.mockResolvedValueOnce({ policies: [policy()] });
+    list.mockResolvedValueOnce({ policies: [] });
+    del.mockResolvedValue(undefined);
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete boot" }));
+
+    expect(screen.getByRole("heading", { name: 'Delete policy "boot"?', hidden: true })).toBeInTheDocument();
+    const confirm = screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true });
+    const submit = dialogButton("Delete policy");
+    expect(submit).toBeDisabled();
+    await fireEvent.input(confirm, { target: { value: "boo" } });
+    expect(submit).toBeDisabled();
+    await fireEvent.click(submit);
+    expect(del).not.toHaveBeenCalled();
+    await fireEvent.input(confirm, { target: { value: "boot" } });
+    expect(submit).toBeEnabled();
+    await fireEvent.click(submit);
+
+    await waitFor(() => expect(del).toHaveBeenCalledWith("boot"));
+    expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
+    expect(toasts).toContainEqual({ kind: "success", message: 'Policy "boot" deleted.' });
+    expect(screen.queryByRole("heading", { name: 'Delete policy "boot"?', hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("cancels without calling the API", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete boot" }));
+    await fireEvent.click(dialogButton("Cancel"));
+
+    expect(del).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: 'Delete policy "boot"?', hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("keeps the dialog open on a refusal and says how to fix it", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    del.mockRejectedValue(new Error('policy "boot" is assigned to key/db-key'));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true }), {
+      target: { value: "boot" },
+    });
+    await fireEvent.click(dialogButton("Delete policy"));
+
+    expect(await screen.findByText('Could not delete policy "boot".')).toBeInTheDocument();
+    expect(screen.getByText('policy "boot" is assigned to key/db-key')).toBeInTheDocument();
+    expect(screen.getByText(/Unbind the keys and sealed objects/)).toBeInTheDocument();
+  });
+
+  it("says Deleting… and disables the submit while the delete is in flight", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    del.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true }), {
+      target: { value: "boot" },
+    });
+    await fireEvent.click(dialogButton("Delete policy"));
+
+    expect(await screen.findByText("Deleting…")).toBeInTheDocument();
+    expect(dialogButton("Delete policy")).toBeDisabled();
+  });
+});
