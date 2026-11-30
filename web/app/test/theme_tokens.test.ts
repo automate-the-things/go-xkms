@@ -13,10 +13,11 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
-const css = readFileSync(fileURLToPath(new URL("../src/app.css", import.meta.url)), "utf8");
-const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
+// vitest runs from web/app.
+const css = readFileSync(resolve(process.cwd(), "src/app.css"), "utf8");
+const main = readFileSync(resolve(process.cwd(), "src/main.ts"), "utf8");
 
 // themeBlock returns the body of the [data-theme="name"] rule.
 function themeBlock(name: string): string {
