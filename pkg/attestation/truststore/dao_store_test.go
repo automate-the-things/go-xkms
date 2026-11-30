@@ -277,6 +277,71 @@ func TestDAOStore_ConfigSeed_ConcurrentWithdrawalSurvives(t *testing.T) {
 	}
 }
 
+// TestDAOStore_ConfigSeed_MissingRootRaceKeepsWithdrawal: one server reads
+// a missing config root, another imports and then withdraws it, and the
+// first server's seeding must not replace the withdrawal.
+func TestDAOStore_ConfigSeed_MissingRootRaceKeepsWithdrawal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		withdraw func(t *testing.T, other *DAOStore, fp string)
+		check    func(t *testing.T, store *DAOStore, fp string)
+	}{
+		{
+			name: "quarantine",
+			withdraw: func(t *testing.T, other *DAOStore, fp string) {
+				_, err := other.SetPurpose(context.Background(), fp, PurposeSynced)
+				require.NoError(t, err)
+			},
+			check: func(t *testing.T, store *DAOStore, fp string) {
+				_, meta, err := store.Get(context.Background(), fp)
+				require.NoError(t, err)
+				assert.Equal(t, PurposeSynced, meta.Purpose)
+			},
+		},
+		{
+			name: "delete",
+			withdraw: func(t *testing.T, other *DAOStore, fp string) {
+				require.NoError(t, other.Delete(context.Background(), fp))
+			},
+			check: func(t *testing.T, store *DAOStore, fp string) {
+				_, _, err := store.Get(context.Background(), fp)
+				require.ErrorIs(t, err, ErrCertificateNotFound)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := storage.NewMemory()
+			t.Cleanup(func() { backend.Close() })
+			kvStore, err := kvadapter.New(backend)
+			require.NoError(t, err)
+			seeder, err := NewDAOStore(dao.NewStoreFactory(kvStore))
+			require.NoError(t, err)
+			other, err := NewDAOStore(dao.NewStoreFactory(kvStore))
+			require.NoError(t, err)
+			ctx := context.Background()
+
+			cert := generateTestCert(t, "Config CA")
+			fp := Fingerprint(cert)
+			configOpts := &AddCertificateOptions{Purpose: PurposeIDevIDIssuer, Source: SourceConfig}
+
+			seeder.dao = &withdrawAfterGetDAO{
+				GenericDAO: seeder.dao,
+				withdraw: func() {
+					require.NoError(t, other.Add(ctx, cert, configOpts))
+					tc.withdraw(t, other, fp)
+				},
+			}
+			err = seeder.Add(ctx, cert, configOpts)
+			require.ErrorIs(t, err, ErrCertificateExists)
+
+			tc.check(t, other, fp)
+			anchors, err := other.Anchors(ctx, PurposeIDevIDIssuer)
+			require.NoError(t, err)
+			assert.Empty(t, anchors)
+		})
+	}
+}
+
 func TestDAOStore_SetPurpose_Errors(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
