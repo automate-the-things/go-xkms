@@ -111,22 +111,28 @@ func (s *XKMSService) RetireKeyVersion(ctx context.Context, req *transport.KeyVe
 	// then fail, the record already says retired, which no signer or
 	// verifier uses; a retry of the retirement finds the leftover key and
 	// finishes the delete.
+	// The delete runs under the same key lock as the write, so a DeleteKey
+	// and regeneration of this key ID cannot land between them.
 	finishing := false
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersionsThen(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
 		err := k.record.Retire(req.Version)
 		if _, left := k.present[req.Version]; left && errors.As(err, new(*keyversion.RetiredVersionError)) {
 			finishing = true
 			return false, nil
 		}
 		return err == nil, err
+	}, func(k *versionedKey) error {
+		attrs, ok := k.present[req.Version]
+		if !ok {
+			return nil
+		}
+		if err := k.backend.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
+			return &ErrKeyOperation{Operation: "retire key version", KeyID: keyversion.Name(k.keyID, req.Version), Err: err}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if attrs, ok := k.present[req.Version]; ok {
-		if err := k.backend.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
-			return nil, &ErrKeyOperation{Operation: "retire key version", KeyID: keyversion.Name(k.keyID, req.Version), Err: err}
-		}
 	}
 	return &transport.KeyVersionStateResponse{KeyID: k.keyID, Version: req.Version, State: string(keyversion.StateRetired), Changed: !finishing}, nil
 }
@@ -168,6 +174,12 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 // store is required, so a change the caller cannot persist is never
 // reported as made.
 func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
+	return s.updateVersionsThen(ctx, backendName, tenantID, keyID, change, nil)
+}
+
+// updateVersionsThen is updateVersions with a step, then, run after the
+// record write and still under the key lock (nil for none).
+func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
 	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
 	if err != nil {
 		return nil, err
@@ -205,6 +217,11 @@ func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID,
 	}
 	if changed {
 		if err := store.CompareAndPut(ctx, k.tenant, "", read, k.record); err != nil {
+			return nil, err
+		}
+	}
+	if then != nil {
+		if err := then(k); err != nil {
 			return nil, err
 		}
 	}
