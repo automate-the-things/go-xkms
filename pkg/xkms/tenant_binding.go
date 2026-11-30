@@ -108,6 +108,16 @@ func ownTenant(ctx context.Context, op, requested string) (string, error) {
 	return tenant, nil
 }
 
+// createTenant resolves the tenant a key is created in: the caller's own
+// tenant, as ownTenant resolves it for the key's later use, except that an
+// in-process caller with no identity may still name the tenant it provisions.
+func createTenant(ctx context.Context, op, requested string) (string, error) {
+	if requested != "" && auth.GetIdentity(ctx) == nil {
+		return requested, nil
+	}
+	return ownTenant(ctx, op, requested)
+}
+
 // admitTenantRecord admits op on target's tenant-registry record -- reading,
 // listing or deleting the tenant itself -- through auth.AdmitTenant. The
 // registry is the system tenant's, so a system caller may address any

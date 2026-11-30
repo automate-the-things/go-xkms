@@ -71,7 +71,12 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, ErrMissingAlgorithm
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	// The key is created in the tenant that Sign and GetPublicKey later resolve.
+	tenant, err := createTenant(ctx, "GenerateKey", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +85,7 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, req.TenantID, backendName, req.KeyID); err != nil {
+	if err := s.refuseRotatedKeyID(ctx, tenant, backendName, req.KeyID); err != nil {
 		return nil, err
 	}
 
@@ -448,7 +453,12 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	// The key is imported into the tenant its later lookups resolve.
+	tenant, err := createTenant(ctx, "ImportKey", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +472,7 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, req.TenantID, backendName, req.KeyID); err != nil {
+	if err := s.refuseRotatedKeyID(ctx, tenant, backendName, req.KeyID); err != nil {
 		return nil, err
 	}
 
