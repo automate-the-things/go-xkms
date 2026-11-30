@@ -16,6 +16,8 @@ package webauthn
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -91,6 +93,43 @@ func TestVerifyAssertion_Valid(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(5), count)
+}
+
+// crossOriginAssertion signs client data that carries crossOrigin=true and the given topOrigin.
+func crossOriginAssertion(t *testing.T, m *MockAuthenticator, challenge []byte, topOrigin string) *protocol.ParsedCredentialAssertionData {
+	t.Helper()
+	a := signedAssertion(t, m, "webauthn.get", challenge, assertionOrigin)
+	clientDataJSON, err := json.Marshal(protocol.CollectedClientData{
+		Type:        protocol.AssertCeremony,
+		Challenge:   base64.RawURLEncoding.EncodeToString(challenge),
+		Origin:      assertionOrigin,
+		CrossOrigin: true,
+		TopOrigin:   topOrigin,
+	})
+	require.NoError(t, err)
+	hash := sha256.Sum256(clientDataJSON)
+	resp := &a.Raw.AssertionResponse
+	sig, err := m.sign(slices.Concat([]byte(resp.AuthenticatorData), hash[:]))
+	require.NoError(t, err)
+	resp.ClientDataJSON = clientDataJSON
+	resp.Signature = sig
+	return a
+}
+
+func TestVerifyAssertion_CrossOriginRefusedWithoutTopOriginPolicy(t *testing.T) {
+	svc := newTestService(t)
+	m, err := NewMockAuthenticator("example.com", WithSignCount(4))
+	require.NoError(t, err)
+	challenge := []byte("caller-held-challenge-0123456789")
+
+	_, err = svc.VerifyAssertion(context.Background(), &AssertionVerification{
+		Challenge:  challenge,
+		Credential: storedCredentialFor(t, m, 4),
+		Assertion:  crossOriginAssertion(t, m, challenge, "https://attacker.example"),
+	})
+	var originErr *AssertionOriginError
+	require.ErrorAs(t, err, &originErr)
+	assert.ErrorIs(t, err, ErrVerificationFailed)
 }
 
 // A zero counter on both sides is an authenticator that keeps no counter.
