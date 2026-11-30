@@ -52,7 +52,7 @@ func TestProvisionTenantCAKeys_StaleUndoRecordSparesReusedTenantID(t *testing.T)
 
 	keys := &clearFailingTenantCAKeys{tenantCAKeyFactory: f}
 	p := newProvisioningTenantService(native, keys)
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 
 	// The undo of each create succeeds; removing its record fails.
 	keys.failClear = true

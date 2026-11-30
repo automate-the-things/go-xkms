@@ -9,22 +9,22 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// TenantProvisionError reports a tenant whose login CA key could not be
+// tenantProvisionError reports a tenant whose login CA key could not be
 // provisioned. TenantID is empty when the tenants could not be listed. Err
 // never carries key material.
-type TenantProvisionError struct {
+type tenantProvisionError struct {
 	TenantID string
 	Err      error
 }
 
-func (e *TenantProvisionError) Error() string {
+func (e *tenantProvisionError) Error() string {
 	if e.TenantID == "" {
 		return fmt.Sprintf("provision tenant login CA keys: %v", e.Err)
 	}
 	return fmt.Sprintf("provision login CA key for tenant %q: %v", e.TenantID, e.Err)
 }
 
-func (e *TenantProvisionError) Unwrap() error { return e.Err }
+func (e *tenantProvisionError) Unwrap() error { return e.Err }
 
 // tenantCAKeyProvisioner provisions a tenant's login CA key once and
 // removes it at teardown; tenantCAKeyFactory implements it.
@@ -69,7 +69,7 @@ func (p *provisioningTenantService) CreateTenant(ctx context.Context, id, name s
 		ensureErr = p.keys.EnsureTenant(ctx, info.ID)
 	}
 	if ensureErr != nil {
-		return nil, &TenantProvisionError{
+		return nil, &tenantProvisionError{
 			TenantID: info.ID,
 			Err:      errors.Join(ensureErr, p.undoCreate(ctx, info.ID, info.CreatedAt)),
 		}
@@ -155,10 +155,10 @@ func (s *Server) provisionTenantCAKeys(ctx context.Context) error {
 	}
 	base, err := s.tenantCAKeyBackend()
 	if err != nil {
-		return &TenantProvisionError{Err: err}
+		return &tenantProvisionError{Err: err}
 	}
 	if err := s.tenantCAKeys.Bind(base, s.sharedStorage()); err != nil {
-		return &TenantProvisionError{Err: err}
+		return &tenantProvisionError{Err: err}
 	}
 	s.tenantCAKeys.FenceHolders(s.tenantLoginCAFencedHolders)
 	s.tenantCAKeys.TrackTenants(s.tenantService)
@@ -205,7 +205,7 @@ func resumeTenantCreateUndo(ctx context.Context, svc qrdbsdk.ServiceTenantServic
 func provisionTenantCAKeysWith(ctx context.Context, svc qrdbsdk.ServiceTenantServicer, keys tenantCAKeyProvisioner) error {
 	infos, err := svc.ListTenants(ctx)
 	if err != nil {
-		return &TenantProvisionError{Err: err}
+		return &tenantProvisionError{Err: err}
 	}
 	ids := []string{qrdbsdk.SystemTenantID}
 	created := make(map[string]time.Time, len(infos))
@@ -220,14 +220,14 @@ func provisionTenantCAKeysWith(ctx context.Context, svc qrdbsdk.ServiceTenantSer
 		if recorded && id != qrdbsdk.SystemTenantID {
 			resumed, err := resumeTenantCreateUndo(ctx, svc, keys, rec, id, created[id])
 			if err != nil {
-				return &TenantProvisionError{TenantID: id, Err: err}
+				return &tenantProvisionError{TenantID: id, Err: err}
 			}
 			if resumed {
 				continue
 			}
 		}
 		if err := keys.EnsureTenant(ctx, id); err != nil {
-			return &TenantProvisionError{TenantID: id, Err: err}
+			return &tenantProvisionError{TenantID: id, Err: err}
 		}
 	}
 	// Tenants go-qrdb deleted natively left their login CA material: the
@@ -236,7 +236,7 @@ func provisionTenantCAKeysWith(ctx context.Context, svc qrdbsdk.ServiceTenantSer
 		ReclaimWithdrawnTenants(context.Context) error
 	}); ok {
 		if err := r.ReclaimWithdrawnTenants(ctx); err != nil {
-			return &TenantProvisionError{Err: err}
+			return &tenantProvisionError{Err: err}
 		}
 	}
 	return nil

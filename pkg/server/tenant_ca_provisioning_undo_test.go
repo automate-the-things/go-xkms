@@ -77,7 +77,7 @@ func TestProvisioningTenantService_CancelledCreateRollsBackForRetry(t *testing.T
 	p := newProvisioningTenantService(newRealTenantService(t), keys)
 
 	_, err := p.CreateTenant(ctx, "tenant-a", "Tenant A", "")
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 
 	_, err = p.GetTenant(context.Background(), "tenant-a")
@@ -121,7 +121,7 @@ func TestProvisioningTenantService_NativeOnboardingAfterUndoneCreateGetsLoginCA(
 
 	p := newProvisioningTenantService(native, failingEnsureTenantCAKeys{f})
 	_, err := p.CreateTenant(ctx, "tenant-u", "U", "")
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-u")
 	require.Error(t, err, "the failed create must be undone")
@@ -177,7 +177,7 @@ func TestProvisionTenantCAKeys_RestartAfterFailedRollbackResumesUndo(t *testing.
 	// A finished undo, then a native re-create of the same ID that never
 	// asks for its provider before the restart.
 	_, err := p.CreateTenant(ctx, "tenant-n", "N", "")
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.CreateTenant(ctx, "tenant-n", "N", qrdbsdk.TenantIsolationType(""))
 	require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestProvisioningTenantService_UndoFencesIDUntilCACleanup(t *testing.T) {
 	p := newProvisioningTenantService(svc, keys)
 
 	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	require.Equal(t, []string{"tenant-a"}, keys.removed)
 	require.Error(t, retryErr, "a create retrying the ID during the CA cleanup must be refused")
@@ -260,7 +260,7 @@ func TestProvisioningTenantService_UndoKeepsTenantWhenCACleanupFails(t *testing.
 	p := newProvisioningTenantService(newRealTenantService(t), keys)
 
 	_, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	require.ErrorAs(t, err, &provErr)
 	require.ErrorIs(t, err, keys.removeErr)
 

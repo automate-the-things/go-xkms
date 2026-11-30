@@ -137,7 +137,7 @@ func TestTenantLoginCA_RetryAfterRollbackWithRetainedKey(t *testing.T) {
 	ctx := context.Background()
 	_, f, native := newRetainingKeyServer(t)
 
-	var provErr *TenantProvisionError
+	var provErr *tenantProvisionError
 	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-g", "G", "")
 	require.ErrorAs(t, err, &provErr)
 	_, err = native.GetTenant(ctx, "tenant-g")

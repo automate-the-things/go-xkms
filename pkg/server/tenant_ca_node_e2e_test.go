@@ -28,7 +28,7 @@ import (
 // serves for tenantID.
 func tenantLoginCADER(t *testing.T, s *Server, tenantID string) []byte {
 	t.Helper()
-	require.NotNil(t, s.tenantCAKeys, "WithTenantLoginCAKeys must install the factory")
+	require.NotNil(t, s.tenantCAKeys, "withTenantLoginCAKeys must install the factory")
 	p, err := s.tenantCAKeys.ProviderForTenant(tenantID)
 	require.NoError(t, err)
 	cert, err := p.Certificate(context.Background())
@@ -67,7 +67,7 @@ func TestServer_TenantLoginCANodeE2E_OnboardLoginRestart(t *testing.T) {
 	cfg := qrdbBarrierConfig(t)
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 
-	s, err := New(cfg, WithTenantLoginCAKeys())
+	s, err := New(cfg, withTenantLoginCAKeys())
 	require.NoError(t, err)
 	stopped := false
 	defer func() {
@@ -122,7 +122,7 @@ func TestServer_TenantLoginCANodeE2E_OnboardLoginRestart(t *testing.T) {
 	require.NoError(t, s.Shutdown())
 	xkms.Reset()
 
-	restarted, err := New(cfg, WithTenantLoginCAKeys())
+	restarted, err := New(cfg, withTenantLoginCAKeys())
 	require.NoError(t, err)
 	defer func() { _ = restarted.Shutdown() }()
 	require.Equal(t, caDER, tenantLoginCADER(t, restarted, tenantID), "a restart must keep the tenant's login CA")

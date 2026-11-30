@@ -474,7 +474,7 @@ type Server struct {
 	extraModules []qrdbsdk.ServiceModule
 
 	// tenantLoginCAKeys and tenantLoginCAFencedHolders are set only by the
-	// construction options WithTenantLoginCAKeys and
+	// construction options withTenantLoginCAKeys and
 	// withTenantLoginCAFencedHolders (tenant_ca_keyprovider.go); there is
 	// no config setting for either.
 	tenantLoginCAKeys          bool

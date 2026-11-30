@@ -137,7 +137,7 @@ func TestProvisioningTenantService_EnsureFailureDeletesTenant(t *testing.T) {
 
 	info, err := newProvisioningTenantService(svc, keys).CreateTenant(context.Background(), "tenant-a", "A", "")
 	assert.Nil(t, info)
-	var perr *TenantProvisionError
+	var perr *tenantProvisionError
 	require.ErrorAs(t, err, &perr)
 	assert.Equal(t, "tenant-a", perr.TenantID)
 	assert.ErrorIs(t, err, ensureErr)
@@ -179,7 +179,7 @@ func TestProvisionTenantCAKeys_EnsureErrorIsTyped(t *testing.T) {
 	keys.failFor, keys.err = "tenant-b", ensureErr
 
 	err := provisionTenantCAKeysWith(context.Background(), svc, keys)
-	var perr *TenantProvisionError
+	var perr *tenantProvisionError
 	require.ErrorAs(t, err, &perr)
 	assert.Equal(t, "tenant-b", perr.TenantID)
 	assert.ErrorIs(t, err, ensureErr)
@@ -190,7 +190,7 @@ func TestProvisionTenantCAKeys_ListErrorIsTyped(t *testing.T) {
 	svc := &fakeTenantService{listErr: listErr}
 
 	err := provisionTenantCAKeysWith(context.Background(), svc, newFakeTenantCAKeys())
-	var perr *TenantProvisionError
+	var perr *tenantProvisionError
 	require.ErrorAs(t, err, &perr)
 	assert.Empty(t, perr.TenantID)
 	assert.ErrorIs(t, err, listErr)
