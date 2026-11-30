@@ -1,0 +1,1 @@
+- A factor verifier seam set to a nil value is treated as unset and registers a refusing verifier, so its logins are refused.
