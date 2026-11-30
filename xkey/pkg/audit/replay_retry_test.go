@@ -1,0 +1,73 @@
+package audit
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+// startupStore returns a ring-backed store holding three distinct events.
+func startupStore(t *testing.T) *QRDBStore {
+	t.Helper()
+	store, err := NewQRDBStore(xkms.NewQRDBAuditRingBuffer(16))
+	require.NoError(t, err)
+	require.NoError(t, store.LogServiceEvent(OpServiceStarted, nil))
+	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k1", true, nil, 1))
+	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k2", true, nil, 1))
+	return store
+}
+
+// countByResource walks the whole sink and counts the events per resource.
+func countByResource(t *testing.T, sink xkms.QRDBNodeAuditLogger) map[string]int {
+	t.Helper()
+	got := map[string]int{}
+	require.NoError(t, walkSink(context.Background(), sink, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+		got[ev.Resource+"/"+ev.Action]++
+		return true, nil
+	}))
+	return got
+}
+
+// A replay that fails part way and is retried into the reopened chain
+// stores each event exactly once.
+func TestQRDBStore_MoveToRetryAfterPartialReplayIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	// Each case wraps the backend and returns the fault switch, armed after the open.
+	cases := map[string]func(be xkms.StorageBackend) (xkms.StorageBackend, func()){
+		"record put fails on the second event": func(be xkms.StorageBackend) (xkms.StorageBackend, func()) {
+			return &faultBackend{StorageBackend: be, failPut: 2}, func() {}
+		},
+		"checkpoint put fails after the first event": func(be xkms.StorageBackend) (xkms.StorageBackend, func()) {
+			cf := &checkpointFaultBackend{StorageBackend: be}
+			return cf, func() { cf.armed = true }
+		},
+	}
+	for name, wrap := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := startupStore(t)
+			want := countByResource(t, store.sink)
+			require.Len(t, want, 3)
+
+			be := newSinkBackend(t)
+			fb, arm := wrap(be)
+			dst, err := OpenBarrierSink(ctx, fb, 100)
+			require.NoError(t, err)
+			arm()
+			require.Error(t, store.MoveTo(dst), "the replay fails part way")
+			require.NoError(t, dst.Close())
+
+			dst, err = OpenBarrierSink(ctx, be, 100)
+			require.NoError(t, err)
+			require.NoError(t, store.MoveTo(dst), "the retry replays into the reopened chain")
+			defer func() { _ = store.Close() }()
+			require.NoError(t, dst.VerifyChain(ctx))
+			for k, n := range countByResource(t, dst) {
+				require.Equalf(t, 1, n, "event %s stored %d times", k, n)
+			}
+			require.Equal(t, want, countByResource(t, dst))
+		})
+	}
+}
