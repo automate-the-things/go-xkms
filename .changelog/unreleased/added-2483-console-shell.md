@@ -1,0 +1,3 @@
+- **The console sidebar groups its pages into eight places.** Overview, Keys, Certificates, Devices, Secrets, SSH, Access and System each open to show their pages; the place holding the current page opens by default, places with nothing visible to the user are hidden, and on narrow screens the sidebar becomes a drawer behind a Menu button (go-xkms#2483).
+- **New console palette and type.** Light and dark themes use the ink, porcelain, verdigris, ochre and wax palette with self-hosted Schibsted Grotesk and Martian Mono; with no saved choice the theme follows the system preference (go-xkms#2483).
+- **Keys carry a fingerprint glyph.** A small mirrored pattern drawn from the key ID sits beside each key in the key list and in the key detail header (go-xkms#2483).
