@@ -297,8 +297,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	// expensive, failure-prone work must not burn a single-use token when it
 	// fails, and a caller whose attestation is rejected can retry with a
 	// working authenticator instead of needing to be re-invited.
-	if _, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token); err != nil {
+	entity, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token)
+	if err != nil {
 		return nil, classifyInviteError(err)
+	}
+	inviteeID, err := inviteUserID(entity)
+	if err != nil {
+		return nil, err
 	}
 
 	parsed, err := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON))
@@ -310,7 +315,8 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if err != nil {
 		return nil, err
 	}
-	user, err := s.webauthnService.FinishInviteRegistration(uctx, req.SessionID, parsed)
+	// The ceremony must belong to the invite's own subject, checked before any credential is saved.
+	user, err := s.webauthnService.FinishInviteRegistration(uctx, req.SessionID, xkmswebauthn.HandleFromUserID(inviteeID), parsed)
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
@@ -321,6 +327,9 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	userID, err := xkmswebauthn.UserIDFromHandle(user.WebAuthnID())
 	if err != nil {
 		return nil, &ErrUserOperation{Operation: "decode invite user handle", Err: err}
+	}
+	if userID != inviteeID {
+		return nil, ErrInviteUnusable
 	}
 
 	if err := s.activateInviteUser(uctx, userID); err != nil {
