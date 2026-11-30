@@ -117,7 +117,7 @@ describe("CA status", () => {
     render(CaView);
 
     const card = await screen.findByRole("region", { name: "CA certificate" });
-    expect(within(card).getByText("CN=xKMS Root CA", { selector: "dd" })).toBeInTheDocument();
+    expect(within(card).getAllByText("CN=xKMS Root CA", { selector: "dd" })).toHaveLength(2);
     expect(within(card).getByText("01")).toBeInTheDocument();
     expect(within(card).getByText(/2026-01-01/)).toBeInTheDocument();
     expect(within(card).getByText(/2036-01-01/)).toBeInTheDocument();

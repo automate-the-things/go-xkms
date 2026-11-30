@@ -43,6 +43,10 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+}));
+
 import CaView from "../src/views/CaView.svelte";
 
 const caCert: GetCACertificateResponse = {
@@ -94,7 +98,7 @@ describe("CaView", () => {
     certificate.mockRejectedValue(new Error("CA not initialized"));
     render(CaView);
 
-    expect(await screen.findByText("CA not initialized")).toBeInTheDocument();
+    expect(await screen.findByText(/CA not initialized/)).toBeInTheDocument();
     // The tabs are not gated on caCert being present.
     expect(screen.getByRole("tab", { name: "Issue" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Sign CSR" })).toBeInTheDocument();

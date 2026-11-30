@@ -4,6 +4,9 @@
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
+  import EmptyState from "$components/EmptyState.svelte";
+  import { can } from "$stores/session.svelte.ts";
+  import { expiryState, sha256Fingerprint } from "$lib/caCert.ts";
   import {
     decodePEM,
     encodePEM,
@@ -18,9 +21,14 @@
     IsRevokedResponse,
   } from "@go-xkms/sdk";
 
+  const canRead = can("certs", "read");
+
   let caCert = $state<GetCACertificateResponse | null>(null);
+  let fingerprint = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let loading = $state(true);
+  let loading = $state(canRead);
+  const hasCert = $derived(caCert !== null && caCert.certificate_pem !== "");
+  const expiry = $derived(caCert === null ? null : expiryState(caCert.not_before, caCert.not_after));
 
   type Tab = "issue" | "csr" | "revoke";
   let tab = $state<Tab>("issue");
@@ -57,9 +65,14 @@
   async function load(): Promise<void> {
     loading = true;
     error = null;
+    fingerprint = null;
     try {
       caCert = await getSDKClient().ca.certificate();
+      if (caCert.certificate_pem !== "") {
+        fingerprint = await sha256Fingerprint(decodePEM(caCert.certificate_pem)).catch(() => null);
+      }
     } catch (e) {
+      caCert = null;
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
@@ -175,11 +188,11 @@
   // Mount-time load: the view has no reactive inputs, so onMount is both
   // correct and immune to an $effect re-running on unrelated state.
   onMount(() => {
-    void load();
+    if (canRead) void load();
   });
 </script>
 
-<PageHeader title="Certificate Authority" subtitle="Issue, sign, revoke, and distribute trust">
+<PageHeader title="Certificate authority" subtitle="Check the CA certificate, issue and sign certificates, and download the chain">
   {#snippet actions()}
     <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy}>
       {bundleBusy ? "Fetching…" : "Download trust bundle"}
@@ -187,36 +200,61 @@
   {/snippet}
 </PageHeader>
 
-{#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
-{:else}
-  {#if error}<Alert kind="warning" class="mb-4"><span>{error}</span></Alert>{/if}
+{#if !canRead}
+  <Alert kind="info" class="mb-6">
+    <span>Your role cannot view the CA certificate. Ask an administrator for the certs:read permission.</span>
+  </Alert>
+{/if}
 
-  {#if caCert}
-    <div class="card bg-base-200 mb-6">
-      <div class="card-body">
-        <div class="flex items-start justify-between">
-          <h2 class="card-title text-base">CA certificate</h2>
+{#if loading}
+  <div role="status" class="flex items-center justify-center gap-3 py-12 text-base-content/80">
+    <span class="loading loading-spinner loading-md motion-reduce:hidden" aria-hidden="true"></span>
+    <span>Loading the CA certificate…</span>
+  </div>
+{:else}
+  {#if error}
+    <Alert kind="error" class="mb-6">
+      <span>Could not load the CA certificate: {error}. Check that the server is reachable, then try again.</span>
+      <button class="btn btn-sm" onclick={() => void load()}>Try again</button>
+    </Alert>
+  {:else if canRead && !hasCert}
+    <div class="mb-6">
+      <EmptyState
+        title="No CA certificate yet"
+        message="Set up the certificate authority on the server, then reload this page to issue and sign certificates."
+      />
+    </div>
+  {/if}
+
+  {#if caCert && hasCert}
+    <section class="card bg-base-200 mb-6" aria-labelledby="ca-cert-title">
+      <div class="card-body gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 id="ca-cert-title" class="card-title text-base">CA certificate</h2>
+            {#if expiry}
+              <span class="badge {expiry.badge}" data-testid="ca-expiry">{expiry.label}</span>
+            {/if}
+          </div>
           <button class="btn btn-ghost btn-xs" onclick={downloadCACert}>Download</button>
         </div>
-        <dl class="text-sm space-y-1">
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Subject</dt><dd class="text-right">{caCert.subject}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Issuer</dt><dd class="text-right">{caCert.issuer}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Serial</dt>
-            <dd class="font-mono text-xs text-right">{caCert.serial_number}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Valid</dt>
-            <dd class="text-right">{caCert.not_before} → {caCert.not_after}</dd>
-          </div>
+        {#if expiry}<p class="text-sm text-base-content/80">{expiry.detail}</p>{/if}
+        <dl class="grid grid-cols-1 sm:grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+          <dt class="text-base-content/80">Subject</dt>
+          <dd class="break-all">{caCert.subject}</dd>
+          <dt class="text-base-content/80">Issuer</dt>
+          <dd class="break-all">{caCert.issuer}</dd>
+          <dt class="text-base-content/80">Serial</dt>
+          <dd class="font-mono text-xs break-all">{caCert.serial_number}</dd>
+          <dt class="text-base-content/80">Valid from</dt>
+          <dd>{caCert.not_before}</dd>
+          <dt class="text-base-content/80">Valid until</dt>
+          <dd>{caCert.not_after}</dd>
+          <dt class="text-base-content/80">SHA-256 fingerprint</dt>
+          <dd class="font-mono text-xs break-all">{fingerprint ?? "Not available"}</dd>
         </dl>
       </div>
-    </div>
+    </section>
   {/if}
 
   <div role="tablist" class="tabs tabs-bordered mb-4">
