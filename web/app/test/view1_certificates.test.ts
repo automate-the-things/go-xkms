@@ -73,90 +73,18 @@ describe("CertificatesView", () => {
     expect(await screen.findByText("cert store unavailable")).toBeInTheDocument();
   });
 
-  it("opens the detail drawer on row click and renders the PEM and chain", async () => {
+  it("opens the certificate detail page on row click", async () => {
     list.mockResolvedValue({ certificates: [certOne], pagination: { page: 1, page_size: 50, total: 1, has_more: false } });
-    get.mockResolvedValue({ key_id: "cert-1", certificate_pem: "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----" });
-    getChain.mockResolvedValue({
-      key_id: "cert-1",
-      cert_chain_pem: ["-----BEGIN CERTIFICATE-----\nB\n-----END CERTIFICATE-----"],
-    });
+    window.location.hash = "";
 
     render(CertificatesView);
     await screen.findByText("cert-1");
     await fireEvent.click(screen.getByText("cert-1"));
 
-    await waitFor(() => expect(get).toHaveBeenCalledWith("cert-1", ""));
-    expect(getChain).toHaveBeenCalledWith("cert-1");
-    await screen.findByText("Chain (1)");
-    // pre blocks collapse whitespace under the default text-matcher
-    // normalizer, so compare raw textContent for the exact PEM bodies.
-    const preBlocks = Array.from(document.querySelectorAll("pre")).map((p) => p.textContent ?? "");
-    expect(preBlocks.some((t) => t.includes("BEGIN CERTIFICATE") && t.includes("A"))).toBe(true);
-    expect(preBlocks.some((t) => t.includes("BEGIN CERTIFICATE") && t.includes("B"))).toBe(true);
-  });
-
-  it("surfaces a detail error inside the drawer without crashing the list", async () => {
-    list.mockResolvedValue({ certificates: [certOne], pagination: { page: 1, page_size: 50, total: 1, has_more: false } });
-    get.mockRejectedValue(new Error("certificate not found"));
-    getChain.mockResolvedValue({ key_id: "cert-1", cert_chain_pem: [] });
-
-    render(CertificatesView);
-    await screen.findByText("cert-1");
-    await fireEvent.click(screen.getByText("cert-1"));
-
-    expect(await screen.findByText("certificate not found")).toBeInTheDocument();
-  });
-
-  it("shows the certificate alone (no chain section) when getChain fails", async () => {
-    list.mockResolvedValue({ certificates: [certOne], pagination: { page: 1, page_size: 50, total: 1, has_more: false } });
-    get.mockResolvedValue({ key_id: "cert-1", certificate_pem: "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----" });
-    getChain.mockRejectedValue(new Error("chain store unavailable"));
-
-    render(CertificatesView);
-    await screen.findByText("cert-1");
-    await fireEvent.click(screen.getByText("cert-1"));
-
-    await waitFor(() => expect(getChain).toHaveBeenCalledOnce());
-    // The chain fetch is best-effort: a failure clears it silently rather
-    // than surfacing an error alongside the certificate that DID load.
-    expect(screen.queryByText(/^Chain \(/)).toBeNull();
-    expect(screen.queryByText("chain store unavailable")).toBeNull();
-  });
-
-  it("warns instead of toasting success when the clipboard write fails", async () => {
-    list.mockResolvedValue({ certificates: [certOne], pagination: { page: 1, page_size: 50, total: 1, has_more: false } });
-    get.mockResolvedValue({ key_id: "cert-1", certificate_pem: "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----" });
-    getChain.mockResolvedValue({ key_id: "cert-1", cert_chain_pem: [] });
-    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
-    Object.assign(navigator, { clipboard: { writeText } });
-
-    render(CertificatesView);
-    await screen.findByText("cert-1");
-    await fireEvent.click(screen.getByText("cert-1"));
-    await screen.findByText("Copy");
-    await fireEvent.click(screen.getByText("Copy"));
-
-    await waitFor(() =>
-      expect(toasts).toContainEqual({ kind: "warning", message: "Clipboard unavailable." }),
-    );
-  });
-
-  it("copies the certificate PEM to the clipboard", async () => {
-    list.mockResolvedValue({ certificates: [certOne], pagination: { page: 1, page_size: 50, total: 1, has_more: false } });
-    get.mockResolvedValue({ key_id: "cert-1", certificate_pem: "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----" });
-    getChain.mockResolvedValue({ key_id: "cert-1", cert_chain_pem: [] });
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
-
-    render(CertificatesView);
-    await screen.findByText("cert-1");
-    await fireEvent.click(screen.getByText("cert-1"));
-    await screen.findByText("Copy");
-    await fireEvent.click(screen.getByText("Copy"));
-
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----"),
-    );
-    expect(toasts).toContainEqual({ kind: "success", message: "Copied to clipboard." });
+    await waitFor(() => expect(window.location.hash).toBe("#/certs/cert-1"));
+    // The detail page loads the certificate itself; the list makes no detail calls.
+    expect(get).not.toHaveBeenCalled();
+    expect(getChain).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
   });
 });
