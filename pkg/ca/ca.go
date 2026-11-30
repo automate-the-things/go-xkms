@@ -289,6 +289,8 @@ type CA struct {
 	// nil RevocationStore. There is no fallback to objectStore or to
 	// in-memory-only tracking.
 	revocationStore storage.Backend
+	// revocationLogMu serialises completion of pending revocation-log appends.
+	revocationLogMu sync.Mutex
 
 	// Serial number generator
 	serialGen SerialGenerator

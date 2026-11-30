@@ -711,6 +711,8 @@ type persistedRevocation struct {
 	Reason      int       `json:"reason"`
 	RevokedAt   time.Time `json:"revoked_at"`
 	DeletedKeys bool      `json:"deleted_keys"`
+	// LogPending marks a revocation whose transparency-log append has not completed.
+	LogPending bool `json:"log_pending,omitempty"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -763,6 +765,16 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		return err
 	}
 	if existing != nil {
+		// A revocation whose log append failed earlier is appended now.
+		if ca.transparencyLog != nil {
+			completed, err := ca.completeRevocationLog(ctx, serial)
+			if err != nil {
+				return err
+			}
+			if completed {
+				return nil
+			}
+		}
 		return alreadyRevokedError(existing)
 	}
 
@@ -772,6 +784,7 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		Reason:      reason,
 		RevokedAt:   now,
 		DeletedKeys: deletedKeys,
+		LogPending:  ca.transparencyLog != nil,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
@@ -813,11 +826,47 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 
 	// Every revocation is appended to the revocation transparency log
 	// (docs/SPEC.md, transparency-log) once it is durable; an
-	// already-revoked serial returned above and appends nothing.
-	return tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
+	// already-revoked serial returned above and appends nothing. The record
+	// stays LogPending until the append succeeds, so a retry completes it.
+	if ca.transparencyLog == nil {
+		return nil
+	}
+	_, err = ca.completeRevocationLog(ctx, serial)
+	return err
+}
+
+// completeRevocationLog appends the revoked entry of a LogPending revocation
+// record and clears the flag; completed is false when nothing was pending.
+func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (completed bool, err error) {
+	ca.revocationLogMu.Lock()
+	defer ca.revocationLogMu.Unlock()
+
+	data, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	var rec persistedRevocation
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return false, &errs.Detail{Err: ErrRevocationRecordCorrupt, Detail: fmt.Sprintf("serial %s: %v", serial.Text(10), err)}
+	}
+	if !rec.LogPending {
+		return false, nil
+	}
+	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
 		Serial: serial.Text(16),
-		Reason: RevocationReasonName(reason),
-	})
+		Reason: RevocationReasonName(rec.Reason),
+	}); err != nil {
+		return false, err
+	}
+	rec.LogPending = false
+	buf, err := json.Marshal(rec)
+	if err != nil {
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+	}
+	if err := ca.revocationStore.Put(ctx, revocationKey(serial)+".json", buf); err != nil {
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "clear revocation log pending", Cause: err}
+	}
+	return true, nil
 }
 
 // alreadyRevokedError renders ErrAlreadyRevoked carrying info's original
