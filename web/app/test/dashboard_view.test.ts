@@ -161,23 +161,23 @@ describe("DashboardView overview", () => {
     render(DashboardView);
     const next = await screen.findByRole("region", { name: "Get started" });
     expect(within(next).getByText(/No keys yet/)).toBeInTheDocument();
-    expect(within(next).getByRole("link", { name: "Create a key" })).toHaveAttribute("href", "#/keys");
+    expect(within(next).getByRole("link", { name: "Generate a key" })).toHaveAttribute("href", "#/keys");
   });
 
-  it("disables the next action with its reason when the role cannot create keys", async () => {
+  it("disables the next action with its reason when the role cannot generate keys", async () => {
     granted = new Set(["keys:list", "certs:list", "backends:list"]);
     health.mockResolvedValue({ status: "ok" });
     empty();
     render(DashboardView);
     const next = await screen.findByRole("region", { name: "Get started" });
-    const action = within(next).getByRole("button", { name: "Create a key" });
+    const action = within(next).getByRole("button", { name: "Generate a key" });
     expect(action).toBeDisabled();
-    const reason = "Your role cannot create keys. Ask an administrator for the keys:create permission.";
+    const reason = "Your role cannot generate keys. Ask an administrator for the keys:create permission.";
     expect(action).toHaveAttribute("title", reason);
     const describedBy = action.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy as string)).toHaveTextContent(reason);
-    expect(within(next).queryByRole("link", { name: "Create a key" })).toBeNull();
+    expect(within(next).queryByRole("link", { name: "Generate a key" })).toBeNull();
   });
 
   it("shows no next action when the system has keys", async () => {
