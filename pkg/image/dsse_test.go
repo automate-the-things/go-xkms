@@ -151,6 +151,19 @@ func TestVerifyEnvelope_ECDSALegacySHA256(t *testing.T) {
 	}
 }
 
+func TestVerifyEnvelope_P224SHA256(t *testing.T) {
+	payload := []byte(`{"_type":"https://in-toto.io/Statement/v1"}`)
+	key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	sig, err := ecdsa.SignASN1(rand.Reader, key, sha256Sum(PAE(PayloadTypeInToto, payload)))
+	require.NoError(t, err)
+	env := &Envelope{PayloadType: PayloadTypeInToto, Payload: payload, Signatures: []EnvelopeSignature{{Sig: sig}}}
+	require.NoError(t, verifyEnvelope(env, key.Public()), "a P-224 envelope signed with SHA-256 still verifies")
+
+	env.Payload = []byte(`{}`)
+	require.ErrorIs(t, verifyEnvelope(env, key.Public()), ErrSignatureInvalid)
+}
+
 func TestParseEnvelope_Invalid(t *testing.T) {
 	tests := map[string]string{
 		"not json":           "{",
