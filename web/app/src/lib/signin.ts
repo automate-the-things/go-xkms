@@ -72,7 +72,8 @@ export async function loadSignInOptions(
 ): Promise<SignInOptions> {
   let offered: AuthMethod[];
   try {
-    offered = await provider.methods();
+    const listed: unknown = await provider.methods();
+    offered = Array.isArray(listed) ? (listed as AuthMethod[]) : ["passkey"];
   } catch {
     offered = ["passkey"];
   }

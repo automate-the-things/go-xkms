@@ -20,7 +20,7 @@ import type {
   WebAuthnBeginRegistrationRequest,
   WebAuthnCeremonyStart,
 } from "@go-xkms/sdk";
-// The real (unmocked) svelte-auth token store — RegisterPanel calls
+// The real (unmocked) svelte-auth token store — RegisterView calls
 // setAuthenticated() on success, which throws AuthNotConfiguredError unless
 // configureAuthStore() ran first. In the real app that happens inside
 // $lib/auth.ts's setupAuth(), which this file mocks away below, so the test
@@ -28,8 +28,7 @@ import type {
 import type { AuthClientHost } from "@go-xkms/svelte-auth";
 import { configureAuthStore } from "@go-xkms/svelte-auth";
 
-// RegisterView is a thin wiring shell around the real RegisterPanel (rendered
-// unmocked below) — begin/finish/me go through the SDK client, the
+// RegisterView runs the registration ceremony itself — begin/finish/me go through the SDK client, the
 // attestation ceremony goes through the CredentialProvider.
 //
 // vi.mock factories are hoisted above every other top-level statement in the
@@ -112,8 +111,8 @@ describe("RegisterView", () => {
 
     render(RegisterView);
 
-    await fireEvent.input(screen.getByLabelText("Email"), { target: { value: "alice@example.com" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create account with passkey" }));
+    await fireEvent.input(await screen.findByLabelText("Email address"), { target: { value: "alice@example.com" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
 
     await waitFor(() => expect(mockWebAuthnRegisterFinish).toHaveBeenCalledOnce());
     // Only the identifier is sent when no display name was entered.
@@ -134,9 +133,9 @@ describe("RegisterView", () => {
 
     render(RegisterView);
 
-    await fireEvent.input(screen.getByLabelText("Email"), { target: { value: "bob@example.com" } });
+    await fireEvent.input(await screen.findByLabelText("Email address"), { target: { value: "bob@example.com" } });
     await fireEvent.input(screen.getByLabelText("Display name"), { target: { value: "  Bob  " } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create account with passkey" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
 
     await waitFor(() => expect(mockWebAuthnRegisterBegin).toHaveBeenCalledOnce());
     expect(mockWebAuthnRegisterBegin.mock.calls[0]![0]).toEqual({ email: "bob@example.com", display_name: "Bob" });
@@ -148,12 +147,12 @@ describe("RegisterView", () => {
 
     render(RegisterView);
 
-    await fireEvent.input(screen.getByLabelText("Email"), { target: { value: "alice@example.com" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create account with passkey" }));
+    await fireEvent.input(await screen.findByLabelText("Email address"), { target: { value: "alice@example.com" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
 
     expect(
       await screen.findByText(
-        "Registration is not available for this address. If you already have a passkey, sign in and add another from your account; otherwise ask your admin.",
+        "This server doesn't accept a new account for this email address. If you already have a passkey, sign in; otherwise ask your administrator to create your account.",
       ),
     ).toBeInTheDocument();
     expect(mockCreateCredential).not.toHaveBeenCalled();
@@ -163,14 +162,15 @@ describe("RegisterView", () => {
   it("never begins the ceremony without an identifier", async () => {
     render(RegisterView);
 
-    expect(screen.getByRole("button", { name: "Create account with passkey" })).toBeDisabled();
+    await fireEvent.click(await screen.findByRole("button", { name: "Create an account" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter your email address to create an account.");
     expect(mockWebAuthnRegisterBegin).not.toHaveBeenCalled();
   });
 
   it("offers a path back to sign-in for an already-enrolled operator", async () => {
     render(RegisterView);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Already enrolled? Sign in" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
     expect(mockNavigateTo).toHaveBeenCalledWith("/login");
   });
