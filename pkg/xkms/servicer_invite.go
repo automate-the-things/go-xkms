@@ -337,7 +337,10 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	// invitation's account; neither touches another invitation.
 	invitedHandle := xkmswebauthn.HandleFromUserID(inviteeID)
 	var user xkmswebauthn.User
+	// enrolled names the passkey a fresh enrolment stores; a resume stores none.
+	var enrolled []byte
 	if parsed, perr := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON)); perr == nil {
+		enrolled = parsed.RawID
 		user, err = s.webAuthn().FinishInviteRegistration(ctx, req.SessionID, invitedHandle, parsed)
 	} else if asserted, aerr := protocol.ParseCredentialRequestResponseBody(strings.NewReader(req.AttestationJSON)); aerr == nil {
 		user, err = s.webAuthn().FinishInviteResume(ctx, req.SessionID, invitedHandle, entity.CreatedAt, asserted)
@@ -363,7 +366,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, ErrInviteUnusable
 	}
 
-	if err := s.activateInviteUser(ctx, userID); err != nil {
+	if err := s.activateInviteUser(ctx, userID, enrolled); err != nil {
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
@@ -507,10 +510,11 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
 	}
-	// The account is active: a claim left leased (lost or not finalized)
-	// enrols nothing more, since every enrolment requires a pending account.
+	// A claim lost to a WebAuthn finish is harmless here: that finish finds the account active and removes its passkey.
 	if claim != nil {
-		_ = claim.Finalize(context.WithoutCancel(ctx))
+		if err := claim.Finalize(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+			return nil, &ErrUserOperation{Operation: "finalize invited user's first-credential claim", Err: err}
+		}
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
 }
@@ -531,18 +535,27 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 // go-quicbaas's ActivateFIDO2Finish / PIVActivator.Activate. The re-read
 // follows only the guarded write, so it can never be what activates a
 // disabled account.
-func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) error {
+func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enrolled []byte) error {
 	active := string(qrdbsdk.LifecycleActive)
-	if _, err := s.inviteUserClient().ActivatePendingUser(ctx, userID); err != nil {
-		if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
-			return nil
-		}
-		if notPending := (*qrdbuser.AccountNotPendingError)(nil); errors.Is(err, ErrInviteUnusable) || errors.As(err, &notPending) {
-			return ErrInviteUnusable
-		}
-		return &ErrUserOperation{Operation: "activate invited user", Err: err}
+	_, err := s.inviteUserClient().ActivatePendingUser(ctx, userID)
+	if err == nil {
+		return nil
 	}
-	return nil
+	notPending := (*qrdbuser.AccountNotPendingError)(nil)
+	if enrolled != nil && errors.As(err, &notPending) {
+		// Another activation won the account after this enrolment checked it pending: remove the passkey.
+		if delErr := s.webAuthn().DeleteCredential(context.WithoutCancel(ctx), enrolled); delErr != nil {
+			return &ErrUserOperation{Operation: "remove passkey of a refused invite activation", Err: delErr}
+		}
+		return ErrInviteUnusable
+	}
+	if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+		return nil
+	}
+	if errors.Is(err, ErrInviteUnusable) || errors.As(err, &notPending) {
+		return ErrInviteUnusable
+	}
+	return &ErrUserOperation{Operation: "activate invited user", Err: err}
 }
 
 // InviteUserClient is what the invite routes call on qrdb: they read the
