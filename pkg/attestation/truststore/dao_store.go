@@ -143,7 +143,28 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 	}
 	entity.SetEntityID(s.computeID(fp))
 
-	return s.dao.Save(ctx, entity)
+	if source != SourceConfig || err == nil {
+		return s.dao.Save(ctx, entity)
+	}
+	// Config seeding of a missing root never replaces a record written since the read.
+	stored, err := s.dao.SaveIfAbsent(ctx, entity)
+	if err != nil {
+		return err
+	}
+	if stored {
+		return nil
+	}
+	current, err := s.dao.Get(ctx, entity.EntityID())
+	switch {
+	case qrdbsdk.IsDAONotFound(err):
+	case err != nil:
+		return err
+	case !isTombstone(current) && !current.ConfigSeeded:
+		if err := s.markConfigSeeded(ctx, current); err != nil {
+			return err
+		}
+	}
+	return ErrCertificateExists
 }
 
 // ImportPEM adds every certificate of a PEM bundle with opts (see Add),
