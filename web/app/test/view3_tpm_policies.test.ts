@@ -292,6 +292,37 @@ describe("TpmPoliciesView", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("revokes then re-approves a policy with no PCR condition", async () => {
+    const pin = { branches: [{ conditions: [{ type: "auth_value" as const }] }] };
+    list
+      .mockResolvedValueOnce({ policies: [policy(pin)] })
+      .mockResolvedValueOnce({ policies: [policy({ ...pin, approved: false })] })
+      .mockResolvedValue({ policies: [policy(pin)] });
+    revoke.mockResolvedValue(policy({ ...pin, approved: false }));
+    update.mockResolvedValue(policy(pin));
+
+    render(TpmPoliciesView);
+    await screen.findByText("boot");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("boot"));
+    await screen.findByText("revoked");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Re-approve" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith("boot"));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText("approved")).toBeInTheDocument();
+  });
+
+  it("offers no Re-approve for a policy with a PCR condition", async () => {
+    list.mockResolvedValue({ policies: [policy({ approved: false })] });
+
+    render(TpmPoliciesView);
+    await screen.findByText("boot");
+
+    expect(screen.queryByRole("button", { name: "Re-approve" })).toBeNull();
+  });
+
   it("revokes a policy's approval and reloads the list", async () => {
     list.mockResolvedValue({ policies: [policy()] });
     revoke.mockResolvedValue(policy({ approved: false }));
