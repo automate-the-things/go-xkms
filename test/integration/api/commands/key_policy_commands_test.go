@@ -119,6 +119,38 @@ func TestKeyPolicyCellsPerTransport(t *testing.T) {
 	}
 }
 
+// TestPolicyCellsRunOnServerTransports: the API fixture enables the tpm2
+// simulator backend (config.test.yaml backends.tpm2), so xkmsd installs the
+// TPM policy service (pkg/server/backend_tpm2.go initTPMPolicyService) and
+// every server transport serves the policy family. Only embedded, whose
+// service installs no policy service, skips it, with a named reason.
+func TestPolicyCellsRunOnServerTransports(t *testing.T) {
+	tags := []string{"frost"}
+	policyCells := 0
+	for _, def := range AllCommands() {
+		if def.Category != CategoryPolicy {
+			continue
+		}
+		policyCells++
+		for _, protocol := range CLIProtocols() {
+			reason, skip := MatrixSkipReason(def, protocol, tags)
+			if protocol == ProtocolEmbedded {
+				if !skip || reason != ReasonEmbeddedNoPolicyService {
+					t.Errorf("(policy, embedded) %s: skip=%v reason=%q, want %q",
+						def.Name, skip, reason, ReasonEmbeddedNoPolicyService)
+				}
+				continue
+			}
+			if skip {
+				t.Errorf("(policy, %s) %s skipped: %s", protocol, def.Name, reason)
+			}
+		}
+	}
+	if policyCells == 0 {
+		t.Fatal("no policy cells declared")
+	}
+}
+
 // TestUnsupportedOnBackendSkipsAttest checks key attest on a backend without
 // attestation becomes a named skip, and a pass is never skipped.
 func TestUnsupportedOnBackendSkipsAttest(t *testing.T) {

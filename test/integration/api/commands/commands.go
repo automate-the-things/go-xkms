@@ -826,7 +826,7 @@ func SealingCommands() []CommandDefinition {
 // unseal/can-seal above.
 func PolicyCommands() []CommandDefinition {
 	create := []string{"tpm-policy-create"}
-	return withSkip(ReasonNoPolicyService, []CommandDefinition{
+	return limitAllToServer(ReasonEmbeddedNoPolicyService, []CommandDefinition{
 		{
 			Name:           "tpm-policy-create",
 			Category:       CategoryPolicy,
@@ -888,11 +888,11 @@ func PolicyCommands() []CommandDefinition {
 	})
 }
 
-// withSkip gives every command in cmds the capability skip reason, on every
-// transport: the matrix server lacks the service the family needs.
-func withSkip(reason string, cmds []CommandDefinition) []CommandDefinition {
+// limitAllToServer runs every command in cmds on the server transports only;
+// embedded skips each with reason (it lacks the service the family needs).
+func limitAllToServer(reason string, cmds []CommandDefinition) []CommandDefinition {
 	for i := range cmds {
-		cmds[i].Skip = reason
+		cmds[i] = limitToServer(cmds[i], reason)
 	}
 	return cmds
 }

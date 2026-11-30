@@ -76,10 +76,13 @@ const (
 		"credentials.seal_strategy is barrier since xkmsd has no passphrase source and tpm2 needs " +
 		"an enrolled Platform SRK (pkg/server/platform_store.go)"
 
-	// ReasonNoPolicyService: the standalone matrix server configures no TPM
-	// policy service, so tpm policy create, and every verb that needs the
-	// policy it creates, cannot run there.
-	ReasonNoPolicyService = "standalone matrix server configures no TPM policy service"
+	// ReasonEmbeddedNoPolicyService: the embedded service (sdk/go/embedded.go)
+	// installs no TPM policy service, so tpm policy create, and every verb
+	// that needs the policy it creates, cannot run there. The server
+	// transports run them: the API fixture enables the tpm2 simulator
+	// backend and xkmsd installs the policy service over it
+	// (pkg/server/backend_tpm2.go initTPMPolicyService).
+	ReasonEmbeddedNoPolicyService = "embedded service installs no TPM policy service (sdk/go/embedded.go)"
 
 	// ReasonEmbeddedNoKeyVersions: sdk/go/embedded.go wires key and
 	// certificate storage only, with no key version (rotation) service.
