@@ -17,13 +17,9 @@ import (
 	"testing"
 )
 
-// TestShamirVerifyShare_ProtectedShare pins the go-qrdb v0.58.5 Shamir
-// re-export: a share is a ShamirProtectedShare (its value in protected
-// memory) and ShamirVerifyShare takes it. A nil share is reported, never
-// dereferenced.
+// TestShamirVerifyShare_ProtectedShare checks that a nil share is reported, never dereferenced.
 func TestShamirVerifyShare_ProtectedShare(t *testing.T) {
-	var shares []*ShamirProtectedShare
-	if err := ShamirVerifyShare(nil, shares); err == nil {
+	if err := ShamirVerifyShare(nil, nil); err == nil {
 		t.Fatal("ShamirVerifyShare accepted a nil share")
 	}
 }
