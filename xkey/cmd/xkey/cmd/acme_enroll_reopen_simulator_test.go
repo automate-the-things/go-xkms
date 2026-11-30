@@ -16,11 +16,18 @@
 package cmd
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,10 +36,12 @@ import (
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
 
-// sharedSimTPM is a GUI-provisioned simulator TPM whose transport and
-// stores a second opener can reuse.
+// sharedSimTPM is a GUI-provisioned simulator TPM whose transport, key
+// store and certificate store a second opener can reuse.
 type sharedSimTPM struct {
-	sim xkms.TPMParams
+	gui   xkms.TrustedPlatformModule
+	sim   xkms.TPMParams
+	certs xkms.TPMCertificateStorer
 }
 
 func provisionGUISimTPM(t *testing.T) *sharedSimTPM {
@@ -55,7 +64,7 @@ func provisionGUISimTPM(t *testing.T) *sharedSimTPM {
 	}
 	require.NotNil(t, gui)
 	require.NoError(t, gui.Provision(nil))
-	return &sharedSimTPM{sim: params}
+	return &sharedSimTPM{gui: gui, sim: params, certs: certs}
 }
 
 // openCLI opens the shared TPM the way `xkey acme enroll` does.
@@ -68,6 +77,23 @@ func (s *sharedSimTPM) openCLI(t *testing.T) xkms.TrustedPlatformModule {
 	return tpm
 }
 
+func selfSignedCert(t *testing.T, cn string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
 // TestNewACMETPM_ReopenedTPMServesTheEK checks that the adapter over a
 // reopened provisioned TPM returns the EK public key.
 func TestNewACMETPM_ReopenedTPMServesTheEK(t *testing.T) {
@@ -76,4 +102,19 @@ func TestNewACMETPM_ReopenedTPMServesTheEK(t *testing.T) {
 
 	adapter := sdkacme.NewACMEXKMSTPMAdapter(tpm, shared.sim.Backend)
 	assert.NotNil(t, adapter.EK())
+}
+
+// TestNewACMETPM_ReadsTheIAKCertificateTheGUIStored checks that the CLI
+// reads the IAK certificate the GUI stored for the same TPM.
+func TestNewACMETPM_ReadsTheIAKCertificateTheGUIStored(t *testing.T) {
+	shared := provisionGUISimTPM(t)
+	iakAttrs, err := shared.gui.IAKAttributes()
+	require.NoError(t, err)
+	want := selfSignedCert(t, iakAttrs.CN)
+	require.NoError(t, shared.certs.Save(iakAttrs, want))
+
+	tpm := shared.openCLI(t)
+	got, err := tpm.IAKCertificate()
+	require.NoError(t, err)
+	assert.Equal(t, want.Raw, got.Raw)
 }
