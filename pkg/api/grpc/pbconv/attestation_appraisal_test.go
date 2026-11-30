@@ -178,6 +178,18 @@ func TestDeviceAppraisalRequests_RoundTrip(t *testing.T) {
 	assert.Nil(t, AppraiseEKCertificateRequestFromProto(nil))
 }
 
+func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
+	r := &transport.AttestationResult{
+		Verified:    true,
+		Checks:      []appraisal.AppraisalCheck{{Name: "chain", Outcome: appraisal.AppraisalPass}},
+		TrustAnchor: "android-google-root",
+		BootState:   "verified",
+		KeyOrigin:   "generated",
+		AppraisedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+	}
+	assert.Equal(t, r, AttestationResultFromProto(AttestationResultToProto(r)))
+}
+
 // TestAttestationAppraisalClient_OverTheWire proves the client sends each
 // request and returns the server's answer, and the server's status error
 // unchanged.
