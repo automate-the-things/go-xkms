@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import type {
   TPMPolicy,
   TPMPolicyCreateRequest,
@@ -240,5 +240,79 @@ describe("TpmPoliciesView detail", () => {
 
     expect(get).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: 'TPM policy "boot"', hidden: true })).not.toBeInTheDocument();
+  });
+});
+
+/** dialogButton finds a button inside the open dialog (jsdom leaves <dialog> content hidden). */
+function dialogButton(name: string): HTMLElement {
+  return within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name, hidden: true });
+}
+
+describe("TpmPoliciesView create", () => {
+  it("keeps one name from the button to the dialog to the submit, and creates the policy", async () => {
+    list.mockResolvedValue({ policies: [] });
+    create.mockResolvedValue(policy());
+
+    render(TpmPoliciesView);
+    await screen.findByText("No TPM policies yet.");
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
+
+    expect(screen.getByRole("heading", { name: "Create policy", hidden: true })).toBeInTheDocument();
+    const submit = dialogButton("Create policy");
+    expect(submit).toBeDisabled();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Name", hidden: true }), { target: { value: "boot" } });
+    expect(submit).toBeEnabled();
+    await fireEvent.click(submit);
+
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(create.mock.calls[0]![0].name).toBe("boot");
+    await waitFor(() => expect(toasts).toContainEqual({ kind: "success", message: 'Policy "boot" created.' }));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("heading", { name: "Create policy", hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("disables the submit and says so while the policy is being created", async () => {
+    list.mockResolvedValue({ policies: [] });
+    create.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+    await screen.findByText("No TPM policies yet.");
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Name", hidden: true }), { target: { value: "boot" } });
+    await fireEvent.click(dialogButton("Create policy"));
+
+    expect(await screen.findByText("Creating…")).toBeInTheDocument();
+    expect(dialogButton("Create policy")).toBeDisabled();
+  });
+
+  it("keeps the dialog open and says what failed and how to fix it", async () => {
+    list.mockResolvedValue({ policies: [] });
+    create.mockRejectedValue(new Error("policy name already exists"));
+
+    render(TpmPoliciesView);
+    await screen.findByText("No TPM policies yet.");
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Name", hidden: true }), { target: { value: "boot" } });
+    await fireEvent.click(dialogButton("Create policy"));
+
+    expect(await screen.findByText("Could not create the policy.")).toBeInTheDocument();
+    expect(screen.getByText("policy name already exists")).toBeInTheDocument();
+    expect(screen.getByText(/Check the name and conditions/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Create policy", hidden: true })).toBeInTheDocument();
+  });
+
+  it("gates create on tpm_policy:create in the empty state too, and calls nothing", async () => {
+    await signIn(["list", "get"]);
+    list.mockResolvedValue({ policies: [] });
+
+    render(TpmPoliciesView);
+    await screen.findByText("No TPM policies yet.");
+
+    for (const button of screen.getAllByRole("button", { name: "Create policy" })) {
+      expectGated(button, "tpm_policy:create");
+      await fireEvent.click(button);
+    }
+    expect(screen.queryByRole("heading", { name: "Create policy", hidden: true })).not.toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
   });
 });
