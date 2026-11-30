@@ -41,7 +41,8 @@ func nodeHostedModule(t *testing.T, opts ...Option) (*Module, *xkms.XKMSService,
 	require.NoError(t, err)
 
 	node := barriertest.NewPrincipalNode(t)
-	allow := true
+	// Closed signup: the node's service principal holds users:create.
+	allow := false
 	base := []Option{
 		WithQRDBClient(func() *qrdbsdk.Client { return node.Client() }),
 		WithServiceContext(node.ServiceContext),

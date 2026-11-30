@@ -294,7 +294,8 @@ func TestModule_SelfBuiltSurfaceOnAnEnforcingNode(t *testing.T) {
 	require.NoError(t, err)
 
 	node := barriertest.NewPrincipalNode(t)
-	allow := true
+	// Closed signup: the node's service principal holds users:create.
+	allow := false
 	m, err := NewModule(func() *xkms.XKMSService { return svc },
 		WithQRDBClient(node.Client),
 		WithServiceContext(node.ServiceContext),
