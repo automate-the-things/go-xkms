@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import type {
+  TPMPolicy,
+  TPMPolicyCreateRequest,
+  TPMPolicyListResponse,
+  TPMPolicyObjectsResponse,
+  TPMPolicyVerifyResponse,
+  TPMAuthorityRotateResponse,
+} from "@go-xkms/sdk";
+
+const list = vi.fn<() => Promise<TPMPolicyListResponse>>();
+const get = vi.fn<(name: string) => Promise<TPMPolicy>>();
+const create = vi.fn<(req: TPMPolicyCreateRequest) => Promise<TPMPolicy>>();
+const verify = vi.fn<(name: string) => Promise<TPMPolicyVerifyResponse>>();
+const update = vi.fn<(name: string) => Promise<TPMPolicy>>();
+const revoke = vi.fn<(name: string) => Promise<TPMPolicy>>();
+const setAutoUnseal = vi.fn<(name: string, enabled: boolean) => Promise<TPMPolicy>>();
+const objects = vi.fn<(name: string) => Promise<TPMPolicyObjectsResponse>>();
+const del = vi.fn<(name: string) => Promise<void>>();
+const rotateAuthority = vi.fn<() => Promise<TPMAuthorityRotateResponse>>();
+const setDescription = vi.fn<(name: string, description: string) => Promise<TPMPolicy>>();
+const me = vi.fn<() => Promise<unknown>>();
+
+vi.mock("../src/stores/sdkClient.ts", () => ({
+  getSDKClient: () => ({
+    auth: { me },
+    tpmPolicies: {
+      list,
+      get,
+      create,
+      verify,
+      update,
+      revoke,
+      setAutoUnseal,
+      setDescription,
+      objects,
+      delete: del,
+      rotateAuthority,
+    },
+  }),
+  resetSDKClient: () => {},
+}));
+
+const toasts: Array<{ kind: string; message: string }> = [];
+vi.mock("../src/stores/toast.svelte.ts", () => ({
+  showToast: (kind: string, message: string) => {
+    toasts.push({ kind, message });
+  },
+}));
+
+import { loadSession } from "../src/stores/session.svelte.ts";
+import TpmPoliciesView from "../src/views/TpmPoliciesView.svelte";
+
+const ACTIONS = ["list", "get", "create", "delete", "update", "revoke", "verify", "rotate"];
+
+/** signIn loads a session whose role holds tpm_policy:<action> for each action given. */
+async function signIn(actions: string[] = ACTIONS): Promise<void> {
+  const permissions: Record<string, boolean> = {};
+  for (const a of actions) permissions[`tpm_policy:${a}`] = true;
+  me.mockResolvedValue({ user_id: "u", username: "op", roles: ["operator"], permissions, capabilities: {} });
+  await loadSession();
+}
+
+function policy(over: Partial<TPMPolicy> = {}): TPMPolicy {
+  return {
+    name: "boot",
+    branches: [{ conditions: [{ type: "pcr", bank: "sha256", pcrs: [0, 7] }], approved: true }],
+    index: 1,
+    approved: true,
+    created_at: "2026-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+/** expectGated checks a control is disabled and names why, on hover and to assistive tech. */
+function expectGated(button: HTMLElement, permission: string): void {
+  expect(button).toBeDisabled();
+  expect(button.getAttribute("title")).toContain(permission);
+  const id = button.getAttribute("aria-describedby");
+  expect(id).toBeTruthy();
+  expect(document.getElementById(id!)).toHaveTextContent(permission);
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  toasts.length = 0;
+  objects.mockResolvedValue({ name: "", objects: [] });
+  await signIn();
+});
+
+describe("TpmPoliciesView list", () => {
+  it("shows a loading status while the list is in flight", async () => {
+    list.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+
+    expect(screen.getByRole("status", { name: "Loading TPM policies" })).toBeInTheDocument();
+  });
+
+  it("invites the first policy when there are none", async () => {
+    list.mockResolvedValue({ policies: [] });
+
+    render(TpmPoliciesView);
+
+    expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
+    expect(screen.getByText(/Create a policy to bind keys/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Create policy" }).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("says what failed and how to fix it, and retries", async () => {
+    list.mockRejectedValueOnce(new Error("TPM not present"));
+    list.mockResolvedValueOnce({ policies: [] });
+
+    render(TpmPoliciesView);
+
+    expect(await screen.findByText("Could not load TPM policies.")).toBeInTheDocument();
+    expect(screen.getByText("TPM not present")).toBeInTheDocument();
+    expect(screen.getByText(/try again/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists each policy with its state, conditions and bound object count", async () => {
+    list.mockResolvedValue({ policies: [policy(), policy({ name: "old", approved: false })] });
+    objects.mockResolvedValue({ name: "boot", objects: ["key/db-key"] });
+
+    render(TpmPoliciesView);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "TPM policies" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Open boot" })).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText("Revoked")).toBeInTheDocument();
+    expect(screen.getAllByText("PCR sha256 [0, 7]")).toHaveLength(2);
+  });
+
+  it("disables the actions a read-only role lacks, says why, and calls nothing", async () => {
+    await signIn(["list", "get"]);
+    list.mockResolvedValue({ policies: [policy()] });
+
+    render(TpmPoliciesView);
+    await screen.findByRole("button", { name: "Open boot" });
+
+    const gated: Array<[string, string]> = [
+      ["Create policy", "tpm_policy:create"],
+      ["Rotate authority", "tpm_policy:rotate"],
+      ["Verify boot", "tpm_policy:verify"],
+      ["Update boot", "tpm_policy:update"],
+      ["Revoke boot", "tpm_policy:revoke"],
+      ["Delete boot", "tpm_policy:delete"],
+      ["Toggle auto-unseal for boot", "tpm_policy:update"],
+      ["Edit description of boot", "tpm_policy:update"],
+    ];
+    for (const [name, permission] of gated) {
+      const button = screen.getByRole("button", { name });
+      expectGated(button, permission);
+      await fireEvent.click(button);
+    }
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    for (const fn of [create, verify, update, revoke, del, setAutoUnseal, setDescription, rotateAuthority]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+});
