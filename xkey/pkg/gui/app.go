@@ -2631,6 +2631,8 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		}
 		return nil
 	}
+	// A TPM the CLI provisioned holds its IAK under the CLI's handle.
+	xkmssdk.ResolveIAKHandle(tpm, tpmParams.Config)
 
 	// Attach the Platform Key Store so the Platform SRK is visible, through
 	// the same helper xkmsd uses. It auto-detects prior initialization by

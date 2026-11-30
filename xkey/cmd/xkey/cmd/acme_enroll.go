@@ -74,6 +74,8 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string, useSimulator
 		}
 		return nil, nil, fmt.Errorf("acme: open tpm: %w", errors.Join(err, factory.Close()))
 	}
+	// A TPM the GUI provisioned holds its IAK under the GUI's handle.
+	xkms.ResolveIAKHandle(tpm, config)
 	release := func() error { return errors.Join(tpm.Close(), factory.Close()) }
 	return sdkacme.NewACMEXKMSTPMAdapter(tpm, keys), release, nil
 }
