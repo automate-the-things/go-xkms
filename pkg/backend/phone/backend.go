@@ -329,6 +329,17 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrInsufficientSecurityLevel
 	}
 
+	// A request naming an ML-DSA parameter set must get a key of that set.
+	if attrs.QuantumAttributes != nil || attrs.KeyAlgorithm == x509.MLDSA {
+		requested, err := mapAlgorithm(attrs)
+		if err != nil {
+			return nil, err
+		}
+		if keyInfo.Algorithm != requested {
+			return nil, ErrInvalidResponse
+		}
+	}
+
 	// Retrieve the public key in DER format.
 	pubResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
 		KeyID:  attrs.CN,
