@@ -202,3 +202,17 @@ export function visiblePlaces(
 export function activePlace(route: RouteName): NavPlace | undefined {
   return navPlaces.find((p) => p.items.some((i) => i.route === route));
 }
+
+// expandedPlace picks the place whose items the sidebar shows: the one the
+// user opened, else the current route's place, else the first visible one.
+export function expandedPlace(
+  route: RouteName,
+  chosen: PlaceId | null,
+  places: NavPlace[],
+): PlaceId | undefined {
+  const ids = places.map((p) => p.id);
+  if (chosen && ids.includes(chosen)) return chosen;
+  const owner = activePlace(route)?.id;
+  if (owner && ids.includes(owner)) return owner;
+  return ids[0];
+}

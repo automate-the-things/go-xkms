@@ -49,6 +49,7 @@ describe("Sidebar places", () => {
     clearSession();
     meMock.mockReset();
     navigateTo("/keys/hmac");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
     await tick();
   });
 
