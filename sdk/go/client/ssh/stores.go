@@ -67,8 +67,8 @@ type MigrateRecordError = migrate.RecordError
 type MigrateRecordsFailedError = migrate.RecordsFailedError
 
 // ErrMigratePartitionedSource reports a legacy backend that is a
-// tenant-scoped storage.PrefixBackend view, which MigrateLegacyStores
-// refuses.
+// storage.PrefixBackend view, which MigrateLegacyStores and
+// MigrateLegacyNamespaceStores refuse.
 var ErrMigratePartitionedSource = migrate.ErrPartitionedSource
 
 // MigrateLegacyStores moves the SSH records the pre-DAO stores kept in the
@@ -77,14 +77,13 @@ var ErrMigratePartitionedSource = migrate.ErrPartitionedSource
 // open, with the backend the old stores used and before NewStores or the
 // session and profile stores serve requests.
 //
-// legacy must be an unpartitioned source, whose keys keep each tenant's
-// "{tenant}/" prefix: the root backend, or the "ssh/" feature namespace
-// view xkey/pkg/sshstore.ResolveBackend returns over the barrier. Any other
-// *storage.PrefixBackend is a tenant-scoped view (the view the old tenancy
-// client wrote through), which lists keys without that prefix, so it is
-// refused with ErrMigratePartitionedSource before anything moves. A tenant
-// view is never a valid source, including one for a tenant named "ssh",
-// whose "ssh/" prefix cannot be told from the namespace view.
+// legacy must be the unpartitioned root backend, whose keys keep each
+// tenant's "{tenant}/" prefix. Every *storage.PrefixBackend is refused with
+// ErrMigratePartitionedSource before anything moves: a tenant-scoped view
+// (the view the old tenancy client wrote through) lists keys without that
+// prefix, and a tenant view for a tenant named "ssh" cannot be told from the
+// "ssh/" feature namespace view. For a store written through that namespace
+// view, call MigrateLegacyNamespaceStores with the root under it.
 //
 // Each record is imported first and its old key deleted only after the
 // import succeeds. The call is idempotent: once everything has moved, a
@@ -95,6 +94,17 @@ var ErrMigratePartitionedSource = migrate.ErrPartitionedSource
 // tenant partition.
 func MigrateLegacyStores(ctx context.Context, legacy storage.Backend, daos *qrdbsdk.DAOFactory) (MigrateReport, error) {
 	return migrate.Run(ctx, legacy, daos)
+}
+
+// MigrateLegacyNamespaceStores is MigrateLegacyStores for SSH records the
+// pre-DAO stores wrote through the "ssh/" feature namespace view
+// xkey/pkg/sshstore.ResolveBackend returns over the barrier. root is the
+// unpartitioned backend under that view; the call builds the view itself, so
+// a tenant view is never taken for it. A root that is a
+// *storage.PrefixBackend is refused with ErrMigratePartitionedSource before
+// anything moves.
+func MigrateLegacyNamespaceStores(ctx context.Context, root storage.Backend, daos *qrdbsdk.DAOFactory) (MigrateReport, error) {
+	return migrate.RunNamespace(ctx, root, daos)
 }
 
 // Partition returns the view of s through tenantID's partition ("" is the
