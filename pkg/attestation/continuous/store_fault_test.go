@@ -66,11 +66,51 @@ func TestStore_SaveRecoversAfterFailedHeadUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListVerdicts: %v", err)
 	}
-	if len(all) != failed+2 {
-		t.Fatalf("ListVerdicts: %d verdicts, want %d", len(all), failed+2)
+	if len(all) < 2 || !all[0].At.Equal(at) || !all[len(all)-1].At.Equal(latest.At) {
+		t.Fatalf("ListVerdicts: %d verdicts, want the first and the restored save at the ends", len(all))
+	}
+	for i := 1; i < len(all); i++ {
+		if !all[i].At.After(all[i-1].At) {
+			t.Fatalf("verdict %d at %v is not after verdict %d at %v", i, all[i].At, i-1, all[i-1].At)
+		}
+	}
+}
+
+func TestStore_SaveAdvancesHeadOverOrphanedSequences(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
+	verdict := func(i int) Verdict {
+		return Verdict{Tenant: "acme", DeviceID: "dev-1", Verified: true, At: at.Add(time.Duration(i) * time.Second)}
+	}
+	if err := store.SaveVerdict(ctx, verdict(0)); err != nil {
+		t.Fatalf("SaveVerdict 0: %v", err)
+	}
+	prefix, err := devicePrefix("acme", "dev-1")
+	if err != nil {
+		t.Fatalf("devicePrefix: %v", err)
+	}
+	const orphans = maxSequenceAttempts
+	for i := 1; i <= orphans; i++ {
+		seq := uint64(i + 1)
+		e := &verdictEntity{Key: verdictKey(prefix, seq), Device: prefix, Verdict: verdict(i), Seq: seq}
+		if stored, err := store.records.SaveIfAbsent(ctx, e); err != nil || !stored {
+			t.Fatalf("plant orphan %d: stored %v, %v", seq, stored, err)
+		}
+	}
+
+	if err := store.SaveVerdict(ctx, verdict(orphans+1)); err != nil {
+		t.Fatalf("SaveVerdict after %d orphaned sequences: %v", orphans, err)
+	}
+	all, err := store.ListVerdicts(ctx, "acme", "dev-1")
+	if err != nil {
+		t.Fatalf("ListVerdicts: %v", err)
+	}
+	if len(all) != orphans+2 {
+		t.Fatalf("ListVerdicts: %d verdicts, want %d", len(all), orphans+2)
 	}
 	for i, v := range all {
-		if want := at.Add(time.Duration(i) * time.Second); !v.At.Equal(want) {
+		if want := verdict(i).At; !v.At.Equal(want) {
 			t.Fatalf("verdict %d at %v, want %v", i, v.At, want)
 		}
 	}

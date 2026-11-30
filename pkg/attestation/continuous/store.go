@@ -142,9 +142,10 @@ func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v 
 		if stored {
 			return seq, nil
 		}
-		// Another writer holds seq; the head may have moved past it since
-		// it was read, so probe from the head again rather than one by one.
-		head, err := s.head(ctx, prefix)
+		// seq is taken: by a writer whose head update is still to come or
+		// failed. Advance the head over the stored run past it, so a failed
+		// head update never blocks later saves, then probe after the head.
+		head, err := s.reconcileHead(ctx, prefix, seq)
 		if err != nil {
 			return 0, err
 		}
@@ -152,6 +153,35 @@ func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v 
 	}
 	return 0, &StoreError{Op: "save", Key: verdictKey(prefix, seq),
 		Err: fmt.Errorf("no free verdict sequence in %d attempts", maxSequenceAttempts)}
+}
+
+// reconcileHead advances the device's head over the stored run that starts
+// at the occupied sequence seq and returns the head read afterwards. Every
+// sequence below a stored one is stored too, since each writer claims the
+// first free sequence after the head, so the run keeps verdict order.
+func (s *Store) reconcileHead(ctx context.Context, prefix string, seq uint64) (*verdictEntity, error) {
+	head, err := s.head(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if head.Count >= seq {
+		return head, nil
+	}
+	last := seq
+	for {
+		key := verdictKey(prefix, last+1)
+		if _, err := s.records.GetByNaturalKey(ctx, key); err != nil {
+			if isNotFound(err) {
+				break
+			}
+			return nil, &StoreError{Op: "read", Key: key, Err: err}
+		}
+		last++
+	}
+	if err := s.advanceHead(ctx, prefix, last); err != nil {
+		return nil, err
+	}
+	return s.head(ctx, prefix)
 }
 
 // advanceHead moves the device's head to seq unless it is already at or
