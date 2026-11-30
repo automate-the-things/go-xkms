@@ -231,5 +231,8 @@ func (ca *CA) IssueSubordinateCA(ctx context.Context, req *SubordinateCARequest)
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, ""); err != nil {
 		return nil, err
 	}
+	if err := ca.recordIssued(ctx, cert, ProfileNameCA, ""); err != nil {
+		return nil, err
+	}
 	return cert, nil
 }

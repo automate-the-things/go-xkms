@@ -2303,17 +2303,23 @@ func (ca *CA) issueSignedSpec(
 	if opts != nil {
 		profileName = opts.Profile
 	}
-	sum := sha256.Sum256(cert.Raw)
-	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.CertIssued{
-		SHA256:  hex.EncodeToString(sum[:]),
-		Serial:  cert.SerialNumber.Text(16),
-		Profile: profileName,
-		Tenant:  tenantID,
-	}); err != nil {
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
 	}
 
 	return cert, nil
+}
+
+// recordIssued appends a cert-issued entry for cert to the issuance
+// transparency log; every issuance path calls it with its final certificate.
+func (ca *CA) recordIssued(ctx context.Context, cert *x509.Certificate, profile, tenantID string) error {
+	sum := sha256.Sum256(cert.Raw)
+	return tlog.AppendEntry(ctx, ca.transparencyLog, tlog.CertIssued{
+		SHA256:  hex.EncodeToString(sum[:]),
+		Serial:  cert.SerialNumber.Text(16),
+		Profile: profile,
+		Tenant:  tenantID,
+	})
 }
 
 // =============================================================================
