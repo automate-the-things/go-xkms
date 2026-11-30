@@ -15,6 +15,7 @@ package auth_factors
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/descope/virtualwebauthn"
@@ -69,16 +70,18 @@ func TestWebAuthnFactorVerifier_Nonce_OtherCeremonyRefused(t *testing.T) {
 	if string(a.nonce) == string(b.nonce) {
 		t.Fatal("two ceremonies returned the same nonce")
 	}
-	if err := f.verifyWithNonce(a, b.nonce); err == nil {
-		t.Fatal("Verify accepted a ceremony's assertion under another ceremony's nonce")
+	var nonceErr *NonceMismatchError
+	if err := f.verifyWithNonce(a, b.nonce); !errors.As(err, &nonceErr) {
+		t.Fatalf("Verify of a ceremony's assertion under another ceremony's nonce: err = %v, want *NonceMismatchError", err)
 	}
 }
 
 func TestWebAuthnFactorVerifier_Nonce_EmptyRefused(t *testing.T) {
 	f := newBindingFixture(t)
 	a := f.ceremony(t, f.a)
-	if err := f.verifyWithNonce(a, nil); err == nil {
-		t.Fatal("Verify accepted an assertion without a login nonce")
+	var nonceErr *NonceMismatchError
+	if err := f.verifyWithNonce(a, nil); !errors.As(err, &nonceErr) {
+		t.Fatalf("Verify of an assertion without a login nonce: err = %v, want *NonceMismatchError", err)
 	}
 }
 

@@ -112,3 +112,45 @@ func TestWithXKMSFactorVerifiers_EmbeddedLoginWithoutProofRefusedAtVerification(
 		})
 	}
 }
+
+func TestWithXKMSFactorVerifiers_EmbeddedPKCS11LoginEmptyProofRefused(t *testing.T) {
+	ctx := context.Background()
+	lookup := sha256.Sum256([]byte("enrolled credential pkcs11"))
+	store := &loginTestFactorStore{factor: &qrdb.AuthFactor{
+		ID: "factor-pkcs11", UserID: 1, Type: qrdb.AuthFactorPKCS11, Credential: lookup[:],
+	}}
+	issuer := &recordingIssuer{}
+	opts := append([]qrdbembedded.Option{
+		qrdbembedded.WithLoginResolver(qrdb.NewLoginResolver(store, loginTestUsers{})),
+		qrdbembedded.WithSessionIssuer(issuer),
+	}, WithXKMSFactorVerifiers(AuthFactorOptions{})...)
+	host := qrdb.NewLocalBackend(qrdb.NewFastStateMachine(1, 1, qrdb.NewMemoryStorage()))
+	tr, err := qrdbembedded.New(qrdb.NewKVService(host, 1), qrdb.NewAdminService(host), opts...)
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	login := tr.LoginClient()
+
+	begin, err := login.BeginLogin(ctx, qrdbtransport.BeginLoginRequest{Type: qrdbtransport.FactorTypePKCS11})
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	finish, err := login.FinishLogin(ctx, qrdbtransport.FinishLoginRequest{
+		SessionID: begin.SessionID,
+		Type:      qrdbtransport.FactorTypePKCS11,
+		LookupKey: lookup[:],
+	})
+	if finish != nil && finish.Bearer != "" {
+		t.Fatal("a pkcs11 login with an empty proof was issued a bearer")
+	}
+	var verr *qrdbtransport.FactorVerificationError
+	if !errors.As(err, &verr) {
+		t.Fatalf("FinishLogin = %v, want *transport.FactorVerificationError", err)
+	}
+	if verr.FactorID != store.factor.ID {
+		t.Fatalf("verification factor = %q, want %q", verr.FactorID, store.factor.ID)
+	}
+	if issuer.issued.Load() {
+		t.Fatal("the session issuer was invoked for a refused login")
+	}
+}
