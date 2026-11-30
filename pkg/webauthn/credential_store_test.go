@@ -15,6 +15,7 @@ package webauthn
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -505,6 +506,93 @@ func TestCredentialStore_ReleaseLeavesARecoveredClaim(t *testing.T) {
 	require.NoError(t, slowClaim.Release(ctx))
 	_, err = newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the recoverer's live claim must survive the slow release")
+}
+
+// claimRaceKV runs hook once, at the first claim access after a credential
+// was deleted: the point where a cleanup's scan is done and its claim drop
+// has not yet happened.
+type claimRaceKV struct {
+	atomicKVStore
+	armed bool
+	hook  func()
+}
+
+func (kv *claimRaceKV) fire(key string) {
+	if kv.armed && kv.hook != nil && strings.Contains(key, firstCredentialClaimEntityType) {
+		hook := kv.hook
+		kv.hook = nil
+		hook()
+	}
+}
+
+func (kv *claimRaceKV) arm(key string) {
+	if strings.Contains(key, credentialEntityType) && !strings.Contains(key, firstCredentialClaimEntityType) {
+		kv.armed = true
+	}
+}
+
+func (kv *claimRaceKV) Get(ctx context.Context, key string) ([]byte, error) {
+	kv.fire(key)
+	return kv.atomicKVStore.Get(ctx, key)
+}
+
+func (kv *claimRaceKV) Delete(ctx context.Context, key string) error {
+	kv.arm(key)
+	return kv.atomicKVStore.Delete(ctx, key)
+}
+
+func (kv *claimRaceKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	kv.arm(key)
+	kv.fire(key)
+	return kv.atomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+// A cleanup that raced another one never drops the replacement claim an
+// enrolment committed between its scan and its claim drop.
+func TestCredentialStore_StaleCleanupKeepsReplacementClaim(t *testing.T) {
+	for name, cleanup := range map[string]func(context.Context, *daoCredentialStore) error{
+		"Delete": func(ctx context.Context, cs *daoCredentialStore) error {
+			return cs.Delete(ctx, []byte("first-id"))
+		},
+		"DeleteByUserID": func(ctx context.Context, cs *daoCredentialStore) error {
+			return cs.DeleteByUserID(ctx, uniquenessOwner)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := &claimRaceKV{atomicKVStore: qrdbsdk.NewMemoryKVStore()}
+			factory := qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv })
+			stale := newTestCredentialStore(t, factory)
+			other := newTestCredentialStore(t, factory)
+
+			first := &Credential{ID: []byte("first-id"), UserID: uniquenessOwner}
+			claim, err := stale.ClaimFirstCredential(ctx, uniquenessOwner)
+			require.NoError(t, err)
+			require.NoError(t, claim.Save(ctx, first))
+			require.NoError(t, claim.Commit(ctx, first))
+
+			replacement := &Credential{ID: []byte("replacement-id"), UserID: uniquenessOwner}
+			fired := false
+			kv.hook = func() {
+				fired = true
+				// Another cleanup drops the claim, then an enrolment commits
+				// the replacement under a fresh claim.
+				require.NoError(t, other.DeleteByUserID(ctx, uniquenessOwner))
+				next, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+				require.NoError(t, err)
+				require.NoError(t, next.Save(ctx, replacement))
+				require.NoError(t, next.Commit(ctx, replacement))
+			}
+
+			require.NoError(t, cleanup(ctx, stale))
+			require.True(t, fired)
+
+			owned, err := other.GetByUserID(ctx, uniquenessOwner)
+			require.NoError(t, err)
+			require.Len(t, owned, 1, "the replacement credential stays readable")
+			assert.Equal(t, replacement.ID, owned[0].ID)
+		})
+	}
 }
 
 // TestFinishRegistration_RefusesCredentialOwnedByAnotherAccount drives the
