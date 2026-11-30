@@ -188,6 +188,37 @@ func TestRegisterHTTP_NoHostInputs_LoudFailure(t *testing.T) {
 	assert.True(t, errors.As(authErr, &buildErr), "AuthenticateHTTP must fail closed with *HostBuildError, got %T", authErr)
 }
 
+// TestRegisterHTTP_PreflightBeforeBuild_Generic proves an unauthenticated
+// CORS preflight neither starts the REST surface's build nor returns its
+// internal error text.
+func TestRegisterHTTP_PreflightBeforeBuild_Generic(t *testing.T) {
+	var resolved atomic.Int32
+	m, err := NewModule(func() *xkms.XKMSService {
+		resolved.Add(1)
+		return &xkms.XKMSService{}
+	})
+	require.NoError(t, err)
+
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+
+	var preflight http.HandlerFunc
+	for _, rec := range *recs {
+		if rec.method == http.MethodOptions && rec.pattern == "/health/live" {
+			preflight = rec.handler
+		}
+	}
+	require.NotNil(t, preflight)
+
+	before := resolved.Load()
+	w := httptest.NewRecorder()
+	preflight(w, httptest.NewRequest(http.MethodOptions, "/health/live", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Equal(t, http.StatusText(http.StatusServiceUnavailable)+"\n", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "host provided no usable REST inputs")
+	assert.Equal(t, before, resolved.Load(), "a preflight must not start the build")
+}
+
 // TestRegisterHTTP_LazyBinding proves module routes answer 503 while the
 // REST surface is unresolved and serve normally once it resolves — without
 // re-registration.
