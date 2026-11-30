@@ -4820,6 +4820,12 @@ message AttestationResult {
   string signer = 6;
   string baseline_source = 7;
   google.protobuf.Timestamp appraised_at = 8;
+  // trust_anchor names the stored endorsement a device chain anchored in.
+  string trust_anchor = 9;
+  // boot_state is the verified boot state an Android key attestation claims.
+  string boot_state = 10;
+  // key_origin is where an Android attested key was created.
+  string key_origin = 11;
 }
 
 // ==================== FIDO2/WebAuthn Registration ====================

@@ -25900,8 +25900,14 @@ type AttestationResult struct {
 	Signer               string                       `protobuf:"bytes,6,opt,name=signer,proto3" json:"signer,omitempty"`
 	BaselineSource       string                       `protobuf:"bytes,7,opt,name=baseline_source,json=baselineSource,proto3" json:"baseline_source,omitempty"`
 	AppraisedAt          *timestamppb.Timestamp       `protobuf:"bytes,8,opt,name=appraised_at,json=appraisedAt,proto3" json:"appraised_at,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// trust_anchor names the stored endorsement a device chain anchored in.
+	TrustAnchor string `protobuf:"bytes,9,opt,name=trust_anchor,json=trustAnchor,proto3" json:"trust_anchor,omitempty"`
+	// boot_state is the verified boot state an Android key attestation claims.
+	BootState string `protobuf:"bytes,10,opt,name=boot_state,json=bootState,proto3" json:"boot_state,omitempty"`
+	// key_origin is where an Android attested key was created.
+	KeyOrigin     string `protobuf:"bytes,11,opt,name=key_origin,json=keyOrigin,proto3" json:"key_origin,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttestationResult) Reset() {
@@ -25988,6 +25994,27 @@ func (x *AttestationResult) GetAppraisedAt() *timestamppb.Timestamp {
 		return x.AppraisedAt
 	}
 	return nil
+}
+
+func (x *AttestationResult) GetTrustAnchor() string {
+	if x != nil {
+		return x.TrustAnchor
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetBootState() string {
+	if x != nil {
+		return x.BootState
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetKeyOrigin() string {
+	if x != nil {
+		return x.KeyOrigin
+	}
+	return ""
 }
 
 // BeginRegistrationRequest begins a WebAuthn registration ceremony.
@@ -30229,7 +30256,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xec\x02\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xcd\x03\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -30239,7 +30266,13 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"manifestId\x12\x16\n" +
 	"\x06signer\x18\x06 \x01(\tR\x06signer\x12'\n" +
 	"\x0fbaseline_source\x18\a \x01(\tR\x0ebaselineSource\x12=\n" +
-	"\fappraised_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vappraisedAt\"S\n" +
+	"\fappraised_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vappraisedAt\x12!\n" +
+	"\ftrust_anchor\x18\t \x01(\tR\vtrustAnchor\x12\x1d\n" +
+	"\n" +
+	"boot_state\x18\n" +
+	" \x01(\tR\tbootState\x12\x1d\n" +
+	"\n" +
+	"key_origin\x18\v \x01(\tR\tkeyOrigin\"S\n" +
 	"\x18BeginRegistrationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"]\n" +

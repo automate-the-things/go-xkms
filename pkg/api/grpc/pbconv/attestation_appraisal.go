@@ -295,6 +295,9 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		ManifestId:           r.ManifestID,
 		Signer:               r.Signer,
 		BaselineSource:       r.BaselineSource,
+		TrustAnchor:          r.TrustAnchor,
+		BootState:            r.BootState,
+		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
 	}
 	for _, c := range r.Checks {
@@ -317,6 +320,9 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		ManifestID:           r.GetManifestId(),
 		Signer:               r.GetSigner(),
 		BaselineSource:       r.GetBaselineSource(),
+		TrustAnchor:          r.GetTrustAnchor(),
+		BootState:            r.GetBootState(),
+		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
 	}
 	for _, c := range r.GetChecks() {
