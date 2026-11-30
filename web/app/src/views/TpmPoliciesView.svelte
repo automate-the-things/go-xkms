@@ -21,9 +21,10 @@
   } from "$lib/tpmPolicy.ts";
   import { pcrBranch, type TPMPolicy, type TPMPolicyVerifyResponse } from "@go-xkms/sdk";
 
-  type GatedAction = "create" | "delete" | "update" | "revoke" | "verify" | "rotate";
-  const GATED_ACTIONS: GatedAction[] = ["create", "delete", "update", "revoke", "verify", "rotate"];
+  type GatedAction = "get" | "create" | "delete" | "update" | "revoke" | "verify" | "rotate";
+  const GATED_ACTIONS: GatedAction[] = ["get", "create", "delete", "update", "revoke", "verify", "rotate"];
   const ACTION_PHRASE: Record<GatedAction, string> = {
+    get: "open TPM policies",
     create: "create TPM policies",
     delete: "delete TPM policies",
     update: "change TPM policies",
@@ -77,11 +78,11 @@
   let describeBusy = $state(false);
   let describeErr = $state<string | null>(null);
 
-  let showObjects = $state(false);
-  let objectsName = $state("");
-  let objectsList = $state<string[]>([]);
-  let objectsLoading = $state(false);
-  let objectsErr = $state<string | null>(null);
+  let detailName = $state<string | null>(null);
+  let detailPolicy = $state<TPMPolicy | null>(null);
+  let detailObjects = $state<string[]>([]);
+  let detailLoading = $state(false);
+  let detailErr = $state<string | null>(null);
 
   let showRotateConfirm = $state(false);
   let rotateBusy = $state(false);
@@ -94,7 +95,7 @@
       const resp = await getSDKClient().tpmPolicies.list();
       policies = resp.policies;
       const counts: Record<string, number> = {};
-      await Promise.all(
+      if (allowed("get")) await Promise.all(
         policies.map(async (p) => {
           try {
             const objs = await getSDKClient().tpmPolicies.objects(p.name);
@@ -227,23 +228,25 @@
     }
   }
 
-  function openDetail(name: string): void {
-    void openObjects(name);
-  }
-
-  async function openObjects(name: string): Promise<void> {
-    showObjects = true;
-    objectsName = name;
-    objectsLoading = true;
-    objectsErr = null;
-    objectsList = [];
+  /** openDetail loads one policy and the objects bound to it. */
+  async function openDetail(name: string): Promise<void> {
+    if (!allowed("get")) return;
+    detailName = name;
+    detailPolicy = null;
+    detailObjects = [];
+    detailErr = null;
+    detailLoading = true;
     try {
-      const resp = await getSDKClient().tpmPolicies.objects(name);
-      objectsList = resp.objects;
+      const [p, objs] = await Promise.all([
+        getSDKClient().tpmPolicies.get(name),
+        getSDKClient().tpmPolicies.objects(name),
+      ]);
+      detailPolicy = p;
+      detailObjects = objs.objects;
     } catch (e) {
-      objectsErr = e instanceof Error ? e.message : String(e);
+      detailErr = e instanceof Error ? e.message : String(e);
     } finally {
-      objectsLoading = false;
+      detailLoading = false;
     }
   }
 
@@ -343,6 +346,7 @@
               <button
                 class="link link-hover font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
                 aria-label={`Open ${p.name}`}
+                {...gate("get")}
                 onclick={() => openDetail(p.name)}
               >
                 {p.name}
@@ -379,9 +383,10 @@
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Objects bound to ${p.name}`}
+                {...gate("get")}
                 onclick={() => openDetail(p.name)}
               >
-                {objectCounts[p.name] ?? 0}
+                {allowed("get") ? (objectCounts[p.name] ?? 0) : "–"}
               </button>
             </td>
             <td class="text-right whitespace-nowrap">
@@ -558,22 +563,49 @@
   </Modal>
 {/if}
 
-{#if showObjects}
-  <Modal open={showObjects} onClose={() => (showObjects = false)} labelledby="policy-objects-title">
-      <h3 id="policy-objects-title" class="text-lg font-semibold mb-4">Objects bound to "{objectsName}"</h3>
-      {#if objectsLoading}
-        <div class="flex justify-center py-6"><span class="loading loading-spinner"></span></div>
-      {:else if objectsErr}
-        <Alert kind="error"><span>{objectsErr}</span></Alert>
-      {:else if objectsList.length === 0}
-        <p class="text-base-content/60">No objects are bound to this policy.</p>
-      {:else}
-        <ul class="list-disc list-inside space-y-1">
-          {#each objectsList as o (o)}<li class="font-mono text-sm">{o}</li>{/each}
-        </ul>
+{#if detailName !== null}
+  <Modal open={detailName !== null} onClose={() => (detailName = null)} labelledby="policy-detail-title">
+      <h3 id="policy-detail-title" class="text-lg font-semibold mb-4">TPM policy "{detailName}"</h3>
+      {#if detailLoading}
+        <div role="status" aria-label={`Loading policy ${detailName}`} class="flex justify-center py-6">
+          <span class="loading loading-spinner motion-reduce:animate-none" aria-hidden="true"></span>
+        </div>
+      {:else if detailErr}
+        <Alert kind="error">
+          <div>
+            <p class="font-semibold">Could not load policy "{detailName}".</p>
+            <p class="text-sm"><span>{detailErr}</span></p>
+            <p class="text-sm">Refresh the list; the policy may have been deleted.</p>
+          </div>
+        </Alert>
+      {:else if detailPolicy}
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt class="font-medium">State</dt>
+          <dd><StatusBadge label={detailPolicy.approved ? "Approved" : "Revoked"} ok={detailPolicy.approved} /></dd>
+          <dt class="font-medium">Description</dt>
+          <dd>{detailPolicy.description || "No description"}</dd>
+          <dt class="font-medium">Binds to</dt>
+          <dd>
+            {#each detailPolicy.branches as b, i (i)}
+              <div>{#if i > 0}<span class="text-base-content/80">or </span>{/if}{describeBranch(b)}</div>
+            {/each}
+          </dd>
+          <dt class="font-medium">Auto-unseal</dt>
+          <dd>{detailPolicy.auto_unseal ? "Auto-unseal on" : "Auto-unseal off"}</dd>
+        </dl>
+        <h4 class="font-semibold mt-4 mb-2">Used by</h4>
+        {#if detailObjects.length === 0}
+          <p class="text-sm text-base-content/80">
+            No keys or sealed objects use this policy yet.
+          </p>
+        {:else}
+          <ul class="list-disc list-inside space-y-1">
+            {#each detailObjects as o (o)}<li class="font-mono text-sm">{o}</li>{/each}
+          </ul>
+        {/if}
       {/if}
       <div class="modal-action">
-        <button class="btn btn-ghost" onclick={() => (showObjects = false)}>Close</button>
+        <button class="btn btn-ghost" onclick={() => (detailName = null)}>Close</button>
       </div>
   </Modal>
 {/if}

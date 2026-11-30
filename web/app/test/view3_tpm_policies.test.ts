@@ -33,12 +33,14 @@ const del = vi.fn<(name: string) => Promise<void>>();
 const rotateAuthority = vi.fn<() => Promise<TPMAuthorityRotateResponse>>();
 const setDescription = vi.fn<(name: string, description: string) => Promise<TPMPolicy>>();
 const me = vi.fn<() => Promise<unknown>>();
+const get = vi.fn<(name: string) => Promise<TPMPolicy>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
     auth: { me },
     tpmPolicies: {
       list,
+      get,
       create,
       verify,
       update,
@@ -332,13 +334,15 @@ describe("TpmPoliciesView", () => {
   it("opens the objects drawer and lists the objects bound to the policy", async () => {
     list.mockResolvedValue({ policies: [policy()] });
     objects.mockResolvedValue({ name: "boot", objects: ["key/db-key", "sealed/backup"] });
+    get.mockResolvedValue(policy());
 
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
     await fireEvent.click(await screen.findByRole("button", { name: "Objects bound to boot" }));
 
-    expect(await screen.findByText('Objects bound to "boot"')).toBeInTheDocument();
+    expect(await screen.findByText('TPM policy "boot"')).toBeInTheDocument();
+    await screen.findByText("key/db-key");
     expect(screen.getByText("key/db-key")).toBeInTheDocument();
     expect(screen.getByText("sealed/backup")).toBeInTheDocument();
   });
