@@ -124,7 +124,7 @@ func TestMakefileBootstrapDumpsServerOnFailure(t *testing.T) {
 		recipe = recipe[:end]
 	}
 	for _, want := range []string{
-		"run --build --rm test ||",
+		"run $(SUITE_BUILD) --rm test",
 		"ps -a",
 		"logs --no-color",
 		"xkms-server",
