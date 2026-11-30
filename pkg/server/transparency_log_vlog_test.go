@@ -162,18 +162,18 @@ func newTLogP384CAServer(t *testing.T, enabled *bool) *Server {
 	return s
 }
 
-// A CA whose key cannot sign tree heads still starts when the log is on only
-// by the build's default: the configured CA algorithm is preserved and the
-// log is not attached.
-func TestInitializeCA_TransparencyLogDefaultKeepsUnsupportedCAKey(t *testing.T) {
+// A CA whose key cannot sign tree heads fails closed when the log is on by
+// the build's default: issuance never runs without the log.
+func TestInitializeCA_TransparencyLogDefaultRefusesUnsupportedCAKey(t *testing.T) {
 	s := newTLogP384CAServer(t, nil)
 	require.True(t, s.config.TransparencyLogEnabled(), "qrdb_vlog builds default the log on")
 	opts, err := s.transparencyLogNodeOptions()
 	require.NoError(t, err)
 	startTLogNode(t, s, opts)
 
-	require.NoError(t, s.initializeCA())
-	require.Nil(t, s.tlogService, "no log is attached for a P-384 CA by default")
+	err = s.initializeCA()
+	require.ErrorIs(t, err, tlog.ErrUnsupportedCAKey)
+	require.Nil(t, s.tlogService, "no log is attached for a P-384 CA")
 }
 
 // An operator who sets transparency_log.enabled requires the log, so a CA key
