@@ -100,8 +100,11 @@ func validateCORSOrigin(origin string) error {
 			return refuse("port must be 1-65535")
 		}
 	}
-	if origin != u.Scheme+"://"+strings.ToLower(u.Host) {
-		return refuse("must be the exact lowercase scheme://host[:port] a browser sends")
+	// Scheme and host are case-insensitive (allowsOrigin matches with
+	// strings.EqualFold), so only the spelling's case may differ from the
+	// scheme://host[:port] a browser sends.
+	if !strings.EqualFold(origin, u.Scheme+"://"+u.Host) {
+		return refuse("must be exactly scheme://host[:port], as a browser sends it")
 	}
 	return nil
 }
