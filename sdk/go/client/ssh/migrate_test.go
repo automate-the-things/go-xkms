@@ -117,7 +117,7 @@ func TestMigrateLegacyStores_RefusesATenantPrefixedSource(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyStores_MigratesThroughTheSSHNamespaceView(t *testing.T) {
+func TestMigrateLegacyNamespaceStores_MigratesTheSSHNamespaceUnderRoot(t *testing.T) {
 	ctx := t.Context()
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -145,9 +145,19 @@ func TestMigrateLegacyStores_MigratesThroughTheSSHNamespaceView(t *testing.T) {
 	}
 	daos := testutil.NewMemoryDAOFactory()
 
+	// MigrateLegacyStores cannot tell the namespace view from a tenant view.
 	report, err := sdkssh.MigrateLegacyStores(ctx, view, daos)
+	if !errors.Is(err, sdkssh.ErrMigratePartitionedSource) || report != (sdkssh.MigrateReport{}) {
+		t.Fatalf("MigrateLegacyStores(ssh/ view) = %+v, %v; want ErrMigratePartitionedSource", report, err)
+	}
+	// A prefixed root is refused too: the entry point builds the view itself.
+	if report, err := sdkssh.MigrateLegacyNamespaceStores(ctx, view, daos); !errors.Is(err, sdkssh.ErrMigratePartitionedSource) || report != (sdkssh.MigrateReport{}) {
+		t.Fatalf("MigrateLegacyNamespaceStores(prefixed root) = %+v, %v; want ErrMigratePartitionedSource", report, err)
+	}
+
+	report, err = sdkssh.MigrateLegacyNamespaceStores(ctx, mem, daos)
 	if err != nil || report != (sdkssh.MigrateReport{Migrated: 1}) {
-		t.Fatalf("MigrateLegacyStores(ssh/ view) = %+v, %v", report, err)
+		t.Fatalf("MigrateLegacyNamespaceStores(root) = %+v, %v", report, err)
 	}
 	stores, err := sdkssh.NewStores(daos)
 	if err != nil {
