@@ -204,8 +204,10 @@ describe("CaView", () => {
     await screen.findByText("CN=xKMS Root CA");
 
     await fireEvent.click(screen.getByRole("tab", { name: /Revoke/ }));
-    const serialInput = screen.getByRole("textbox");
+    const serialInput = screen.getByLabelText("Serial number");
     await fireEvent.input(serialInput, { target: { value: " 0a " } });
+    // Revoke is destructive: the serial is typed again to confirm.
+    await fireEvent.input(screen.getByLabelText(/Type the serial number to confirm/), { target: { value: "0a" } });
 
     // Reason select defaults to keyCompromise (value 1).
     await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));

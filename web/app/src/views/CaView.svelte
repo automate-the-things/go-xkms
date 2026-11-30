@@ -29,6 +29,10 @@
 
   const CHAIN_REASON = "Your role cannot download the CA chain. Ask an administrator for the certs:read permission.";
 
+  const canRevoke = can("certs", "revoke");
+  const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
+  const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
+
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -63,6 +67,8 @@
 
   // ---- revoke / status ----
   let rSerial = $state("");
+  let rConfirm = $state("");
+  const revokeConfirmed = $derived(rSerial.trim() !== "" && rConfirm.trim() === rSerial.trim());
   let rReason = $state(1);
   let rBusy = $state(false);
   let rErr = $state<string | null>(null);
@@ -140,14 +146,17 @@
   }
 
   async function revoke(): Promise<void> {
+    if (!canRevoke || !revokeConfirmed) return;
+    const serial = rSerial.trim();
     rBusy = true;
     rErr = null;
     try {
-      await getSDKClient().ca.revoke({ serial_number: rSerial.trim(), reason: rReason });
-      showToast("success", `Serial ${rSerial} revoked (${reasonLabel(rReason)}).`);
-      await checkStatus(rSerial.trim());
+      await getSDKClient().ca.revoke({ serial_number: serial, reason: rReason });
+      showToast("success", `Serial ${serial} revoked (${reasonLabel(rReason)}).`);
+      rConfirm = "";
+      if (canRead) await checkStatus(serial);
     } catch (e) {
-      rErr = e instanceof Error ? e.message : String(e);
+      rErr = `Could not revoke ${serial}: ${errText(e)}. Check the serial number, then try again.`;
     } finally {
       rBusy = false;
     }
@@ -155,7 +164,7 @@
 
   async function checkStatus(serial: string): Promise<void> {
     const s = serial.trim();
-    if (s === "") return;
+    if (!canRead || s === "") return;
     rErr = null;
     status = null;
     try {
@@ -186,6 +195,7 @@
   }
 
   async function generateCRL(): Promise<void> {
+    if (!canRead) return;
     crlBusy = true;
     try {
       const resp = await getSDKClient().ca.generateCRL();
@@ -282,13 +292,13 @@
   <div role="tablist" class="tabs tabs-bordered mb-4">
     <button role="tab" class="tab" class:tab-active={tab === "issue"} onclick={() => (tab = "issue")}>Issue</button>
     <button role="tab" class="tab" class:tab-active={tab === "csr"} onclick={() => (tab = "csr")}>Sign CSR</button>
-    <button role="tab" class="tab" class:tab-active={tab === "revoke"} onclick={() => (tab = "revoke")}>Revoke &amp; CRL</button>
+    <button role="tab" class="tab" class:tab-active={tab === "revoke"} onclick={() => (tab = "revoke")}>Revoke and CRL</button>
   </div>
 
   {#if tab === "issue"}
     <div class="card bg-base-200">
       <div class="card-body space-y-3">
-        <p class="text-xs text-base-content/60">
+        <p class="text-sm text-base-content/80">
           The CA generates the key and returns it with the certificate. When the
           subject can produce its own key, prefer <strong>Sign CSR</strong> — the
           private key then never leaves the machine that will use it.
@@ -348,7 +358,7 @@
   {:else if tab === "csr"}
     <div class="card bg-base-200">
       <div class="card-body space-y-3">
-        <p class="text-xs text-base-content/60">
+        <p class="text-sm text-base-content/80">
           Sign a certificate signing request produced elsewhere. The requester
           proves possession of the private key; the CA never sees it.
         </p>
@@ -439,11 +449,38 @@
               distrust everything that key signed, not just this certificate.
             </span>
           </label>
-          <div class="flex gap-2">
-            <button class="btn btn-error btn-outline btn-sm" onclick={revoke} disabled={rBusy || rSerial === ""}>
+          <label class="form-control">
+            <span class="label-text">Type the serial number to confirm</span>
+            <input class="input input-bordered input-sm font-mono" autocomplete="off" bind:value={rConfirm} />
+            {#if rSerial.trim() !== ""}
+              <span class="label-text-alt text-base-content/80">
+                Revoking {rSerial.trim()} cannot be undone. Type {rSerial.trim()} to confirm.
+              </span>
+            {/if}
+          </label>
+          {#if !canRevoke}
+            <p id="ca-revoke-reason" class="text-sm text-base-content/80">{REVOKE_REASON}</p>
+          {/if}
+          {#if !canRead}
+            <span id="ca-read-reason" class="sr-only">{READ_REASON}</span>
+          {/if}
+          <div class="flex flex-wrap gap-2">
+            <button
+              class="btn btn-error btn-outline btn-sm"
+              onclick={revoke}
+              disabled={!canRevoke || rBusy || !revokeConfirmed}
+              title={canRevoke ? undefined : REVOKE_REASON}
+              aria-describedby={canRevoke ? undefined : "ca-revoke-reason"}
+            >
               {rBusy ? "Revoking…" : "Revoke"}
             </button>
-            <button class="btn btn-sm" onclick={() => void checkStatus(rSerial)} disabled={rSerial === ""}>
+            <button
+              class="btn btn-sm"
+              onclick={() => void checkStatus(rSerial)}
+              disabled={!canRead || rSerial === ""}
+              title={canRead ? undefined : READ_REASON}
+              aria-describedby={canRead ? undefined : "ca-read-reason"}
+            >
               Check status
             </button>
           </div>
@@ -465,15 +502,21 @@
       <div class="card bg-base-200">
         <div class="card-body space-y-3">
           <h2 class="card-title text-base">Revocation list</h2>
-          <p class="text-xs text-base-content/60">
+          <p class="text-sm text-base-content/80">
             Generates a fresh CRL signed by the CA and downloads it. Publish it
             wherever your relying parties fetch their CRL distribution point.
           </p>
-          <button class="btn btn-sm w-fit" onclick={generateCRL} disabled={crlBusy}>
-            {crlBusy ? "Generating…" : "Generate &amp; download CRL"}
+          <button
+            class="btn btn-sm w-fit"
+            onclick={generateCRL}
+            disabled={!canRead || crlBusy}
+            title={canRead ? undefined : READ_REASON}
+            aria-describedby={canRead ? undefined : "ca-read-reason"}
+          >
+            {crlBusy ? "Generating…" : "Generate CRL"}
           </button>
           <div class="divider my-1"></div>
-          <p class="text-xs text-base-content/60">
+          <p class="text-sm text-base-content/80">
             TCG EK/AK issuance and TPM device enrollment run against hardware on
             the device being provisioned, so they stay in
             <code class="font-mono">xkmsctl ca tcg</code>.

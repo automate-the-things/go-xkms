@@ -13,7 +13,6 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
-import { createHash } from "node:crypto";
 import type { GetCACertificateResponse } from "@go-xkms/sdk";
 import { textToB64 } from "../src/lib/b64.ts";
 
@@ -58,12 +57,10 @@ import CaView from "../src/views/CaView.svelte";
 
 const DER = Uint8Array.from([1, 2, 3, 4]);
 const PEM = "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n";
-const FINGERPRINT = createHash("sha256")
-  .update(DER)
-  .digest("hex")
-  .toUpperCase()
-  .match(/../g)!
-  .join(":");
+async function expectedFingerprint(): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", DER));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
+}
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOT_BEFORE = "2026-01-01T00:00:00Z";
@@ -121,7 +118,7 @@ describe("CA status", () => {
     expect(within(card).getByText("01")).toBeInTheDocument();
     expect(within(card).getByText(/2026-01-01/)).toBeInTheDocument();
     expect(within(card).getByText(/2036-01-01/)).toBeInTheDocument();
-    expect(await within(card).findByText(FINGERPRINT)).toBeInTheDocument();
+    expect(await within(card).findByText(await expectedFingerprint())).toBeInTheDocument();
   });
 
   it("shows an empty state that invites setting up the CA when no certificate exists", async () => {

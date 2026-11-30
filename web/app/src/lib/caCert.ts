@@ -74,14 +74,14 @@ export function expiryState(notBefore: string, notAfter: string, now: number = D
 }
 
 /** pemBodyToDER extracts the DER bytes of the first PEM block in text. */
-export function pemBodyToDER(pem: string): Uint8Array | null {
+export function pemBodyToDER(pem: string): Uint8Array<ArrayBuffer> | null {
   const match = /-----BEGIN [^-]+-----([\s\S]*?)-----END [^-]+-----/.exec(pem);
   if (match === null) return null;
   const b64 = match[1]!.replace(/\s+/g, "");
   if (b64 === "") return null;
   try {
     const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   } catch {
