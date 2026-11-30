@@ -86,6 +86,15 @@ export function parseHash(hash: string): Route {
       return { name: "not-found", params: {}, hash };
     }
   }
+  // Key detail: /#/keys/<id> opens the key list on that key.
+  const key = /^\/keys\/([^/]+)$/.exec(path);
+  if (key) {
+    try {
+      return { name: "keys", params: { id: decodeURIComponent(key[1] ?? "") }, hash };
+    } catch {
+      return { name: "not-found", params: {}, hash };
+    }
+  }
   return { name: "not-found", params: {}, hash };
 }
 

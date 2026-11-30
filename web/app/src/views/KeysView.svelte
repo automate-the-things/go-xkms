@@ -12,6 +12,12 @@
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
+  interface Props {
+    /** Key to open once the list loads (from #/keys/<id>). */
+    id?: string;
+  }
+  let { id }: Props = $props();
+
   let keys = $state<KeyInfo[]>([]);
   let error = $state<string | null>(null);
   let loading = $state(true);
@@ -50,6 +56,7 @@
     try {
       const resp = await getSDKClient().keys.list();
       keys = resp.keys;
+      if (id) selected = keys.find((k) => k.key_id === id) ?? null;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
