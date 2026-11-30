@@ -136,25 +136,34 @@ func TestVerifyAssertion_CrossOriginRefusedWithoutTopOriginPolicy(t *testing.T) 
 
 func TestVerifyAssertion_CrossOriginTopOriginPolicy(t *testing.T) {
 	svc := newTestService(t)
-	svc.config.RPTopOrigins = []string{"https://portal.example"}
+	// A top_origins setting, were one decoded, must not open cross-origin assertions.
+	raw, err := json.Marshal(svc.config)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	fields["top_origins"] = []string{"https://portal.example", svc.config.RPOrigins[0]}
+	raw, err = json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, svc.config))
+
 	m, err := NewMockAuthenticator("example.com", WithSignCount(4))
 	require.NoError(t, err)
 	challenge := []byte("caller-held-challenge-0123456789")
 
-	_, err = svc.VerifyAssertion(context.Background(), &AssertionVerification{
-		Challenge:  challenge,
-		Credential: storedCredentialFor(t, m, 4),
-		Assertion:  crossOriginAssertion(t, m, challenge, "https://attacker.example"),
-	})
-	require.ErrorIs(t, err, ErrVerificationFailed)
-
-	count, err := svc.VerifyAssertion(context.Background(), &AssertionVerification{
-		Challenge:  challenge,
-		Credential: storedCredentialFor(t, m, 4),
-		Assertion:  crossOriginAssertion(t, m, challenge, "https://portal.example"),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, uint32(6), count)
+	for _, topOrigin := range []string{"", "https://attacker.example", "https://portal.example", svc.config.RPOrigins[0]} {
+		t.Run(topOrigin, func(t *testing.T) {
+			// Any ceremony with crossOrigin=true is refused, whatever its topOrigin.
+			_, err := svc.VerifyAssertion(context.Background(), &AssertionVerification{
+				Challenge:  challenge,
+				Credential: storedCredentialFor(t, m, 4),
+				Assertion:  crossOriginAssertion(t, m, challenge, topOrigin),
+			})
+			var originErr *AssertionOriginError
+			require.ErrorAs(t, err, &originErr)
+			assert.ErrorIs(t, err, ErrVerificationFailed)
+			assert.True(t, originErr.CrossOrigin)
+		})
+	}
 }
 
 // A zero counter on both sides is an authenticator that keeps no counter.
