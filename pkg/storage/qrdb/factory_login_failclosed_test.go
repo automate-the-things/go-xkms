@@ -19,6 +19,9 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
+	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
@@ -28,8 +31,8 @@ import (
 // newFactoryEmbeddedTransport builds the embedded transport with the same arguments newEmbedded passes.
 func newFactoryEmbeddedTransport(t *testing.T) *embedded.Transport {
 	t.Helper()
-	fsm := qrdbsdk.NewFastStateMachine(1, 1, qrdbsdk.NewMemoryStorage())
-	host := qrdbsdk.NewLocalBackend(fsm)
+	fsm := qrdbsm.NewFastStateMachine(1, 1, qrdbstorage.NewMemoryStorage())
+	host := qrdbbackend.NewLocalBackend(fsm)
 	tr, err := embedded.New(qrdbsdk.NewKVService(host, 1), qrdbsdk.NewAdminService(host))
 	require.NoError(t, err)
 	return tr
