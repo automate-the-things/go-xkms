@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import type {
   TPMPolicy,
   TPMPolicyCreateRequest,
@@ -144,7 +144,7 @@ describe("TpmPoliciesView", () => {
 
     await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "boot" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true }));
 
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0]![0]).toEqual({
@@ -170,7 +170,7 @@ describe("TpmPoliciesView", () => {
     await fireEvent.click(screen.getByRole("checkbox", { name: "PCR 0" }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "PCR 14" }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "Auto-unseal", hidden: true }));
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true }));
 
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0]![0]).toEqual({
@@ -192,11 +192,11 @@ describe("TpmPoliciesView", () => {
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "strict" } });
     await fireEvent.click(screen.getByRole("tab", { name: "Advanced", hidden: true }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "Branch 1 locality condition", hidden: true }));
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add branch", hidden: true }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add branch", hidden: true }));
     // The second branch: the password alone.
     await fireEvent.click(screen.getByRole("checkbox", { name: "Branch 2 PCR condition", hidden: true }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "Branch 2 password condition", hidden: true }));
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true }));
 
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0]![0].branches).toEqual([
@@ -214,15 +214,15 @@ describe("TpmPoliciesView", () => {
     await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "empty" } });
     await fireEvent.click(screen.getByRole("tab", { name: "Advanced", hidden: true }));
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add branch", hidden: true }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add branch", hidden: true }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "Branch 2 PCR condition", hidden: true }));
 
     expect(screen.getByText("Choose at least one condition")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create", hidden: true })).toBeDisabled();
+    expect(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true })).toBeDisabled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Remove branch 2", hidden: true }));
     expect(screen.queryByText("Choose at least one condition")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create", hidden: true })).toBeEnabled();
+    expect(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true })).toBeEnabled();
   });
 
   it("edits a policy's description", async () => {
@@ -264,7 +264,7 @@ describe("TpmPoliciesView", () => {
 
     await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "dup" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Create policy", hidden: true }));
 
     expect(await screen.findByText("policy name already exists")).toBeInTheDocument();
   });

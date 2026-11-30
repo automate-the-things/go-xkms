@@ -151,7 +151,7 @@
         branches: cAdvanced ? cBranches.map(draftToBranch) : [pcrBranch(cBank, cPCRs)],
         auto_unseal: cAutoUnseal,
       });
-      showToast("success", `TPM policy "${cName}" created.`);
+      showToast("success", `Policy "${cName}" created.`);
       showCreate = false;
       resetCreate();
       await load();
@@ -404,8 +404,16 @@
 
 {#if showCreate}
   <Modal open={showCreate} onClose={() => (showCreate = false)} labelledby="create-tpm-policy-title">
-      <h3 id="create-tpm-policy-title" class="text-lg font-semibold mb-4">Create TPM policy</h3>
-      {#if cErr}<Alert kind="error" class="mb-3"><span>{cErr}</span></Alert>{/if}
+      <h3 id="create-tpm-policy-title" class="text-lg font-semibold mb-4">Create policy</h3>
+      {#if cErr}
+        <Alert kind="error" class="mb-3">
+          <div>
+            <p class="font-semibold">Could not create the policy.</p>
+            <p class="text-sm"><span>{cErr}</span></p>
+            <p class="text-sm">Check the name and conditions, then select Create policy again.</p>
+          </div>
+        </Alert>
+      {/if}
       <div class="space-y-3">
         <input class="input input-bordered w-full" aria-label="Name" placeholder="Name" bind:value={cName} />
         <input
@@ -504,7 +512,7 @@
               {/if}
             </fieldset>
           {/each}
-          <button class="btn btn-sm" onclick={() => (cBranches = [...cBranches, newBranchDraft()])}>+ Add branch</button>
+          <button class="btn btn-sm" onclick={() => (cBranches = [...cBranches, newBranchDraft()])}>Add branch</button>
         {/if}
         <label class="label cursor-pointer justify-start gap-2">
           <input type="checkbox" class="checkbox" bind:checked={cAutoUnseal} />
@@ -513,9 +521,10 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showCreate = false)} disabled={busy}>Cancel</button>
-        <button class="btn btn-primary" onclick={create} disabled={busy || cInvalid}>
-          {#if busy}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Create
+        {#if busy}<span role="status" class="self-center text-sm text-base-content/80">Creating…</span>{/if}
+        <button class="btn btn-primary" aria-label="Create policy" onclick={create} disabled={busy || cInvalid}>
+          {#if busy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
+          Create policy
         </button>
       </div>
   </Modal>
