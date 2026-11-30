@@ -130,6 +130,31 @@ func TestVerifyAssertion_CrossOriginRefusedWithoutTopOriginPolicy(t *testing.T) 
 	var originErr *AssertionOriginError
 	require.ErrorAs(t, err, &originErr)
 	assert.ErrorIs(t, err, ErrVerificationFailed)
+	assert.True(t, originErr.CrossOrigin)
+	assert.Equal(t, "https://attacker.example", originErr.TopOrigin)
+}
+
+func TestVerifyAssertion_CrossOriginTopOriginPolicy(t *testing.T) {
+	svc := newTestService(t)
+	svc.config.RPTopOrigins = []string{"https://portal.example"}
+	m, err := NewMockAuthenticator("example.com", WithSignCount(4))
+	require.NoError(t, err)
+	challenge := []byte("caller-held-challenge-0123456789")
+
+	_, err = svc.VerifyAssertion(context.Background(), &AssertionVerification{
+		Challenge:  challenge,
+		Credential: storedCredentialFor(t, m, 4),
+		Assertion:  crossOriginAssertion(t, m, challenge, "https://attacker.example"),
+	})
+	require.ErrorIs(t, err, ErrVerificationFailed)
+
+	count, err := svc.VerifyAssertion(context.Background(), &AssertionVerification{
+		Challenge:  challenge,
+		Credential: storedCredentialFor(t, m, 4),
+		Assertion:  crossOriginAssertion(t, m, challenge, "https://portal.example"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(6), count)
 }
 
 // A zero counter on both sides is an authenticator that keeps no counter.

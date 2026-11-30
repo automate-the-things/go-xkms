@@ -37,6 +37,10 @@ type Config struct {
 	// Example: []string{"https://example.com", "https://www.example.com"}
 	RPOrigins []string `yaml:"origins" json:"origins" mapstructure:"origins"`
 
+	// RPTopOrigins are the top-level origins allowed to embed a cross-origin
+	// ceremony; empty (the default) refuses every cross-origin ceremony.
+	RPTopOrigins []string `yaml:"top_origins,omitempty" json:"top_origins,omitempty" mapstructure:"top_origins"`
+
 	// RPIcon is an optional URL to the Relying Party's icon (deprecated in WebAuthn L2).
 	RPIcon string `yaml:"icon,omitempty" json:"icon,omitempty" mapstructure:"icon"`
 
@@ -174,6 +178,7 @@ func (c *Config) ToWebAuthnConfig() *webauthn.Config {
 		RPID:          c.RPID,
 		RPDisplayName: c.RPDisplayName,
 		RPOrigins:     c.RPOrigins,
+		RPTopOrigins:  c.RPTopOrigins,
 		Debug:         c.Debug,
 	}
 

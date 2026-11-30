@@ -115,6 +115,15 @@ func (s *Service) VerifyAssertion(ctx context.Context, req *AssertionVerificatio
 	if !slices.Contains(origins, clientData.Origin) {
 		return 0, &AssertionOriginError{Origin: clientData.Origin}
 	}
+	if clientData.CrossOrigin {
+		var topOrigins []string
+		if s.config != nil {
+			topOrigins = s.config.RPTopOrigins
+		}
+		if clientData.TopOrigin == "" || !slices.Contains(topOrigins, clientData.TopOrigin) {
+			return 0, &AssertionOriginError{Origin: clientData.Origin, CrossOrigin: true, TopOrigin: clientData.TopOrigin}
+		}
+	}
 
 	var authData protocol.AuthenticatorData
 	if err := authData.Unmarshal(raw.AuthenticatorData); err != nil {
@@ -244,9 +253,16 @@ func (e *AssertionChallengeMismatchError) Is(target error) bool {
 type AssertionOriginError struct {
 	// Origin is the origin clientDataJSON carries.
 	Origin string
+	// CrossOrigin reports a cross-origin ceremony whose TopOrigin no policy approves.
+	CrossOrigin bool
+	// TopOrigin is the top-level origin clientDataJSON carries.
+	TopOrigin string
 }
 
 func (e *AssertionOriginError) Error() string {
+	if e.CrossOrigin {
+		return fmt.Sprintf("webauthn: cross-origin assertion from %q under top origin %q is not allowed", e.Origin, e.TopOrigin)
+	}
 	return fmt.Sprintf("webauthn: assertion origin %q is not allowed", e.Origin)
 }
 
