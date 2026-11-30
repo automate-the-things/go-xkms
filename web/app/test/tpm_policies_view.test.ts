@@ -177,3 +177,68 @@ describe("TpmPoliciesView list", () => {
     }
   });
 });
+
+describe("TpmPoliciesView detail", () => {
+  it("opens a policy and shows what it binds and which objects use it", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    get.mockResolvedValue(policy({ description: "firmware", auto_unseal: true }));
+    objects.mockResolvedValue({ name: "boot", objects: ["key/db-key", "sealed/backup"] });
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+
+    expect(await screen.findByRole("heading", { name: 'TPM policy "boot"', hidden: true })).toBeInTheDocument();
+    await waitFor(() => expect(get).toHaveBeenCalledWith("boot"));
+    expect(await screen.findByText("key/db-key")).toBeInTheDocument();
+    expect(screen.getByText("sealed/backup")).toBeInTheDocument();
+    expect(screen.getByText("firmware")).toBeInTheDocument();
+    expect(screen.getByText("Used by")).toBeInTheDocument();
+    expect(screen.getByText("Auto-unseal on")).toBeInTheDocument();
+  });
+
+  it("shows a loading status while the policy loads", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    get.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+
+    expect(await screen.findByRole("status", { name: "Loading policy boot", hidden: true })).toBeInTheDocument();
+  });
+
+  it("says when no object uses the policy yet", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    get.mockResolvedValue(policy());
+    objects.mockResolvedValue({ name: "boot", objects: [] });
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+
+    expect(await screen.findByText(/No keys or sealed objects use this policy yet/)).toBeInTheDocument();
+  });
+
+  it("says what failed when the policy cannot be loaded", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    get.mockRejectedValue(new Error("policy not found"));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+
+    expect(await screen.findByText('Could not load policy "boot".')).toBeInTheDocument();
+    expect(screen.getByText("policy not found")).toBeInTheDocument();
+    expect(screen.getByText(/Refresh the list/)).toBeInTheDocument();
+  });
+
+  it("gates the detail on tpm_policy:get and calls nothing", async () => {
+    await signIn(["list"]);
+    list.mockResolvedValue({ policies: [policy()] });
+
+    render(TpmPoliciesView);
+    const open = await screen.findByRole("button", { name: "Open boot" });
+    expectGated(open, "tpm_policy:get");
+    await fireEvent.click(open);
+
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: 'TPM policy "boot"', hidden: true })).not.toBeInTheDocument();
+  });
+});
