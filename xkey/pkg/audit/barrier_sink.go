@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -53,6 +54,10 @@ type BarrierSink struct {
 	// persist; the next Emit seals it before appending, so the checkpoint
 	// is never more than one record behind the chain.
 	cpPending bool
+	// pendingRaw holds the bytes of a record whose Put returned an error;
+	// no append runs until record seq+1 is reconciled against it.
+	pendingRaw []byte
+	pendingEv  xkms.QRDBNodeAuditEvent
 }
 
 // ErrAuditWriterLocked is returned by OpenBarrierSink when another sink,
@@ -220,6 +225,11 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.pendingRaw != nil {
+		if err := s.reconcilePending(ctx); err != nil {
+			return err
+		}
+	}
 	if s.cpPending {
 		// Seal the outstanding checkpoint first: appending past it would
 		// leave the checkpoint two records behind, which a reopen refuses.
@@ -234,6 +244,8 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 		return fmt.Errorf("audit: encode event: %w", err)
 	}
 	if err := s.backend.Put(ctx, recordKey(s.seq+1), raw); err != nil {
+		// The record may be stored despite the error; the next Emit reconciles it first.
+		s.pendingRaw, s.pendingEv = raw, ev
 		return fmt.Errorf("audit: persist event through the barrier: %w", err)
 	}
 	s.seq++
@@ -244,6 +256,38 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 		return errors.Join(err, s.ring.Emit(ctx, ev))
 	}
 	return s.ring.Emit(ctx, ev)
+}
+
+// reconcilePending resolves a record Put that returned an error: an absent
+// record frees its sequence, a record equal to the written bytes is adopted
+// into the chain, and any other record refuses appends. Callers hold s.mu.
+func (s *BarrierSink) reconcilePending(ctx context.Context) error {
+	key := recordKey(s.seq + 1)
+	exists, err := s.backend.Exists(ctx, key)
+	if err != nil {
+		return fmt.Errorf("audit: append refused until record %s is reconciled: %w", key, err)
+	}
+	if !exists {
+		s.pendingRaw, s.pendingEv = nil, xkms.QRDBNodeAuditEvent{}
+		return nil
+	}
+	raw, err := s.backend.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("audit: append refused until record %s is reconciled: %w", key, err)
+	}
+	if !bytes.Equal(raw, s.pendingRaw) {
+		return &ChainBrokenError{Key: key, Reason: "record stored by a failed write does not match the write"}
+	}
+	ev := s.pendingEv
+	s.pendingRaw, s.pendingEv = nil, xkms.QRDBNodeAuditEvent{}
+	s.seq++
+	s.head = digest(raw)
+	// The adopted record has no checkpoint yet; the caller seals it before appending.
+	s.cpPending = true
+	if err := s.ring.Emit(ctx, ev); err != nil {
+		return fmt.Errorf("audit: load adopted record %s: %w", key, err)
+	}
+	return nil
 }
 
 // Query answers from the ring buffer.
