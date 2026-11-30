@@ -163,6 +163,22 @@
     }
   }
 
+  /** hasPCRCondition reports whether any branch of p has a pcr condition. */
+  function hasPCRCondition(p: TPMPolicy): boolean {
+    return (p.branches ?? []).some((b) => (b.conditions ?? []).some((c) => c.type === "pcr"));
+  }
+
+  /** reapprove approves a policy with no PCR condition again (no branch, no CoRIM). */
+  async function reapprove(name: string): Promise<void> {
+    try {
+      await getSDKClient().tpmPolicies.update(name);
+      showToast("success", `TPM policy "${name}" re-approved.`);
+      await load();
+    } catch (e) {
+      showToast("error", e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function toggleAutoUnseal(p: TPMPolicy): Promise<void> {
     try {
       await getSDKClient().tpmPolicies.setAutoUnseal(p.name, !p.auto_unseal);
@@ -293,6 +309,9 @@
             <td class="text-right whitespace-nowrap">
               <button class="btn btn-ghost btn-xs" onclick={() => verify(p.name)}>Verify</button>
               <button class="btn btn-ghost btn-xs" onclick={() => revoke(p.name)}>Revoke</button>
+              {#if !hasPCRCondition(p)}
+                <button class="btn btn-ghost btn-xs" onclick={() => reapprove(p.name)}>Re-approve</button>
+              {/if}
               <button class="btn btn-ghost btn-xs text-error" onclick={() => del(p.name)}>Delete</button>
             </td>
           </tr>
