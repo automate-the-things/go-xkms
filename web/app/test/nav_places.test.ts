@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import { describe, it, expect } from "vitest";
-import { navPlaces, visiblePlaces, activePlace } from "../src/lib/nav.ts";
+import { navPlaces, visiblePlaces, activePlace, expandedPlace } from "../src/lib/nav.ts";
 import { staticRoutes, type RouteName } from "../src/stores/router.svelte.ts";
 
 // Routes reachable before sign-in or as a fallback have no place.
@@ -79,5 +79,28 @@ describe("visiblePlaces", () => {
     const keys = visiblePlaces(all, none).find((p) => p.id === "keys")!;
     expect(keys.items.map((i) => i.route)).not.toContain("frost");
     expect(keys.items.map((i) => i.route)).toContain("keys");
+  });
+});
+
+describe("expandedPlace", () => {
+  const places = visiblePlaces(all, all);
+
+  it("expands the place that owns the current route", () => {
+    expect(expandedPlace("keyHmac", null, places)).toBe("keys");
+    expect(expandedPlace("tenantQuotas", null, places)).toBe("access");
+  });
+
+  it("a place the user opened wins over the route's place", () => {
+    expect(expandedPlace("keyHmac", "ssh", places)).toBe("ssh");
+  });
+
+  it("falls back to the route's place when the opened place is not visible", () => {
+    const noSsh = places.filter((p) => p.id !== "ssh");
+    expect(expandedPlace("keyHmac", "ssh", noSsh)).toBe("keys");
+  });
+
+  it("falls back to the first visible place for a route with no place", () => {
+    expect(expandedPlace("not-found", null, places)).toBe("overview");
+    expect(expandedPlace("not-found", null, [])).toBeUndefined();
   });
 });
