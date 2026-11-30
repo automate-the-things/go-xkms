@@ -15,6 +15,8 @@ package webauthn
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -505,4 +507,60 @@ func TestService_IsRegistered_WithCredentials(t *testing.T) {
 	registered, err = svc.IsRegistered(ctx, user.WebAuthnID())
 	require.NoError(t, err)
 	assert.True(t, registered)
+}
+
+// stalledFailingSave blocks the first committed-first-credential Save after
+// its inner Save succeeds, then fails it once released.
+type stalledFailingSave struct {
+	CredentialStore
+	once    atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *stalledFailingSave) Save(ctx context.Context, cred *Credential) error {
+	if !isCommittedFirstCredential(ctx) || !s.once.CompareAndSwap(false, true) {
+		return s.CredentialStore.Save(ctx, cred)
+	}
+	if err := s.CredentialStore.Save(ctx, cred); err != nil {
+		return err
+	}
+	close(s.entered)
+	<-s.release
+	return errors.New("decorator side effect failed")
+}
+
+// A failed decorated Save never deletes a first credential that a
+// concurrent invite resume has already reconciled and settled.
+func TestService_FailedDecoratedSaveKeepsCredentialSettledByResume(t *testing.T) {
+	r := newRepairRig(t)
+	stall := &stalledFailingSave{
+		CredentialStore: &countingDecorator{
+			recordingDecorator: &recordingDecorator{CredentialStore: r.hook, rec: r.rec},
+			effects:            r.effects,
+		},
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	svc, err := NewService(ServiceParams{
+		Config:          validTestConfig(),
+		UserStore:       r.f.users,
+		SessionStore:    NewMemorySessionStore(),
+		CredentialStore: stall,
+	})
+	require.NoError(t, err)
+	r.svc = svc
+	finish, resume := r.begin(t)
+
+	finished := make(chan error, 1)
+	go func() { finished <- finish() }()
+	<-stall.entered
+	id := r.storedID(t)
+
+	resume(t)
+	close(stall.release)
+	require.Error(t, <-finished, "the failed decorated Save is still reported")
+
+	assert.Equal(t, id, r.storedID(t), "the settled credential survives the failed save")
+	assert.Contains(t, r.rec.ids(), id, "the resume's decorator effect stays in place")
 }
