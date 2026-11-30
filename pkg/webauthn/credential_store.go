@@ -278,16 +278,34 @@ func (s *daoCredentialStore) removeFencedCredential(ctx context.Context, cred *C
 // dropClaim deletes the first-credential claim of the account whose
 // encodeID-form ID is userID, if there is one.
 func (s *daoCredentialStore) dropClaim(ctx context.Context, userID string) error {
+	claim, err := s.claimGeneration(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return s.dropClaimGeneration(ctx, claim)
+}
+
+// claimGeneration reads the account's first-credential claim as it stands,
+// or nil when there is none.
+func (s *daoCredentialStore) claimGeneration(ctx context.Context, userID string) (*firstCredentialClaimEntity, error) {
 	ctx = credentialScope(ctx)
 	claim, err := s.claims.GetByNaturalKey(ctx, userID)
 	if err != nil {
 		if qrdbsdk.IsDAONotFound(err) {
-			return nil
+			return nil, nil
 		}
-		return WrapError("read first-credential claim", err)
+		return nil, WrapError("read first-credential claim", err)
 	}
-	// Only the claim generation read above: a cleanup that raced another one
-	// must not delete the replacement claim an enrolment committed since.
+	return claim, nil
+}
+
+// dropClaimGeneration deletes claim only while it is still the stored one:
+// a replacement claim committed since it was read is left in place.
+func (s *daoCredentialStore) dropClaimGeneration(ctx context.Context, claim *firstCredentialClaimEntity) error {
+	if claim == nil {
+		return nil
+	}
+	ctx = credentialScope(ctx)
 	if _, err := s.claims.DeleteIfMatch(ctx, claim); err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return WrapError("drop first-credential claim", err)
 	}
@@ -396,6 +414,11 @@ func (s *daoCredentialStore) Delete(ctx context.Context, credID []byte) error {
 	if err != nil {
 		return err
 	}
+	// The claim generation is read before the cleanup: only it may be dropped.
+	claim, err := s.claimGeneration(ctx, e.UserID)
+	if err != nil {
+		return err
+	}
 	if err := s.creds.Delete(ctx, e); err != nil {
 		return WrapError("delete credential", err)
 	}
@@ -409,7 +432,7 @@ func (s *daoCredentialStore) Delete(ctx context.Context, credID []byte) error {
 		return err
 	}
 	if len(readable) == 0 {
-		return s.dropClaim(ctx, e.UserID)
+		return s.dropClaimGeneration(ctx, claim)
 	}
 	return nil
 }
@@ -417,6 +440,11 @@ func (s *daoCredentialStore) Delete(ctx context.Context, credID []byte) error {
 // DeleteByUserID removes all credentials for a user.
 func (s *daoCredentialStore) DeleteByUserID(ctx context.Context, userID []byte) error {
 	ctx = credentialScope(ctx)
+	// The claim generation is read before the cleanup: only it may be dropped.
+	claim, err := s.claimGeneration(ctx, encodeID(userID))
+	if err != nil {
+		return err
+	}
 	entities, err := s.creds.Find(ctx).Where("UserID = ?", encodeID(userID)).Execute()
 	if err != nil {
 		return WrapError("list user credentials", err)
@@ -426,7 +454,7 @@ func (s *daoCredentialStore) DeleteByUserID(ctx context.Context, userID []byte) 
 			return WrapError("delete credential", err)
 		}
 	}
-	return s.dropClaim(ctx, encodeID(userID))
+	return s.dropClaimGeneration(ctx, claim)
 }
 
 // get loads the entity for credID, verified against its natural key.
