@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbaudit "github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
@@ -240,7 +239,7 @@ type switchableNodeAudit struct {
 	fail atomic.Bool
 }
 
-func (s *switchableNodeAudit) Emit(ctx context.Context, ev qrdbaudit.AuditEvent) error {
+func (s *switchableNodeAudit) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
 	if s.fail.Load() {
 		return errors.New("node audit plane down")
 	}
