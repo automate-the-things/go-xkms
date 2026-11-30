@@ -1046,6 +1046,113 @@ func TestActivateInvitePIV_LostClaimBindsNothing(t *testing.T) {
 	assert.Len(t, creds, 1, "the WebAuthn finish keeps its passkey")
 }
 
+// raceClaimStore runs afterCommit once the first claim's Commit returns and
+// holds every Save until release is closed, after signalling saving.
+type raceClaimStore struct {
+	webauthn.CredentialStore
+	afterCommit func()
+	claim       *raceClaim
+	saving      chan struct{}
+	release     chan struct{}
+}
+
+func (s *raceClaimStore) ClaimFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
+	claim, err := s.CredentialStore.ClaimFirstCredential(ctx, userID)
+	if err != nil || s.claim != nil {
+		return claim, err
+	}
+	s.claim = &raceClaim{FirstCredentialClaim: claim, afterCommit: s.afterCommit}
+	return s.claim, nil
+}
+
+func (s *raceClaimStore) Save(ctx context.Context, cred *webauthn.Credential) error {
+	close(s.saving)
+	<-s.release
+	return s.CredentialStore.Save(ctx, cred)
+}
+
+type raceClaim struct {
+	webauthn.FirstCredentialClaim
+	afterCommit func()
+}
+
+func (c *raceClaim) Commit(ctx context.Context, cred *webauthn.Credential) error {
+	if err := c.FirstCredentialClaim.Commit(ctx, cred); err != nil {
+		return err
+	}
+	if hook := c.afterCommit; hook != nil {
+		c.afterCommit = nil
+		hook()
+	}
+	return nil
+}
+
+// A PIV activation paused after its claim commit, whose lease runs out and
+// whose claim a WebAuthn finish recovers, races that finish: exactly one
+// activation succeeds and the loser leaves no binding or passkey behind.
+func TestActivateInvitePIV_ClaimRecoveredAfterCommitOneWinner(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	store := &raceClaimStore{
+		CredentialStore: f.credentials,
+		saving:          make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	finishDone := make(chan error, 1)
+	store.afterCommit = func() {
+		// The PIV claim's lease ran out: a WebAuthn finish recovers it and
+		// reaches its passkey save before PIV resumes.
+		require.NoError(t, store.claim.Release(context.Background()))
+		begin, err := f.beginRegistration(inviteFixtureTenant, token)
+		require.NoError(t, err)
+		attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+		go func() {
+			_, err := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+			finishDone <- err
+		}()
+		select {
+		case <-store.saving:
+		case err := <-finishDone:
+			finishDone <- err
+		}
+	}
+	cfg := &webauthn.Config{
+		RPID:          f.rp.ID,
+		RPDisplayName: f.rp.Name,
+		RPOrigins:     []string{f.rp.Origin},
+	}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config:          cfg,
+		UserStore:       webauthntest.NewStoresFor(t, f.users).Users,
+		SessionStore:    webauthn.NewMemorySessionStore(),
+		CredentialStore: store,
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	_, pivErr := f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	close(store.release)
+	finishErr := <-finishDone
+
+	bindings := f.certBindings(inviteFixtureQRDBUserID)
+	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	if pivErr == nil {
+		assert.Error(t, finishErr, "both activations succeeded")
+		assert.Len(t, bindings, 1, "the PIV winner keeps its binding")
+		assert.Empty(t, creds, "the WebAuthn loser leaves no usable passkey")
+	} else {
+		assert.NoError(t, finishErr, "neither activation succeeded")
+		assert.Empty(t, bindings, "the PIV loser binds nothing")
+		assert.Len(t, creds, 1, "the WebAuthn winner keeps its passkey")
+	}
+}
+
 // A request whose chain fails verification does not claim the invitation:
 // a following valid request still activates.
 func TestActivateInvitePIV_RejectedChainLeavesInvitationRedeemable(t *testing.T) {
