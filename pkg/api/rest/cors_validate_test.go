@@ -78,6 +78,50 @@ func TestCORSOptionsValidate(t *testing.T) {
 	}
 }
 
+func TestCORSOptionsValidate_HostSyntax(t *testing.T) {
+	for _, origin := range []string{
+		"https://192.0.2.1",
+		"https://192.0.2.1:8443",
+		"https://my_host.example",
+		"https://xn--bcher-kva.example",
+		"https://app-1.example.",
+	} {
+		t.Run("valid "+origin, func(t *testing.T) {
+			require.NoError(t, (&CORSOptions{AllowedOrigins: []string{origin}}).Validate())
+		})
+	}
+
+	for _, origin := range []string{
+		"https://bad<host>.example",
+		"https://bad>host.example",
+		"https://bad\"host.example",
+		"https://bad{host}.example",
+		"https://bad|host.example",
+		"https://bad^host.example",
+		"https://bad`host.example",
+		"https://bad'host.example",
+		"https://bad!host.example",
+		"https://bad$host.example",
+		"https://bad&host.example",
+		"https://bad(host).example",
+		"https://bad+host.example",
+		"https://bad,host.example",
+		"https://bad;host.example",
+		"https://bad=host.example",
+		"https://bad~host.example",
+		"https://bad%20host.example",
+		"https://bücher.example",
+		"https://bad..example",
+		"https://.example",
+	} {
+		t.Run("refused "+origin, func(t *testing.T) {
+			err := (&CORSOptions{AllowedOrigins: []string{"https://ok.example", origin}}).Validate()
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidCORSOrigin)
+		})
+	}
+}
+
 // TestNewServer_RefusesWildcardCORS pins #2331: NewServer refuses "*".
 func TestNewServer_RefusesWildcardCORS(t *testing.T) {
 	cfg := &Config{
