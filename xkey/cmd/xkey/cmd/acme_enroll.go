@@ -105,6 +105,9 @@ func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, err
 		config.Device = ""
 		config.CommandAddress = address
 	}
+	// The blob certificate store keys certificates by CN, so ACME uses the GUI's device identity.
+	config.IDevID.Model = xkms.DefaultTPMConfig.IDevID.Model
+	config.IDevID.Serial = xkms.DefaultTPMConfig.IDevID.Serial
 	return config, nil
 }
 
