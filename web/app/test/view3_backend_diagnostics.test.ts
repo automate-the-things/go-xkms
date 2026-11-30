@@ -180,6 +180,28 @@ describe("BackendDiagnosticsView errors", () => {
     expect(await screen.findByText("backends unavailable")).toBeInTheDocument();
   });
 
+  it("a role with backends:read but no backends:list can still enter an ID, load status and self-test", async () => {
+    list.mockRejectedValue(Object.assign(new Error("forbidden: backends:list"), { status: 403 }));
+    route();
+    render(BackendDiagnosticsView);
+
+    const input = await screen.findByLabelText("Backend ID");
+    expect(screen.getByText("forbidden: backends:list")).toBeInTheDocument();
+    await fireEvent.input(input, { target: { value: "tpm0" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Show status" }));
+
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("GET", "/api/v1/backend/status", { query: { backend: "tpm0" } }),
+    );
+    expect(await screen.findByText("/dev/tpmrm0")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Run self-test" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("POST", "/api/v1/backend/test", { body: { backend: "tpm0" } }),
+    );
+    expect(await screen.findByText(/passed in 12 ms/)).toBeInTheDocument();
+  });
+
   it("shows a status failure", async () => {
     route({ status: () => Promise.reject(new Error("tpm not responding")) });
     render(BackendDiagnosticsView);
