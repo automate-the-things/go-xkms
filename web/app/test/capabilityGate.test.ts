@@ -61,12 +61,14 @@ describe("console capability gate (ruling 972 (1))", () => {
       tenantDetail: "tenants",
       tenantQuotas: "tenants",
       tenantEntitlements: "tenants",
-      tenantTpm: "tenants",
+      tenantTpm: ["tenants", "tpm_policies"],
+      tpmPolicyDetail: "tpm_policies",
+      tpmKeyPolicy: "tpm_policies",
       passwords: "passwords",
       passwordAccessMode: "passwords",
       addPasskey: "webauthn",
     });
-    for (const flag of new Set(Object.values(ROUTE_CAPABILITY))) {
+    for (const flag of new Set(Object.values(ROUTE_CAPABILITY).flat())) {
       expect(SUBSYSTEM_OFF[flag]?.setting, flag).toBeTruthy();
     }
   });
@@ -112,6 +114,30 @@ describe("console capability gate (ruling 972 (1))", () => {
       expect(off.textContent).toContain("-tags frost");
       expect(screen.queryByTestId("gated-child")).toBeNull();
     }
+  });
+
+  it("a direct TPM route with tpm_policies off shows the gate, not the view", async () => {
+    me.mockResolvedValue(session({ tenants: true, tpm_policies: false }));
+    await loadSession();
+    for (const route of ["tpmPolicyDetail", "tpmKeyPolicy", "tenantTpm"]) {
+      cleanup();
+      render(RouteGate, { props: { route, children: child } });
+      const off = await screen.findByTestId("subsystem-off");
+      expect(off.textContent, route).toContain(SUBSYSTEM_OFF.tpm_policies.title);
+      expect(screen.queryByTestId("gated-child"), route).toBeNull();
+    }
+  });
+
+  it("tenantTpm needs both tenants and tpm_policies", async () => {
+    me.mockResolvedValue(session({ tenants: false, tpm_policies: true }));
+    await loadSession();
+    expect(routeOff("tenantTpm")).toBe(true);
+    cleanup();
+    clearSession();
+    me.mockResolvedValue(session({ tenants: true, tpm_policies: true }));
+    await loadSession();
+    expect(routeOff("tenantTpm")).toBe(false);
+    expect(routeOff("tpmKeyPolicy")).toBe(false);
   });
 
   it("does not mount a gated view before the session is known", () => {
