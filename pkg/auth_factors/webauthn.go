@@ -127,8 +127,13 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 	if err != nil {
 		return &SignatureVerifyError{Reason: "parse webauthn assertion: " + err.Error()}
 	}
-	if !nonceMatchesClientData(challenge.Nonce, parsed.Response.CollectedClientData.Challenge) {
-		return &NonceMismatchError{}
+
+	if sessionID == "" {
+		var userID []byte
+		if factor.UserID != 0 {
+			userID = xkmswebauthn.HandleFromUserID(factor.UserID)
+		}
+		return v.verifyNonce(ctx, factor, challenge, userID, parsed)
 	}
 
 	// FinishAssertion verifies the assertion signature, RP id/origin, and
@@ -146,12 +151,8 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 		}
 		return bindErr
 	}
-	if sessionID == "" {
-		var userID []byte
-		if factor.UserID != 0 {
-			userID = xkmswebauthn.HandleFromUserID(factor.UserID)
-		}
-		return v.verifyNonce(ctx, factor, challenge, userID, parsed)
+	if !nonceMatchesClientData(challenge.Nonce, parsed.Response.CollectedClientData.Challenge) {
+		return &NonceMismatchError{}
 	}
 	if _, _, ferr := v.service.FinishAssertion(ctx, sessionID, parsed, bind); ferr != nil {
 		if bindErr != nil {
