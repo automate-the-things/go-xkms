@@ -206,6 +206,8 @@ type QRDBNodeError struct {
 	// re-sealed the barrier on the boot-completion failure (go-qrdb
 	// v0.51.0-alpha's completeClusteredBoot calls SealWholeNode).
 	Resealed bool
+	// node is the opened qrdb node a boot-completion failure hands to ServeBootFailure.
+	node *ownedNode
 }
 
 // Error returns the error message.

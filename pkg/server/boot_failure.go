@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -49,7 +50,14 @@ type bootFailureStatus struct {
 // request, GET /v1/barrier/status included, with 503 and the failed stage
 // and cause. It blocks until ctx is done and returns
 // nil, or an error when the listener cannot be set up.
-func ServeBootFailure(ctx context.Context, cfg *config.Config, bootErr *QRDBNodeError, logger *slog.Logger) error {
+func ServeBootFailure(ctx context.Context, cfg *config.Config, bootErr *QRDBNodeError, logger *slog.Logger) (retErr error) {
+	if bootErr != nil {
+		defer func() {
+			if err := bootErr.Close(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("server: failed-boot node close: %w", err))
+			}
+		}()
+	}
 	if cfg == nil || bootErr == nil {
 		return errors.New("server: ServeBootFailure needs a config and a boot error")
 	}
@@ -115,4 +123,38 @@ func ServeBootFailure(ctx context.Context, cfg *config.Config, bootErr *QRDBNode
 		logger.Error("failed-boot listener shutdown", "error", err)
 	}
 	return nil
+}
+
+// ownedNode closes an opened qrdb node exactly once.
+type ownedNode struct {
+	once    sync.Once
+	closeFn func() error
+	err     error
+}
+
+// adoptNode makes e the owner of the node closeFn closes.
+func (e *QRDBNodeError) adoptNode(closeFn func() error) {
+	e.node = &ownedNode{closeFn: closeFn}
+}
+
+// Close closes the node e owns, once; it is a no-op when e owns none.
+func (e *QRDBNodeError) Close() error {
+	if e == nil || e.node == nil {
+		return nil
+	}
+	e.node.once.Do(func() { e.node.err = e.node.closeFn() })
+	return e.node.err
+}
+
+// releaseOnBootFailure hands closeFn to the boot-completion failure in err, for
+// ServeBootFailure to run on shutdown, or runs it now and joins its error to err.
+func releaseOnBootFailure(err error, closeFn func() error) error {
+	if nodeErr, ok := BootCompletionFailure(err); ok {
+		nodeErr.adoptNode(closeFn)
+		return err
+	}
+	if closeErr := closeFn(); closeErr != nil {
+		return errors.Join(err, fmt.Errorf("server: close storage after a failed boot: %w", closeErr))
+	}
+	return err
 }
