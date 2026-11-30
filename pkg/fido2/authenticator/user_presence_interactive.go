@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,6 +43,64 @@ type InteractiveHandler struct {
 	reader io.Reader
 	writer io.Writer
 	fd     int // File descriptor for terminal operations
+
+	// One reader goroutine owns reader; a cancelled prompt leaves its read
+	// in flight for the next prompt instead of starting another. Guarded by mu.
+	lineRequests  chan struct{}
+	lines         chan lineResult
+	lineRequested bool
+	closed        bool
+}
+
+// lineResult is one line read from the terminal; ok is false at EOF or on a read error.
+type lineResult struct {
+	text string
+	ok   bool
+}
+
+// startLineReader starts the reader goroutine; h.mu must be held.
+func (h *InteractiveHandler) startLineReader() {
+	h.lineRequests = make(chan struct{})
+	h.lines = make(chan lineResult, 1)
+	requests, lines := h.lineRequests, h.lines
+	go func() {
+		scanner := bufio.NewScanner(h.reader)
+		for range requests {
+			if scanner.Scan() {
+				lines <- lineResult{text: scanner.Text(), ok: true}
+			} else {
+				lines <- lineResult{}
+			}
+		}
+	}()
+}
+
+// readLine waits for the next line typed after the prompt; h.mu must be held.
+func (h *InteractiveHandler) readLine(ctx context.Context) (lineResult, error) {
+	if h.closed {
+		return lineResult{}, ErrTerminalUnavailable
+	}
+	if h.lines == nil {
+		h.startLineReader()
+	}
+	if h.lineRequested {
+		select {
+		case <-h.lines: // a line typed while no prompt was shown is stale
+			h.lineRequested = false
+		default:
+		}
+	}
+	if !h.lineRequested {
+		h.lineRequests <- struct{}{}
+		h.lineRequested = true
+	}
+	select {
+	case <-ctx.Done():
+		return lineResult{}, ctx.Err()
+	case r := <-h.lines:
+		h.lineRequested = false
+		return r, nil
+	}
 }
 
 // NewInteractiveHandler creates a new InteractiveHandler using stdin/stdout.
@@ -92,31 +151,20 @@ func (h *InteractiveHandler) RequestUserPresence(ctx context.Context, req *UserP
 
 	// Wait for user input or timeout
 	// Require "y" + ENTER to prevent buffered newlines from auto-approving
-	resultCh := make(chan string, 1)
-	go func() {
-		scanner := bufio.NewScanner(h.reader)
-		if scanner.Scan() {
-			resultCh <- strings.TrimSpace(scanner.Text())
-		} else {
-			resultCh <- ""
-		}
-	}()
-
-	select {
-	case <-timeoutCtx.Done():
-		if timeoutCtx.Err() == context.DeadlineExceeded {
+	line, err := h.readLine(timeoutCtx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
 			h.printf("\n   Timeout - user presence not confirmed\n")
 			return nil, ErrUserPresenceTimeout
 		}
-		return nil, timeoutCtx.Err()
-	case input := <-resultCh:
-		if input == "y" || input == "Y" || input == "yes" || input == "YES" {
-			h.printf("   User presence confirmed\n")
-			return &UserPresenceResult{Approved: true}, nil
-		}
-		h.printf("   User presence denied (expected 'y')\n")
-		return nil, ErrUserPresenceDenied
+		return nil, err
 	}
+	if input := strings.TrimSpace(line.text); input == "y" || input == "Y" || input == "yes" || input == "YES" {
+		h.printf("   User presence confirmed\n")
+		return &UserPresenceResult{Approved: true}, nil
+	}
+	h.printf("   User presence denied (expected 'y')\n")
+	return nil, ErrUserPresenceDenied
 }
 
 // displayPresencePrompt writes the user presence prompt to the output.
@@ -242,25 +290,29 @@ func (h *InteractiveHandler) readPIN(ctx context.Context) (*secure.Buffer, error
 
 	pinCh := make(chan pinReadResult, 1)
 
-	go func() {
-		// Check if we have a real terminal
-		if term.IsTerminal(h.fd) {
+	if term.IsTerminal(h.fd) {
+		go func() {
 			pinBytes, err := term.ReadPassword(h.fd)
 			if err != nil {
 				pinCh <- pinReadResult{err: err}
 				return
 			}
 			pinCh <- newPinReadResult(pinBytes)
-		} else {
-			// Fallback for testing - read line normally
-			scanner := bufio.NewScanner(h.reader)
-			if scanner.Scan() {
-				pinCh <- newPinReadResult([]byte(scanner.Text()))
-			} else {
-				pinCh <- pinReadResult{err: scanner.Err()}
-			}
+		}()
+	} else {
+		// Fallback for testing - read line normally through the shared reader
+		line, err := h.readLine(ctx)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			// The select below reports the cancellation or timeout.
+		case err != nil:
+			pinCh <- pinReadResult{err: err}
+		case line.ok:
+			pinCh <- newPinReadResult([]byte(line.text))
+		default:
+			pinCh <- pinReadResult{err: io.ErrUnexpectedEOF}
 		}
-	}()
+	}
 
 	select {
 	case <-ctx.Done():
@@ -288,30 +340,19 @@ func (h *InteractiveHandler) waitForConfirmation(ctx context.Context) error {
 	h.printf("\n   Type 'y' and press ENTER to verify: ")
 	h.syncOutput()
 
-	resultCh := make(chan string, 1)
-	go func() {
-		scanner := bufio.NewScanner(h.reader)
-		if scanner.Scan() {
-			resultCh <- strings.TrimSpace(scanner.Text())
-		} else {
-			resultCh <- ""
-		}
-	}()
-
-	select {
-	case <-ctx.Done():
-		if ctx.Err() == context.DeadlineExceeded {
+	line, err := h.readLine(ctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
 			h.printf("\n   Timeout - verification failed\n")
 			return ErrUserPresenceTimeout
 		}
-		return ctx.Err()
-	case input := <-resultCh:
-		if input == "y" || input == "Y" || input == "yes" || input == "YES" {
-			return nil
-		}
-		h.printf("   Verification denied (expected 'y')\n")
-		return ErrUserVerificationDenied
+		return err
 	}
+	if input := strings.TrimSpace(line.text); input == "y" || input == "Y" || input == "yes" || input == "YES" {
+		return nil
+	}
+	h.printf("   Verification denied (expected 'y')\n")
+	return ErrUserVerificationDenied
 }
 
 // drainPendingInput discards any buffered input to prevent stale ENTER presses
@@ -323,8 +364,14 @@ func (h *InteractiveHandler) drainPendingInput() {
 }
 
 // Close releases resources held by the InteractiveHandler.
-// This is a no-op for stdin/stdout but provided for interface consistency.
+// The line reader stops once its read in flight, if any, returns.
 func (h *InteractiveHandler) Close() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed && h.lineRequests != nil {
+		close(h.lineRequests)
+	}
+	h.closed = true
 	return nil
 }
 
