@@ -11,6 +11,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TestModule_HostMount_InviteNeedsUsersInvite is SPEC row
@@ -202,5 +204,39 @@ func TestModule_HostMount_DefaultAuthorizerKeepsDelegatedGrants(t *testing.T) {
 	var denied *qrdbsdk.PermissionDeniedError
 	require.True(t, errors.As(err, &denied), "want PermissionDeniedError, got %v", err)
 	_, err = client.Users().GetUserByUsername(ctx, "tenant-b", "foreign")
+	require.Error(t, err, "a refused invite leaves no account behind")
+}
+
+// inviteDenyingTarget is a host target-aware authorizer that refuses
+// users:invite and admits every other permission.
+type inviteDenyingTarget struct{}
+
+func (inviteDenyingTarget) AuthorizeTenantTarget(_ context.Context, _ string, perm qrdbsdk.Permission) error {
+	if perm == qrdbsdk.PermissionUsersInvite {
+		return &qrdbsdk.PermissionDeniedError{Resource: "users", Action: "invite"}
+	}
+	return nil
+}
+
+func TestModule_HostMount_TenantTargetEnforcedWithoutQRDBClient(t *testing.T) {
+	client := newHostNodeClient(t)
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc })
+	require.NoError(t, err)
+	m.SetTenantTargetAuthorizer(inviteDenyingTarget{})
+	svc.SetUserClients(client.Users(), client.Roles())
+	m.hostStores(svc)
+	require.NotNil(t, svc.Authorizer(), "the host's authorizer is wired without a qrdb client")
+
+	creator := &auth.Identity{Subject: "creator", TenantID: qrdbsdk.SystemTenantID}
+	ctx := auth.WithIdentity(context.Background(), creator)
+	_, err = svc.CreateUser(ctx, &transport.CreateUserRequest{
+		Username: "invitee",
+		Email:    "invitee@example.com",
+		TenantID: qrdbsdk.SystemTenantID,
+	})
+	var denied *qrdbsdk.PermissionDeniedError
+	require.True(t, errors.As(err, &denied), "want PermissionDeniedError, got %v", err)
+	_, err = client.Users().GetUserByUsername(ctx, qrdbsdk.SystemTenantID, "invitee")
 	require.Error(t, err, "a refused invite leaves no account behind")
 }
