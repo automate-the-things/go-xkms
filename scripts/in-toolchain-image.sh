@@ -37,7 +37,7 @@
 # GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
 # stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
 # read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# volumes are <CI_STACK_PREFIX>cache-locked-<class>-{gobuild,golangci,gomod}, one set
 # per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
 # (default pr) is `main` only for a push to main, so a pull request never
 # writes a cache that main's build reads. A new volume's root is given to
@@ -186,7 +186,11 @@ args=(
 )
 modcache=/tmp/gomodcache
 if [ "$cache" = on ]; then
-  vols="${prefix}cache-${class}"
+  # The locked generation: every stage that mounts these volumes holds their
+  # cache lock (below). Older revisions mount <prefix>cache-<class>-* without
+  # a lock, so they keep those volumes, which scripts/trim-ci-caches.sh never
+  # trims inside, and never share a volume a trim may clean.
+  vols="${prefix}cache-locked-${class}"
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
     -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \

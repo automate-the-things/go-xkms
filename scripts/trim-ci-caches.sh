@@ -6,7 +6,8 @@
 #
 # v1 (ci-template v1.22, Company Agent m616 item 2). in-toolchain-image.sh v2
 # keeps the build, golangci-lint and module caches in named volumes,
-# <prefix>cache-<class>-{gobuild,golangci,gomod}, on the Docker host the job
+# <prefix>cache-locked-<class>-{gobuild,golangci,gomod} (pre-lock revisions:
+# <prefix>cache-<class>-*), on the Docker host the job
 # talks to (ci-standard.md §6). Go trims its build cache of entries unused for
 # five days, but nothing trims the module cache, so the volumes would grow
 # without bound. This measures them and, while their total is over <max-gib>,
@@ -150,7 +151,11 @@ in_volume() {
 # unlinks anything in the volume, and holds it until the volume is remeasured.
 # A held volume is skipped and keeps its size in the total. A lock that cannot
 # be taken (no flock in the image, an unwritable volume) means nothing in use
-# is trimmed inside. A dry run only reports and takes no lock.
+# is trimmed inside. A dry run only reports and takes no lock. Only the
+# locked generation, <prefix>cache-locked-<class>-*, is trimmed inside: the
+# pre-lock volumes, <prefix>cache-<class>-*, are mounted by older revisions'
+# stages without the lock, so in use they are only reported, and they go
+# whole once no container uses them.
 # hold <mount> <flock mode>: prints locked (then holds until stdin closes),
 # held, or nothing when no lock can be taken. Same script in
 # scripts/in-toolchain-image.sh.
@@ -161,7 +166,7 @@ flock "$2" 3 || { echo held; exit 0; }
 echo locked
 read -r _ || :'
 lockfifo=$(mktemp -d)
-lockin= lockpid= lockstate=
+lockin='' lockpid='' lockstate=''
 unlock() {
   if [ -n "$lockin" ]; then
     exec {lockin}>&-
@@ -194,6 +199,16 @@ while read -r kib vol; do
   unlock
   [ "$total" -gt "$max_kib" ] || break
   need=$((total - max_kib))
+  # Only the locked generation is trimmed inside: older revisions mount
+  # <prefix>cache-<class>-* without taking the lock, so a free lock there
+  # proves nothing about a build compiling or linking from the volume.
+  case $vol in
+    "${prefix}cache-locked-"*) ;;
+    *)
+      echo "keep  $vol ($((kib / 1024)) MiB, in use by a build without the cache lock; not trimmed inside)"
+      continue
+      ;;
+  esac
   case $dry:$vol in
     1:* | *:*-gomod) ;;
     *)
