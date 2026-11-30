@@ -104,3 +104,25 @@ func (s *Server) handleCredentialStrategy(ctx context.Context, req *JSONRPCReque
 	}
 	return resp, nil
 }
+
+// credentialListResult is the credentials.list result: the stored credential names.
+type credentialListResult struct {
+	Names []string `json:"names"`
+}
+
+func (s *Server) handleCredentialList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+
+	names, err := svc.ListCredentials(ctx)
+	if err != nil {
+		return nil, mapCredentialError(err)
+	}
+	// An empty store serializes as [] rather than null.
+	if names == nil {
+		names = []string{}
+	}
+	return credentialListResult{Names: names}, nil
+}

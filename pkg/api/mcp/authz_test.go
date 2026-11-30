@@ -669,6 +669,7 @@ var goldenMethodPermissions = map[string]string{
 	// Credential submission — pkg/api/quic/handlers_init_credentials.go.
 	"credentials.strategy": "credentials:strategy",
 	"credentials.submit":   "credentials:submit",
+	"credentials.list":     "credentials:list",
 
 	// User management — pkg/api/rest/routes.go's /api/v1/users decorators.
 	"user.bindCert":        "users:update",

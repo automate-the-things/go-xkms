@@ -48,6 +48,7 @@ var paramsOptionalMethods = map[string]string{
 	"xkms.listShares":            "no parameters",
 	"init.getStatus":             "no parameters",
 	"credentials.strategy":       "no parameters",
+	"credentials.list":           "no parameters",
 	"password.lock":              "no parameters (tenant comes from the caller's identity)",
 	"password.status":            "no parameters (tenant comes from the caller's identity)",
 	"password.vault.status":      "no parameters (the vault is the caller's)",

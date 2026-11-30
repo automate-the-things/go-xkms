@@ -420,6 +420,7 @@ var rpcMethods = map[string]rpcMethod{
 	// decorators.
 	"credentials.submit":   handle(auth.ResourceCredentials, auth.ActionSubmit, (*Server).handleCredentialSubmit),
 	"credentials.strategy": handle(auth.ResourceCredentials, auth.ActionStrategy, (*Server).handleCredentialStrategy),
+	"credentials.list":     handle(auth.ResourceCredentials, auth.ActionList, (*Server).handleCredentialList),
 
 	// User management. xkms presents its own user model; the backing store is
 	// the embedded qrdb node (see pkg/xkms/servicer_user.go). Mirrors

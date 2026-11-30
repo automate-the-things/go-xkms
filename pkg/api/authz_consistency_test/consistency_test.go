@@ -133,6 +133,7 @@ var canonicalCapabilities = map[string]capability{
 	"certs.saveChain":           {GRPC: "SaveCertChain", MCP: "xkms.saveCertChain", REST: "POST /api/v1/certs/{id}/chain"},
 	"credentials.strategy":      {GRPC: "", MCP: "credentials.strategy", REST: "GET /api/v1/credentials/strategy"},
 	"credentials.submit":        {GRPC: "", MCP: "credentials.submit", REST: "POST /api/v1/credentials/submit"},
+	"credentials.list":          {GRPC: "", MCP: "credentials.list", REST: "GET /api/v1/credentials"},
 	"frost.aggregate":           {GRPC: "FrostAggregate", MCP: "frost.aggregate", REST: "POST /api/v1/frost/aggregate"},
 	"frost.delete":              {GRPC: "FrostDeleteKey", MCP: "frost.deleteKey", REST: "DELETE /api/v1/frost/keys/{id}"},
 	"frost.generate":            {GRPC: "FrostGenerateKey", MCP: "frost.generateKey", REST: "POST /api/v1/frost/keys"},

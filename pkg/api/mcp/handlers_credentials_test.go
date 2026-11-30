@@ -153,6 +153,14 @@ func TestInvokeMethod_Credentials_Success(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, credentialspkg.StrategyManual, resp.Strategy)
 	})
+
+	t.Run("list", func(t *testing.T) {
+		result, err := server.InvokeMethod(context.Background(), "credentials.list", json.RawMessage(`{}`))
+		require.NoError(t, err)
+		resp, ok := result.(credentialListResult)
+		require.True(t, ok)
+		assert.Contains(t, resp.Names, "test-cred")
+	})
 }
 
 func TestErrXKMSServiceUnavailable(t *testing.T) {
