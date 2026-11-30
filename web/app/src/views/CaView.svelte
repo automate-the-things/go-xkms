@@ -25,6 +25,8 @@
   const canIssue = can("certs", "issue");
   const ISSUE_REASON = "Your role cannot issue certificates. Ask an administrator for the certs:issue permission.";
 
+  const SIGN_REASON = "Your role cannot sign certificate requests. Ask an administrator for the certs:issue permission.";
+
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -113,6 +115,7 @@
   // the requester proves possession, the CA never sees the key. Prefer it over
   // issue() whenever the subject can produce its own CSR.
   async function signCSR(): Promise<void> {
+    if (!canIssue) return;
     if (!cCsr.includes("-----BEGIN CERTIFICATE REQUEST-----")) {
       cErr = "Paste a PEM certificate signing request (-----BEGIN CERTIFICATE REQUEST-----).";
       return;
@@ -128,7 +131,7 @@
       });
       showToast("success", `CSR signed (serial ${signed.serial_number}).`);
     } catch (e) {
-      cErr = e instanceof Error ? e.message : String(e);
+      cErr = `Could not sign the request: ${errText(e)}. Check the request and profile, then try again.`;
     } finally {
       cBusy = false;
     }
@@ -359,34 +362,46 @@
             <input type="number" class="input input-bordered input-sm" bind:value={cValidity} />
           </label>
         </div>
-        <button class="btn btn-primary btn-sm w-fit" onclick={signCSR} disabled={cBusy || cCsr === ""}>
+        {#if !canIssue}
+          <p id="ca-sign-reason" class="text-sm text-base-content/80">{SIGN_REASON}</p>
+        {/if}
+        <button
+          class="btn btn-primary btn-sm w-fit"
+          onclick={signCSR}
+          disabled={!canIssue || cBusy || cCsr === ""}
+          title={canIssue ? undefined : SIGN_REASON}
+          aria-describedby={canIssue ? undefined : "ca-sign-reason"}
+        >
           {cBusy ? "Signing…" : "Sign CSR"}
         </button>
         {#if signed}
-          <div class="space-y-2">
+          <section class="space-y-2" aria-labelledby="ca-signed-title">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="ca-signed-title" class="text-sm font-semibold">Signed certificate</h3>
+              <span class="text-sm text-base-content/80">Serial <span class="font-mono">{signed.serial_number}</span></span>
+            </div>
             <div>
-              <div class="flex items-center justify-between mb-1">
-                <span class="text-xs uppercase text-base-content/60">Certificate · serial {signed.serial_number}</span>
+              <div class="flex items-center justify-end mb-1">
                 <button
                   class="btn btn-ghost btn-xs"
                   onclick={() => downloadText("signed.pem", decodePEM(signed!.certificate_pem))}
-                >Download</button>
+                >Download certificate</button>
               </div>
               <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-64">{decodePEM(signed.certificate_pem)}</pre>
             </div>
             {#if signed.chain_pem}
               <div>
                 <div class="flex items-center justify-between mb-1">
-                  <span class="text-xs uppercase text-base-content/60">Chain</span>
+                  <span class="text-sm text-base-content/80">Chain</span>
                   <button
                     class="btn btn-ghost btn-xs"
                     onclick={() => downloadText("chain.pem", decodePEM(signed!.chain_pem))}
-                  >Download</button>
+                  >Download chain</button>
                 </div>
                 <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-40">{decodePEM(signed.chain_pem)}</pre>
               </div>
             {/if}
-          </div>
+          </section>
         {/if}
       </div>
     </div>
