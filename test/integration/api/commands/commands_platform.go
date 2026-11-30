@@ -124,8 +124,9 @@ func ClusterCommands() []CommandDefinition {
 	return []CommandDefinition{
 		def("cluster-status", "status", "Show shard leadership and membership"),
 		def("cluster-members", "members", "List shard replicas"),
-		add,
+		// The spare is an existing replica: remove it first, then add it back.
 		remove,
+		add,
 	}
 }
 
