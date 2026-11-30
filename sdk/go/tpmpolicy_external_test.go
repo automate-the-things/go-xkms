@@ -1,6 +1,7 @@
 package xkms_test
 
 import (
+	"reflect"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -48,4 +49,16 @@ func TestTPMPolicyBindingResolver_OutsideTheSDK(t *testing.T) {
 	assert.ErrorIs(t, err, xkms.ErrTPMPolicyRevoked)
 	_, err = resolver.PolicyIndex("system", "other")
 	assert.ErrorIs(t, err, xkms.ErrTPMPolicyUnbound)
+}
+
+// A PCR policy changes only through UpdateBranch and a signed CoRIM, so the
+// SDK service offers no entry point that captures and signs live PCR values.
+func TestTPMPolicyService_NoLiveCaptureUpdate(t *testing.T) {
+	svc := reflect.TypeOf((*xkms.TPMPolicyService)(nil))
+	_, ok := svc.MethodByName("UpdatePolicy")
+	assert.False(t, ok, "TPMPolicyService must not export a live-capture UpdatePolicy")
+	_, ok = svc.MethodByName("UpdateBranch")
+	assert.True(t, ok, "TPMPolicyService updates a PCR branch from a signed CoRIM")
+	_, ok = svc.MethodByName("ReapprovePolicy")
+	assert.True(t, ok, "TPMPolicyService re-approves a policy with no PCR condition")
 }
