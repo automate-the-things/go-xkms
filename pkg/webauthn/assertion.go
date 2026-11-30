@@ -116,13 +116,7 @@ func (s *Service) VerifyAssertion(ctx context.Context, req *AssertionVerificatio
 		return 0, &AssertionOriginError{Origin: clientData.Origin}
 	}
 	if clientData.CrossOrigin {
-		var topOrigins []string
-		if s.config != nil {
-			topOrigins = s.config.RPTopOrigins
-		}
-		if clientData.TopOrigin == "" || !slices.Contains(topOrigins, clientData.TopOrigin) {
-			return 0, &AssertionOriginError{Origin: clientData.Origin, CrossOrigin: true, TopOrigin: clientData.TopOrigin}
-		}
+		return 0, &AssertionOriginError{Origin: clientData.Origin, CrossOrigin: true, TopOrigin: clientData.TopOrigin}
 	}
 
 	var authData protocol.AuthenticatorData
@@ -253,7 +247,7 @@ func (e *AssertionChallengeMismatchError) Is(target error) bool {
 type AssertionOriginError struct {
 	// Origin is the origin clientDataJSON carries.
 	Origin string
-	// CrossOrigin reports a cross-origin ceremony whose TopOrigin no policy approves.
+	// CrossOrigin reports a cross-origin ceremony, which is always refused.
 	CrossOrigin bool
 	// TopOrigin is the top-level origin clientDataJSON carries.
 	TopOrigin string
