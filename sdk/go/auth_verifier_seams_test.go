@@ -43,6 +43,8 @@ func verifierFor(t *testing.T, o AuthFactorOptions, ft qrdbtransport.FactorType)
 func seamOptions(ft qrdbtransport.FactorType, v embedded.FactorVerifier) AuthFactorOptions {
 	o := AuthFactorOptions{PIVRoots: x509.NewCertPool()}
 	switch ft {
+	case qrdbtransport.FactorTypeFIDO2:
+		o.FIDO2Verifier = v
 	case qrdbtransport.FactorTypePIV:
 		o.PIVVerifier = v
 	case qrdbtransport.FactorTypeMTLS:
@@ -78,6 +80,33 @@ func TestWithXKMSFactorVerifiers_ExplicitSeamWrongTypeRefuses(t *testing.T) {
 	for _, ft := range seamTypes {
 		t.Run(string(ft), func(t *testing.T) {
 			o := seamOptions(ft, embedderVerifier{factorType: qrdbtransport.FactorTypeFIDO2})
+			v := verifierFor(t, o, ft)
+			err := v.Verify(context.Background(), &qrdb.AuthFactor{ID: "f", UserID: 1}, qrdbtransport.VerifyChallenge{Type: ft})
+			var notConfigured *FactorVerifierNotConfiguredError
+			if !errors.As(err, &notConfigured) {
+				t.Fatalf("Verify = %v, want *FactorVerifierNotConfiguredError", err)
+			}
+		})
+	}
+}
+
+// pointerSeamVerifier is a FactorVerifier with pointer receivers that read a field.
+type pointerSeamVerifier struct {
+	factorType qrdbtransport.FactorType
+}
+
+func (v *pointerSeamVerifier) Type() qrdbtransport.FactorType { return v.factorType }
+
+func (v *pointerSeamVerifier) Verify(context.Context, *qrdb.AuthFactor, qrdbtransport.VerifyChallenge) error {
+	return nil
+}
+
+func TestWithXKMSFactorVerifiers_TypedNilSeamRefuses(t *testing.T) {
+	types := append([]qrdbtransport.FactorType{qrdbtransport.FactorTypeFIDO2}, seamTypes...)
+	for _, ft := range types {
+		t.Run(string(ft), func(t *testing.T) {
+			var typedNil *pointerSeamVerifier
+			o := seamOptions(ft, typedNil)
 			v := verifierFor(t, o, ft)
 			err := v.Verify(context.Background(), &qrdb.AuthFactor{ID: "f", UserID: 1}, qrdbtransport.VerifyChallenge{Type: ft})
 			var notConfigured *FactorVerifierNotConfiguredError
