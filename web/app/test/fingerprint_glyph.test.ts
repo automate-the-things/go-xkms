@@ -59,3 +59,37 @@ describe("FingerprintGlyph", () => {
     expect(container.querySelectorAll("rect")).toHaveLength(glyph("key-7").cells.filter(Boolean).length);
   });
 });
+
+describe("glyph colour", () => {
+  const stateColours = [/verdigris/i, /ochre/i, /wax/i, /#1F6F63/i, /#9C7A2E/i, /#A23B2C/i];
+  const ids = Array.from({ length: 200 }, (_, i) => `key-${i}`);
+
+  it("never uses a state colour", () => {
+    for (const id of ids) {
+      const { colour } = glyph(id);
+      for (const s of stateColours) expect(colour, id).not.toMatch(s);
+    }
+    const { container } = render(FingerprintGlyph, { props: { fingerprint: "key-7" } });
+    for (const rect of container.querySelectorAll("rect")) {
+      for (const s of stateColours) expect(rect.getAttribute("fill") ?? "").not.toMatch(s);
+    }
+  });
+
+  it("is an ink-tinted grey in a neutral hue range derived from the key id", () => {
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const { colour } = glyph(id);
+      const m = /^hsl\((\d+) (\d+)% (\d+)%\)$/.exec(colour);
+      expect(m, colour).not.toBeNull();
+      const [h, s, l] = [Number(m?.[1]), Number(m?.[2]), Number(m?.[3])];
+      expect(h).toBeGreaterThanOrEqual(190);
+      expect(h).toBeLessThanOrEqual(250);
+      expect(s).toBeLessThanOrEqual(25);
+      expect(l).toBeGreaterThanOrEqual(40);
+      expect(l).toBeLessThanOrEqual(60);
+      seen.add(colour);
+    }
+    expect(seen.size).toBeGreaterThan(10);
+    expect(glyph("key-1").colour).toBe(glyph("key-1").colour);
+  });
+});
