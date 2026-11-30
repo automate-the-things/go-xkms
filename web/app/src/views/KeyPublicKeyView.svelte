@@ -68,7 +68,7 @@
         <input class="input input-bordered" inputmode="numeric" bind:value={version} placeholder="latest" />
       </label>
     </div>
-    {#if !versionOk}<p class="text-error text-sm">Version must be a positive integer.</p>{/if}
+    {#if !versionOk}<p class="text-wax-text text-sm">Version must be a positive integer.</p>{/if}
     <div>
       <button class="btn btn-primary" onclick={fetchKey} disabled={!canFetch}>
         {#if busy}<span class="loading loading-spinner loading-sm"></span>{/if}

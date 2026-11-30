@@ -120,7 +120,7 @@
             value={values[f] ?? ""}
             oninput={(e) => (values[f] = e.currentTarget.value)}
           />
-          {#if fieldErrors[f]}<span class="text-error text-xs mt-1">{fieldErrors[f]}</span>{/if}
+          {#if fieldErrors[f]}<span class="text-wax-text text-xs mt-1">{fieldErrors[f]}</span>{/if}
         </label>
       {/each}
     </div>

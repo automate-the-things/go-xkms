@@ -247,7 +247,7 @@
               <td class="font-mono text-xs">{p.fingerprint}</td>
               <td>{p.added_at}</td>
               <td class="text-right">
-                <button class="btn btn-ghost btn-xs text-error" aria-label={`Remove ${p.host}`} onclick={() => (confirm = { kind: "host", host: p.host, scope: loadedScope, owner: loadedOwner })}>Remove</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Remove ${p.host}`} onclick={() => (confirm = { kind: "host", host: p.host, scope: loadedScope, owner: loadedOwner })}>Remove</button>
               </td>
             </tr>
           {/each}
@@ -295,7 +295,7 @@
               <td>{k.comment ?? ""}</td>
               <td>{(k.options ?? []).join(", ")}</td>
               <td class="text-right">
-                <button class="btn btn-ghost btn-xs text-error" aria-label={`Remove ${k.name}`} onclick={() => (confirm = { kind: "key", name: k.name, scope: loadedScope, owner: loadedOwner })}>Remove</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Remove ${k.name}`} onclick={() => (confirm = { kind: "key", name: k.name, scope: loadedScope, owner: loadedOwner })}>Remove</button>
               </td>
             </tr>
           {/each}

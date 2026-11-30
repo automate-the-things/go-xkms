@@ -84,7 +84,7 @@
       <input class="input input-bordered w-full font-mono" aria-label="Nonce" placeholder="Nonce (base64, optional)" bind:value={nonce} />
       <input class="input input-bordered w-full font-mono" aria-label="Tag" placeholder="Tag (base64, optional)" bind:value={tag} />
       <input class="input input-bordered w-full" aria-label="Additional data" placeholder="Additional data (text, optional)" bind:value={additionalData} />
-      {#if inputError}<p class="text-error text-sm" role="alert">{inputError}</p>{/if}
+      {#if inputError}<p class="text-wax-text text-sm" role="alert">{inputError}</p>{/if}
     </div>
   </section>
 

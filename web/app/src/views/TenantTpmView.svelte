@@ -184,7 +184,7 @@
           </dl>
           <div>
             {#if vtpm.running}
-              <button class="btn btn-sm text-error" onclick={() => (confirmStop = true)} disabled={busy}>Stop</button>
+              <button class="btn btn-sm text-wax-text" onclick={() => (confirmStop = true)} disabled={busy}>Stop</button>
             {:else}
               <button class="btn btn-primary btn-sm" onclick={start} disabled={busy}>Start</button>
             {/if}

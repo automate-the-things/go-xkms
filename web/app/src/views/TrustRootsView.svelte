@@ -174,7 +174,7 @@
             <td><code title={r.fingerprint}>{short(r.fingerprint)}</code></td>
             <td class="text-right">
               <button class="btn btn-ghost btn-xs" onclick={() => quarantine(r)}>Quarantine</button>
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => remove(r)}>Delete</button>
+              <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => remove(r)}>Delete</button>
             </td>
           </tr>
         {/each}

@@ -193,10 +193,10 @@
       Auto rotate and Retain versions are unavailable: the service runs no rotation scheduler and retires no versions by itself.
       The policy records the interval; rotate the key by hand from Key Versions and disable old versions there.
     </p>
-    {#if formErr}<p class="text-error text-sm">{formErr}</p>{/if}
+    {#if formErr}<p class="text-wax-text text-sm">{formErr}</p>{/if}
     <div class="flex gap-2">
       <button class="btn btn-primary btn-sm" onclick={save} disabled={busy || !ready}>Save</button>
-      <button class="btn btn-ghost btn-sm text-error" onclick={remove} disabled={busy || !ready}>Remove</button>
+      <button class="btn btn-ghost btn-sm text-wax-text" onclick={remove} disabled={busy || !ready}>Remove</button>
     </div>
   </div>
 

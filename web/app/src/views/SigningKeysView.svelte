@@ -137,7 +137,7 @@
           <td><time datetime={b.updated_at}>{fmtTime(b.updated_at)}</time></td>
           <td class="text-right">
             <button
-              class="btn btn-ghost btn-xs text-error"
+              class="btn btn-ghost btn-xs text-wax-text"
               aria-label={`Delete binding for ${b.repository}`}
               onclick={() => (deleteTarget = b)}>Delete</button
             >

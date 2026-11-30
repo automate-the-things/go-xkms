@@ -180,7 +180,7 @@
               <td><input class="input input-bordered input-xs w-full" aria-label={`Tag key ${i + 1}`} bind:value={row.key} /></td>
               <td><input class="input input-bordered input-xs w-full" aria-label={`Tag value ${i + 1}`} bind:value={row.value} /></td>
               <td class="text-right">
-                <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete tag ${row.key || i + 1}`} onclick={() => rows.splice(i, 1)}>Delete</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Delete tag ${row.key || i + 1}`} onclick={() => rows.splice(i, 1)}>Delete</button>
               </td>
             </tr>
           {/each}
@@ -190,7 +190,7 @@
         </tbody>
       </table>
     </div>
-    {#if tagError}<p class="text-error text-sm">{tagError}</p>{/if}
+    {#if tagError}<p class="text-wax-text text-sm">{tagError}</p>{/if}
 
     <div class="flex gap-2">
       <button class="btn btn-ghost btn-sm" onclick={() => rows.push({ key: "", value: "" })}>+ Add tag</button>

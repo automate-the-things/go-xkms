@@ -137,7 +137,7 @@
     rows="8"
     bind:value={certPem}
   ></textarea>
-  {#if certError}<p class="text-error text-sm">{certError}</p>{/if}
+  {#if certError}<p class="text-wax-text text-sm">{certError}</p>{/if}
   <textarea
     class="textarea textarea-bordered w-full font-mono"
     aria-label="Chain PEM"
@@ -145,7 +145,7 @@
     rows="8"
     bind:value={chainPem}
   ></textarea>
-  {#if chainError}<p class="text-error text-sm">{chainError}</p>{/if}
+  {#if chainError}<p class="text-wax-text text-sm">{chainError}</p>{/if}
 
   {#if confirming}
     <Alert kind="warning">

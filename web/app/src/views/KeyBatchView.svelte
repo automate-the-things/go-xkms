@@ -192,7 +192,7 @@
           {/if}
           <td><input class="input input-bordered input-sm w-full" aria-label={`Additional data ${i + 1}`} bind:value={row.aad} /></td>
           <td class="text-right">
-            <button class="btn btn-ghost btn-xs text-error" aria-label={`Remove row ${i + 1}`} onclick={() => removeRow(i)}>Remove</button>
+            <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Remove row ${i + 1}`} onclick={() => removeRow(i)}>Remove</button>
           </td>
         </tr>
       {/each}
@@ -233,7 +233,7 @@
               <td><StatusBadge label={r.error ? "error" : "ok"} ok={!r.error} /></td>
               <td>
                 {#if r.error}
-                  <span class="text-error">{r.error}</span>
+                  <span class="text-wax-text">{r.error}</span>
                 {:else if r.result}
                   {#each encFields as f (f)}
                     {#if r.result[f]}
@@ -252,7 +252,7 @@
               <td><StatusBadge label={r.error ? "error" : "ok"} ok={!r.error} /></td>
               <td>
                 {#if r.error}
-                  <span class="text-error">{r.error}</span>
+                  <span class="text-wax-text">{r.error}</span>
                 {:else if r.plaintext !== undefined}
                   {@const pv = plaintextView(r.plaintext)}
                   {#if pv.isText}

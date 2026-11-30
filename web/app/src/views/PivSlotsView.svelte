@@ -236,7 +236,7 @@
                 <button class="btn btn-ghost btn-xs" aria-label={`CSR ${s.slot}`} onclick={() => openCsr(s)}>CSR</button>
               {/if}
               {#if s.has_cert}
-                <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${s.slot}`} onclick={() => (deleteSlot = s)}>Delete</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Delete ${s.slot}`} onclick={() => (deleteSlot = s)}>Delete</button>
               {/if}
             </td>
           </tr>
