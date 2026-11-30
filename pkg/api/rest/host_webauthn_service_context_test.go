@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -36,7 +37,7 @@ import (
 
 // newAuthNodeHostServer builds a host server over an auth-enabled node with
 // the given WebAuthn call context and logger.
-func newAuthNodeHostServer(t *testing.T, node *qrdbnode.Node, bind webauthn.CallContext, logger *slog.Logger) *rest.Server {
+func newAuthNodeHostServer(t *testing.T, node *qrdbnode.Node, bind webauthn.CallContext, users auth.NodeUserSource, logger *slog.Logger) *rest.Server {
 	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -55,6 +56,7 @@ func newAuthNodeHostServer(t *testing.T, node *qrdbnode.Node, bind webauthn.Call
 		QRDBClient:  ds.Client(),
 		DAOFactory:  ds.DAOFactory(),
 		WebAuthn:    openWebAuthnConfig(),
+		NodeUsers:   users,
 		Logger:      logger,
 
 		ServiceCallContext: bind,
@@ -75,13 +77,20 @@ func beginAnonymousRegistration(t *testing.T, srv *rest.Server) *httptest.Respon
 }
 
 // TestNewHostServer_WebAuthnRunsOnTheServiceContext proves the HostConfig
-// path hands its call context to the WebAuthn store: open sign-up on an
-// auth-enabled node succeeds.
+// path hands its call context to the WebAuthn store: on an auth-enabled
+// node anonymous sign-up is refused and an invited account's login mints.
 func TestNewHostServer_WebAuthnRunsOnTheServiceContext(t *testing.T) {
 	node := newAuthNode(t)
-	srv := newAuthNodeHostServer(t, node, node.ServiceContext, nil)
+	enrol, _, _ := buildXKMSDWebAuthnService(t, node)
+	const email = "invitee@example.com"
+	authenticator, user := enrolInvitedPasskey(t, node, enrol, email)
+
+	srv := newAuthNodeHostServer(t, node, node.ServiceContext, node, nil)
 
 	w := beginAnonymousRegistration(t, srv)
+	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+
+	w = loginWithPasskey(t, srv.Handler(), email, authenticator, user)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
@@ -92,7 +101,7 @@ func TestNewHostServer_WebAuthnUnclassifiedErrorLogsAtError(t *testing.T) {
 	node := newAuthNode(t)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	srv := newAuthNodeHostServer(t, node, nil, logger)
+	srv := newAuthNodeHostServer(t, node, nil, nil, logger)
 
 	w := beginAnonymousRegistration(t, srv)
 	require.Equal(t, http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
