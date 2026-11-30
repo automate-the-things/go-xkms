@@ -105,10 +105,10 @@ func (s *Server) openTransparencyLog(trustedCA ca.TrustedCA) error {
 
 // transparencyLogKeySupported checks that the bound CA key can sign the log's
 // tree heads. go-qrdb records head signatures as Ed25519 or ECDSA P-256 only,
-// while a CA may use any configured algorithm (RSA, P-384, PQC): such a CA is
-// kept, not refused. When the log is on only by the build's default, the
-// server starts without it and logs why; when the operator set
-// transparency_log.enabled, it fails closed with ErrUnsupportedCAKey.
+// while a CA may use any configured algorithm (RSA, P-384, PQC). Whenever the
+// log is on, by the build's default or by transparency_log.enabled, such a key
+// fails closed with ErrUnsupportedCAKey: the CA never issues, revokes or signs
+// without its log. Set transparency_log.enabled to false to run without it.
 func (s *Server) transparencyLogKeySupported() (bool, error) {
 	signer, err := s.tlogKeys.Signer(s.ctx)
 	if err != nil {
@@ -118,11 +118,6 @@ func (s *Server) transparencyLogKeySupported() (bool, error) {
 		return false, &ErrTransparencyLog{Operation: "read the head-signing key", Err: tlog.ErrCAKeyUnavailable}
 	}
 	if err := tlog.CheckCAKey(signer.Public()); err != nil {
-		if s.config.TransparencyLog.Enabled == nil {
-			s.logger.Warn("CA transparency log not attached: the CA key cannot sign tree heads; set transparency_log.enabled to require it",
-				"log", caTransparencyLogName)
-			return false, nil
-		}
 		return false, &ErrTransparencyLog{Operation: "check the head-signing key", Err: err}
 	}
 	return true, nil
