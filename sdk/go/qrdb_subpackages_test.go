@@ -24,8 +24,8 @@ import (
 // TestNewObjectStorageMemory_IsQRDBStorageEngine checks the ObjectStorage
 // re-export is the qrdb storage subpackage engine and round-trips a value.
 func TestNewObjectStorageMemory_IsQRDBStorageEngine(t *testing.T) {
-	var store qrdbstorage.Storage = NewObjectStorageMemory()
-	var _ ObjectStorage = store
+	store := NewObjectStorageMemory()
+	var _ qrdbstorage.Storage = store
 
 	if err := store.Set([]byte("k"), []byte("v")); err != nil {
 		t.Fatalf("Set: %v", err)
@@ -42,11 +42,16 @@ func TestNewObjectStorageMemory_IsQRDBStorageEngine(t *testing.T) {
 // TestQRDBNewStaticDiscovery_ReturnsConfiguredPeers checks the discovery
 // re-exports resolve to the qrdb cluster subpackage.
 func TestQRDBNewStaticDiscovery_ReturnsConfiguredPeers(t *testing.T) {
-	cfg := qrdbcluster.DiscoveryStaticConfig(QRDBDiscoveryStaticConfig{
+	cfg := QRDBDiscoveryStaticConfig{
 		Peers: []QRDBPeer{{NodeID: 7, Address: "127.0.0.1:7000"}},
-	})
+	}
 	d := QRDBNewStaticDiscovery(cfg)
 	defer func() { _ = d.Stop() }()
+	direct := qrdbcluster.NewStaticDiscovery(cfg)
+	defer func() { _ = direct.Stop() }()
+	if d.Name() != direct.Name() {
+		t.Fatalf("Name = %q, want the cluster subpackage's %q", d.Name(), direct.Name())
+	}
 
 	peers, err := d.Discover(context.Background())
 	if err != nil {
