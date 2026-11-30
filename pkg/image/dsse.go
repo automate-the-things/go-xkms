@@ -171,6 +171,14 @@ func signEnvelope(signer crypto.Signer, payloadType string, payload []byte) (*En
 	}, nil
 }
 
+// verificationInput is signatureInput plus P-224, which verifies with SHA-256 as envelopes on that curve were signed.
+func verificationInput(publicKey crypto.PublicKey, message []byte) ([]byte, crypto.Hash, error) {
+	if key, ok := publicKey.(*ecdsa.PublicKey); ok && key.Curve == elliptic.P224() {
+		return sha256Sum(message), crypto.SHA256, nil
+	}
+	return signatureInput(publicKey, message)
+}
+
 // verifyEnvelope returns nil when any of env's signatures verifies under
 // publicKey. Every check runs through types.SimpleVerifier.
 func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey) error {
@@ -178,7 +186,7 @@ func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey) error {
 		return &errs.Detail{Err: ErrInvalidEnvelope, Detail: "no signatures"}
 	}
 	message := PAE(env.PayloadType, env.Payload)
-	digest, hash, err := signatureInput(publicKey, message)
+	digest, hash, err := verificationInput(publicKey, message)
 	if err != nil {
 		return err
 	}
