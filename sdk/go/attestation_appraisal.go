@@ -108,6 +108,10 @@ const (
 	// AttestationEndorsementReferenceSigner anchors signed CoRIM reference
 	// values.
 	AttestationEndorsementReferenceSigner = appraisal.EndorsementReferenceSigner
+	// AttestationEndorsementAndroidRoot anchors Android key attestation chains.
+	AttestationEndorsementAndroidRoot = appraisal.EndorsementAndroidRoot
+	// AttestationEndorsementEKRoot anchors TPM endorsement-key certificates.
+	AttestationEndorsementEKRoot = appraisal.EndorsementEKRoot
 )
 
 // Reference values: the signed baselines evidence is compared against.
