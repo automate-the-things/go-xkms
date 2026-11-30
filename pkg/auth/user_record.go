@@ -46,7 +46,7 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	if username == "" {
 		username = identity.Subject
 	}
-	rec, err := users.LookupUserRecord(ctx, tenantID, username)
+	rec, err := users.LookupUserRecord(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, username)
 	if err != nil {
 		return &errs.Wrapped{Msg: "resolve user record", Err: err}
 	}
