@@ -27,6 +27,7 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
+  client_auth: "verify"
 
 # Adaptive: anonymous while zero users exist, required auth afterwards.
 auth:
