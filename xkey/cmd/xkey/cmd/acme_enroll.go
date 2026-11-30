@@ -21,8 +21,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/spf13/cobra"
 )
@@ -43,11 +45,53 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string, useSimulator
 	if err != nil {
 		return nil, nil, err
 	}
-	dev, err := openTPMWithKeyStore(logger, dir, device, useSimulator)
+	device = resolveTPMDevice(device)
+	if _, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); !useSimulator && !overTCP {
+		if _, statErr := os.Stat(device); statErr != nil {
+			return nil, nil, fmt.Errorf("acme: open tpm: tpm device %s not found: %w", device, statErr)
+		}
+	}
+	config, err := acmeEnrollTPMConfig(device, useSimulator)
+	if err != nil {
+		return nil, nil, fmt.Errorf("acme: tpm config: %w", err)
+	}
+	factory, err := xkms.NewTPMStorageFactory(logger, filepath.Join(dir, "tpm"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("acme: open tpm: %w", err)
 	}
-	return sdkacme.NewACMEXKMSTPMAdapter(dev.TPM(), dev.Keys()), dev.Close, nil
+	keys := factory.KeyBackend()
+	tpm, err := xkms.NewTPM2(&xkms.TPMParams{
+		Logger:    logger,
+		Config:    config,
+		Backend:   keys,
+		CertStore: xkms.NewTPMBlobCertStore(logger, keys),
+	})
+	// An unprovisioned TPM still serves the ACME client; provisioning is an operator action.
+	unprovisioned := errors.Is(err, xkms.ErrTPMNotInitialized) && tpm != nil
+	if err != nil && !unprovisioned {
+		if tpm != nil {
+			err = errors.Join(err, tpm.Close())
+		}
+		return nil, nil, fmt.Errorf("acme: open tpm: %w", errors.Join(err, factory.Close()))
+	}
+	release := func() error { return errors.Join(tpm.Close(), factory.Close()) }
+	return sdkacme.NewACMEXKMSTPMAdapter(tpm, keys), release, nil
+}
+
+// tcpTPMDevicePrefix marks a TPM device reached over TCP (a swtpm command port).
+const tcpTPMDevicePrefix = "tcp://"
+
+// acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
+func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, error) {
+	config, err := newTPMConfig(device, useSimulator, ekCertHandleRSA)
+	if err != nil {
+		return nil, err
+	}
+	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP && !useSimulator {
+		config.Device = ""
+		config.CommandAddress = address
+	}
+	return config, nil
 }
 
 type acmeEnrollFlags struct {
