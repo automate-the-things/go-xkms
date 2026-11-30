@@ -1,0 +1,3 @@
+- **The web console CA screen shows the CA state at a glance.** The CA certificate card shows subject, issuer, serial, validity, a SHA-256 fingerprint and an expiry badge (valid, expires within 30 days, expired, not yet valid); loading, empty and error states say what to do next (go-xkms#2502).
+- **CA actions follow the signed-in role.** Issue and Sign CSR need `certs:issue`, Revoke needs `certs:revoke`, and the certificate, chain, status and CRL need `certs:read`; a refused action is disabled with the reason beside it and makes no request (go-xkms#2502).
+- **Revoking a certificate asks for the serial number.** Revoke stays disabled until the serial number is typed again, and the warning names the serial being revoked (go-xkms#2502).

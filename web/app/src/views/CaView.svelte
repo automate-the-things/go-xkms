@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -21,15 +20,15 @@
     IsRevokedResponse,
   } from "@go-xkms/sdk";
 
-  const canRead = can("certs", "read");
-  const canIssue = can("certs", "issue");
+  const canRead = $derived(can("certs", "read"));
+  const canIssue = $derived(can("certs", "issue"));
   const ISSUE_REASON = "Your role cannot issue certificates. Ask an administrator for the certs:issue permission.";
 
   const SIGN_REASON = "Your role cannot sign certificate requests. Ask an administrator for the certs:issue permission.";
 
   const CHAIN_REASON = "Your role cannot download the CA chain. Ask an administrator for the certs:read permission.";
 
-  const canRevoke = can("certs", "revoke");
+  const canRevoke = $derived(can("certs", "revoke"));
   const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
   const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
 
@@ -40,7 +39,7 @@
   let caCert = $state<GetCACertificateResponse | null>(null);
   let fingerprint = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let loading = $state(canRead);
+  let loading = $state(can("certs", "read"));
   const hasCert = $derived(caCert !== null && caCert.certificate_pem !== "");
   const expiry = $derived(caCert === null ? null : expiryState(caCert.not_before, caCert.not_after));
 
@@ -208,10 +207,13 @@
     }
   }
 
-  // Mount-time load: the view has no reactive inputs, so onMount is both
-  // correct and immune to an $effect re-running on unrelated state.
-  onMount(() => {
-    if (canRead) void load();
+  // Load once read permission is known; auth/me may resolve after mount on a deep link.
+  let requested = false;
+  $effect(() => {
+    if (canRead && !requested) {
+      requested = true;
+      void load();
+    }
   });
 </script>
 
