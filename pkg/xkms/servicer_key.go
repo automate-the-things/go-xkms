@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -771,12 +772,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// legitimate copy outright (go-xkms#1220). A key generated before the
 	// floor existed, or copied in from a backend that never enforced it, is
 	// refused here rather than propagated to a new backend under a new name.
-	// A caller-named size of zero is left alone -- the copy always sets one
-	// from the source's own attributes.
-	if srcAttrs.RSAAttributes != nil && srcAttrs.RSAAttributes.KeySize != 0 {
-		if err := types.ValidateRSAKeySize(srcAttrs.RSAAttributes.KeySize); err != nil {
-			return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
-		}
+	// A stored size of zero is resolved from the source's public key.
+	if err := checkCopySourceRSASize(ctx, srcB, srcAttrs); err != nil {
+		return nil, err
 	}
 
 	// The destination describes the same key under a new name: the store type
@@ -837,6 +835,33 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		Success: true,
 		KeyID:   req.DestKeyID,
 	}, nil
+}
+
+// checkCopySourceRSASize applies the RSA key size floor to a copy's source
+// key, reading the size from its public key when the stored size is zero.
+func checkCopySourceRSASize(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	if attrs.RSAAttributes == nil && attrs.KeyAlgorithm != x509.RSA {
+		return nil
+	}
+	size := 0
+	if attrs.RSAAttributes != nil {
+		size = attrs.RSAAttributes.KeySize
+	}
+	if size == 0 {
+		pub, err := backendPublicKey(ctx, b, attrs)
+		if err != nil {
+			return &ErrCopyKeyBackend{Role: "source key", Err: err}
+		}
+		rsaPub, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return nil
+		}
+		size = rsaPub.N.BitLen()
+	}
+	if err := types.ValidateRSAKeySize(size); err != nil {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+	}
+	return nil
 }
 
 // ExportKeyMaterial exports raw symmetric key bytes for extractable keys: the
