@@ -16,12 +16,15 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -905,6 +908,82 @@ func TestDeleteCredential_Barrier_BackendError(t *testing.T) {
 	}
 	if errors.Is(err, ErrCredentialNotFound) {
 		t.Errorf("DeleteCredential: got ErrCredentialNotFound, want backend error")
+	}
+}
+
+// metaGetFailBackend fails the failOn-th Get of a credential metadata
+// sidecar once armed is set; every other call reaches the memory backend.
+type metaGetFailBackend struct {
+	storage.Backend
+	armed  atomic.Bool
+	calls  atomic.Int32
+	failOn int32
+}
+
+func (b *metaGetFailBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if b.armed.Load() && strings.HasSuffix(key, "#meta") && b.calls.Add(1) == b.failOn {
+		return nil, errors.New("transient metadata read failure")
+	}
+	return b.Backend.Get(ctx, key)
+}
+
+// TestDeleteCredential_Barrier_MetadataReadErrorLeavesNoHistory: a
+// transient metadata read failure during delete either fails the delete
+// or still removes every historical version; it never reports success
+// while an earlier value stays in the barrier.
+func TestDeleteCredential_Barrier_MetadataReadErrorLeavesNoHistory(t *testing.T) {
+	for _, failOn := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("meta-get-%d", failOn), func(t *testing.T) {
+			ctx := context.Background()
+			base := &metaGetFailBackend{Backend: storage.NewMemory(), failOn: failOn}
+			barrier, err := seal.NewBarrier(testLogger(), base, seal.BarrierConfig{RootKeyPath: "test-root-key"}, seal.NewSoftwareStrategy())
+			if err != nil {
+				t.Fatalf("NewBarrier: %v", err)
+			}
+			creds, err := seal.CredentialsFor(t.Context(), []byte("test-password"))
+			if err != nil {
+				t.Fatalf("CredentialsFor: %v", err)
+			}
+			defer creds.Secret.Destroy()
+			if err := barrier.Initialize(ctx, creds); err != nil {
+				t.Fatalf("barrier.Initialize: %v", err)
+			}
+			svc, err := New(&Config{Strategy: "barrier"}, nil, barrier, testLogger())
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if err := svc.StoreCredential(ctx, "pin", []byte("old-pin")); err != nil {
+				t.Fatalf("StoreCredential: %v", err)
+			}
+			versioned, ok := svc.store.(*qrdbsdk.VersionedCredentialService)
+			if !ok {
+				t.Fatalf("store is %T, want the versioned credential service", svc.store)
+			}
+			if _, err := versioned.RotateCredential(ctx, "pin", qrdbsdk.RotateOptions{NewValue: []byte("new-pin"), GracePeriod: time.Hour}); err != nil {
+				t.Fatalf("RotateCredential: %v", err)
+			}
+			versions, err := barrier.List(ctx, "credentials/pin#v")
+			if err != nil || len(versions) == 0 {
+				t.Fatalf("expected a historical version before delete: %v %v", versions, err)
+			}
+
+			base.armed.Store(true)
+			delErr := svc.DeleteCredential(ctx, "pin")
+			base.armed.Store(false)
+			if delErr != nil {
+				// Failed closed: a healthy retry removes everything.
+				if err := svc.DeleteCredential(ctx, "pin"); err != nil {
+					t.Fatalf("DeleteCredential retry: %v", err)
+				}
+			}
+			left, err := barrier.List(ctx, "credentials/pin")
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(left) != 0 {
+				t.Fatalf("delete reported success (first err %v) but barrier keys remain: %v", delErr, left)
+			}
+		})
 	}
 }
 
