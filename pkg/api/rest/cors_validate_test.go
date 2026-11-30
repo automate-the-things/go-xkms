@@ -38,6 +38,11 @@ func TestCORSOptionsValidate(t *testing.T) {
 		"https://[::1]:8443",
 		"https://[::ffff:c000:201]",
 		"https://[::ffff:c000:201]:8443",
+		// Scheme and host are case-insensitive: allowsOrigin matches the
+		// browser's lowercase Origin with strings.EqualFold.
+		"https://APP.example",
+		"HTTPS://App.Example:8443",
+		"https://[::FFFF:C000:201]",
 	} {
 		t.Run("valid "+origin, func(t *testing.T) {
 			require.NoError(t, (&CORSOptions{AllowedOrigins: []string{origin}}).Validate())

@@ -203,3 +203,19 @@ func TestNewModule_RefusesInvalidCORSOrigins(t *testing.T) {
 		})
 	}
 }
+
+// A mixed-case configured origin is valid: NewModule starts and the browser's
+// lowercase Origin is allowed (Codex P1 on #2353).
+func TestNewModule_AcceptsMixedCaseCORSOrigin(t *testing.T) {
+	srv := newGatedSurface(t, WithCORS(&rest.CORSOptions{
+		AllowedOrigins:   []string{strings.ToUpper(corsTestOrigin)},
+		AllowCredentials: true,
+	}))
+	resp := preflight(t, srv, corsWebAuthnPath(t), corsTestOrigin)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		t.Fatalf("preflight status = %d, want 2xx", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); !strings.EqualFold(got, corsTestOrigin) {
+		t.Fatalf("Allow-Origin = %q, want %q", got, corsTestOrigin)
+	}
+}
