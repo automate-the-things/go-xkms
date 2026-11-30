@@ -58,12 +58,16 @@ type BarrierSink struct {
 	// no append runs until record seq+1 is reconciled against it.
 	pendingRaw []byte
 	pendingEv  xkms.QRDBNodeAuditEvent
+	closed     bool
 }
 
 // ErrAuditWriterLocked is returned by OpenBarrierSink when another sink,
 // in this process or another one, holds the audit writer lock: two writers
 // on one chain would both append at the same sequence number.
 var ErrAuditWriterLocked = errors.New("audit: another audit writer holds the barrier audit chain")
+
+// ErrBarrierSinkClosed is returned by Emit after Close.
+var ErrBarrierSinkClosed = errors.New("audit: barrier audit sink is closed")
 
 // legacySourceAttr names the attribute a migrated legacy record carries:
 // its BackendStore key, so an interrupted migration resumes without
@@ -225,6 +229,9 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrBarrierSinkClosed
+	}
 	if s.pendingRaw != nil {
 		if err := s.reconcilePending(ctx); err != nil {
 			return err
@@ -298,6 +305,12 @@ func (s *BarrierSink) Query(ctx context.Context, f xkms.QRDBNodeAuditFilter) (*x
 // Close releases the ring buffer and the writer lock; the barrier backend
 // stays open.
 func (s *BarrierSink) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
 	var err error
 	if s.ring != nil {
 		err = s.ring.Close()

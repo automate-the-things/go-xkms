@@ -475,7 +475,7 @@ func TestBarrierSink_CloseDuringAppendWaitsAndRefusesLaterAppends(t *testing.T) 
 	release()
 	require.NoError(t, <-emitErr)
 	require.NoError(t, <-closeErr)
-	require.Error(t, first.Emit(ctx, ev), "a closed sink refuses appends")
+	require.ErrorIs(t, first.Emit(ctx, ev), ErrBarrierSinkClosed, "a closed sink refuses appends")
 
 	second, err := OpenBarrierSink(ctx, be, 100, WithWriterLock(lock))
 	require.NoError(t, err)
