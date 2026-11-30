@@ -225,14 +225,14 @@ func metadataPath(keyID string) string {
 // package persisted metadata have none at all, and failing ListKeys for that
 // reason would hide every one of them. Callers fall back to reading the
 // identifier itself, which is how those keys were always read.
-func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) *keyMetadata {
+func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) (*keyMetadata, error) {
 	data, err := b.storage.Get(ctx, metadataPath(keyID))
 	if err != nil {
 		// Metadata is recoverable; a missing record only costs the attributes
 		// the identifier cannot carry, so log at debug and keep listing.
 		slog.Debug("pkcs8: failed to load key metadata",
 			"keyID", keyID, "metaKey", metadataPath(keyID), "error", err)
-		return nil
+		return nil, nil
 	}
 	// A record with an unsupported schema version -- including the pre-tenant
 	// shape, which decodes as 0 -- is discarded exactly like a corrupt one:
@@ -241,17 +241,20 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID string) *keyMe
 	if err != nil {
 		slog.Debug("pkcs8: failed to parse key metadata",
 			"keyID", keyID, "metaKey", metadataPath(keyID), "error", err)
-		return nil
+		return nil, nil
 	}
 	// A record left behind by an earlier key under the same ID, or by an
 	// interrupted rollback, never describes the blob now stored there.
 	blob, err := storage.GetKey(ctx, b.storage, keyID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, &errs.Wrapped{Msg: "failed to read key", Err: err}
+	}
 	if err != nil || !metadata.boundTo(blob) {
 		slog.Debug("pkcs8: key metadata record is not bound to the stored key",
 			"keyID", keyID, "metaKey", metadataPath(keyID))
-		return nil
+		return nil, nil
 	}
-	return metadata
+	return metadata, nil
 }
 
 // rollbackGeneration removes only the record and blob this generation wrote, so a replacement stored under keyID meanwhile survives.
@@ -683,7 +686,10 @@ func (b *PKCS8Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, er
 		// the partition, which the identifier's own parse cannot distinguish
 		// from each other; a key with no readable record keeps whatever the
 		// identifier parse produced.
-		metadata := b.loadKeyMetadata(ctx, id)
+		metadata, err := b.loadKeyMetadata(ctx, id)
+		if err != nil {
+			return nil, err
+		}
 		if metadata != nil {
 			attr.Exportable = metadata.Exportable
 			attr.TenantID = metadata.TenantID
