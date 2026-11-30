@@ -510,9 +510,13 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
 	}
-	// A claim lost to a WebAuthn finish is harmless here: that finish finds the account active and removes its passkey.
 	if claim != nil {
-		if err := claim.Finalize(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+		err := claim.Finalize(context.WithoutCancel(ctx))
+		if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+			// This activation committed: take back the claim a WebAuthn finish recovered, fencing its passkey.
+			err = claim.Reclaim(context.WithoutCancel(ctx))
+		}
+		if err != nil {
 			return nil, &ErrUserOperation{Operation: "finalize invited user's first-credential claim", Err: err}
 		}
 	}
@@ -548,6 +552,19 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enr
 			return &ErrUserOperation{Operation: "remove passkey of a refused invite activation", Err: delErr}
 		}
 		return ErrInviteUnusable
+	}
+	if enrolled != nil {
+		// The first-credential claim decides the winner: a passkey no longer readable lost it.
+		held, hErr := s.webAuthn().InviteCredentialHeld(context.WithoutCancel(ctx), enrolled)
+		if hErr != nil {
+			return &ErrUserOperation{Operation: "read invite passkey claim", Err: hErr}
+		}
+		if !held {
+			if delErr := s.webAuthn().DeleteCredential(context.WithoutCancel(ctx), enrolled); delErr != nil && !errors.Is(delErr, xkmswebauthn.ErrCredentialNotFound) {
+				return &ErrUserOperation{Operation: "remove passkey of a refused invite activation", Err: delErr}
+			}
+			return ErrInviteUnusable
+		}
 	}
 	if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
 		return nil

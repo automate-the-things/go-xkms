@@ -654,6 +654,22 @@ func (s *Service) ClaimInviteFirstCredential(ctx context.Context, invitedHandle 
 	return claim, nil
 }
 
+// InviteCredentialHeld reports whether the passkey credID an invite finish
+// stored is still readable, that is, whether its first-credential claim is
+// still the account's committed one.
+func (s *Service) InviteCredentialHeld(ctx context.Context, credID []byte) (bool, error) {
+	if !s.configured {
+		return false, ErrNotConfigured
+	}
+	if _, err := s.creds.GetByCredentialID(ctx, credID); err != nil {
+		if errors.Is(err, ErrCredentialNotFound) {
+			return false, nil
+		}
+		return false, WrapError("read invite credential", err)
+	}
+	return true, nil
+}
+
 // runFinishRegistration claims the ceremony session, resolves the account it
 // names, and — only once accept approves that account — validates the
 // authenticator response and persists the resulting credential. accept

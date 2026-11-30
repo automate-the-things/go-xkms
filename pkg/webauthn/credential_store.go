@@ -267,6 +267,45 @@ func (c *daoFirstCredentialClaim) Finalize(ctx context.Context) error {
 	return nil
 }
 
+// Reclaim swaps whatever claim the account holds for this claimer's final
+// one, compared against the record read, so the credential bound to a
+// recovered claim is no longer readable.
+func (c *daoFirstCredentialClaim) Reclaim(ctx context.Context) error {
+	ctx = credentialScope(ctx)
+	final := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	for attempt := 0; attempt < 3; attempt++ {
+		held, err := c.store.claims.GetByNaturalKey(ctx, c.claim.UserID)
+		if err != nil {
+			if !qrdbsdk.IsDAONotFound(err) {
+				return WrapError("read first-credential claim", err)
+			}
+			stored, err := c.store.claims.SaveIfAbsent(ctx, final)
+			if err != nil {
+				return WrapError("reclaim first-credential claim", err)
+			}
+			if stored {
+				c.claim = final
+				return nil
+			}
+			continue
+		}
+		if !held.Pending && held.ExpiresAt == 0 && held.Token == final.Token {
+			c.claim = held
+			return nil
+		}
+		final.ID = held.ID
+		swapped, err := c.store.claims.CompareAndSwap(ctx, held, final)
+		if err != nil && !qrdbsdk.IsDAONotFound(err) {
+			return WrapError("reclaim first-credential claim", err)
+		}
+		if swapped {
+			c.claim = final
+			return nil
+		}
+	}
+	return ErrFirstCredentialClaimed
+}
+
 // Save persists cred, the account's first credential, bound to this claim:
 // it stays unreadable until Commit makes this claim the committed one.
 func (c *daoFirstCredentialClaim) Save(ctx context.Context, cred *Credential) error {

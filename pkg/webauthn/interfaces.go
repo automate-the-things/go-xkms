@@ -170,6 +170,10 @@ type FirstCredentialClaim interface {
 	// recoverable after its lease. It returns ErrFirstCredentialClaimed when
 	// another ceremony recovered the claim meanwhile.
 	Finalize(ctx context.Context) error
+	// Reclaim makes this claim the account's final claim again after its
+	// activation committed but Finalize found it recovered by another
+	// ceremony: a credential that ceremony saved stops being readable.
+	Reclaim(ctx context.Context) error
 	// Release drops the claim after a failed save. It drops only this
 	// claim, never one another ceremony recovered from it.
 	Release(ctx context.Context) error

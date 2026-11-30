@@ -364,6 +364,36 @@ func TestCredentialStore_CrashedPIVActivationClaimIsRecovered(t *testing.T) {
 	require.ErrorIs(t, claim.Finalize(ctx), ErrFirstCredentialClaimed, "the crashed activation's claim was recovered")
 }
 
+// TestCredentialStore_ActivationReclaimsRecoveredClaim: an activation whose
+// claim lease ran out and was recovered by another ceremony, and whose
+// activation still committed, reclaims the claim; the recoverer's
+// credential is no longer readable and the claim stays final.
+func TestCredentialStore_ActivationReclaimsRecoveredClaim(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+
+	other := newTestCredentialStore(t, factory)
+	other.now = pastClaimLease()
+	recovered, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("taken-over-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.NoError(t, recovered.Commit(ctx, cred))
+
+	require.ErrorIs(t, activation.Finalize(ctx), ErrFirstCredentialClaimed)
+	require.NoError(t, activation.Reclaim(ctx))
+
+	owned, err := other.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Empty(t, owned, "the recoverer's credential lost the claim")
+	_, err = other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the reclaimed claim is final")
+}
+
 // TestCredentialStore_RecoveredClaimFencesSlowClaimer proves the fence: a
 // live claimer slower than its lease, whose claim another ceremony
 // recovered, loses at commit, and the credential it saved is removed — the
