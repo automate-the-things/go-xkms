@@ -246,23 +246,33 @@ func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []BatchGu
 		}
 	}
 
+	batch := b.eng.Batch()
+	defer batch.Close()
+	staged := make(map[string]bool, len(writes))
 	for _, w := range writes {
 		if !w.Delete {
-			if err := b.eng.Set([]byte(w.Key), w.Value); err != nil {
+			if err := batch.Set([]byte(w.Key), w.Value); err != nil {
+				_ = batch.Rollback()
 				return false, mapErr("guarded-batch", w.Key, err)
 			}
+			staged[w.Key] = true
 			continue
 		}
 		exists, err := b.eng.Exists([]byte(w.Key))
 		if err != nil {
+			_ = batch.Rollback()
 			return false, mapErr("guarded-batch", w.Key, err)
 		}
-		if !exists {
+		if !exists && !staged[w.Key] {
 			continue
 		}
-		if err := b.eng.Delete([]byte(w.Key)); err != nil {
+		if err := batch.Delete([]byte(w.Key)); err != nil {
+			_ = batch.Rollback()
 			return false, mapErr("guarded-batch", w.Key, err)
 		}
+	}
+	if err := batch.Commit(); err != nil {
+		return false, mapErr("guarded-batch", "", err)
 	}
 	return true, nil
 }
