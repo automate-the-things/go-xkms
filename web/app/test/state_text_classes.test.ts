@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // State-coloured text uses the AA text variants, not the daisyUI state colours.
 import { describe, it, expect } from "vitest";
 
