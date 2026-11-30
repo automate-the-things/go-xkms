@@ -1378,6 +1378,13 @@ func (tpm *TPM2) replaceKeyPair(
 	if ok, err := swapKeyBlob(backend, keyAttrs, store.FSEXT_PRIVATE_BLOB, priv, privOK, outPrivate.Buffer); err != nil {
 		return err
 	} else if !ok {
+		// Put back the public blob this writer fenced, so a pair completed
+		// meanwhile stays loadable; a writer that took the fence over keeps it.
+		if pubOK {
+			if _, err := swapKeyBlob(backend, keyAttrs, store.FSEXT_PUBLIC_BLOB, fence, true, pub); err != nil {
+				return errors.Join(lost, err)
+			}
+		}
 		return lost
 	}
 	// Publish only while this writer still holds the fence: a later writer
