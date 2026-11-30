@@ -59,3 +59,17 @@ func TestBindToUserRecord_ReusedUsernameDoesNotGrantTheNewAccountsRoles(t *testi
 	require.NoError(t, bindToUserRecord(context.Background(), users, current))
 	require.Equal(t, []string{adminRole}, current.Roles)
 }
+
+func TestBindToUserRecord_LooksUpInTheTokensTenant(t *testing.T) {
+	const tenantID = "tenant-a"
+	role := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)
+	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
+		ID: 7, Username: "bob", TenantID: tenantID,
+		RoleIDs: []string{role}, Lifecycle: qrdbsdk.LifecycleActive,
+	}})
+
+	id := &Identity{Subject: "bob", TenantID: tenantID}
+	require.NoError(t, bindToUserRecord(context.Background(), users, id))
+	require.Equal(t, []string{role}, id.Roles)
+	require.Equal(t, tenantID, id.TenantID)
+}
