@@ -87,6 +87,6 @@ describe("PivView", () => {
 
     render(PivView);
 
-    expect(await screen.findByText("smart card reader not present")).toBeInTheDocument();
+    expect(await screen.findByText(/smart card reader not present/)).toBeInTheDocument();
   });
 });
