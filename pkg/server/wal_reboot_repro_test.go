@@ -29,7 +29,8 @@ import (
 )
 
 // Red reproductions of go-qrdb encfs WAL defects, built only with the
-// wal_repro tag until the pinned go-qrdb carries the fixes.
+// wal_repro tag and run by `make test-wal-repro`, which is expected red
+// until the pinned go-qrdb carries the fixes.
 
 // (1b) Acknowledged but unsynced writes: every Put returned nil, then the
 // process stops uncleanly with no sync. The node's KV Put returns before
