@@ -936,11 +936,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
-			if s.qrdbNode != nil {
-				// The invite routes are anonymous; after the token is
-				// validated their user calls run as the node's service
-				// principal, which an auth-enabled node requires.
-				svc.SetInviteCallContext(s.qrdbNode.ServiceContext)
+			if bind := s.inviteCallContext(); bind != nil {
+				svc.SetInviteCallContext(bind)
 			}
 		}
 		if s.pkcs11StateStore != nil {
@@ -1549,6 +1546,14 @@ func (s *Server) initializeWebAuthnService() error {
 
 // serviceCallContext binds WebAuthn and token-store calls to the embedded node's service principal.
 func (s *Server) serviceCallContext() webauthn.CallContext {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return s.qrdbNode.ServiceContext
+}
+
+// inviteCallContext binds the anonymous invite routes' user calls, made after token validation, to the node's service principal.
+func (s *Server) inviteCallContext() func(context.Context) (context.Context, error) {
 	if s.qrdbNode == nil {
 		return nil
 	}

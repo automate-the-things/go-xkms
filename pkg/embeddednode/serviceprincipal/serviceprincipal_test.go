@@ -162,7 +162,7 @@ func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
 			users = append(users, string(p))
 		}
 	}
-	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
+	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update", "users:add_cert_binding"}, users)
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
