@@ -28,6 +28,7 @@ import SettingsView from "../src/views/SettingsView.svelte";
 const me: AuthMeResponse = {
   subject: "u-1",
   username: "erin",
+  display_name: "Erin Example",
   roles: ["viewer"],
   permissions: {},
   capabilities: { ca: true },
@@ -47,7 +48,9 @@ describe("SettingsView states", () => {
     expect(screen.getByRole("status", { name: "Loading session" })).toBeInTheDocument();
   });
 
-  it("invites sign-in when there is no session", () => {
+  it("invites sign-in when there is no session", async () => {
+    authMe.mockResolvedValue(null as unknown as AuthMeResponse);
+    await loadSession();
     render(SettingsView);
     expect(screen.getByText("You are not signed in.")).toBeInTheDocument();
     expect(screen.getByText(/Sign in to see your session/)).toBeInTheDocument();
