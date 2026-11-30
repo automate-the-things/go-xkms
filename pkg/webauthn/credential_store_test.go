@@ -336,6 +336,34 @@ func TestCredentialStore_CrashedFirstCredentialClaimIsRecovered(t *testing.T) {
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a committed claim is never recovered")
 }
 
+// TestCredentialStore_CrashedPIVActivationClaimIsRecovered: a PIV activation
+// commits the claim without a credential and the process exits before its
+// certificate binding commits. After the lease a restarted store recovers the
+// claim, so a later enrolment is not refused for ever; a finalized one is kept.
+func TestCredentialStore_CrashedPIVActivationClaimIsRecovered(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	claim, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, claim.Commit(ctx, nil))
+	// crash: the certificate binding never commits and the claim is not finalized.
+
+	restarted := newTestCredentialStore(t, factory)
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "an activation inside its lease may still be binding")
+
+	restarted.now = pastClaimLease()
+	recovered, err := restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err, "an expired activation claim without a credential must not block the account")
+	require.NoError(t, recovered.Commit(ctx, nil))
+	require.NoError(t, recovered.Finalize(ctx))
+
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a finalized activation claim is never recovered")
+	require.ErrorIs(t, claim.Finalize(ctx), ErrFirstCredentialClaimed, "the crashed activation's claim was recovered")
+}
+
 // TestCredentialStore_RecoveredClaimFencesSlowClaimer proves the fence: a
 // live claimer slower than its lease, whose claim another ceremony
 // recovered, loses at commit, and the credential it saved is removed — the
