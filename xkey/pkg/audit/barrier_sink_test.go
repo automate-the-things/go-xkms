@@ -350,6 +350,81 @@ func TestBarrierSink_SecondWriterOnTheChainIsRefused(t *testing.T) {
 	assert.Len(t, page.Events, 3, "no record was overwritten")
 }
 
+// storeThenFailBackend stores a record Put and then reports an error, as a
+// file engine does when the directory sync after the rename fails.
+type storeThenFailBackend struct {
+	xkms.StorageBackend
+	armed bool
+}
+
+func (f *storeThenFailBackend) Put(ctx context.Context, key string, value []byte) error {
+	if err := f.StorageBackend.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if f.armed && key != checkpointKey {
+		return errInjected
+	}
+	return nil
+}
+
+// A Put that stored its record and still failed never lets the next append
+// reuse the record's sequence.
+func TestBarrierSink_AmbiguousPutNeverReusesTheSequence(t *testing.T) {
+	ctx := context.Background()
+	be := newSinkBackend(t)
+	fb := &storeThenFailBackend{StorageBackend: be}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	emitN(t, s, 1)
+
+	fb.armed = true
+	ev := xkms.QRDBNodeAuditEvent{Actor: "xkey", Resource: "xkey", Action: "ambiguous", Outcome: "success"}
+	require.ErrorIs(t, s.Emit(ctx, ev), errInjected, "the Put error reaches the caller")
+	fb.armed = false
+	ev.Action = "next"
+	require.NoError(t, s.Emit(ctx, ev))
+
+	require.NoError(t, s.VerifyChain(ctx))
+	page, err := s.Query(ctx, xkms.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	assert.Len(t, page.Events, 3, "the stored record of the failed Put is kept")
+	require.NoError(t, s.Close())
+
+	s, err = OpenBarrierSink(ctx, be, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	require.NoError(t, s.VerifyChain(ctx))
+	page, err = s.Query(ctx, xkms.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	actions := map[string]bool{}
+	for _, e := range page.Events {
+		actions[e.Action] = true
+	}
+	assert.Len(t, page.Events, 3, "no record was overwritten")
+	assert.True(t, actions["ambiguous"], "the ambiguous record survives")
+	assert.True(t, actions["next"])
+}
+
+// A stored record that differs from the failed Put's bytes is never adopted
+// or overwritten: the sink refuses appends.
+func TestBarrierSink_AmbiguousPutWithForeignRecordRefusesAppends(t *testing.T) {
+	ctx := context.Background()
+	be := newSinkBackend(t)
+	fb := &faultBackend{StorageBackend: be, failPut: 2}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	emitN(t, s, 1)
+	ev := xkms.QRDBNodeAuditEvent{Actor: "xkey", Resource: "xkey", Action: "op", Outcome: "success"}
+	require.ErrorIs(t, s.Emit(ctx, ev), errInjected)
+	require.NoError(t, be.Put(ctx, recordKey(2), []byte(`{"action":"foreign"}`)))
+
+	require.Error(t, s.Emit(ctx, ev), "a foreign record at the next sequence refuses the append")
+	raw, err := be.Get(ctx, recordKey(2))
+	require.NoError(t, err)
+	assert.Equal(t, `{"action":"foreign"}`, string(raw), "the stored record is not overwritten")
+}
+
 // faultBackend fails the record Put or the Delete numbered failPut /
 // failDelete (1-based, 0 never); checkpoint Puts are not counted.
 type faultBackend struct {
