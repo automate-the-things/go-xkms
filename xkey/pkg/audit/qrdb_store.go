@@ -15,6 +15,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -87,7 +88,15 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
-	err := walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+	held, err := replayedEvents(ctx, s.sink, next)
+	if err != nil {
+		return err
+	}
+	err = walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+		if fp := eventFingerprint(ev); fp != "" && held[fp] > 0 {
+			held[fp]--
+			return true, nil
+		}
 		if err := next.Emit(ctx, ev); err != nil {
 			return false, fmt.Errorf("audit: replay into go-qrdb sink: %w", err)
 		}
@@ -99,6 +108,41 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	old := s.sink
 	s.sink = next
 	return old.Close()
+}
+
+// replayedEvents counts the fingerprints next already holds inside the time
+// window of the events in src, so a retried replay skips what persisted.
+func replayedEvents(ctx context.Context, src, next xkms.QRDBNodeAuditLogger) (map[string]int, error) {
+	var from, to time.Time
+	err := walkSink(ctx, src, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+		if from.IsZero() || ev.Timestamp.Before(from) {
+			from = ev.Timestamp
+		}
+		if ev.Timestamp.After(to) {
+			to = ev.Timestamp
+		}
+		return true, nil
+	})
+	held := map[string]int{}
+	if err != nil || from.IsZero() {
+		return held, err
+	}
+	err = walkSink(ctx, next, xkms.QRDBNodeAuditFilter{From: from, To: to.Add(time.Nanosecond)}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+		held[eventFingerprint(ev)]++
+		return true, nil
+	})
+	return held, err
+}
+
+// eventFingerprint identifies an event by its content, ignoring the chain link.
+func eventFingerprint(ev xkms.QRDBNodeAuditEvent) string {
+	ev.PrevHash = ""
+	ev.Timestamp = ev.Timestamp.UTC()
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 // walkSink visits every event of sink that matches base, in timestamp
