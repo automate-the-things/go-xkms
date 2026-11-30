@@ -17,17 +17,13 @@ package server
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
-	qrdbpebble "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/require"
 )
@@ -135,43 +131,29 @@ func walRebootSurvivingPrefix(t *testing.T, node *qrdbnode.Node, run, n int) int
 	return survived
 }
 
-// walRebootTestKEK wraps encfs file keys with AES-256-GCM under a random key.
-type walRebootTestKEK struct{ aead cipher.AEAD }
-
-func newWALRebootTestKEK(t *testing.T) walRebootTestKEK {
+// newWALRebootTestKEK returns an unsealed in-memory barrier whose root key wraps encfs file keys.
+func newWALRebootTestKEK(t *testing.T) *qrdbsdk.StorageBarrier {
 	t.Helper()
-	key := make([]byte, 32)
-	_, err := rand.Read(key)
+	ctx := context.Background()
+	strategy, err := qrdbsdk.NewSoftwareStrategy(ctx, []byte("wal-reboot-repro-passphrase"))
 	require.NoError(t, err)
-	block, err := aes.NewCipher(key)
+	barrier, err := qrdbsdk.NewStorageBarrier(slog.New(slog.DiscardHandler), qrdbsdk.NewMemoryBackend(),
+		qrdbsdk.BarrierConfig{PreferenceOrder: []qrdbsdk.StrategyID{strategy.ID()}, RootKeyPath: "wal-reboot-repro/root"},
+		strategy)
 	require.NoError(t, err)
-	aead, err := cipher.NewGCM(block)
+	t.Cleanup(func() { _ = barrier.Close() })
+	creds, err := qrdbsdk.NewCredentials(ctx, []byte("wal-reboot-repro-passphrase"))
 	require.NoError(t, err)
-	return walRebootTestKEK{aead: aead}
+	require.NoError(t, barrier.Initialize(ctx, creds))
+	return barrier
 }
 
-func (k walRebootTestKEK) Encrypt(plaintext []byte) ([]byte, error) {
-	nonce := make([]byte, k.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return k.aead.Seal(nonce, nonce, plaintext, nil), nil
-}
-
-func (k walRebootTestKEK) Decrypt(ciphertext []byte) ([]byte, error) {
-	n := k.aead.NonceSize()
-	if len(ciphertext) < n {
-		return nil, errors.New("wrapped key too short")
-	}
-	return k.aead.Open(nil, ciphertext[:n], ciphertext[n:], nil)
-}
-
-func walRebootOpenEncryptedStore(t *testing.T, dir string, kek walRebootTestKEK) (*qrdbpebble.PebbleStorage, error) {
+func walRebootOpenEncryptedStore(t *testing.T, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdk.PebbleStorage, error) {
 	t.Helper()
-	cfg := qrdbpebble.TestConfig(dir)
+	cfg := qrdbsdk.TestPebbleConfig(dir)
 	cfg.SyncWrites = true
-	cfg.FS = encfs.New(nil, kek)
-	return qrdbpebble.New(cfg)
+	cfg.FS = qrdbsdk.EncryptedPebbleConfig(dir, kek).FS
+	return qrdbsdk.NewPebbleStorage(cfg)
 }
 
 func walRebootReadWAL(t *testing.T, dir string) (string, []byte) {
