@@ -32,6 +32,7 @@ func (f *bindingFixture) verifyMeta(sessionID, assertion string, factor *qrdbsdk
 	}
 	return f.v.Verify(context.Background(), factor, qrdbtransport.VerifyChallenge{
 		Type:           qrdbtransport.FactorTypeFIDO2,
+		Nonce:          f.nonces[sessionID],
 		MethodMetadata: meta,
 	})
 }
