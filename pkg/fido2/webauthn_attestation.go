@@ -442,9 +442,12 @@ func (h *FIDO2Handler) RegisterWebAuthn(opts WebAuthnRegistrationOptions) (*WebA
 
 	rk := opts.RequireResidentKey
 	if !rk && opts.PreferResidentKey {
-		if info, ierr := auth.GetInfo(); ierr == nil && info != nil {
-			rk = info.Options["rk"]
+		// NewAuthenticator queried and cached the device info; reuse it.
+		info := auth.Info()
+		if info == nil {
+			return nil, &errs.Message{Msg: "fido2: authenticator info unavailable for residentKey preferred"}
 		}
+		rk = info.Options["rk"]
 	}
 
 	req := &MakeCredentialRequest{
