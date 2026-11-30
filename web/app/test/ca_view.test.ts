@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
+import { createHash } from "node:crypto";
+import type { GetCACertificateResponse } from "@go-xkms/sdk";
+import { textToB64 } from "../src/lib/b64.ts";
+
+const m = vi.hoisted(() => ({
+  certificate: vi.fn(),
+  issue: vi.fn(),
+  signCSR: vi.fn(),
+  revoke: vi.fn(),
+  isRevoked: vi.fn(),
+  bundle: vi.fn(),
+  generateCRL: vi.fn(),
+  perms: new Set<string>(),
+  toasts: [] as { kind: string; message: string }[],
+}));
+
+vi.mock("../src/stores/sdkClient.ts", () => ({
+  getSDKClient: () => ({
+    ca: {
+      certificate: m.certificate,
+      issue: m.issue,
+      signCSR: m.signCSR,
+      revoke: m.revoke,
+      isRevoked: m.isRevoked,
+      bundle: m.bundle,
+      generateCRL: m.generateCRL,
+    },
+  }),
+  resetSDKClient: () => {},
+}));
+
+vi.mock("../src/stores/toast.svelte.ts", () => ({
+  showToast: (kind: string, message: string) => {
+    m.toasts.push({ kind, message });
+  },
+}));
+
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: (resource: string, action: string) => m.perms.has(`${resource}:${action}`),
+}));
+
+import CaView from "../src/views/CaView.svelte";
+
+const DER = Uint8Array.from([1, 2, 3, 4]);
+const PEM = "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n";
+const FINGERPRINT = createHash("sha256")
+  .update(DER)
+  .digest("hex")
+  .toUpperCase()
+  .match(/../g)!
+  .join(":");
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOT_BEFORE = "2026-01-01T00:00:00Z";
+const NOT_AFTER = "2036-01-01T00:00:00Z";
+
+function caCert(over: Partial<GetCACertificateResponse> = {}): GetCACertificateResponse {
+  return {
+    certificate_pem: textToB64(PEM),
+    subject: "CN=xKMS Root CA",
+    issuer: "CN=xKMS Root CA",
+    serial_number: "01",
+    not_before: NOT_BEFORE,
+    not_after: NOT_AFTER,
+    is_ca: true,
+    ...over,
+  };
+}
+
+function allow(...perms: string[]): void {
+  m.perms.clear();
+  for (const p of perms) m.perms.add(p);
+}
+
+const ALL = ["certs:read", "certs:issue", "certs:revoke"];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  m.toasts.length = 0;
+  allow(...ALL);
+  URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn();
+  HTMLAnchorElement.prototype.click = vi.fn();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("CA status", () => {
+  it("shows a loading state that names what is loading", async () => {
+    m.certificate.mockReturnValue(new Promise(() => {}));
+    render(CaView);
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Loading the CA certificate");
+    expect(screen.getByRole("heading", { level: 1, name: "Certificate authority" })).toBeInTheDocument();
+  });
+
+  it("shows the subject, issuer, serial, validity and SHA-256 fingerprint", async () => {
+    m.certificate.mockResolvedValue(caCert());
+    render(CaView);
+
+    const card = await screen.findByRole("region", { name: "CA certificate" });
+    expect(within(card).getByText("CN=xKMS Root CA", { selector: "dd" })).toBeInTheDocument();
+    expect(within(card).getByText("01")).toBeInTheDocument();
+    expect(within(card).getByText(/2026-01-01/)).toBeInTheDocument();
+    expect(within(card).getByText(/2036-01-01/)).toBeInTheDocument();
+    expect(await within(card).findByText(FINGERPRINT)).toBeInTheDocument();
+  });
+
+  it("shows an empty state that invites setting up the CA when no certificate exists", async () => {
+    m.certificate.mockResolvedValue(caCert({ certificate_pem: "" }));
+    render(CaView);
+
+    expect(await screen.findByText("No CA certificate yet")).toBeInTheDocument();
+    expect(screen.getByText(/Set up the certificate authority on the server/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "CA certificate" })).toBeNull();
+  });
+
+  it("says what failed and offers a retry that loads again", async () => {
+    m.certificate.mockRejectedValueOnce(new Error("CA not initialized"));
+    m.certificate.mockResolvedValueOnce(caCert());
+    render(CaView);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load the CA certificate: CA not initialized");
+    expect(alert.textContent).toContain("Check that the server is reachable");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("region", { name: "CA certificate" })).toBeInTheDocument();
+    expect(m.certificate).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes no call and says why when the role cannot read certificates", async () => {
+    allow("certs:issue");
+    render(CaView);
+
+    expect(await screen.findByText(/Your role cannot view the CA certificate/)).toBeInTheDocument();
+    expect(m.certificate).not.toHaveBeenCalled();
+  });
+});
+
+describe("CA certificate expiry state", () => {
+  async function stateAt(now: number): Promise<HTMLElement> {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    m.certificate.mockResolvedValue(caCert());
+    render(CaView);
+    const card = await screen.findByRole("region", { name: "CA certificate" });
+    return within(card).getByTestId("ca-expiry");
+  }
+
+  it("is valid more than 30 days before expiry", async () => {
+    const el = await stateAt(Date.parse(NOT_AFTER) - 30 * DAY - 1);
+    expect(el.textContent).toContain("Valid");
+    expect(el.className).toContain("badge-success");
+  });
+
+  it("expires soon exactly 30 days before expiry", async () => {
+    const el = await stateAt(Date.parse(NOT_AFTER) - 30 * DAY);
+    expect(el.textContent).toContain("Expires in 30 days");
+    expect(el.className).toContain("badge-warning");
+  });
+
+  it("expires soon one millisecond before expiry", async () => {
+    const el = await stateAt(Date.parse(NOT_AFTER) - 1);
+    expect(el.textContent).toContain("Expires in 1 day");
+    expect(el.className).toContain("badge-warning");
+  });
+
+  it("is expired at the expiry instant", async () => {
+    const el = await stateAt(Date.parse(NOT_AFTER));
+    expect(el.textContent).toContain("Expired");
+    expect(el.className).toContain("badge-error");
+  });
+
+  it("is not yet valid one millisecond before the start", async () => {
+    const el = await stateAt(Date.parse(NOT_BEFORE) - 1);
+    expect(el.textContent).toContain("Not yet valid");
+    expect(el.className).toContain("badge-warning");
+  });
+
+  it("is valid at the start instant", async () => {
+    const el = await stateAt(Date.parse(NOT_BEFORE));
+    expect(el.textContent).toContain("Valid");
+    expect(el.className).toContain("badge-success");
+  });
+});
