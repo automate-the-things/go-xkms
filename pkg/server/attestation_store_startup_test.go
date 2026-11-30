@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -56,4 +57,35 @@ func TestNew_StoreBackedAttestationVerifiersRegister(t *testing.T) {
 	require.NoError(t, err, "startup refused store-backed attestation verifiers")
 	require.NotNil(t, srv)
 	require.NotNil(t, srv.trustRoots, "the test must exercise the store-backed import path")
+}
+
+// TestNew_RestartAfterLastDynamicAnchorWithdrawn: removing the last stored
+// TPM root and restarting must not abort startup, and the removal persists.
+func TestNew_RestartAfterLastDynamicAnchorWithdrawn(t *testing.T) {
+	rootPath := writeStartupRootPEM(t, "restart-tpm-root")
+	raw, err := os.ReadFile(rootPath)
+	require.NoError(t, err)
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	root, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	fp := truststore.Fingerprint(root)
+
+	cfg := pebbleMinimalConfig(t)
+	cfg.Attestation = &config.AttestationConfig{Formats: map[string]*truststore.Config{
+		"tpm2": {ExternalRootPaths: []string{rootPath}},
+	}}
+
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, srv.trustRoots)
+	require.NoError(t, srv.trustRoots.Delete(context.Background(), fp))
+	require.NoError(t, srv.Shutdown())
+
+	restarted, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err, "startup refused an emptied dynamic anchor pool")
+	require.NotNil(t, restarted.trustRoots)
+	anchors, err := restarted.trustRoots.Anchors(context.Background(), truststore.PurposeTPMManufacturer)
+	require.NoError(t, err)
+	require.Empty(t, anchors, "the withdrawal must survive the restart")
 }
