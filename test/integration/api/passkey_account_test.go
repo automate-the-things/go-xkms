@@ -49,8 +49,8 @@ func TestMain(m *testing.M) {
 // the admin while anonymous clients still connect.
 func adminHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
-	certFile := getEnv("XKMS_ADMIN_CERT", "/xkms-data/xkms/admin-cert.pem")
-	keyFile := getEnv("XKMS_ADMIN_KEY", "/xkms-data/xkms/admin-key.pem")
+	certFile := getEnv("XKMS_ADMIN_CERT", "/xkms-data/storage/admin-cert.pem")
+	keyFile := getEnv("XKMS_ADMIN_KEY", "/xkms-data/storage/admin-key.pem")
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		t.Fatalf("load the init-ceremony admin credential (%s, %s): %v", certFile, keyFile, err)

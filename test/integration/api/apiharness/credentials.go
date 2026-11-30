@@ -35,15 +35,15 @@ import (
 // so every CLI invocation in the suite presents this credential.
 const (
 	adminCertEnv     = "XKMS_ADMIN_CERT"
-	defaultAdminCert = "/xkms-data/xkms/admin-cert.pem"
+	defaultAdminCert = "/xkms-data/storage/admin-cert.pem"
 	adminKeyEnv      = "XKMS_ADMIN_KEY"
-	defaultAdminKey  = "/xkms-data/xkms/admin-key.pem"
+	defaultAdminKey  = "/xkms-data/storage/admin-key.pem"
 
 	// ceremonyCAEnv names the ceremony root init writes beside the admin
 	// credential; it issues the admin certificate and the server's CA-backed
 	// serving certificates.
 	ceremonyCAEnv     = "XKMS_CEREMONY_CA"
-	defaultCeremonyCA = "/xkms-data/xkms/ca-bundle.pem"
+	defaultCeremonyCA = "/xkms-data/storage/ca-bundle.pem"
 
 	// unifiedCAEnv names the bundle the server persists beside its unified
 	// listener's certificate once the CA-issued certificate replaces the
@@ -51,7 +51,7 @@ const (
 	// listener. The file exists only after the server has unsealed, so it is
 	// added when present.
 	unifiedCAEnv     = "XKMS_UNIFIED_CA"
-	defaultUnifiedCA = "/xkms-data/xkms/unified-tls/ca-bundle.pem"
+	defaultUnifiedCA = "/xkms-data/storage/unified-tls/ca-bundle.pem"
 )
 
 // ErrAdminCredential reports that the admin credential or a trust anchor the

@@ -49,13 +49,13 @@ services:
       # Certificate directory
       - CERT_DIR=/etc/xkms/certs
       # First boot runs `xkmsd init --admin-factor mtls`, which writes the
-      # administrator credential into the datastore (/data/xkms) and
+      # administrator credential into the datastore (/data/storage) and
       # initializes the passphrase barrier under XKMS_SO_PIN. The suite's
       # TestMain unseals with the same value (apiharness.BarrierPassphrase).
       - XKMS_SO_PIN=xkms-api-harness-barrier-passphrase
       # Trust the ceremony root so the admin certificate authenticates over
       # mTLS (config.test.yaml: client_auth verify).
-      - XKMS_TLS_CLIENT_CAS=/data/xkms/ca-bundle.pem
+      - XKMS_TLS_CLIENT_CAS=/data/storage/ca-bundle.pem
     depends_on:
       swtpm:
         condition: service_healthy
@@ -98,12 +98,12 @@ services:
           softhsm2-util --init-token --free --label test-token --so-pin 123456 --pin 123456
         # Bootstrap the node once per volume: the admin credential and the
         # barrier survive restarts, so a second boot skips init.
-        if [ -f /data/xkms/admin-cert.pem ] && [ -f /data/xkms/admin-key.pem ]; then
+        if [ -f /data/storage/admin-cert.pem ] && [ -f /data/storage/admin-key.pem ]; then
           echo "Node already initialized; skipping xkmsd init"
         else
           echo "Running xkmsd init..."
           /app/xkmsd init --config "$$XKMS_CONFIG" --hostname xkms-server --admin-factor mtls || { rc=$$?; echo "FATAL: xkmsd init failed (exit $$rc)"; exit $$rc; }
-          ls -la /data/xkms/
+          ls -la /data/storage/
         fi
         echo "Starting xkms server..."
         # The barrier passphrase is init-only; the daemon never sees it.
@@ -200,14 +200,14 @@ services:
       # TLS configuration - use CA certificate for proper verification
       - KEYSTORE_TLS_CA=/etc/xkms/certs/ca.crt
       # Admin mTLS credential `xkmsd init` wrote (provisions test accounts).
-      - XKMS_ADMIN_CERT=/xkms-data/xkms/admin-cert.pem
-      - XKMS_ADMIN_KEY=/xkms-data/xkms/admin-key.pem
+      - XKMS_ADMIN_CERT=/xkms-data/storage/admin-cert.pem
+      - XKMS_ADMIN_KEY=/xkms-data/storage/admin-key.pem
       # Every CLI invocation presents the admin credential above on unix,
       # rest, grpc and quic, and verifies the server against one bundle of
       # KEYSTORE_TLS_CA, the ceremony root and, once the server has unsealed,
       # the unified listener's persisted CA bundle (apiharness.ClientTLSArgs).
-      - XKMS_CEREMONY_CA=/xkms-data/xkms/ca-bundle.pem
-      - XKMS_UNIFIED_CA=/xkms-data/xkms/unified-tls/ca-bundle.pem
+      - XKMS_CEREMONY_CA=/xkms-data/storage/ca-bundle.pem
+      - XKMS_UNIFIED_CA=/xkms-data/storage/unified-tls/ca-bundle.pem
       # Test configuration
       - INTEGRATION_TIMEOUT=60s
       - GO_TEST_FLAGS=-v -tags=integration,frost
