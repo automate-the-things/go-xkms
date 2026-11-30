@@ -4,6 +4,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"crypto"
 	"errors"
 	"log/slog"
@@ -396,7 +397,7 @@ type privateSwapPausingKeyBackend struct {
 
 func (p *privateSwapPausingKeyBackend) CompareAndSwap(attrs *types.KeyAttributes, ext types.FSExtension, expected, next []byte) (bool, error) {
 	swapped, err := p.KeyBackend.(store.ConditionalKeyBackend).CompareAndSwap(attrs, ext, expected, next)
-	if err == nil && swapped && ext == store.FSEXT_PRIVATE_BLOB {
+	if err == nil && swapped && ext == store.FSEXT_PRIVATE_BLOB && !bytes.HasPrefix(next, keyPairPrivateRecoveryFence) {
 		p.once.Do(p.afterPrivateSwap)
 	}
 	return swapped, err
