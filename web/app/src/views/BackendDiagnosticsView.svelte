@@ -18,6 +18,7 @@
   let loading = $state(true);
 
   let selected = $state("");
+  let typedId = $state("");
   let status = $state<BackendStatusResponse | null>(null);
   let statusError = $state<string | null>(null);
   let algorithms = $state<string[] | null>(null);
@@ -95,10 +96,26 @@
 
 {#if loading}
   <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
-{:else if listError}
-  <Alert kind="error"><span>{listError}</span></Alert>
 {:else}
+  {#if listError}
+    <!-- Status and self-test need only backends:read; the list needs backends:list. -->
+    <Alert kind="warning" class="mb-3"><span>{listError}</span><span>Enter a backend ID instead.</span></Alert>
+  {/if}
   <div class="flex flex-wrap items-end gap-3 mb-4">
+    {#if listError}
+      <label class="form-control">
+        <span class="label-text mb-1">Backend ID</span>
+        <input
+          class="input input-bordered input-sm"
+          aria-label="Backend ID"
+          bind:value={typedId}
+          onkeydown={(e) => { if (e.key === "Enter") void choose(typedId.trim()); }}
+        />
+      </label>
+      <button class="btn btn-sm" onclick={() => void choose(typedId.trim())} disabled={typedId.trim() === ""}>
+        Show status
+      </button>
+    {:else}
     <label class="form-control">
       <span class="label-text mb-1">Backend</span>
       <select
@@ -113,6 +130,7 @@
         {/each}
       </select>
     </label>
+    {/if}
     <button class="btn btn-primary btn-sm" onclick={runTest} disabled={selected === "" || testing}>
       {#if testing}<span class="loading loading-spinner loading-xs"></span>{/if}
       Run self-test
