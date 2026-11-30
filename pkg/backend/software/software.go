@@ -814,6 +814,16 @@ func (b *SoftwareBackend) ExportKeyTo(ctx context.Context, attrs *types.KeyAttri
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: dstParams.Algorithm.String()}
 	}
 
+	switch dstParams.Algorithm {
+	case backend.WrappingAlgorithmRSAES_OAEP_SHA_1, backend.WrappingAlgorithmRSAES_OAEP_SHA_256:
+		// An RSA-OAEP wrapping key below the RSA minimum is refused before key material is read.
+		if pub, ok := dstParams.WrappingPublicKey.(*rsa.PublicKey); ok && pub != nil && pub.N != nil {
+			if err := types.ValidateRSAKeySize(pub.N.BitLen()); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	keyMaterial, err := b.exportableKeyMaterial(ctx, attrs)
 	if err != nil {
 		return nil, err

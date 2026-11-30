@@ -1,0 +1,1 @@
+- **RSA minimum key size is enforced on RSA-OAEP export wrapping keys.** Exporting a key to a destination now refuses an RSA-OAEP wrapping key below the RSA minimum with the existing RSA key-size error, before any key material is read or wrapped.
