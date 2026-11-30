@@ -252,7 +252,8 @@ func (m *Module) lazyHTTPHandler(specs []rest.RouteSpec) http.HandlerFunc {
 }
 
 // lazyPreflightHandler answers the CORS preflight (OPTIONS) of a registered
-// pattern. It late-binds like lazyHTTPHandler and serves no data: the REST
+// pattern. It binds to the REST server once built, never starts the build,
+// and answers a generic 503 before then. It serves no data: the REST
 // server's CORS middleware answers the preflight of an allow-listed origin
 // itself, and every other request gets 405 with no CORS header, as the chi
 // router answers it.
@@ -263,14 +264,9 @@ func (m *Module) lazyPreflightHandler() http.HandlerFunc {
 			(*h).ServeHTTP(w, req)
 			return
 		}
-		srv, err := m.restServer()
-		if err != nil {
-			http.Error(w, "xkms rest surface: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
+		srv := m.builtRESTServer()
 		if srv == nil {
-			http.Error(w, "xkms rest surface is not yet available (server still composing)",
-				http.StatusServiceUnavailable)
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
 		}
 		h := srv.CORSMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -281,6 +277,15 @@ func (m *Module) lazyPreflightHandler() http.HandlerFunc {
 		}
 		h.ServeHTTP(w, req)
 	}
+}
+
+// builtRESTServer returns the REST server once it exists, without starting
+// its build; nil until then.
+func (m *Module) builtRESTServer() *rest.Server {
+	if m.resolveREST != nil {
+		return m.resolveREST()
+	}
+	return m.selfREST.Load()
 }
 
 // Compile-time proof the module implements qrdb's authentication fallback:
