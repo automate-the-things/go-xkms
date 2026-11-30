@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -560,8 +559,6 @@ func (s *Server) recoverBackendPINCustody(ctx context.Context) error {
 	if store == nil {
 		return nil
 	}
-	var names []string
-	listed := false
 	// The key backend and RNG PINs may share one credential: recover it once.
 	seen := map[string]bool{}
 	for _, p := range s.activeBackendPINSecrets() {
@@ -576,21 +573,37 @@ func (s *Server) recoverBackendPINCustody(ctx context.Context) error {
 		if credentialspkg.Internal(name) {
 			return &BackendPINTPMCustodyError{Field: p.field, Reason: "the PIN references a reserved internal credential"}
 		}
-		if !listed {
-			var err error
-			if names, err = store.ListCredentials(ctx); err != nil {
-				return &BackendPINTPMCustodyError{Field: p.field, Reason: "the credentials could not be listed", Err: err}
-			}
-			listed = true
+		// Read directly: credential listings omit names holding '#'.
+		staged, err := backendPINCredentialExists(ctx, store, backendPINCustodyJournal(name))
+		if err != nil {
+			return &BackendPINTPMCustodyError{Field: p.field, Reason: "the custody journal could not be read", Err: err}
 		}
-		if !slices.Contains(names, backendPINCustodyJournal(name)) {
+		if !staged {
 			continue
 		}
-		if err := s.recoverStagedBackendPIN(ctx, store, p.field, name, slices.Contains(names, name)); err != nil {
+		present, err := backendPINCredentialExists(ctx, store, name)
+		if err != nil {
+			return &BackendPINTPMCustodyError{Field: p.field, Reason: "the PIN credential could not be read", Err: err}
+		}
+		if err := s.recoverStagedBackendPIN(ctx, store, p.field, name, present); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// backendPINCredentialExists reports whether name is stored; any read
+// error other than not-found is returned.
+func backendPINCredentialExists(ctx context.Context, store backendPINCredentialStore, name string) (bool, error) {
+	buf, err := store.RetrieveCredentialBuffer(ctx, name)
+	if errors.Is(err, credentialspkg.ErrCredentialNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	buf.Destroy()
+	return true, nil
 }
 
 // recoverStagedBackendPIN moves the staged envelope of name into name.

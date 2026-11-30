@@ -224,22 +224,42 @@ func (s *Service) DeleteCredential(ctx context.Context, name string) error {
 		return err
 	}
 	if err := s.store.DeleteCredential(ctx, name); err != nil {
-		return err
+		if !barrierNotFound(err) {
+			return err
+		}
+		// The store stops at a key the backend reports absent: finish here.
+		current := credentialPrefix + name
+		for _, key := range []string{current + barrierMetaSuffix, current} {
+			if err := s.barrier.Delete(ctx, key); err != nil {
+				if !barrierNotFound(err) {
+					return fmt.Errorf("credentials: delete %q: %w", name, err)
+				}
+				if key == current && history == nil {
+					return fmt.Errorf("credentials: delete %q: %w", name, ErrCredentialNotFound)
+				}
+			}
+		}
 	}
 	for _, version := range history {
 		key := credentialPrefix + name + barrierVersionPrefix + strconv.FormatUint(version, 10)
-		if err := s.barrier.Delete(ctx, key); err != nil && !errors.Is(err, seal.ErrSecretNotFound) && !errors.Is(err, storage.ErrNotFound) {
+		if err := s.barrier.Delete(ctx, key); err != nil && !barrierNotFound(err) {
 			return fmt.Errorf("credentials: delete version %d of %q: %w", version, name, err)
 		}
 	}
 	return nil
 }
 
+// barrierNotFound reports a barrier or storage error for an absent key.
+func barrierNotFound(err error) bool {
+	return errors.Is(err, seal.ErrSecretNotFound) || errors.Is(err, storage.ErrNotFound)
+}
+
 // barrierHistory returns the historical versions recorded in name's
-// barrier metadata; any read error other than not-found is returned.
+// barrier metadata, nil when there is no metadata; any read error other
+// than not-found is returned.
 func (s *Service) barrierHistory(ctx context.Context, name string) ([]uint64, error) {
 	raw, err := s.barrier.Get(ctx, credentialPrefix+name+barrierMetaSuffix)
-	if errors.Is(err, seal.ErrSecretNotFound) {
+	if barrierNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {

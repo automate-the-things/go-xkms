@@ -282,7 +282,7 @@ func (f *fakeBackendPINCredentials) RetrieveCredentialBuffer(_ context.Context, 
 	defer f.mu.Unlock()
 	v, ok := f.values[name]
 	if !ok {
-		return nil, errors.New("fake credential store: not found")
+		return nil, fmt.Errorf("fake credential store: %w", credentialspkg.ErrCredentialNotFound)
 	}
 	return secure.NewBufferFromBytes(append([]byte(nil), v...))
 }
