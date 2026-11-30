@@ -4,6 +4,9 @@
   import StatusBadge from "$components/StatusBadge.svelte";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
+  import GatedButton from "$components/GatedButton.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import type { SealStoreStatusResponse } from "@go-xkms/sdk";
@@ -50,22 +53,62 @@
     }
   }
 
+  const canStore = $derived(can("keys", "create"));
+  const canReveal = $derived(can("keys", "get"));
+  const canReseal = $derived(can("keys", "update"));
+  const canDelete = $derived(can("keys", "delete"));
+
   async function reseal(name: string): Promise<void> {
     try {
       await getSDKClient().platform.resealSecret(name);
       showToast("success", `Secret "${name}" resealed.`);
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      showToast("error", `Could not reseal "${name}": ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  async function del(name: string): Promise<void> {
+  // Delete asks for the secret's name before any SDK call.
+  let pendingDelete = $state<string | null>(null);
+  let delErr = $state<string | null>(null);
+
+  async function confirmDelete(): Promise<void> {
+    if (pendingDelete === null) return;
+    const name = pendingDelete;
+    busy = true;
+    delErr = null;
     try {
       await getSDKClient().platform.deleteSecret(name);
       showToast("success", `Secret "${name}" deleted.`);
+      pendingDelete = null;
       await load();
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      delErr = `Could not delete the secret: ${e instanceof Error ? e.message : String(e)}. Check the platform store is unsealed and try again.`;
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Values stay hidden until revealed one secret at a time; they live only in
+  // component state, never in the URL, title or console.
+  let revealed = $state<Record<string, string>>({});
+  let revealErr = $state<string | null>(null);
+
+  function fromB64(s: string): string {
+    return decodeURIComponent(escape(atob(s)));
+  }
+
+  async function toggleReveal(name: string): Promise<void> {
+    revealErr = null;
+    if (name in revealed) {
+      const { [name]: _, ...rest } = revealed;
+      revealed = rest;
+      return;
+    }
+    try {
+      const resp = await getSDKClient().platform.getSecret(name);
+      revealed = { ...revealed, [name]: fromB64(resp.secret) };
+    } catch (e) {
+      revealErr = `Could not show the secret: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
 
@@ -76,54 +119,87 @@
   });
 </script>
 
-<PageHeader title="Platform Secrets" subtitle="Sealed platform credential store">
+<PageHeader title="Platform secrets" subtitle="Sealed platform credential store">
   {#snippet actions()}
-    <button class="btn btn-primary btn-sm" onclick={() => (showPut = true)}>+ Store</button>
+    <GatedButton class="btn btn-primary btn-sm" allowed={canStore} reason="Your role cannot store secrets." onclick={() => (showPut = true)}>Store secret</GatedButton>
   {/snippet}
 </PageHeader>
 
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div class="flex justify-center py-12" role="status" aria-label="Loading secrets"><span class="loading loading-spinner loading-lg motion-reduce:animate-none" aria-hidden="true"></span></div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <span>Could not load platform secrets: {error}</span>
+    <button class="btn btn-sm" onclick={() => void load()}>Try again</button>
+  </Alert>
 {:else if status}
   <div class="flex flex-wrap gap-2 mb-4">
     <StatusBadge label={status.available ? "available" : "unavailable"} ok={status.available} />
     <StatusBadge label={`${status.total} secrets`} kind="neutral" />
   </div>
-  <div class="overflow-x-auto">
-    <table class="table table-sm">
-      <caption class="sr-only">Platform secrets</caption>
-      <thead><tr><th scope="col">Name</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-      <tbody>
-        {#each status.names as name (name)}
-          <tr>
-            <td>{name}</td>
-            <td class="text-right">
-              <button class="btn btn-ghost btn-xs" onclick={() => reseal(name)}>Reseal</button>
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(name)}>Delete</button>
-            </td>
-          </tr>
-        {/each}
-        {#if status.names.length === 0}
-          <tr><td colspan="2" class="text-center text-base-content/60 py-6">No secrets stored.</td></tr>
-        {/if}
-      </tbody>
-    </table>
-  </div>
+  {#if status.names.length === 0}
+    <div class="card bg-base-200 max-w-md">
+      <div class="card-body">
+        <h2 class="card-title text-base">No secrets yet</h2>
+        <p class="text-sm">Store a secret to seal it on this platform.</p>
+      </div>
+    </div>
+  {:else}
+    {#if revealErr}<Alert kind="error" class="mb-3"><span>{revealErr}</span></Alert>{/if}
+    <div class="overflow-x-auto">
+      <table class="table table-sm">
+        <caption class="sr-only">Platform secrets</caption>
+        <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+          {#each status.names as name (name)}
+            <tr>
+              <td class="font-mono">{name}</td>
+              <td>
+                <div class="flex items-center gap-2">
+                  {#if name in revealed}
+                    <code class="font-mono text-sm break-all select-all">{revealed[name]}</code>
+                  {:else}
+                    <span class="font-mono text-base-content/70" aria-hidden="true">••••••••</span>
+                  {/if}
+                  <GatedButton class="btn btn-ghost btn-xs" label={`${name in revealed ? "Hide" : "Show"} secret ${name}`} allowed={canReveal} reason="Your role cannot read secret values." onclick={() => void toggleReveal(name)}>{name in revealed ? "Hide" : "Show"}</GatedButton>
+                </div>
+              </td>
+              <td class="text-right">
+                <GatedButton class="btn btn-ghost btn-xs" label={`Reseal ${name}`} allowed={canReseal} reason="Your role cannot reseal secrets." onclick={() => void reseal(name)}>Reseal</GatedButton>
+                <GatedButton class="btn btn-ghost btn-xs text-error" label={`Delete ${name}`} allowed={canDelete} reason="Your role cannot delete secrets." onclick={() => { delErr = null; pendingDelete = name; }}>Delete</GatedButton>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 {/if}
 
 {#if showPut}
   <Modal open={showPut} onClose={() => (showPut = false)} labelledby="store-secret-title">
-      <h3 id="store-secret-title" class="text-lg font-semibold mb-4">Store platform secret</h3>
+      <h3 id="store-secret-title" class="text-lg font-semibold mb-4">Store secret</h3>
       {#if pErr}<Alert kind="error" class="mb-3"><span>{pErr}</span></Alert>{/if}
       <div class="space-y-3">
         <input class="input input-bordered w-full" aria-label="Name" placeholder="Name" bind:value={pName} />
-        <textarea class="textarea textarea-bordered w-full" aria-label="Secret value" placeholder="Secret value" bind:value={pValue} rows="3"></textarea>
+        <input type="password" class="input input-bordered w-full" aria-label="Secret value" placeholder="Secret value" autocomplete="off" bind:value={pValue} />
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showPut = false)} disabled={busy}>Cancel</button>
-        <button class="btn btn-primary" onclick={put} disabled={busy || pName === "" || pValue === ""}>Store</button>
+        <button class="btn btn-primary" onclick={put} disabled={busy || pName === "" || pValue === ""}>Store secret</button>
       </div>
   </Modal>
+{/if}
+
+{#if pendingDelete !== null}
+  <TypedConfirm
+    open={pendingDelete !== null}
+    action="Delete secret"
+    name={pendingDelete}
+    description="The sealed secret is removed from this platform. This cannot be undone."
+    {busy}
+    error={delErr}
+    onConfirm={() => void confirmDelete()}
+    onCancel={() => (pendingDelete = null)}
+  />
 {/if}
