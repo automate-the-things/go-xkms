@@ -11,17 +11,20 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-/** Colours a glyph may take, all from the console palette. */
-export const GLYPH_COLOURS = [
-  "var(--xkms-verdigris)",
-  "var(--xkms-ochre)",
-  "var(--xkms-wax)",
-] as const;
+/** Glyph colour bounds: ink-tinted slate greys, clear of the state hues. */
+export const GLYPH_HUE = { min: 195, max: 235 } as const;
+export const GLYPH_SATURATION = { min: 6, max: 20 } as const;
+export const GLYPH_LIGHTNESS = { min: 44, max: 56 } as const;
+
+function pick(n: number, range: { min: number; max: number }): number {
+  return range.min + (n % (range.max - range.min + 1));
+}
 
 export interface Glyph {
   /** 25 cells, row by row; columns 3 and 4 mirror columns 1 and 0. */
   cells: boolean[];
-  colour: (typeof GLYPH_COLOURS)[number];
+  /** An hsl() colour in the glyph bounds, derived from the fingerprint. */
+  colour: string;
 }
 
 // fnv1a is the 32-bit FNV-1a hash of the UTF-16 code units of s.
@@ -47,5 +50,8 @@ export function glyph(fingerprint: string): Glyph {
     }
   }
   if (!cells.some(Boolean)) cells[12] = true;
-  return { cells, colour: GLYPH_COLOURS[hue % GLYPH_COLOURS.length]! };
+  const h = pick(hue, GLYPH_HUE);
+  const s = pick(hue >>> 8, GLYPH_SATURATION);
+  const l = pick(hue >>> 16, GLYPH_LIGHTNESS);
+  return { cells, colour: `hsl(${h} ${s}% ${l}%)` };
 }

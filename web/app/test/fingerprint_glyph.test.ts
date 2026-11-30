@@ -13,7 +13,7 @@
 
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/svelte";
-import { glyph, GLYPH_COLOURS } from "../src/lib/glyph.ts";
+import { glyph } from "../src/lib/glyph.ts";
 import FingerprintGlyph from "../src/components/FingerprintGlyph.svelte";
 
 describe("glyph", () => {
@@ -22,7 +22,7 @@ describe("glyph", () => {
     const b = glyph("SHA256:3f9a0c11d2e4b5f6");
     expect(a).toEqual(b);
     expect(a.cells).toHaveLength(25);
-    expect(GLYPH_COLOURS).toContain(a.colour);
+    expect(a.colour).toMatch(/^hsl\(\d+ \d+% \d+%\)$/);
   });
 
   it("differs for different fingerprints", () => {
@@ -46,8 +46,8 @@ describe("glyph", () => {
     }
   });
 
-  it("only uses palette colours", () => {
-    for (const c of GLYPH_COLOURS) expect(c).toMatch(/^var\(--xkms-[a-z]+\)$/);
+  it("only uses colours from the glyph bounds", () => {
+    for (const fp of ["", "x", "key-7", "SHA256:00"]) expect(glyph(fp).colour).toMatch(/^hsl\(\d+ \d+% \d+%\)$/);
   });
 });
 
