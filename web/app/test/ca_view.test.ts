@@ -356,3 +356,55 @@ describe("Download flow", () => {
     expect(m.bundle).not.toHaveBeenCalled();
   });
 });
+
+describe("Revoke flow", () => {
+  async function openRevoke(): Promise<void> {
+    await rendered();
+    await fireEvent.click(screen.getByRole("tab", { name: /Revoke/ }));
+    await fireEvent.input(screen.getByLabelText("Serial number"), { target: { value: "0a" } });
+  }
+
+  it("keeps revoke disabled until the serial number is typed again to confirm", async () => {
+    m.revoke.mockResolvedValue({ success: true });
+    m.isRevoked.mockResolvedValue({ revoked: true, reason: 1 });
+    await openRevoke();
+
+    expect(screen.getByText(/Type 0a to confirm/)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Revoke" });
+    expect(button).toBeDisabled();
+
+    const confirm = screen.getByLabelText(/Type the serial number to confirm/);
+    await fireEvent.input(confirm, { target: { value: "0b" } });
+    expect(button).toBeDisabled();
+    await fireEvent.click(button);
+    expect(m.revoke).not.toHaveBeenCalled();
+
+    await fireEvent.input(confirm, { target: { value: "0a" } });
+    expect(button).toBeEnabled();
+    await fireEvent.click(button);
+    await waitFor(() => expect(m.revoke).toHaveBeenCalledWith({ serial_number: "0a", reason: 1 }));
+  });
+
+  it("says what failed and how to fix it when the revoke is refused", async () => {
+    m.revoke.mockRejectedValue(new Error("serial not found"));
+    await openRevoke();
+
+    await fireEvent.input(screen.getByLabelText(/Type the serial number to confirm/), { target: { value: "0a" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not revoke 0a: serial not found");
+    expect(alert.textContent).toContain("Check the serial number");
+  });
+
+  it("disables revoke with the reason and makes no call when the role lacks certs:revoke", async () => {
+    allow("certs:read");
+    await openRevoke();
+
+    await fireEvent.input(screen.getByLabelText(/Type the serial number to confirm/), { target: { value: "0a" } });
+    const button = screen.getByRole("button", { name: "Revoke" });
+    expectGated(button, /Your role cannot revoke certificates/);
+    await fireEvent.click(button);
+    expect(m.revoke).not.toHaveBeenCalled();
+  });
+});
