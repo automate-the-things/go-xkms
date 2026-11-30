@@ -242,6 +242,8 @@ func (tc *TestConfig) RequireDevice(t *testing.T) {
 		// xkmsctl subprocesses started by the CLI tests read the same switch.
 		t.Setenv("FIDO2_USE_VIRTUAL", "true")
 		tc.PIN = "" // Virtual devices don't support client-side PIN protocol
+		// The exec'd xkmsctl selects its virtual-device seam from this variable.
+		t.Setenv("FIDO2_USE_VIRTUAL", "true")
 	}
 	if tc.useVirtual {
 		// The CLI-exec tests run xkmsctl as a child process: it inherits
