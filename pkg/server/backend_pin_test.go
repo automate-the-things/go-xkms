@@ -519,6 +519,34 @@ func TestRecoverBackendPINCustody_CredentialNameWithHash(t *testing.T) {
 	require.ErrorIs(t, err, credentialspkg.ErrCredentialNotFound, "the journal is removed")
 }
 
+// TestBackendPINTPMCustody_RefusesCredentialResubmission: while tpm2 holds a
+// barrier-stored PIN, an operator submission to the PIN credential is
+// refused, so no plaintext copy returns under the barrier.
+func TestBackendPINTPMCustody_RefusesCredentialResubmission(t *testing.T) {
+	ctx := context.Background()
+	const name = "pkcs11-pin"
+	envelope := []byte(backendPINTPMEnvelope + `{"backend":"tpm2"}`)
+	s, _, _ := backendPINTestServer(t, "tpm2", nil, true, true)
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: credentialspkg.StrategyBarrier}, nil,
+		backendPINUnsealedBarrier(t), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	s.backendPINCredentials = svc
+	require.NoError(t, svc.StoreCredential(ctx, name, envelope))
+	pv, err := qrdbsecret.NewSecretValue(ctx, "credential://"+name, envelope, qrdbsecret.StrategyCredential)
+	require.NoError(t, err)
+	s.config.Backends.PKCS11.Pin = pv
+	s.installBackendPIN(pinselect.BackendPINTPM2)
+
+	require.Error(t, svc.SubmitCredential(ctx, name, []byte("backend-pin-1")), "a plaintext PIN resubmission is refused")
+	buf, err := svc.RetrieveCredentialBuffer(ctx, name)
+	require.NoError(t, err)
+	got, err := secure.CopyOut(buf)
+	buf.Destroy()
+	require.NoError(t, err)
+	require.Equal(t, envelope, got, "the PIN credential still holds the TPM-sealed envelope")
+	require.NoError(t, svc.SubmitCredential(ctx, "other-credential", []byte("value")), "other credentials are accepted")
+}
+
 // Distinct backends.pkcs11.pin and rng.pkcs11.pin both enter the PIN
 // lifecycle: each is sealed to the TPM in its own credential and held,
 // and the strategy is not reported while either is not in TPM custody.
