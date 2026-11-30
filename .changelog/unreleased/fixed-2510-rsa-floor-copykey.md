@@ -1,0 +1,1 @@
+- **RSA minimum key size is enforced on key copies whose source has no stored size.** `CopyKey` now reads the source RSA key's size from its public key when the stored size is zero and refuses a key below the minimum, where before the check was skipped.
