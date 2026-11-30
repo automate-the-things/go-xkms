@@ -404,7 +404,7 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 			return refuse(err)
 		}
 		if !known || recordedBound {
-			bound, err := bsvc.PasswordBound(currentUserPIN)
+			bound, err := bsvc.passwordBound(currentUserPIN)
 			if err == nil && !bound {
 				err = ErrBarrierCredentialUnverified
 			}
@@ -441,7 +441,7 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		if err := bsvc.ChangePassword(currentUserPIN, newUserPIN); err != nil {
 			// The rewrite committed and only a later step failed: the
 			// barrier is on the new PIN, so the PIN change stands.
-			var committed *BarrierCommittedError
+			var committed *barrierCommittedError
 			if errors.As(err, &committed) {
 				s.log.Error("ChangeUserPIN: barrier re-sealed, post-commit step failed", "error", err)
 				return err

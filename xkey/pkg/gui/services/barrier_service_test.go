@@ -78,7 +78,7 @@ func TestBarrierService_PasswordBound_StoreReadFailureIsReturned(t *testing.T) {
 	require.NotNil(t, backend)
 
 	backend.failReads.Store(true)
-	bound, err := svc.PasswordBound("old-pin")
+	bound, err := svc.passwordBound("old-pin")
 	require.ErrorIs(t, err, errStoreRead)
 	assert.False(t, bound)
 }
@@ -91,7 +91,7 @@ func TestBarrierService_PasswordBound_CancelledContextIsReturned(t *testing.T) {
 	cancel()
 	svc.SetContext(ctx)
 
-	bound, err := svc.PasswordBound("old-pin")
+	bound, err := svc.passwordBound("old-pin")
 	require.Error(t, err)
 	assert.False(t, bound)
 }
@@ -102,11 +102,11 @@ func TestBarrierService_PasswordBound_MismatchFailsClosed(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 	require.NoError(t, svc.Initialize("barrier-password", "passphrase"))
 
-	bound, err := svc.PasswordBound("old-pin")
+	bound, err := svc.passwordBound("old-pin")
 	require.ErrorIs(t, err, ErrBarrierCredentialUnverified)
 	assert.False(t, bound)
 
-	bound, err = svc.PasswordBound("barrier-password")
+	bound, err = svc.passwordBound("barrier-password")
 	require.NoError(t, err)
 	assert.True(t, bound)
 }

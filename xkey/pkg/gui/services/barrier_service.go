@@ -570,19 +570,19 @@ func destroyCredentials(c xkms.SealCredentials) error {
 	return c.Secret.Destroy()
 }
 
-// BarrierCommittedError reports a failure that happened after a barrier
+// barrierCommittedError reports a failure that happened after a barrier
 // password change was persisted (its audit record or credential cleanup).
 // The barrier is sealed with the new password: callers must not undo
 // the credential change that matches it.
-type BarrierCommittedError struct {
+type barrierCommittedError struct {
 	Err error
 }
 
-func (e *BarrierCommittedError) Error() string {
+func (e *barrierCommittedError) Error() string {
 	return "barrier_service: password changed, post-commit step failed: " + e.Err.Error()
 }
 
-func (e *BarrierCommittedError) Unwrap() error { return e.Err }
+func (e *barrierCommittedError) Unwrap() error { return e.Err }
 
 // ChangePassword re-seals the barrier root key with new credentials after
 // proving the current ones. The barrier must be initialized and unsealed.
@@ -601,7 +601,7 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	committed := false
 	defer func() {
 		if committed && err != nil {
-			err = &BarrierCommittedError{Err: err}
+			err = &barrierCommittedError{Err: err}
 		}
 	}()
 
@@ -634,7 +634,7 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	return nil
 }
 
-// PasswordBound reports whether password unseals the live barrier root key,
+// passwordBound reports whether password unseals the live barrier root key,
 // without changing any barrier state. Setup may give the barrier its own
 // password, independent of the user PIN; a PIN change uses this to decide
 // whether the barrier must be resealed with the new PIN.
@@ -646,7 +646,7 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 // strategy as the same ErrCredentialMismatch, so a mismatch cannot prove
 // the barrier has a password of its own and fails closed with
 // ErrBarrierCredentialUnverified.
-func (s *BarrierService) PasswordBound(password string) (bound bool, err error) {
+func (s *BarrierService) passwordBound(password string) (bound bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -69,7 +69,7 @@ func TestPINService_ChangeUserPIN_StrategyFailureAbortsPINChange(t *testing.T) {
 	store.armed.Store(false)
 
 	// PIN and barrier stay together on the old PIN.
-	bound, err := barrierSvc.PasswordBound("old-pin")
+	bound, err := barrierSvc.passwordBound("old-pin")
 	require.NoError(t, err)
 	assert.True(t, bound, "the barrier must still open with the unchanged PIN")
 }
