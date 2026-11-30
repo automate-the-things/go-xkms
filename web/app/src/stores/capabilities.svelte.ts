@@ -24,7 +24,7 @@
 
 import { sessionStore } from "./session.svelte.ts";
 
-export type CapabilityFlag = "ca" | "ssh" | "tenants" | "passwords" | "webauthn" | "frost";
+export type CapabilityFlag = "ca" | "ssh" | "tenants" | "passwords" | "webauthn" | "frost" | "tpm_policies";
 
 /** Disabled state of each gated subsystem: what is off and how to turn it on. */
 export const SUBSYSTEM_OFF: Readonly<Record<CapabilityFlag, { title: string; setting: string }>> = {
@@ -52,10 +52,14 @@ export const SUBSYSTEM_OFF: Readonly<Record<CapabilityFlag, { title: string; set
     title: "FROST threshold signing is not in this xkmsd build.",
     setting: "Rebuild xkmsd with -tags frost (the default build serves no FROST routes).",
   },
+  tpm_policies: {
+    title: "TPM policy management is off on this server.",
+    setting: "xkmsd composes the TPM policy service from a TPM2 backend and its storage; configure both in xkmsd.yaml.",
+  },
 };
 
-/** Router name -> the capability flag its view's routes need. */
-export const ROUTE_CAPABILITY: Readonly<Record<string, CapabilityFlag>> = {
+/** Router name -> the capability flag (or every flag) its view's routes need. */
+export const ROUTE_CAPABILITY: Readonly<Record<string, CapabilityFlag | readonly CapabilityFlag[]>> = {
   ca: "ca",
   caTcg: "ca",
   ssh: "ssh",
@@ -66,8 +70,10 @@ export const ROUTE_CAPABILITY: Readonly<Record<string, CapabilityFlag>> = {
   tenantDetail: "tenants",
   tenantQuotas: "tenants",
   tenantEntitlements: "tenants",
-  // Lists tenants to pick one (GET /api/v1/tenants/).
-  tenantTpm: "tenants",
+  // Lists tenants to pick one (GET /api/v1/tenants/), then reads its TPM scope.
+  tenantTpm: ["tenants", "tpm_policies"],
+  tpmPolicyDetail: "tpm_policies",
+  tpmKeyPolicy: "tpm_policies",
   passwords: "passwords",
   passwordAccessMode: "passwords",
   // POST /api/v1/webauthn/credentials/begin.
@@ -79,10 +85,12 @@ export const ROUTE_CAPABILITY: Readonly<Record<string, CapabilityFlag>> = {
 
 /** The flag that gates a route, when the session reports it explicitly false. */
 export function routeOffFlag(route: string): CapabilityFlag | null {
-  const flag = ROUTE_CAPABILITY[route];
-  if (!flag) return null;
+  const need = ROUTE_CAPABILITY[route];
+  if (!need) return null;
   const me = sessionStore.me;
-  return me !== null && me.capabilities?.[flag] === false ? flag : null;
+  if (me === null) return null;
+  const flags: readonly CapabilityFlag[] = typeof need === "string" ? [need] : need;
+  return flags.find((flag) => me.capabilities?.[flag] === false) ?? null;
 }
 
 export function routeOff(route: string): boolean {
