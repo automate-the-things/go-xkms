@@ -240,7 +240,8 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 	s.head = digest(raw)
 	if err := s.writeCheckpoint(ctx); err != nil {
 		s.cpPending = true
-		return err
+		// The record is durable, so it stays queryable while the checkpoint is outstanding.
+		return errors.Join(err, s.ring.Emit(ctx, ev))
 	}
 	return s.ring.Emit(ctx, ev)
 }
