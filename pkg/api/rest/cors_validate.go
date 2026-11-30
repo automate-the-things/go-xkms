@@ -75,7 +75,8 @@ func validateCORSOrigin(origin string) error {
 	if u.Fragment != "" || strings.Contains(origin, "#") {
 		return refuse("fragment is not allowed")
 	}
-	if strings.HasPrefix(u.Host, "[") {
+	switch {
+	case strings.HasPrefix(u.Host, "["):
 		// A bracketed host is an IPv6 literal: url.Parse does not check it.
 		// Browsers send no zone and no dotted IPv4 in brackets, but do send
 		// IPv4-mapped IPv6 literals such as [::ffff:c000:201].
@@ -83,11 +84,11 @@ func validateCORSOrigin(origin string) error {
 		if net.ParseIP(h) == nil || !strings.Contains(h, ":") || strings.Contains(u.Host, "%") {
 			return refuse("bracketed host must be an IPv6 literal")
 		}
-	} else if strings.Contains(u.Hostname(), ":") {
+	case strings.Contains(u.Hostname(), ":"):
 		// An IPv6 literal must be bracketed; do not rely on url.Parse
 		// (or its GODEBUG settings) to refuse scheme://::1.
 		return refuse("IPv6 host must be bracketed (scheme://[addr][:port])")
-	} else if !validOriginHostname(u.Hostname()) {
+	case !validOriginHostname(u.Hostname()):
 		return refuse("host must be a DNS name or IPv4 address in ASCII (letters, digits, '-', '_', non-empty dot-separated labels)")
 	}
 	if strings.HasSuffix(u.Host, ":") {
