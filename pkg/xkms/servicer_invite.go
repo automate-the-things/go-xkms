@@ -465,6 +465,17 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 			return nil, &ErrUserOperation{Operation: "claim invited user's first credential", Err: err}
 		}
 	}
+	// The claim is committed before anything is redeemed or bound: a claim
+	// whose lease ran out and that a WebAuthn finish recovered meanwhile
+	// fails this commit, and the request is refused with nothing bound.
+	if claim != nil {
+		if err := claim.Commit(context.WithoutCancel(ctx), nil); err != nil {
+			if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+				return nil, ErrInviteUnusable
+			}
+			return nil, &ErrUserOperation{Operation: "commit invited user's first-credential claim", Err: err}
+		}
+	}
 	// releaseClaim frees the claim when nothing was bound: a later
 	// activation, by either method, may claim afresh.
 	releaseClaim := func() {
@@ -493,12 +504,6 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 			return nil, ErrInviteUnusable
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
-	}
-	if claim != nil {
-		// The activation is the commit point: the account is active, so no
-		// WebAuthn invite finish can enrol it whatever becomes of the claim.
-		// Committing it with no credential keeps it held for good.
-		_ = claim.Commit(context.WithoutCancel(ctx), nil)
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
 }
