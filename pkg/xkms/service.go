@@ -1718,6 +1718,15 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 	// IntegrityCheck and ChecksumProvider through without mutating the
 	// caller's opts.
 	// Pure ML-DSA (FIPS 204) also verifies the message itself.
+	if wrapped, ok := pubKey.(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); ok {
+		mlPub, err := wrapped.MLDSA()
+		if err != nil {
+			return &ErrKeyOperation{Operation: "get key", Err: err}
+		}
+		pubKey = mlPub
+	}
 	_, isMLDSA := pubKey.(*mldsa.PublicKey)
 	if attrs.KeyAlgorithm == x509.Ed25519 || attrs.KeyAlgorithm == x509.MLDSA || isMLDSA {
 		edOpts := *opts
