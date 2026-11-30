@@ -1,7 +1,9 @@
 package pkcs8
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -22,13 +24,21 @@ type bindingFaultStorage struct {
 	commitThenFailMetaPut bool
 	failKeyDelete         bool
 	failKeyGet            bool
+	captureKeyGets        bool
+	keyGets               [][]byte
 }
 
 func (s *bindingFaultStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	if s.failKeyGet && strings.HasPrefix(key, "keys/") {
 		return nil, errInjectedKeyGet
 	}
-	return s.Backend.Get(ctx, key)
+	data, err := s.Backend.Get(ctx, key)
+	if err != nil || !s.captureKeyGets || !strings.HasPrefix(key, "keys/") {
+		return data, err
+	}
+	owned := bytes.Clone(data)
+	s.keyGets = append(s.keyGets, owned)
+	return owned, nil
 }
 
 func (s *bindingFaultStorage) Put(ctx context.Context, key string, value []byte) error {
@@ -113,5 +123,59 @@ func TestListKeys_BlobReadFailurePropagates(t *testing.T) {
 	listed, err := be.ListKeys(ctx)
 	if !errors.Is(err, errInjectedKeyGet) {
 		t.Fatalf("ListKeys must return the blob read failure, got %+v, %v", listed, err)
+	}
+}
+
+// TestMetadataBinding_WipesKeyBlobReads proves every private-key buffer read
+// from storage to bind or check a metadata record is cleared after use.
+func TestMetadataBinding_WipesKeyBlobReads(t *testing.T) {
+	faulty := &bindingFaultStorage{Backend: storage.New()}
+	be, err := NewBackend(&Config{KeyStorage: faulty, AllowPlaintextKeys: true})
+	if err != nil {
+		t.Fatalf("NewBackend failed: %v", err)
+	}
+	defer func() { _ = be.Close() }()
+	pb := be.(*PKCS8Backend)
+
+	ctx := context.Background()
+	attrs := tenantRSAAttrs("tenant-a", "wipe-blob.com")
+	keyID := attrs.ID()
+	if _, err := be.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+
+	digestless, err := json.Marshal(&keyMetadata{SchemaVersion: unboundKeyMetadataSchemaVersion, TenantID: "tenant-a"})
+	if err != nil {
+		t.Fatalf("marshal digestless record: %v", err)
+	}
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{"WriteKeyMetadata", func() error { return WriteKeyMetadata(ctx, faulty, keyID, attrs) }},
+		{"ListKeys", func() error { _, err := be.ListKeys(ctx); return err }},
+		{"releaseStaleMetadata", func() error { _, err := pb.releaseStaleMetadata(ctx, keyID); return err }},
+		{"releaseDigestlessMetadata", func() error {
+			if err := faulty.Backend.Put(ctx, metadataPath(keyID), digestless); err != nil {
+				return err
+			}
+			return pb.releaseDigestlessMetadata(ctx, keyID)
+		}},
+	}
+	for _, step := range steps {
+		faulty.keyGets, faulty.captureKeyGets = nil, true
+		err := step.run()
+		faulty.captureKeyGets = false
+		if err != nil {
+			t.Fatalf("%s failed: %v", step.name, err)
+		}
+		if len(faulty.keyGets) == 0 {
+			t.Fatalf("%s read no key blob", step.name)
+		}
+		for _, buf := range faulty.keyGets {
+			if len(buf) == 0 || !bytes.Equal(buf, make([]byte, len(buf))) {
+				t.Errorf("%s left a key blob buffer unwiped", step.name)
+			}
+		}
 	}
 }
