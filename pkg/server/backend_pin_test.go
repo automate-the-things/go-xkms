@@ -27,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	qrdbsecret "github.com/jeremyhahn/go-qrdb/pkg/secret"
+	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
