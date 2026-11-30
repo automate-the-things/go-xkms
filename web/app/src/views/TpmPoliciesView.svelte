@@ -7,6 +7,7 @@
   import IndexPicker from "$components/IndexPicker.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { can } from "$stores/session.svelte.ts";
   import {
     BANKS,
     LOCALITIES,
@@ -19,6 +20,32 @@
     type BranchDraft,
   } from "$lib/tpmPolicy.ts";
   import { pcrBranch, type TPMPolicy, type TPMPolicyVerifyResponse } from "@go-xkms/sdk";
+
+  type GatedAction = "create" | "delete" | "update" | "revoke" | "verify" | "rotate";
+  const GATED_ACTIONS: GatedAction[] = ["create", "delete", "update", "revoke", "verify", "rotate"];
+  const ACTION_PHRASE: Record<GatedAction, string> = {
+    create: "create TPM policies",
+    delete: "delete TPM policies",
+    update: "change TPM policies",
+    revoke: "revoke TPM policies",
+    verify: "verify TPM policies",
+    rotate: "rotate the policy authority",
+  };
+
+  /** allowed reports whether the signed-in role holds tpm_policy:<action>. */
+  function allowed(action: GatedAction): boolean {
+    return can("tpm_policy", action);
+  }
+
+  function denyReason(action: GatedAction): string {
+    return `Your role cannot ${ACTION_PHRASE[action]}. Ask an administrator for the tpm_policy:${action} permission.`;
+  }
+
+  /** gate returns the attributes that disable a control the role lacks and name the reason. */
+  function gate(action: GatedAction): Record<string, string | boolean> {
+    if (allowed(action)) return {};
+    return { disabled: true, title: denyReason(action), "aria-describedby": `tpm-deny-${action}` };
+  }
 
   let policies = $state<TPMPolicy[]>([]);
   let objectCounts = $state<Record<string, number>>({});
@@ -102,7 +129,18 @@
     cBranches = cBranches.map((b, j) => (j === i ? { ...b, ...change } : b));
   }
 
+  function openCreate(): void {
+    if (!allowed("create")) return;
+    showCreate = true;
+  }
+
+  function openRotate(): void {
+    if (!allowed("rotate")) return;
+    showRotateConfirm = true;
+  }
+
   async function create(): Promise<void> {
+    if (!allowed("create")) return;
     busy = true;
     cErr = null;
     try {
@@ -124,12 +162,14 @@
   }
 
   function openDescribe(p: TPMPolicy): void {
+    if (!allowed("update")) return;
     describeName = p.name;
     describeText = p.description ?? "";
     describeErr = null;
   }
 
   async function saveDescription(): Promise<void> {
+    if (!allowed("update")) return;
     if (describeName === null) return;
     describeBusy = true;
     describeErr = null;
@@ -146,6 +186,7 @@
   }
 
   async function verify(name: string): Promise<void> {
+    if (!allowed("verify")) return;
     try {
       verifyResult = await getSDKClient().tpmPolicies.verify(name);
     } catch (e) {
@@ -154,6 +195,7 @@
   }
 
   async function update(name: string): Promise<void> {
+    if (!allowed("update")) return;
     try {
       await getSDKClient().tpmPolicies.update(name);
       showToast("success", `TPM policy "${name}" re-captured and re-approved.`);
@@ -164,6 +206,7 @@
   }
 
   async function revoke(name: string): Promise<void> {
+    if (!allowed("revoke")) return;
     try {
       await getSDKClient().tpmPolicies.revoke(name);
       showToast("success", `TPM policy "${name}" revoked.`);
@@ -174,6 +217,7 @@
   }
 
   async function toggleAutoUnseal(p: TPMPolicy): Promise<void> {
+    if (!allowed("update")) return;
     try {
       await getSDKClient().tpmPolicies.setAutoUnseal(p.name, !p.auto_unseal);
       showToast("success", `Auto-unseal ${p.auto_unseal ? "disabled" : "enabled"} for "${p.name}".`);
@@ -181,6 +225,10 @@
     } catch (e) {
       showToast("error", e instanceof Error ? e.message : String(e));
     }
+  }
+
+  function openDetail(name: string): void {
+    void openObjects(name);
   }
 
   async function openObjects(name: string): Promise<void> {
@@ -200,6 +248,7 @@
   }
 
   async function del(name: string): Promise<void> {
+    if (!allowed("delete")) return;
     try {
       await getSDKClient().tpmPolicies.delete(name);
       showToast("success", `TPM policy "${name}" deleted.`);
@@ -213,6 +262,7 @@
   }
 
   async function confirmRotate(): Promise<void> {
+    if (!allowed("rotate")) return;
     rotateBusy = true;
     try {
       const resp = await getSDKClient().tpmPolicies.rotateAuthority();
@@ -236,17 +286,41 @@
   });
 </script>
 
-<PageHeader title="TPM Policies" subtitle="Named policies of PCR, password and locality conditions bound to keys and sealed objects">
+<PageHeader title="TPM policies" subtitle="Policies of PCR, password and locality conditions that keys and sealed objects are bound to">
   {#snippet actions()}
-    <button class="btn btn-sm" onclick={() => (showRotateConfirm = true)}>Rotate authority</button>
-    <button class="btn btn-primary btn-sm" onclick={() => (showCreate = true)}>+ Create</button>
+    <button class="btn btn-sm" {...gate("rotate")} onclick={openRotate}>Rotate authority</button>
+    <button class="btn btn-primary btn-sm" {...gate("create")} onclick={openCreate}>Create policy</button>
   {/snippet}
 </PageHeader>
 
+<div class="sr-only">
+  {#each GATED_ACTIONS as a (a)}
+    {#if !allowed(a)}<span id={`tpm-deny-${a}`}>{denyReason(a)}</span>{/if}
+  {/each}
+</div>
+
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div role="status" aria-label="Loading TPM policies" class="flex flex-col items-center gap-2 py-12">
+    <span class="loading loading-spinner loading-lg motion-reduce:animate-none" aria-hidden="true"></span>
+    <span class="text-sm text-base-content/80">Loading TPM policies…</span>
+  </div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <div class="flex-1">
+      <p class="font-semibold">Could not load TPM policies.</p>
+      <p class="text-sm"><span>{error}</span></p>
+      <p class="text-sm">Check that the server has a TPM and that you are still signed in, then try again.</p>
+    </div>
+    <button class="btn btn-sm" onclick={load}>Try again</button>
+  </Alert>
+{:else if policies.length === 0}
+  <div class="rounded-box border border-base-300 p-8 text-center">
+    <p class="font-semibold">No TPM policies yet.</p>
+    <p class="text-sm text-base-content/80 mt-1">
+      Create a policy to bind keys and sealed objects to PCR, password or locality conditions.
+    </p>
+    <button class="btn btn-primary btn-sm mt-4" {...gate("create")} onclick={openCreate}>Create policy</button>
+  </div>
 {:else}
   <div class="overflow-x-auto">
     <table class="table table-sm">
@@ -254,38 +328,48 @@
       <thead>
         <tr>
           <th scope="col">Name</th>
+          <th scope="col">State</th>
+          <th scope="col">Conditions</th>
           <th scope="col">Description</th>
-          <th scope="col">Branches</th>
-          <th scope="col">Status</th>
           <th scope="col">Auto-unseal</th>
-          <th scope="col">Objects</th>
+          <th scope="col">Bound objects</th>
           <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>
         {#each policies as p (p.name)}
           <tr>
-            <td>{p.name}</td>
+            <td>
+              <button
+                class="link link-hover font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                aria-label={`Open ${p.name}`}
+                onclick={() => openDetail(p.name)}
+              >
+                {p.name}
+              </button>
+            </td>
+            <td><StatusBadge label={p.approved ? "Approved" : "Revoked"} ok={p.approved} /></td>
+            <td class="text-sm">
+              {#each p.branches as b, i (i)}
+                <div>{#if i > 0}<span class="text-base-content/80">or </span>{/if}{describeBranch(b)}</div>
+              {/each}
+            </td>
             <td>
               <span class="text-sm">{p.description ?? ""}</span>
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Edit description of ${p.name}`}
+                {...gate("update")}
                 onclick={() => openDescribe(p)}
               >
                 Edit
               </button>
             </td>
-            <td class="text-sm">
-              {#each p.branches as b, i (i)}
-                <div>{#if i > 0}<span class="text-base-content/60">or </span>{/if}{describeBranch(b)}</div>
-              {/each}
-            </td>
-            <td><StatusBadge label={p.approved ? "approved" : "revoked"} ok={p.approved} /></td>
             <td>
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Toggle auto-unseal for ${p.name}`}
+                {...gate("update")}
                 onclick={() => toggleAutoUnseal(p)}
               >
                 {p.auto_unseal ? "On" : "Off"}
@@ -295,22 +379,19 @@
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Objects bound to ${p.name}`}
-                onclick={() => openObjects(p.name)}
+                onclick={() => openDetail(p.name)}
               >
                 {objectCounts[p.name] ?? 0}
               </button>
             </td>
             <td class="text-right whitespace-nowrap">
-              <button class="btn btn-ghost btn-xs" onclick={() => verify(p.name)}>Verify</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => update(p.name)}>Update</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => revoke(p.name)}>Revoke</button>
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(p.name)}>Delete</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
+              <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => del(p.name)}>Delete</button>
             </td>
           </tr>
         {/each}
-        {#if policies.length === 0}
-          <tr><td colspan="7" class="text-center text-base-content/60 py-6">No TPM policies.</td></tr>
-        {/if}
       </tbody>
     </table>
   </div>

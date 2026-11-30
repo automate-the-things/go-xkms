@@ -32,9 +32,11 @@ const objects = vi.fn<(name: string) => Promise<TPMPolicyObjectsResponse>>();
 const del = vi.fn<(name: string) => Promise<void>>();
 const rotateAuthority = vi.fn<() => Promise<TPMAuthorityRotateResponse>>();
 const setDescription = vi.fn<(name: string, description: string) => Promise<TPMPolicy>>();
+const me = vi.fn<() => Promise<unknown>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
+    auth: { me },
     tpmPolicies: {
       list,
       create,
@@ -58,7 +60,12 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+import { loadSession } from "../src/stores/session.svelte.ts";
 import TpmPoliciesView from "../src/views/TpmPoliciesView.svelte";
+
+const ALL_TPM_POLICY: Record<string, boolean> = Object.fromEntries(
+  ["list", "get", "create", "delete", "update", "revoke", "verify", "rotate"].map((a) => [`tpm_policy:${a}`, true]),
+);
 
 function policy(over: Partial<TPMPolicy> = {}): TPMPolicy {
   return {
@@ -71,9 +78,11 @@ function policy(over: Partial<TPMPolicy> = {}): TPMPolicy {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   toasts.length = 0;
+  me.mockResolvedValue({ user_id: "u", username: "op", roles: ["admin"], permissions: ALL_TPM_POLICY, capabilities: {} });
+  await loadSession();
   // The list column count is fetched per policy via objects(); default to
   // empty so tests that don't care about counts don't need to stub it.
   objects.mockResolvedValue({ name: "", objects: [] });
@@ -101,7 +110,7 @@ describe("TpmPoliciesView", () => {
     expect(screen.getByText("firmware or PIN")).toBeInTheDocument();
     expect(screen.getByText("PCR sha256 [0, 7] + locality 0")).toBeInTheDocument();
     expect(screen.getByText("password")).toBeInTheDocument();
-    expect(screen.getByText("approved")).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Toggle auto-unseal for boot" })).toHaveTextContent("On");
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Objects bound to boot" })).toHaveTextContent("2"),
@@ -113,7 +122,7 @@ describe("TpmPoliciesView", () => {
 
     render(TpmPoliciesView);
 
-    expect(await screen.findByText("No TPM policies.")).toBeInTheDocument();
+    expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
   });
 
   it("surfaces a load error instead of a blank page", async () => {
@@ -129,9 +138,9 @@ describe("TpmPoliciesView", () => {
     create.mockResolvedValue(policy());
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "boot" } });
     await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
 
@@ -149,9 +158,9 @@ describe("TpmPoliciesView", () => {
     create.mockResolvedValue(policy());
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "extended" } });
     await fireEvent.input(screen.getByPlaceholderText("Description"), { target: { value: "kernel" } });
     await fireEvent.change(screen.getByRole("combobox"), { target: { value: "sha384" } });
@@ -175,9 +184,9 @@ describe("TpmPoliciesView", () => {
     create.mockResolvedValue(policy());
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "strict" } });
     await fireEvent.click(screen.getByRole("tab", { name: "Advanced", hidden: true }));
     await fireEvent.click(screen.getByRole("checkbox", { name: "Branch 1 locality condition", hidden: true }));
@@ -198,9 +207,9 @@ describe("TpmPoliciesView", () => {
     list.mockResolvedValue({ policies: [] });
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "empty" } });
     await fireEvent.click(screen.getByRole("tab", { name: "Advanced", hidden: true }));
     await fireEvent.click(screen.getByRole("button", { name: "+ Add branch", hidden: true }));
@@ -249,9 +258,9 @@ describe("TpmPoliciesView", () => {
     create.mockRejectedValue(new Error("policy name already exists"));
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create policy" })[0]!);
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "dup" } });
     await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
 
@@ -273,7 +282,7 @@ describe("TpmPoliciesView", () => {
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Verify boot" }));
 
     await waitFor(() => expect(verify).toHaveBeenCalledWith("boot"));
     expect(await screen.findByText('Verify "boot"')).toBeInTheDocument();
@@ -289,7 +298,7 @@ describe("TpmPoliciesView", () => {
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Update boot" }));
 
     await waitFor(() => expect(update).toHaveBeenCalledWith("boot"));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -302,7 +311,7 @@ describe("TpmPoliciesView", () => {
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Revoke boot" }));
 
     await waitFor(() => expect(revoke).toHaveBeenCalledWith("boot"));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -342,10 +351,10 @@ describe("TpmPoliciesView", () => {
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete boot" }));
 
     await waitFor(() => expect(del).toHaveBeenCalledWith("boot"));
-    expect(await screen.findByText("No TPM policies.")).toBeInTheDocument();
+    expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
   });
 
   it("surfaces the 409 conflict message listing the policy's assigned objects on delete", async () => {
@@ -355,7 +364,7 @@ describe("TpmPoliciesView", () => {
     render(TpmPoliciesView);
     await screen.findByText("boot");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete boot" }));
 
     await waitFor(() =>
       expect(toasts).toContainEqual({
@@ -370,7 +379,7 @@ describe("TpmPoliciesView", () => {
     rotateAuthority.mockResolvedValue({ generation: 2, authority_name: "ab12cd", epoch: 1 });
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
     await fireEvent.click(screen.getByRole("button", { name: "Rotate authority" }));
     expect(screen.getByText("Rotate policy authority?")).toBeInTheDocument();
@@ -384,7 +393,7 @@ describe("TpmPoliciesView", () => {
     list.mockResolvedValue({ policies: [] });
 
     render(TpmPoliciesView);
-    await screen.findByText("No TPM policies.");
+    await screen.findByText("No TPM policies yet.");
 
     await fireEvent.click(screen.getByRole("button", { name: "Rotate authority" }));
     await fireEvent.click(screen.getByRole("button", { name: "Cancel", hidden: true }));
