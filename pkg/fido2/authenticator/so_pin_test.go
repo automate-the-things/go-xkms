@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,6 +299,62 @@ func TestSOPINManager_ConcurrentDeriveKeyHeapBudget(t *testing.T) {
 	}
 	require.LessOrEqual(t, <-peak, uint64(budget),
 		"%d concurrent SO PIN derivations exceeded the heap budget", derivations)
+}
+
+// TestSOPINManager_ConcurrentDeriveKeySerialized counts the derivations in
+// flight through an injected Argon2id implementation, so it fails when
+// concurrent DeriveKey calls each hold a Memory-sized buffer at once.
+// It must not call t.Parallel: it replaces the package's derivation seam.
+func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
+	const derivations = 6
+
+	mgr := NewSOPINManager()
+	_, err := mgr.Initialize(testValidPIN)
+	require.NoError(t, err)
+
+	var inFlight, maxInFlight, calls atomic.Int32
+	var memories sync.Map
+	derive := argon2IDKey
+	argon2IDKey = func(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
+		calls.Add(1)
+		memories.Store(memory, struct{}{})
+		n := inFlight.Add(1)
+		for {
+			cur := maxInFlight.Load()
+			if n <= cur || maxInFlight.CompareAndSwap(cur, n) {
+				break
+			}
+		}
+		// Hold the derivation long enough for unserialized callers to overlap.
+		time.Sleep(20 * time.Millisecond)
+		defer inFlight.Add(-1)
+		return derive(password, salt, iterations, memory, threads, keyLen)
+	}
+	t.Cleanup(func() { argon2IDKey = derive })
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	keys := make([][]byte, derivations)
+	for i := range derivations {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			keys[i] = mgr.DeriveKey(testValidPIN)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for _, key := range keys {
+		require.Len(t, key, SOPINDerivedKeySize)
+		require.Equal(t, keys[0], key)
+	}
+	require.Equal(t, int32(derivations), calls.Load())
+	_, production := memories.Load(uint32(SOPINDefaultMemory))
+	require.True(t, production, "DeriveKey must request the production Argon2id memory cost")
+	require.Equal(t, int32(1), maxInFlight.Load(),
+		"concurrent SO PIN derivations must run one at a time")
 }
 
 func TestSOPINManager_BeginVerify(t *testing.T) {
