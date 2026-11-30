@@ -927,7 +927,10 @@ func (f *tenantCAKeyFactory) generateTenantLoginCAKey(ctx context.Context, base 
 	case err != nil:
 		return err
 	default:
-		if _, err = base.RotateKey(ctx, listed); err != nil {
+		// The key provider's own rotation: a cloud KMS adds a version to
+		// the retained key resource. xkms.Backend's RotateKey deletes and
+		// generates the name again, which a retained resource refuses.
+		if err = base.KeyProvider().RotateKey(ctx, listed); err != nil {
 			return fmt.Errorf("tenant login CA key factory: new version of retired key of tenant %q: %w", tenantID, err)
 		}
 	}
