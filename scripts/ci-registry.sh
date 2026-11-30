@@ -627,6 +627,9 @@ pool() {
   name=go-xkms-ci-$family
   label=$name:${tag##*:}
   target=$reg/$label
+  # The pool registry is read and written anonymously: a private client
+  # config keeps the runner's stored credentials and helpers out of it.
+  private_config
   if docker pull --quiet "$target" >/dev/null 2>&1; then
     echo "==> $label is in the pool registry already; nothing to build" >&2
   else
@@ -672,6 +675,7 @@ pull_pool() {
   local ref=$1 hold=$2
   check_ref "$ref"
   [[ $ref == "$(pool_registry)/go-xkms-ci-"* ]] || die "the reference is not a pool image"
+  private_config
   pull_hold "$ref" "$hold"
 }
 
