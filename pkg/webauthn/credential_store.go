@@ -562,7 +562,8 @@ func (s *daoCredentialStore) getRaw(ctx context.Context, credID []byte) (*creden
 // visible keeps the readable entities of one user: those saved outside a
 // first-credential claim, and the one saved under the user's committed
 // claim. A credential a stale claimer saved under a claim that was
-// recovered from it is never readable.
+// recovered from it is never readable, and is removed once the claim is
+// committed under another token.
 func (s *daoCredentialStore) visible(ctx context.Context, userID string, entities []*credentialEntity) ([]*credentialEntity, error) {
 	out := make([]*credentialEntity, 0, len(entities))
 	var committed *string
@@ -578,8 +579,13 @@ func (s *daoCredentialStore) visible(ctx context.Context, userID string, entitie
 			}
 			committed = &token
 		}
-		if *committed != "" && e.ClaimToken == *committed {
+		switch {
+		case *committed == "":
+		case e.ClaimToken == *committed:
 			out = append(out, e)
+		default:
+			// Its claim was committed under another token: remove it; it stays unreadable if this fails.
+			_, _ = s.creds.DeleteIfMatch(ctx, e)
 		}
 	}
 	return out, nil
