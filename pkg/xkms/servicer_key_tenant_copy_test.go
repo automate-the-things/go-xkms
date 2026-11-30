@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -357,4 +358,71 @@ func TestCopyKeyRefusesSubFloorRSASource(t *testing.T) {
 	_, imported := dstKP.importedKeys["weak-rsa-key-copy"]
 	assert.False(t, imported,
 		"the destination must never receive an import of a source key that fails the RSA floor")
+}
+
+// copyKeyUnsizedRSASource sets up a source backend holding an RSA key of
+// bits whose stored attributes carry KeySize 0, and copies it.
+func copyKeyUnsizedRSASource(t *testing.T, bits int) (*boostIEKeyProvider, error) {
+	t.Helper()
+	Reset()
+	t.Cleanup(Reset)
+
+	srcKP := newBoostIEKeyProvider()
+	srcStore := newMockKeyStore("hw-source")
+	srcStore.backend = srcKP
+
+	dstKP := newBoostIEKeyProvider()
+	dstStore := newMockKeyStore("software-dest")
+	dstStore.backend = dstKP
+
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends: map[string]Backend{
+			"hw-source":     srcStore,
+			"software-dest": dstStore,
+		},
+		DefaultBackend: "software-dest",
+	}))
+	svc, err := Get()
+	require.NoError(t, err)
+
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{
+		CN:            "unsized-rsa-key",
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 0},
+		Exportable:    true,
+	}
+	srcStore.keys[attrs.CN] = key
+	srcStore.keyAttrs[attrs.CN] = attrs
+	srcKP.keys[attrs.CN] = key
+	srcKP.keyAttrs[attrs.CN] = attrs
+
+	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+		SourceBackend: "hw-source",
+		SourceKeyID:   "unsized-rsa-key",
+		DestBackend:   "software-dest",
+		DestKeyID:     "unsized-rsa-key-copy",
+	})
+	return dstKP, err
+}
+
+func TestCopyKeyRefusesSubFloorRSASourceWithUnsetKeySize(t *testing.T) {
+	dstKP, err := copyKeyUnsizedRSASource(t, 1024)
+	require.Error(t, err)
+	var validation *ErrValidation
+	require.ErrorAs(t, err, &validation, "unexpected error: %v", err)
+	assert.True(t, errors.Is(err, ErrInvalidKeyAttributes))
+
+	_, imported := dstKP.importedKeys["unsized-rsa-key-copy"]
+	assert.False(t, imported,
+		"the destination must never receive an import of a source key that fails the RSA floor")
+}
+
+func TestCopyKeyAcceptsFloorRSASourceWithUnsetKeySize(t *testing.T) {
+	dstKP, err := copyKeyUnsizedRSASource(t, 2048)
+	require.NoError(t, err)
+
+	_, imported := dstKP.importedKeys["unsized-rsa-key-copy"]
+	assert.True(t, imported, "a source key at the RSA floor is copied")
 }
