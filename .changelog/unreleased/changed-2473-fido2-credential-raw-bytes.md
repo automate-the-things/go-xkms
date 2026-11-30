@@ -1,0 +1,1 @@
+- The fido2 auth factor Credential is documented and tested as the raw credential ID bytes.
