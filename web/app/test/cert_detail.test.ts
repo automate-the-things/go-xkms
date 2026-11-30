@@ -157,4 +157,22 @@ describe("CertDetailView", () => {
 
     expect(await screen.findByText(/certificate not found/)).toBeInTheDocument();
   });
+
+  it("shows an empty chain without an error when getChain fails", async () => {
+    getChain.mockRejectedValue(new Error("chain store unavailable"));
+    render(CertDetailView, { props: { id: "cert-1", tab: "chain" } });
+
+    expect(await screen.findByText("No chain is stored for this certificate.")).toBeInTheDocument();
+    expect(screen.queryByText(/chain store unavailable/)).toBeNull();
+  });
+
+  it("warns instead of toasting success when the clipboard write fails", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(CertDetailView, { props: { id: "cert-1", tab: "export" } });
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Copy PEM" }));
+    await waitFor(() => expect(toasts.map((t) => t.kind)).toEqual(["warning"]));
+    expect(toasts[0]!.message).toMatch(/clipboard/);
+  });
 });

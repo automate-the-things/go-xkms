@@ -173,6 +173,17 @@ export function parseHash(hash: string): Route {
       return { name: "not-found", params: {}, hash };
     }
   }
+  // Certificate detail: /#/certs/<id> or /#/certs/<id>/<tab>.
+  const cert = /^\/certs\/([^/]+)(?:\/(overview|chain|export))?$/.exec(path);
+  if (cert) {
+    try {
+      const params: Record<string, string> = { id: decodeURIComponent(cert[1] ?? "") };
+      if (cert[2]) params.tab = cert[2];
+      return { name: "certificates", params, hash };
+    } catch {
+      return { name: "not-found", params: {}, hash };
+    }
+  }
   return { name: "not-found", params: {}, hash };
 }
 

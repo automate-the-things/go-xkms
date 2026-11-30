@@ -39,6 +39,7 @@
   import UserDetailView from "$views/UserDetailView.svelte";
   import TpmPolicyDetailView from "$views/TpmPolicyDetailView.svelte";
   import CertificatesView from "$views/CertificatesView.svelte";
+  import CertDetailView from "$views/CertDetailView.svelte";
   import CertImportView from "$views/CertImportView.svelte";
   import PinView from "$views/PinView.svelte";
   import PinSetupView from "$views/PinSetupView.svelte";
@@ -101,7 +102,11 @@
       <KeysView />
     {:else if routerStore.name === "keyVersions"}<KeyVersionsView />
     {:else if routerStore.name === "certificates"}
-      <CertificatesView />
+      {#if routerStore.params.id}
+        <CertDetailView id={routerStore.params.id} tab={routerStore.params.tab ?? "overview"} />
+      {:else}
+        <CertificatesView />
+      {/if}
     {:else if routerStore.name === "certImport"}<CertImportView />
     {:else if routerStore.name === "ca"}
       <CaView />
