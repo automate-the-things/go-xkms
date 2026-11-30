@@ -52,6 +52,11 @@ var errBackendPINNotBarrierSealed = errors.New("server: backend PIN strategy sea
 // keystore after start-up (docs/SPEC.md:78).
 var ErrBackendPINManualUnavailable = errors.New("server: backend PIN strategy manual is unavailable: the unseal request carries no backend PIN")
 
+// ErrBackendPINCredentialInTPMCustody refuses an operator submission to a
+// backend PIN credential the tpm2 strategy holds in TPM custody: the
+// plaintext would be stored under the barrier beside the TPM-sealed copy.
+var ErrBackendPINCredentialInTPMCustody = errors.New("server: the backend PIN credential is held in TPM custody; a plaintext submission is refused")
+
 // backendPINDir is <datastore>/pin, the directory pinselect persists the
 // backend PIN strategy record in (beside the qrdb PIN strategy record).
 func (s *Server) backendPINDir() string {
@@ -270,6 +275,7 @@ func (s *Server) installBackendPIN(strategy pinselect.BackendPINStrategy) {
 		s.rngBackendPIN = pinselect.NewBackendPIN(strategy,
 			s.backendPINRelease(strategy, s.rngBackendPINSecret, &s.rngBackendPINTPMCustody))
 	}
+	s.guardBackendPINCredentials(strategy)
 	// Zeroize at every seal of the running barrier, not only at shutdown:
 	// the barrier runs this before it wipes its own root key.
 	if s.barrier != nil {
@@ -277,6 +283,35 @@ func (s *Server) installBackendPIN(strategy pinselect.BackendPINStrategy) {
 			return s.SealBackendPIN()
 		})
 	}
+}
+
+// guardBackendPINCredentials refuses operator submissions to the PIN
+// credentials while tpm2 holds a PIN not stored in the TPM: each would put
+// a plaintext copy back under the barrier. Other strategies remove the check.
+func (s *Server) guardBackendPINCredentials(strategy pinselect.BackendPINStrategy) {
+	svc, ok := s.backendPINCredentialStore().(*credentialspkg.Service)
+	if !ok || svc == nil {
+		return
+	}
+	if strategy != pinselect.BackendPINTPM2 || s.backendPINStore() == pinselect.BackendPINTPM2 {
+		svc.SetSubmitGuard(nil)
+		return
+	}
+	protected := map[string]bool{}
+	for _, p := range s.activeBackendPINSecrets() {
+		if p.secret == nil {
+			continue
+		}
+		if name, ok := backendPINCredentialName(p.secret.Raw); ok {
+			protected[name] = true
+		}
+	}
+	svc.SetSubmitGuard(func(name string) error {
+		if protected[name] {
+			return ErrBackendPINCredentialInTPMCustody
+		}
+		return nil
+	})
 }
 
 // separateRNGPKCS11PIN reports an active RNG PIN beside an enabled key

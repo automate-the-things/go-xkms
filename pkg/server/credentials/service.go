@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -117,6 +118,18 @@ type Service struct {
 	// barrier is set under the barrier strategy: DeleteCredential reads the
 	// version metadata from it so a delete never leaves history behind.
 	barrier *seal.Barrier
+	// submitGuard, when set, may refuse an operator submission by name.
+	submitGuard atomic.Pointer[func(name string) error]
+}
+
+// SetSubmitGuard installs a check SubmitCredential runs on each name; a
+// non-nil error refuses the submission. nil removes the check.
+func (s *Service) SetSubmitGuard(guard func(name string) error) {
+	if guard == nil {
+		s.submitGuard.Store(nil)
+		return
+	}
+	s.submitGuard.Store(&guard)
 }
 
 // go-qrdb's barrier credential key layout: the current value at
@@ -196,6 +209,11 @@ func (s *Service) SubmitCredential(ctx context.Context, name string, value []byt
 	}
 	if Internal(name) {
 		return ErrReservedCredentialName
+	}
+	if guard := s.submitGuard.Load(); guard != nil {
+		if err := (*guard)(name); err != nil {
+			return err
+		}
 	}
 	if s.strategy == StrategyManual {
 		names, err := s.store.ListCredentials(ctx)

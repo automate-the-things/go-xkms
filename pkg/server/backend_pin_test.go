@@ -537,7 +537,8 @@ func TestBackendPINTPMCustody_RefusesCredentialResubmission(t *testing.T) {
 	s.config.Backends.PKCS11.Pin = pv
 	s.installBackendPIN(pinselect.BackendPINTPM2)
 
-	require.Error(t, svc.SubmitCredential(ctx, name, []byte("backend-pin-1")), "a plaintext PIN resubmission is refused")
+	require.ErrorIs(t, svc.SubmitCredential(ctx, name, []byte("backend-pin-1")), ErrBackendPINCredentialInTPMCustody,
+		"a plaintext PIN resubmission is refused")
 	buf, err := svc.RetrieveCredentialBuffer(ctx, name)
 	require.NoError(t, err)
 	got, err := secure.CopyOut(buf)
