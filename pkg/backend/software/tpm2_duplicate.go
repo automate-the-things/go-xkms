@@ -111,6 +111,9 @@ func tpm2DuplicateAreas(privateKey any, keyType types.KeyType) (*tpm2.TPMTPublic
 			return nil, nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: "TPM2_DUPLICATE needs a two-prime RSA key"}
 		}
 		bits := key.N.BitLen()
+		if err := types.ValidateRSAKeySize(bits); err != nil {
+			return nil, nil, err
+		}
 		exponent := uint32(key.E)
 		if key.E == 65537 {
 			exponent = 0 // TPM 2.0 encodes the default exponent as zero
