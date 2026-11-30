@@ -87,6 +87,8 @@ func validateCORSOrigin(origin string) error {
 		// An IPv6 literal must be bracketed; do not rely on url.Parse
 		// (or its GODEBUG settings) to refuse scheme://::1.
 		return refuse("IPv6 host must be bracketed (scheme://[addr][:port])")
+	} else if !validOriginHostname(u.Hostname()) {
+		return refuse("host must be a DNS name or IPv4 address in ASCII (letters, digits, '-', '_', non-empty dot-separated labels)")
 	}
 	if strings.HasSuffix(u.Host, ":") {
 		return refuse("port must be 1-65535 (empty port after \":\")")
@@ -101,4 +103,26 @@ func validateCORSOrigin(origin string) error {
 		return refuse("must be the exact lowercase scheme://host[:port] a browser sends")
 	}
 	return nil
+}
+
+// validOriginHostname reports whether h is a domain or IPv4 host in the ASCII form a browser serializes.
+func validOriginHostname(h string) bool {
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
