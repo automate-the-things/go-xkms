@@ -358,6 +358,40 @@ func TestTransparencyLog_AppendFailureLeavesRevocation(t *testing.T) {
 	require.Error(t, err, "the revocation's cleanup still runs")
 }
 
+// A revocation whose append failed keeps a pending append: a retry of
+// Revoke or RevokeCert appends the entry once, then appends nothing more.
+func TestTransparencyLog_RetryRecoversFailedRevocationAppend(t *testing.T) {
+	f := newTLogFixture(t)
+	issue := func(t *testing.T, cn string) *x509.Certificate {
+		issued, err := f.ca.IssueCertificate(f.ctx, &CertificateRequest{Subject: Subject{CommonName: cn}, Valid: 30, TenantID: testTenant})
+		require.NoError(t, err)
+		return issued.Certificate
+	}
+	revoke := issue(t, "tlog-revoke-recover")
+	revokeCert := issue(t, "tlog-revoke-cert-recover")
+
+	f.ca.SetTransparencyLog(f.missing)
+	require.ErrorIs(t, f.ca.Revoke(f.ctx, revoke.SerialNumber, 1), ErrTransparencyLogEntryMissing)
+	require.ErrorIs(t, f.ca.RevokeCert(f.ctx, revokeCert, RevokeOptions{Reason: 4}), ErrTransparencyLogEntryMissing)
+
+	// A retry while the log still fails reports the append failure again.
+	require.ErrorIs(t, f.ca.Revoke(f.ctx, revoke.SerialNumber, 1), ErrTransparencyLogEntryMissing)
+
+	f.ca.SetTransparencyLog(f.log)
+	before := f.size(t)
+	require.ErrorIs(t, f.ca.Revoke(f.ctx, revoke.SerialNumber, 1), ErrAlreadyRevoked)
+	f.requireOneEntry(t, before, tlog.Revoked{Serial: revoke.SerialNumber, Reason: 1})
+
+	before = f.size(t)
+	require.ErrorIs(t, f.ca.RevokeCert(f.ctx, revokeCert, RevokeOptions{Reason: 4}), ErrAlreadyRevoked)
+	f.requireOneEntry(t, before, tlog.Revoked{Serial: revokeCert.SerialNumber, Reason: 4})
+
+	before = f.size(t)
+	require.ErrorIs(t, f.ca.Revoke(f.ctx, revoke.SerialNumber, 1), ErrAlreadyRevoked)
+	require.ErrorIs(t, f.ca.RevokeCert(f.ctx, revokeCert, RevokeOptions{Reason: 4}), ErrAlreadyRevoked)
+	require.Equal(t, before, f.size(t), "a reconciled append is not repeated")
+}
+
 func TestTransparencyLog_RevocationReasonOutOfRange(t *testing.T) {
 	f := newTLogFixture(t)
 	issued, err := f.ca.IssueCertificate(f.ctx, &CertificateRequest{Subject: Subject{CommonName: "tlog-reason"}, Valid: 30, TenantID: testTenant})
