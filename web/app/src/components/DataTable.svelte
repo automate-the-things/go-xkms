@@ -15,8 +15,11 @@
      * same context when they land inside the table directly.
      */
     caption?: string;
+    /** Content rendered before the value in the leadColumn cell of each row. */
+    lead?: import("svelte").Snippet<[Record<string, unknown>]>;
+    leadColumn?: string;
   }
-  let { columns, rows, emptyMessage = "No records.", onRowClick, caption }: Props = $props();
+  let { columns, rows, emptyMessage = "No records.", onRowClick, caption, lead, leadColumn }: Props = $props();
 
   function cell(row: Record<string, unknown>, key: string): string {
     const v = row[key];
@@ -57,7 +60,9 @@
             onkeydown={onRowClick ? (e: KeyboardEvent) => onRowKeydown(e, row) : undefined}
           >
             {#each columns as col (col.key)}
-              <td>{cell(row, col.key)}</td>
+              <td>
+                {#if lead && col.key === leadColumn}{@render lead(row)}{/if}{cell(row, col.key)}
+              </td>
             {/each}
           </tr>
         {/each}
