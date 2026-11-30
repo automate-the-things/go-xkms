@@ -58,3 +58,17 @@ func TestPolicyFollowUpsUseCreatedPolicyName(t *testing.T) {
 		}
 	}
 }
+
+// TestClusterWorkflowRemovesSpareBeforeAdd checks the existing spare replica is
+// removed before it is added back.
+func TestClusterWorkflowRemovesSpareBeforeAdd(t *testing.T) {
+	names := make([]string, 0)
+	for _, cmd := range ClusterCommands() {
+		names = append(names, cmd.Name)
+	}
+	remove := slices.Index(names, "cluster-remove")
+	add := slices.Index(names, "cluster-add")
+	require.NotEqual(t, -1, remove, "cluster-remove not defined")
+	require.NotEqual(t, -1, add, "cluster-add not defined")
+	assert.Less(t, remove, add, "cluster workflow adds the existing spare replica before removing it: %v", names)
+}
