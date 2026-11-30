@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -423,6 +426,65 @@ func TestBarrierSink_AmbiguousPutWithForeignRecordRefusesAppends(t *testing.T) {
 	raw, err := be.Get(ctx, recordKey(2))
 	require.NoError(t, err)
 	assert.Equal(t, `{"action":"foreign"}`, string(raw), "the stored record is not overwritten")
+}
+
+// blockingPutBackend parks the first record Put after arm until release is closed.
+type blockingPutBackend struct {
+	xkms.StorageBackend
+	armed            atomic.Bool
+	entered, release chan struct{}
+}
+
+func (f *blockingPutBackend) Put(ctx context.Context, key string, value []byte) error {
+	if key != checkpointKey && f.armed.CompareAndSwap(true, false) {
+		close(f.entered)
+		<-f.release
+	}
+	return f.StorageBackend.Put(ctx, key, value)
+}
+
+// Close waits for an in-flight append before it releases the writer lock,
+// and the sink refuses appends once closed.
+func TestBarrierSink_CloseDuringAppendWaitsAndRefusesLaterAppends(t *testing.T) {
+	ctx := context.Background()
+	be := newSinkBackend(t)
+	lock := filepath.Join(t.TempDir(), "audit.lock")
+	fb := &blockingPutBackend{StorageBackend: be, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(fb.release) }) }
+	t.Cleanup(release)
+
+	first, err := OpenBarrierSink(ctx, fb, 100, WithWriterLock(lock))
+	require.NoError(t, err)
+	fb.armed.Store(true)
+	ev := xkms.QRDBNodeAuditEvent{Actor: "xkey", Resource: "xkey", Action: "op", Outcome: "success"}
+	emitErr := make(chan error, 1)
+	go func() { emitErr <- first.Emit(ctx, ev) }()
+	<-fb.entered
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- first.Close() }()
+	select {
+	case err := <-closeErr:
+		t.Fatalf("Close returned while an append was in flight: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	_, err = OpenBarrierSink(ctx, be, 100, WithWriterLock(lock))
+	require.ErrorIs(t, err, ErrAuditWriterLocked, "the writer lock is held until the append finishes")
+
+	release()
+	require.NoError(t, <-emitErr)
+	require.NoError(t, <-closeErr)
+	require.Error(t, first.Emit(ctx, ev), "a closed sink refuses appends")
+
+	second, err := OpenBarrierSink(ctx, be, 100, WithWriterLock(lock))
+	require.NoError(t, err)
+	defer func() { _ = second.Close() }()
+	emitN(t, second, 1)
+	require.NoError(t, second.VerifyChain(ctx))
+	page, err := second.Query(ctx, xkms.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	assert.Len(t, page.Events, 2, "no record was overwritten")
 }
 
 // faultBackend fails the record Put or the Delete numbered failPut /
