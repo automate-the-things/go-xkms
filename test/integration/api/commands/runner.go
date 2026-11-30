@@ -489,8 +489,8 @@ func commandOverrides(cmd CommandDefinition, protocol ProtocolType, runID int64,
 			// BuildCommandArgs reads non-positional overrides by flag.
 			overrides[arg.Flag] = fmt.Sprintf("%s-%s-%d", arg.Value, protocol, runID)
 		}
-		// A TPM policy name is unique per tenant, so it is made unique per protocol+run.
-		if arg.IsPositional && cmd.Name == "tpm-policy-create" {
+		// A TPM policy name is unique per tenant, so every policy command uses the per protocol+run name.
+		if arg.IsPositional && arg.Description == "Policy name" && cmd.Category == CategoryPolicy {
 			overrides[arg.Description] = fmt.Sprintf("%s-%s-%d", arg.Value, protocol, runID)
 		}
 		if strings.Contains(arg.Value, MatrixWorkDir) {
