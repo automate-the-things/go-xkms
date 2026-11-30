@@ -1,0 +1,1 @@
+- **RSA minimum key size is enforced on TPM 2.0 key import.** Importing a duplicated RSA key into the TPM 2.0 backend now checks its size against the RSA minimum before the TPM import runs, and a key below it is refused with the RSA key size error.

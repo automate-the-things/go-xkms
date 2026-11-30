@@ -348,6 +348,15 @@ func (b *Backend) importDuplicate(encoded []byte) (*tpm2.TPMTPublic, tpm2.TPM2BP
 	if err != nil {
 		return nil, tpm2.TPM2BPrivate{}, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to parse duplicated public: %v", err)}
 	}
+	if public.Type == tpm2.TPMAlgRSA {
+		rsaParms, err := public.Parameters.RSADetail()
+		if err != nil {
+			return nil, tpm2.TPM2BPrivate{}, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to read duplicated RSA parameters: %v", err)}
+		}
+		if err := types.ValidateRSAKeySize(int(rsaParms.KeyBits)); err != nil {
+			return nil, tpm2.TPM2BPrivate{}, err
+		}
+	}
 
 	srkName, _, err := b.srkPublicContents()
 	if err != nil {
