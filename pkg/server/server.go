@@ -1002,6 +1002,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 				s.closeBackends()
 				return nil, attErr
 			}
+			if s.trustRoots != nil {
+				// A store-backed format whose roots were all withdrawn stays unregistered, so its attestations are refused.
+				for format, verifier := range verifiers {
+					if verifier != nil && verifier.TrustAnchorCount() == 0 {
+						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
+						delete(verifiers, format)
+					}
+				}
+			}
 			if attErr := svc.SetAttestationVerifiers(verifiers); attErr != nil {
 				cancel()
 				s.closeBackends()
