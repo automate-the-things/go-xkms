@@ -15,9 +15,11 @@ package mcp
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
 // The attestation.endorsement.*, attestation.reference_values.* and
@@ -36,6 +38,9 @@ func attestationAppraisalCall[P, R any](s *Server, ctx context.Context, req *JSO
 // mapAttestationAppraisalError converts an appraisal API error into a
 // *KeyOpError.
 func mapAttestationAppraisalError(err error, operation string) error {
+	if errors.Is(err, appraisal.ErrEvidenceRefused) {
+		operation = appraisal.EvidenceRefusedCode + ": " + operation
+	}
 	return mapClassifiedError(err, operation, apierrors.AttestationAppraisalClassOf)
 }
 

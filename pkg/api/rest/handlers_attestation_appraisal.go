@@ -15,6 +15,7 @@ package rest
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
@@ -40,7 +41,24 @@ func NewAttestationAppraisalHandlers(servicer transport.AttestationAppraisalServ
 // respondAppraisal writes resp with status, or the response of err
 // classified through apierrors.AttestationAppraisalClassOf.
 func respondAppraisal[R any](w http.ResponseWriter, resp R, err error, status int) {
+	if errors.Is(err, appraisal.ErrEvidenceRefused) {
+		writeEvidenceRefused(w, err)
+		return
+	}
 	respondClassified(w, resp, err, status, apierrors.AttestationAppraisalClassOf)
+}
+
+// writeEvidenceRefused writes 400 for a refused device evidence, with
+// appraisal.EvidenceRefusedCode as the reason a remote client restores.
+func writeEvidenceRefused(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	resp := ErrorResponse{
+		Error:  clientErrorText(w, err, http.StatusBadRequest),
+		Code:   http.StatusBadRequest,
+		Reason: appraisal.EvidenceRefusedCode,
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // respondAppraisalDeleted writes 204, or the response of err.

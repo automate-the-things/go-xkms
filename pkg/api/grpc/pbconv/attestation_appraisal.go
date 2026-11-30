@@ -15,6 +15,11 @@ package pbconv
 
 import (
 	"context"
+	"errors"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -433,6 +438,43 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	return AttestationResultFromProto(resp), nil
 }
 
+// EvidenceRefusalFromStatus returns err as an *appraisal.RemoteEvidenceRefusedError
+// when its status details carry appraisal.EvidenceRefusedCode, and err
+// unchanged otherwise.
+func EvidenceRefusalFromStatus(err error) error {
+	st, ok := status.FromError(err)
+	if !ok {
+		return err
+	}
+	for _, d := range st.Details() {
+		if info, isInfo := d.(*errdetails.ErrorInfo); isInfo && info.GetReason() == appraisal.EvidenceRefusedCode {
+			return &appraisal.RemoteEvidenceRefusedError{Cause: err}
+		}
+	}
+	return err
+}
+
+// EvidenceRefusalStatus returns the gRPC status of a classified appraisal
+// error, with appraisal.EvidenceRefusedCode in its details when err is a
+// device evidence refusal.
+func EvidenceRefusalStatus(code codes.Code, err error) error {
+	st := status.New(code, err.Error())
+	if !errors.Is(err, appraisal.ErrEvidenceRefused) {
+		return st.Err()
+	}
+	withInfo, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+		Reason: appraisal.EvidenceRefusedCode,
+		Domain: EvidenceRefusalDomain,
+	})
+	if detailErr != nil {
+		return st.Err()
+	}
+	return withInfo.Err()
+}
+
+// EvidenceRefusalDomain is the ErrorInfo domain of a device evidence refusal.
+const EvidenceRefusalDomain = "xkms.attestation"
+
 // AppraiseAndroidKeyAttestation appraises an Android Key Attestation chain.
 func (c AttestationAppraisalClient) AppraiseAndroidKeyAttestation(ctx context.Context, req *transport.AppraiseAndroidKeyAttestationRequest) (*transport.AttestationResult, error) {
 	if req == nil {
@@ -440,7 +482,7 @@ func (c AttestationAppraisalClient) AppraiseAndroidKeyAttestation(ctx context.Co
 	}
 	resp, err := c.Client.AppraiseAndroidKeyAttestation(ctx, AppraiseAndroidKeyAttestationRequestToProto(req))
 	if err != nil {
-		return nil, err
+		return nil, EvidenceRefusalFromStatus(err)
 	}
 	return AttestationResultFromProto(resp), nil
 }
@@ -452,7 +494,7 @@ func (c AttestationAppraisalClient) AppraiseEKCertificate(ctx context.Context, r
 	}
 	resp, err := c.Client.AppraiseEKCertificate(ctx, AppraiseEKCertificateRequestToProto(req))
 	if err != nil {
-		return nil, err
+		return nil, EvidenceRefusalFromStatus(err)
 	}
 	return AttestationResultFromProto(resp), nil
 }

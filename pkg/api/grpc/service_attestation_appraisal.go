@@ -53,7 +53,7 @@ func attestationAppraisalCall[R any](s *Service, call func(*xkms.XKMSService) (R
 // status error. Anything the table does not classify is an internal fault.
 func mapAttestationAppraisalError(err error) error {
 	if class, ok := apierrors.AttestationAppraisalClassOf(err); ok {
-		return status.Error(grpcCodeForClass(class), err.Error())
+		return pbconv.EvidenceRefusalStatus(grpcCodeForClass(class), err)
 	}
 	return status.Error(codes.Internal, err.Error())
 }

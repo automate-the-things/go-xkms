@@ -127,6 +127,26 @@ func (e *EvidenceRefusedError) Error() string {
 // Unwrap returns ErrEvidenceRefused and the verification failure.
 func (e *EvidenceRefusedError) Unwrap() []error { return []error{ErrEvidenceRefused, e.Cause} }
 
+// EvidenceRefusedCode is the wire code a server sends with a device evidence
+// refusal, so a remote client can restore ErrEvidenceRefused.
+const EvidenceRefusedCode = "EVIDENCE_REFUSED"
+
+// RemoteEvidenceRefusedError is a device evidence refusal a remote server
+// reported with EvidenceRefusedCode. It matches ErrEvidenceRefused and the
+// transport error that carried it.
+type RemoteEvidenceRefusedError struct {
+	// Cause is the transport error the refusal arrived as.
+	Cause error
+}
+
+// Error returns the transport error's message.
+func (e *RemoteEvidenceRefusedError) Error() string { return e.Cause.Error() }
+
+// Unwrap returns ErrEvidenceRefused and the transport error.
+func (e *RemoteEvidenceRefusedError) Unwrap() []error {
+	return []error{ErrEvidenceRefused, e.Cause}
+}
+
 // AKIntermediateError reports a nil entry in the attestation key
 // intermediates of host or container evidence.
 type AKIntermediateError struct {
