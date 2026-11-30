@@ -217,11 +217,12 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		userResolver token.UserResolver
 	)
 	if p.QRDBClient != nil {
-		qs, storeErr := token.NewQRDBRefreshStore(p.QRDBClient.KV())
+		// The store binds each call itself, so its bookkeeping stays in system storage.
+		qs, storeErr := token.NewQRDBRefreshStore(p.QRDBClient.KV(), token.WithCallContext(token.CallContext(p.CallContext)))
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		refreshStore = bindRefreshStore(qs, p.CallContext)
+		refreshStore = qs
 		if p.NodeUsers != nil {
 			userResolver = auth.NewQRDBUserResolver(auth.NewNodeUserClient(p.NodeUsers))
 		} else {
