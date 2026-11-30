@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -207,6 +208,13 @@ func TestModule_HostMount_DefaultAuthorizerKeepsDelegatedGrants(t *testing.T) {
 	require.Error(t, err, "a refused invite leaves no account behind")
 }
 
+// singleStoreResolver resolves every tenant to one KV store.
+type singleStoreResolver struct{ store qrdbsdk.KVStore }
+
+func (r singleStoreResolver) Resolve(context.Context, string) (qrdbsdk.KVStore, error) {
+	return r.store, nil
+}
+
 // inviteDenyingTarget is a host target-aware authorizer that refuses
 // users:invite and admits every other permission.
 type inviteDenyingTarget struct{}
@@ -225,6 +233,9 @@ func TestModule_HostMount_TenantTargetEnforcedWithoutQRDBClient(t *testing.T) {
 	require.NoError(t, err)
 	m.SetTenantTargetAuthorizer(inviteDenyingTarget{})
 	svc.SetUserClients(client.Users(), client.Roles())
+	invites, err := invitetest.New(singleStoreResolver{store: qrdbsdk.NewMemoryKVStore()})
+	require.NoError(t, err)
+	svc.SetInviteStore(invites)
 	m.hostStores(svc)
 	require.NotNil(t, svc.Authorizer(), "the host's authorizer is wired without a qrdb client")
 
