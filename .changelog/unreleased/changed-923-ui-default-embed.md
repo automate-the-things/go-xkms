@@ -1,0 +1,1 @@
+- **xkmsd embeds the web console by default.** Every default `xkmsd` build serves the console at `/ui/`; the `ui` build tag and `make build-ui` are gone. The `noui` build tag gives the headless binary for installers, initrd images and minimal appliances (`make build-server-noui`, `make release-server-noui`); it answers 404 at `/ui/`.
