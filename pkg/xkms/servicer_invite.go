@@ -467,7 +467,9 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	}
 	// The claim is committed before anything is redeemed or bound: a claim
 	// whose lease ran out and that a WebAuthn finish recovered meanwhile
-	// fails this commit, and the request is refused with nothing bound.
+	// fails this commit, and the request is refused with nothing bound. The
+	// committed claim keeps a lease until Finalize, so a process that exits
+	// before the binding commits leaves a claim a later enrolment recovers.
 	if claim != nil {
 		if err := claim.Commit(context.WithoutCancel(ctx), nil); err != nil {
 			if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
@@ -504,6 +506,11 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 			return nil, ErrInviteUnusable
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
+	}
+	// The account is active: a claim left leased (lost or not finalized)
+	// enrols nothing more, since every enrolment requires a pending account.
+	if claim != nil {
+		_ = claim.Finalize(context.WithoutCancel(ctx))
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
 }

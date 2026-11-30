@@ -161,7 +161,9 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 		}
 		return nil, WrapError("read first-credential claim", err)
 	}
-	if !held.Pending || s.now().UnixNano() < held.ExpiresAt {
+	// A committed claim with no lease is final; one with a lease is an
+	// activation without a credential, recoverable like a pending claim.
+	if (!held.Pending && held.ExpiresAt == 0) || s.now().UnixNano() < held.ExpiresAt {
 		return nil, ErrFirstCredentialClaimed
 	}
 	saved, err := s.creds.Find(ctx).Where("UserID = ?", claim.UserID).Execute()
@@ -174,6 +176,9 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 			// A credential saved outside any claim: the account has one.
 			return nil, ErrFirstCredentialClaimed
 		case held.Token:
+			if !held.Pending {
+				return nil, ErrFirstCredentialClaimed
+			}
 			// The crashed claimer saved its credential but never committed:
 			// roll its claim forward so the account keeps that credential.
 			committed := &firstCredentialClaimEntity{ID: held.ID, UserID: held.UserID, Token: held.Token}
@@ -210,6 +215,10 @@ func (c *daoFirstCredentialClaim) Commit(ctx context.Context, cred *Credential) 
 	// The committed claim keeps the token: it is what makes the credential
 	// saved under this claim readable.
 	committed := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	if cred == nil {
+		// An activation that stores no credential keeps a lease until Finalize.
+		committed.ExpiresAt = c.store.now().Add(firstCredentialClaimLease).UnixNano()
+	}
 	swapped, err := c.store.claims.CompareAndSwap(ctx, c.claim, committed)
 	if err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return WrapError("commit first-credential claim", err)
@@ -233,6 +242,29 @@ func (c *daoFirstCredentialClaim) Commit(ctx context.Context, cred *Credential) 
 		return err
 	}
 	return ErrFirstCredentialClaimed
+}
+
+// Finalize drops the lease a credential-less Commit left on this claim, so
+// it is never recovered. It returns ErrFirstCredentialClaimed when another
+// ceremony recovered the claim after the lease ran out.
+func (c *daoFirstCredentialClaim) Finalize(ctx context.Context) error {
+	ctx = credentialScope(ctx)
+	if c.claim.Pending {
+		return ErrFirstCredentialClaimed
+	}
+	if c.claim.ExpiresAt == 0 {
+		return nil
+	}
+	final := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	swapped, err := c.store.claims.CompareAndSwap(ctx, c.claim, final)
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return WrapError("finalize first-credential claim", err)
+	}
+	if !swapped {
+		return ErrFirstCredentialClaimed
+	}
+	c.claim = final
+	return nil
 }
 
 // Save persists cred, the account's first credential, bound to this claim:

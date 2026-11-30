@@ -165,6 +165,11 @@ type FirstCredentialClaim interface {
 	// and returns ErrFirstCredentialClaimed: only the recoverer's credential
 	// stays.
 	Commit(ctx context.Context, cred *Credential) error
+	// Finalize makes a claim committed without a credential permanent once
+	// the activation it guards has committed; until then the claim is
+	// recoverable after its lease. It returns ErrFirstCredentialClaimed when
+	// another ceremony recovered the claim meanwhile.
+	Finalize(ctx context.Context) error
 	// Release drops the claim after a failed save. It drops only this
 	// claim, never one another ceremony recovered from it.
 	Release(ctx context.Context) error
