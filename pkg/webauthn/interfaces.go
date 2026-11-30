@@ -106,7 +106,8 @@ type CredentialStore interface {
 	GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error)
 
 	// Update updates an existing credential (e.g., sign counter, last used).
-	// Returns ErrCredentialNotFound if the credential does not exist.
+	// Returns ErrCredentialNotFound if the credential does not exist, and
+	// ErrCredentialUpdateConflict if cred's sign counter is below the stored one.
 	Update(ctx context.Context, cred *Credential) error
 
 	// UpdateSignCount updates cred only while the stored sign counter still

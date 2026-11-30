@@ -747,6 +747,9 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	cred.LastUsedAt = time.Now().UTC()
 
 	if err := s.creds.Update(ctx, cred); err != nil {
+		if errors.Is(err, ErrCredentialUpdateConflict) {
+			return nil, nil, NewVerificationError("update credential", err)
+		}
 		return nil, nil, WrapError("update credential", err)
 	}
 

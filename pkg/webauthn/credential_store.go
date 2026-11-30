@@ -111,7 +111,8 @@ func (s *daoCredentialStore) GetByCredentialID(ctx context.Context, credID []byt
 // belong to the user the update names (ErrCredentialNotFound,
 // ErrCredentialOwnerMismatch). The write is a CompareAndSwap against the
 // record that was checked, so a credential deleted or replaced concurrently
-// is never resurrected or reassigned by a stale update
+// is never resurrected or reassigned by a stale update, and a sign counter
+// lower than the stored one is refused, so the counter never moves back
 // (ErrCredentialUpdateConflict).
 func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error {
 	if cred == nil || len(cred.ID) == 0 {
@@ -123,6 +124,9 @@ func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error
 	}
 	if !bytes.Equal(existing.Credential.UserID, cred.UserID) {
 		return ErrCredentialOwnerMismatch
+	}
+	if cred.Authenticator.SignCount < existing.Credential.Authenticator.SignCount {
+		return ErrCredentialUpdateConflict
 	}
 	next := newCredentialEntity(cred)
 	next.SetEntityID(existing.EntityID())
