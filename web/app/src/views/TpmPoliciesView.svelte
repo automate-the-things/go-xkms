@@ -84,6 +84,11 @@
   let detailLoading = $state(false);
   let detailErr = $state<string | null>(null);
 
+  let deleteName = $state<string | null>(null);
+  let deleteTyped = $state("");
+  let deleteBusy = $state(false);
+  let deleteErr = $state<string | null>(null);
+
   let showRotateConfirm = $state(false);
   let rotateBusy = $state(false);
 
@@ -250,17 +255,28 @@
     }
   }
 
-  async function del(name: string): Promise<void> {
+  function openDelete(name: string): void {
     if (!allowed("delete")) return;
+    deleteName = name;
+    deleteTyped = "";
+    deleteErr = null;
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (!allowed("delete") || deleteName === null || deleteTyped !== deleteName) return;
+    const name = deleteName;
+    deleteBusy = true;
+    deleteErr = null;
     try {
       await getSDKClient().tpmPolicies.delete(name);
-      showToast("success", `TPM policy "${name}" deleted.`);
+      showToast("success", `Policy "${name}" deleted.`);
+      deleteName = null;
       await load();
     } catch (e) {
-      // A policy still assigned to objects is refused with 409; the
-      // server's message lists them, so surfacing it verbatim tells the
-      // operator exactly what to unassign first.
-      showToast("error", e instanceof Error ? e.message : String(e));
+      // A policy still bound to objects is refused with 409 and the message lists them.
+      deleteErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      deleteBusy = false;
     }
   }
 
@@ -393,7 +409,7 @@
               <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
-              <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => del(p.name)}>Delete</button>
+              <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
             </td>
           </tr>
         {/each}
@@ -615,6 +631,47 @@
       {/if}
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (detailName = null)}>Close</button>
+      </div>
+  </Modal>
+{/if}
+
+{#if deleteName !== null}
+  <Modal open={deleteName !== null} onClose={() => (deleteName = null)} labelledby="delete-policy-title">
+      <h3 id="delete-policy-title" class="text-lg font-semibold mb-4">Delete policy "{deleteName}"?</h3>
+      {#if deleteErr}
+        <Alert kind="error" class="mb-3">
+          <div>
+            <p class="font-semibold">Could not delete policy "{deleteName}".</p>
+            <p class="text-sm"><span>{deleteErr}</span></p>
+            <p class="text-sm">Unbind the keys and sealed objects that use it, then delete it again.</p>
+          </div>
+        </Alert>
+      {/if}
+      <p class="text-sm text-base-content/80 mb-3">
+        Deleting a policy cannot be undone. Keys and sealed objects bound to it must be unbound first.
+      </p>
+      <label class="form-control w-full">
+        <span class="label-text mb-1">Type {deleteName} to confirm</span>
+        <input
+          class="input input-bordered w-full"
+          aria-label={`Type ${deleteName} to confirm`}
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={deleteTyped}
+        />
+      </label>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => (deleteName = null)} disabled={deleteBusy}>Cancel</button>
+        {#if deleteBusy}<span role="status" class="self-center text-sm text-base-content/80">Deleting…</span>{/if}
+        <button
+          class="btn btn-error"
+          aria-label="Delete policy"
+          onclick={confirmDelete}
+          disabled={deleteBusy || deleteTyped !== deleteName}
+        >
+          {#if deleteBusy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
+          Delete policy
+        </button>
       </div>
   </Modal>
 {/if}

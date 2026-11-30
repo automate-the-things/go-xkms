@@ -356,6 +356,10 @@ describe("TpmPoliciesView", () => {
     await screen.findByText("boot");
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true }), {
+      target: { value: "boot" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete policy", hidden: true }));
 
     await waitFor(() => expect(del).toHaveBeenCalledWith("boot"));
     expect(await screen.findByText("No TPM policies yet.")).toBeInTheDocument();
@@ -369,13 +373,12 @@ describe("TpmPoliciesView", () => {
     await screen.findByText("boot");
 
     await fireEvent.click(screen.getByRole("button", { name: "Delete boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true }), {
+      target: { value: "boot" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete policy", hidden: true }));
 
-    await waitFor(() =>
-      expect(toasts).toContainEqual({
-        kind: "error",
-        message: 'policy "boot" is assigned to key/db-key, sealed/backup',
-      }),
-    );
+    expect(await screen.findByText('policy "boot" is assigned to key/db-key, sealed/backup')).toBeInTheDocument();
   });
 
   it("rotates the policy authority after confirmation", async () => {
