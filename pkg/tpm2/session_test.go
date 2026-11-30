@@ -613,6 +613,57 @@ func TestSaveKeyPair_TwoInstancesOnBlobStoreNeverMixPair(t *testing.T) {
 	require.ErrorIs(t, errA, store.ErrBlobExists)
 }
 
+// publicReadHookBackend runs hook once, just before the first public-blob read.
+type publicReadHookBackend struct {
+	store.KeyBackend
+	once sync.Once
+	hook func()
+}
+
+func (b *publicReadHookBackend) Get(attrs *types.KeyAttributes, fsext types.FSExtension) ([]byte, error) {
+	if fsext == store.FSEXT_PUBLIC_BLOB && b.hook != nil {
+		b.once.Do(b.hook)
+	}
+	return b.KeyBackend.Get(attrs, fsext)
+}
+
+func (b *publicReadHookBackend) CompareAndSwapBlob(attrs *types.KeyAttributes, fsext types.FSExtension, expected, next []byte) (bool, error) {
+	return b.KeyBackend.(KeyBlobSwapper).CompareAndSwapBlob(attrs, fsext, expected, next)
+}
+
+func TestSaveKeyPair_LosingOverwriteLeavesWinnerLoadable(t *testing.T) {
+	_, sim := createSim(t, false)
+	defer func() { _ = sim.Close() }()
+	tpmImpl := sim.(*TPM2)
+	other := &TPM2{logger: tpmImpl.logger}
+
+	blobs, err := store.NewBlobStore(slog.Default(), dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	attrs := keyPairRaceAttrs(t, "losing-overwrite-key", blobs)
+	require.NoError(t, blobs.Save(attrs, []byte("public-0"), store.FSEXT_PUBLIC_BLOB, false))
+
+	privA := tpm2.TPM2BPrivate{Buffer: []byte("private-A")}
+	pubA := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-A"))
+	privB := tpm2.TPM2BPrivate{Buffer: []byte("private-B")}
+	pubB := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-B"))
+
+	// Overwrite A pauses between its private and public reads while
+	// overwrite B, on another instance, completes.
+	var errB error
+	fired := false
+	hooked := &publicReadHookBackend{KeyBackend: blobs}
+	hooked.hook = func() {
+		fired = true
+		errB = other.SaveKeyPair(attrs, privB, pubB, blobs, true)
+	}
+	errA := tpmImpl.SaveKeyPair(attrs, privA, pubA, hooked, true)
+	require.True(t, fired, "overwrite B must run between A's private and public reads")
+
+	require.NoError(t, errB)
+	require.ErrorIs(t, errA, store.ErrBlobExists)
+	require.Equal(t, "public-B/private-B", requireMatchingPair(t, blobs, attrs))
+}
+
 func TestSaveKeyPairWithNilBackend(t *testing.T) {
 	logger, tpm := createSim(t, false)
 	defer func() { _ = tpm.Close() }()
