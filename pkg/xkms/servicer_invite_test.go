@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,6 +255,81 @@ func TestFinishInviteRegistration_ActivatesAndRedeemsExactlyOnce(t *testing.T) {
 	// answer every unusable invite gets.
 	_, err = f.getInvite(inviteFixtureTenant, token)
 	require.ErrorIs(t, err, ErrInviteUnusable)
+}
+
+// A ceremony begun with one invite cannot be finished with another invite's
+// token: nothing is activated, no credential is saved, no token is spent.
+func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	tokenA := f.mintInvite(t)
+	other, err := f.svc.createInvite(ctx, inviteFixtureTenant, inviteFixtureQRDBUserID+1, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, tokenA)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	_, err = f.finishRegistration(inviteFixtureTenant, other.Token, begin.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	f.requireNothingRegistered(t)
+	_, err = f.svc.inviteStore.Lookup(ctx, inviteFixtureTenant, tokenA)
+	require.NoError(t, err, "the begun invite stays usable")
+	_, err = f.svc.inviteStore.Lookup(ctx, inviteFixtureTenant, other.Token)
+	require.NoError(t, err, "the presented invite is not consumed")
+}
+
+// An invite that expires between begin and finish is refused and activates
+// nobody.
+func TestFinishInviteRegistration_RefusesInviteExpiredAfterBegin(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	store := &expiringInviteStore{InviteStore: f.svc.inviteStore}
+	f.svc.SetInviteStore(store)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	store.expired.Store(true)
+	_, err = f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	f.requireNothingRegistered(t)
+}
+
+// requireNothingRegistered asserts the fixture account is still pending and
+// holds no WebAuthn credential.
+func (f *inviteFixture) requireNothingRegistered(t *testing.T) {
+	t.Helper()
+	u, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	assert.Equal(t, string(qrdbsdk.LifecyclePending), u.Lifecycle)
+	creds, err := f.svc.webauthnService.GetCredentials(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	if err == nil {
+		assert.Empty(t, creds)
+	}
+}
+
+// expiringInviteStore answers every token as expired once expired is set.
+type expiringInviteStore struct {
+	InviteStore
+	expired atomic.Bool
+}
+
+func (s *expiringInviteStore) Lookup(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.expired.Load() {
+		return nil, qrdbsdk.ErrInviteExpired
+	}
+	return s.InviteStore.Lookup(ctx, tenantID, token)
+}
+
+func (s *expiringInviteStore) Redeem(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.expired.Load() {
+		return nil, qrdbsdk.ErrInviteExpired
+	}
+	return s.InviteStore.Redeem(ctx, tenantID, token)
 }
 
 func TestFinishInviteRegistration_RefusesUnknownToken(t *testing.T) {
