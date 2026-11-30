@@ -26,7 +26,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
@@ -122,7 +121,7 @@ func TestNewHostServer_AnonymousRefreshOverEnforcingNode(t *testing.T) {
 	ctx := context.Background()
 
 	mint := func(name string) (uint64, string) {
-		u, err := node.UserService().CreateUser(ctx, &qrdbuser.CreateUserRequest{
+		u, err := node.UserService().CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 			Username: name,
 			Email:    name + "@example.com",
 			Name:     name,
@@ -188,8 +187,8 @@ func TestNewHostServer_PasskeyAccessTokenNamesTheAccount(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	newAccount := func(name string, roleIDs ...string) (*qrdbuser.User, string) {
-		u, err := node.UserService().CreateUser(ctx, &qrdbuser.CreateUserRequest{
+	newAccount := func(name string, roleIDs ...string) (*qrdbsdk.User, string) {
+		u, err := node.UserService().CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 			Username: name,
 			Email:    name + "@example.com",
 			Name:     name,
@@ -245,7 +244,7 @@ func TestNewHostServer_AddPasskeyBeginOverEnforcingNode(t *testing.T) {
 	srv := newEnforcingHostServer(t, node)
 
 	ctx := context.Background()
-	u, err := node.UserService().CreateUser(ctx, &qrdbuser.CreateUserRequest{
+	u, err := node.UserService().CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 		Username: "carol@example.com",
 		Email:    "carol@example.com",
 		Name:     "Carol",

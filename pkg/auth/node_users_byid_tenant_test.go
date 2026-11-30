@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -24,7 +23,7 @@ type tenantRecordingUsers struct {
 
 func (u *tenantRecordingUsers) record(ctx context.Context) {
 	u.calls++
-	id, _ := qrdbtenant.IDFromContext(ctx)
+	id, _ := qrdbsdk.TenantFromContext(ctx)
 	u.seen = append(u.seen, id)
 }
 
@@ -94,7 +93,7 @@ func TestNodeUserClient_ByIDMethodsBindTheGivenTenant(t *testing.T) {
 	const want = "tenant-b"
 	ctxs := map[string]context.Context{
 		"no tenant":      context.Background(),
-		"another tenant": qrdbtenant.WithTenantID(context.Background(), "tenant-a"),
+		"another tenant": qrdbsdk.ContextWithTenant(context.Background(), "tenant-a"),
 	}
 	for ctxName, ctx := range ctxs {
 		users := &tenantRecordingUsers{}
@@ -114,7 +113,7 @@ func TestNodeUserClient_ByIDMethodsBindTheGivenTenant(t *testing.T) {
 }
 
 func TestNodeUserClient_ByIDMethodsRefuseEmptyTenant(t *testing.T) {
-	ctx := qrdbtenant.WithTenantID(context.Background(), "tenant-a")
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
 	users := &tenantRecordingUsers{}
 	for name, call := range byIDCalls(auth.NewNodeUserClient(tenantRecordingSource{users: users})) {
 		err := call(ctx, "")

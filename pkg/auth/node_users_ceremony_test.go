@@ -14,8 +14,6 @@ import (
 
 	"github.com/descope/virtualwebauthn"
 	"github.com/go-webauthn/webauthn/protocol"
-	qrdbkv "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -37,7 +35,7 @@ type ceremonyUsers struct {
 }
 
 func callerTenant(ctx context.Context) string {
-	if id, ok := qrdbtenant.IDFromContext(ctx); ok && id != "" {
+	if id, ok := qrdbsdk.TenantFromContext(ctx); ok && id != "" {
 		return id
 	}
 	return "system"
@@ -108,7 +106,7 @@ func TestNodeUserClient_NonSystemRegistrationCeremony(t *testing.T) {
 
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
 		Users:      auth.NewNodeUserClient(ceremonySource{users: users}).InTenant(ceremonyTenant),
-		DAOFactory: qrdbsdk.NewDAOFactory(func(uint64) qrdbkv.KVStore { return kv }),
+		DAOFactory: qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }),
 		TenantID:   ceremonyTenant,
 	})
 	require.NoError(t, err)

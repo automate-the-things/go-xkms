@@ -5,8 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbkv "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -20,7 +18,7 @@ var errCredentialTenantBound = errors.New("credential store called with a non-sy
 // binds a tenant other than system, as the production datastore does under
 // RBAC.
 type systemOnlyKV struct {
-	*qrdbkv.MemoryKVStore
+	*qrdbsdk.MemoryKVStore
 }
 
 func (k systemOnlyKV) QueryIndex(ctx context.Context, name string, v []byte) ([][]byte, error) {
@@ -66,7 +64,7 @@ func (k systemOnlyKV) CompareAndDelete(ctx context.Context, key string, expected
 }
 
 func (k systemOnlyKV) check(ctx context.Context) error {
-	if id, ok := qrdbtenant.IDFromContext(ctx); ok && id != "system" {
+	if id, ok := qrdbsdk.TenantFromContext(ctx); ok && id != "system" {
 		return errCredentialTenantBound
 	}
 	return nil
@@ -140,14 +138,14 @@ func TestQRDBAdapter_NonSystemTenant_CredentialCallsUnbound(t *testing.T) {
 			}
 			ctx := context.Background()
 			if tc.callerTID != "" {
-				ctx = qrdbtenant.WithTenantID(ctx, tc.callerTID)
+				ctx = qrdbsdk.ContextWithTenant(ctx, tc.callerTID)
 			}
 			u, err := us.Create(ctx, "user@acme.example", "User")
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
 			// A ceremony finish saves the passkey under the same ctx.
-			bound := qrdbtenant.WithTenantID(ctx, "acme")
+			bound := qrdbsdk.ContextWithTenant(ctx, "acme")
 			cred := &Credential{ID: []byte("cred-" + tc.name), UserID: u.WebAuthnID()}
 			if err := cs.Save(bound, cred); err != nil {
 				t.Fatalf("credential Save: %v", err)

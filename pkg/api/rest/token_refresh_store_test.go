@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
@@ -34,7 +33,11 @@ type putRecordingKV struct {
 }
 
 func (k *putRecordingKV) Put(ctx context.Context, _ string, _ []byte, _ ...qrdbtransport.WriteOption) error {
-	k.tenants = append(k.tenants, qrdbtenant.FromContext(ctx))
+	tid, ok := qrdbsdk.TenantFromContext(ctx)
+	if !ok || tid == "" {
+		tid = qrdbsdk.SystemTenantID
+	}
+	k.tenants = append(k.tenants, tid)
 	v, _ := ctx.Value(tokenCallCtxKey{}).(string)
 	k.bound = append(k.bound, v == "service")
 	return errPutRecorded
@@ -46,7 +49,7 @@ func TestNewRefreshStore_RunsOnSystemTenantAsService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newRefreshStore: %v", err)
 	}
-	ctx := qrdbtenant.WithTenantID(context.Background(), "acme")
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
 	if err := store.Save(ctx, &token.Record{Family: "f", JTI: "j", TenantID: "acme", Subject: "s"}); !errors.Is(err, errPutRecorded) {
 		t.Fatalf("Save err = %v, want the recorded Put", err)
 	}
@@ -67,7 +70,7 @@ func TestNewRefreshStore_NilBindKeepsTheCallerContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newRefreshStore: %v", err)
 	}
-	ctx := qrdbtenant.WithTenantID(context.Background(), "acme")
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
 	if err := store.Save(ctx, &token.Record{Family: "f", JTI: "j", TenantID: "acme", Subject: "s"}); !errors.Is(err, errPutRecorded) {
 		t.Fatalf("Save err = %v, want the recorded Put", err)
 	}
