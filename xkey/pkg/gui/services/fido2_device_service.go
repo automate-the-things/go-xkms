@@ -588,6 +588,14 @@ func (s *FIDO2DeviceService) HasPendingTouch() bool {
 // the host commands so a CTAPHID_CANCEL can reach a command blocked on
 // user presence.
 func (s *FIDO2DeviceService) bridgeLoop() {
+	// Capture the device, the UHID device and the stop channel before any
+	// goroutine starts: Stop clears s.device (and cleanup s.uhidDev) while
+	// these goroutines may still be draining queued work, so they must never
+	// read the fields again.
+	device := s.device
+	uhidDev := s.uhidDev
+	stopCh := s.stopCh
+
 	s.bridgeWg.Add(3)
 
 	work := make(chan *hidqueue.HIDWork, fido2BridgeQueueSize)
@@ -595,67 +603,14 @@ func (s *FIDO2DeviceService) bridgeLoop() {
 	bridgeCtx, stopBridge := context.WithCancel(context.Background())
 	go func() {
 		defer s.bridgeWg.Done()
-		for {
-			select {
-			case <-s.stopCh:
-				stopBridge()
-				return
-			case w := <-work:
-				pending.Start(w)
-				if _, writeErr := s.device.WriteContext(w.Ctx, w.Packet); writeErr != nil {
-					s.log.Debug("device write error", slog.String("error", writeErr.Error()))
-				}
-				pending.Finish(w)
-			}
-		}
+		s.runHIDWorker(stopCh, device, work, pending, stopBridge)
 	}()
 
 	// Goroutine 1: UHID -> Authenticator (host sends HID commands)
 	go func() {
 		defer s.bridgeWg.Done()
 		defer stopBridge()
-		for {
-			select {
-			case <-s.stopCh:
-				return
-			default:
-			}
-
-			packet, err := s.uhidDev.ReadOutput()
-			if err != nil {
-				// Timeouts are expected during polling; loop back to
-				// check the stop channel and try again.
-				if errors.Is(err, uhid.ErrTimeout) {
-					continue
-				}
-				if s.running.Load() {
-					s.log.Debug("UHID read error", slog.String("error", err.Error()))
-				}
-				continue
-			}
-			// CANCEL cancels its channel's queued and running packets at once
-			// and queues behind them only while some have not started.
-			if hidqueue.IsCTAPHIDCancel(packet) {
-				if pending.Cancel(packet) {
-					select {
-					case work <- hidqueue.NewHIDCancelWork(bridgeCtx, packet):
-						continue
-					default:
-					}
-				}
-				if _, writeErr := s.device.Write(packet); writeErr != nil {
-					s.log.Debug("device write error", slog.String("error", writeErr.Error()))
-				}
-				continue
-			}
-			w := pending.Add(bridgeCtx, packet)
-			select {
-			case work <- w:
-			default:
-				pending.Drop(w)
-				s.log.Warn("HID packet queue full, dropping packet")
-			}
-		}
+		s.runHIDReader(bridgeCtx, stopCh, uhidDev, device, work, pending)
 	}()
 
 	// Goroutine 2: Authenticator -> UHID (device sends HID responses)
@@ -663,24 +618,118 @@ func (s *FIDO2DeviceService) bridgeLoop() {
 		defer s.bridgeWg.Done()
 		for {
 			select {
-			case <-s.stopCh:
+			case <-stopCh:
 				return
 			default:
 			}
 
 			buf := make([]byte, uhid.HIDReportSize)
-			n, err := s.device.Read(buf)
+			n, err := device.Read(buf)
 			if err != nil {
 				if s.running.Load() {
 					s.log.Debug("device read error", slog.String("error", err.Error()))
 				}
 				return
 			}
-			if writeErr := s.uhidDev.WriteInput(buf[:n]); writeErr != nil {
+			if writeErr := uhidDev.WriteInput(buf[:n]); writeErr != nil {
 				s.log.Debug("UHID write error", slog.String("error", writeErr.Error()))
 			}
 		}
 	}()
+}
+
+// hidOutputReader is the host-to-device side of the UHID device the bridge
+// reader polls.
+type hidOutputReader interface {
+	ReadOutput() ([]byte, error)
+}
+
+// hidPacketWriter is the authenticator side of the bridge: the virtual
+// device the reader and the worker hand HID packets to.
+type hidPacketWriter interface {
+	Write(data []byte) (int, error)
+	WriteContext(ctx context.Context, data []byte) (int, error)
+}
+
+// runHIDWorker hands queued packets to device one at a time until stopCh
+// closes. Stop takes priority over queued work: once stopCh is closed no
+// further packet reaches the device.
+func (s *FIDO2DeviceService) runHIDWorker(stopCh <-chan struct{}, device hidPacketWriter, work <-chan *hidqueue.HIDWork, pending *hidqueue.HIDPending, stopBridge context.CancelFunc) {
+	for {
+		select {
+		case <-stopCh:
+			stopBridge()
+			return
+		case w := <-work:
+			select {
+			case <-stopCh:
+				pending.Start(w)
+				pending.Finish(w)
+				stopBridge()
+				return
+			default:
+			}
+			pending.Start(w)
+			if _, writeErr := device.WriteContext(w.Ctx, w.Packet); writeErr != nil {
+				s.log.Debug("device write error", slog.String("error", writeErr.Error()))
+			}
+			pending.Finish(w)
+		}
+	}
+}
+
+// runHIDReader reads host output reports from in until stopCh closes. A
+// report shorter than a full HID packet is dropped before it is tracked:
+// its channel ID cannot be read and the authenticator rejects it anyway.
+func (s *FIDO2DeviceService) runHIDReader(bridgeCtx context.Context, stopCh <-chan struct{}, in hidOutputReader, device hidPacketWriter, work chan<- *hidqueue.HIDWork, pending *hidqueue.HIDPending) {
+	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+
+		packet, err := in.ReadOutput()
+		if err != nil {
+			// Timeouts are expected during polling; loop back to
+			// check the stop channel and try again.
+			if errors.Is(err, uhid.ErrTimeout) {
+				continue
+			}
+			if s.running.Load() {
+				s.log.Debug("UHID read error", slog.String("error", err.Error()))
+			}
+			continue
+		}
+		if len(packet) < uhid.HIDReportSize {
+			s.log.Warn("received incomplete HID packet",
+				slog.Int("length", len(packet)),
+				slog.Int("expected", uhid.HIDReportSize))
+			continue
+		}
+		// CANCEL cancels its channel's queued and running packets at once
+		// and queues behind them only while some have not started.
+		if hidqueue.IsCTAPHIDCancel(packet) {
+			if pending.Cancel(packet) {
+				select {
+				case work <- hidqueue.NewHIDCancelWork(bridgeCtx, packet):
+					continue
+				default:
+				}
+			}
+			if _, writeErr := device.Write(packet); writeErr != nil {
+				s.log.Debug("device write error", slog.String("error", writeErr.Error()))
+			}
+			continue
+		}
+		w := pending.Add(bridgeCtx, packet)
+		select {
+		case work <- w:
+		default:
+			pending.Drop(w)
+			s.log.Warn("HID packet queue full, dropping packet")
+		}
+	}
 }
 
 // cleanup releases the UHID device and native virtual device resources. It
