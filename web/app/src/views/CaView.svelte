@@ -27,6 +27,8 @@
 
   const SIGN_REASON = "Your role cannot sign certificate requests. Ask an administrator for the certs:issue permission.";
 
+  const CHAIN_REASON = "Your role cannot download the CA chain. Ask an administrator for the certs:read permission.";
+
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -165,13 +167,14 @@
   }
 
   async function downloadBundle(): Promise<void> {
+    if (!canRead) return;
     bundleBusy = true;
     try {
       const resp = await getSDKClient().ca.bundle();
       downloadText("xkms-ca-bundle.pem", decodePEM(resp.bundle_pem));
-      showToast("success", `Trust bundle downloaded (${resp.certificates.length} certificates).`);
+      showToast("success", `CA chain downloaded (${resp.certificates.length} certificates).`);
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      showToast("error", `Could not download the CA chain: ${errText(e)}. Try again in a moment.`);
     } finally {
       bundleBusy = false;
     }
@@ -204,8 +207,17 @@
 
 <PageHeader title="Certificate authority" subtitle="Check the CA certificate, issue and sign certificates, and download the chain">
   {#snippet actions()}
-    <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy}>
-      {bundleBusy ? "Fetching…" : "Download trust bundle"}
+    {#if !canRead}
+      <span id="ca-chain-reason" class="sr-only">{CHAIN_REASON}</span>
+    {/if}
+    <button
+      class="btn btn-sm"
+      onclick={downloadBundle}
+      disabled={!canRead || bundleBusy}
+      title={canRead ? undefined : CHAIN_REASON}
+      aria-describedby={canRead ? undefined : "ca-chain-reason"}
+    >
+      {bundleBusy ? "Downloading…" : "Download chain"}
     </button>
   {/snippet}
 </PageHeader>
@@ -246,7 +258,7 @@
               <span class="badge {expiry.badge}" data-testid="ca-expiry">{expiry.label}</span>
             {/if}
           </div>
-          <button class="btn btn-ghost btn-xs" onclick={downloadCACert}>Download</button>
+          <button class="btn btn-ghost btn-xs" onclick={downloadCACert}>Download CA certificate</button>
         </div>
         {#if expiry}<p class="text-sm text-base-content/80">{expiry.detail}</p>{/if}
         <dl class="grid grid-cols-1 sm:grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">

@@ -254,12 +254,12 @@ describe("CaView", () => {
     render(CaView);
     await screen.findByText("CN=xKMS Root CA");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Download trust bundle" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
 
     await waitFor(() => expect(bundle).toHaveBeenCalledOnce());
     expect(toasts).toContainEqual({
       kind: "success",
-      message: "Trust bundle downloaded (2 certificates).",
+      message: "CA chain downloaded (2 certificates).",
     });
   });
 
@@ -269,10 +269,13 @@ describe("CaView", () => {
     render(CaView);
     await screen.findByText("CN=xKMS Root CA");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Download trust bundle" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
 
     await waitFor(() =>
-      expect(toasts).toContainEqual({ kind: "error", message: "bundle unavailable" }),
+      expect(toasts).toContainEqual({
+        kind: "error",
+        message: "Could not download the CA chain: bundle unavailable. Try again in a moment.",
+      }),
     );
   });
 
@@ -282,7 +285,7 @@ describe("CaView", () => {
     await screen.findByText("CN=xKMS Root CA");
 
     // HTMLAnchorElement.click is stubbed to a vi.fn() in beforeEach.
-    await fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Download CA certificate" }));
 
     await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled());
   });
