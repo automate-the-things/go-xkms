@@ -159,6 +159,31 @@ func TestBuildAuthenticator_Composite(t *testing.T) {
 	assert.Equal(t, "composite", authr.Name())
 }
 
+func TestBuildAuthenticator_JWTUserLookupRunsOnTheServiceCallContext(t *testing.T) {
+	issuer := newTestTokenIssuer(t)
+	client, _ := newFakeQRDBClient(t)
+	pair, err := issuer.Mint(context.Background(), &auth.Identity{Subject: "bob", TenantID: qrdbsdk.SystemTenantID})
+	require.NoError(t, err)
+
+	errNoPrincipal := errors.New("no service principal")
+	calls := 0
+	authr, err := BuildAuthenticator(AuthenticatorParams{
+		TokenIssuer: issuer,
+		QRDBClient:  client,
+		CallContext: func(ctx context.Context) (context.Context, error) {
+			calls++
+			return nil, errNoPrincipal
+		},
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+pair.AccessToken)
+	_, err = authr.AuthenticateHTTP(req)
+	require.Error(t, err, "a lookup whose call context cannot be bound fails closed")
+	assert.Positive(t, calls)
+}
+
 // ---------------------------------------------------------------------------
 // BuildWebAuthnService
 // ---------------------------------------------------------------------------
