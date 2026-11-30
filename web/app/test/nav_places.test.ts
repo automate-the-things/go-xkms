@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+import { describe, it, expect } from "vitest";
+import { navPlaces, visiblePlaces, activePlace } from "../src/lib/nav.ts";
+import { staticRoutes, type RouteName } from "../src/stores/router.svelte.ts";
+
+// Routes reachable before sign-in or as a fallback have no place.
+const placeless: RouteName[] = ["login", "register", "invite", "not-found"];
+
+const none = () => false;
+const all = () => true;
+
+describe("navPlaces", () => {
+  it("has the eight places in order", () => {
+    expect(navPlaces.map((p) => p.label)).toEqual([
+      "Overview", "Keys", "Certificates", "Devices", "Secrets", "SSH", "Access", "System",
+    ]);
+    for (const p of navPlaces) {
+      expect(p.icon.length).toBeGreaterThan(0);
+      expect(p.items.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("puts every routed RouteName in exactly one place", () => {
+    const routed = new Set(Object.values(staticRoutes).filter((r) => !placeless.includes(r)));
+    for (const route of routed) {
+      const owners = navPlaces.filter((p) => p.items.some((i) => i.route === route));
+      expect(owners.map((p) => p.id), route).toHaveLength(1);
+    }
+    const listed = navPlaces.flatMap((p) => p.items.map((i) => i.route));
+    expect(new Set(listed).size).toBe(listed.length);
+    for (const r of listed) expect(routed.has(r), r).toBe(true);
+  });
+
+  it("places routes per the placement table", () => {
+    const placeOf = (r: RouteName) => activePlace(r)?.id;
+    expect(placeOf("dashboard")).toBe("overview");
+    expect(placeOf("keyHmac")).toBe("keys");
+    expect(placeOf("trustRoots")).toBe("certificates");
+    expect(placeOf("tpmPolicies")).toBe("devices");
+    expect(placeOf("passwords")).toBe("secrets");
+    expect(placeOf("sshSign")).toBe("ssh");
+    expect(placeOf("tenantQuotas")).toBe("access");
+    expect(placeOf("backends")).toBe("system");
+    expect(placeOf("login")).toBeUndefined();
+  });
+});
+
+describe("visiblePlaces", () => {
+  it("shows every place to a role that can do everything with every capability", () => {
+    expect(visiblePlaces(all, all).map((p) => p.id)).toEqual(navPlaces.map((p) => p.id));
+  });
+
+  it("hides a place where the role can list nothing", () => {
+    const keysOnly = (r: string, a: string) => r === "keys" && a === "list";
+    const ids = visiblePlaces(keysOnly, all).map((p) => p.id);
+    expect(ids).toContain("keys");
+    expect(ids).not.toContain("ssh");
+    expect(ids).not.toContain("certificates");
+    const keys = visiblePlaces(keysOnly, all).find((p) => p.id === "keys")!;
+    expect(keys.items.map((i) => i.route)).toContain("keys");
+    expect(keys.items.map((i) => i.route)).not.toContain("keyHmac");
+  });
+
+  it("hides capability-gated items when the capability is off", () => {
+    const ids = visiblePlaces(all, none).map((p) => p.id);
+    expect(ids).not.toContain("ssh");
+    expect(ids).not.toContain("devices");
+    const keys = visiblePlaces(all, none).find((p) => p.id === "keys")!;
+    expect(keys.items.map((i) => i.route)).not.toContain("frost");
+    expect(keys.items.map((i) => i.route)).toContain("keys");
+  });
+});
