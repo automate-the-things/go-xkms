@@ -1003,11 +1003,10 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 				return nil, attErr
 			}
 			if s.trustRoots != nil {
-				// A store-backed format whose roots were all withdrawn stays unregistered, so its attestations are refused.
+				// A store-backed format with no roots stays registered and refuses attestations until a root is imported.
 				for format, verifier := range verifiers {
 					if verifier != nil && verifier.TrustAnchorCount() == 0 {
 						s.logger.Warn("Attestation format has no trusted roots; its attestations are refused", "format", format)
-						delete(verifiers, format)
 					}
 				}
 			}

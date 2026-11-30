@@ -174,6 +174,12 @@ func (v *Verifier) TrustAnchorCount() int {
 	return len(v.trustedRoots) + len(stored)
 }
 
+// StoreBacked reports whether the verifier reads chain anchors from a trust
+// store on each verification, so an empty pool can be filled without a restart.
+func (v *Verifier) StoreBacked() bool {
+	return v.store != nil && v.chainPurpose != ""
+}
+
 // anchors returns the effective trust anchor set: the anchors the verifier was
 // constructed with, plus any supplied per-call through the options.
 func (v *Verifier) anchors(opts *VerifyOptions) ([]*x509.Certificate, error) {
