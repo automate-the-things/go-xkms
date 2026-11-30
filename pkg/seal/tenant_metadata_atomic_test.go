@@ -17,7 +17,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,8 +25,8 @@ import (
 )
 
 // go-qrdb v0.58 refuses tenant updates unless the tenant metadata store has
-// the atomic writes of kvstore.AtomicKVStore. The full interface also embeds
-// kvstore.KVStore (QueryCompoundIndex, ...), which a StorageBackend is not,
+// the atomic writes of qrdbsdk.AtomicKVStore. The full interface also embeds
+// qrdbsdk.KVStore (QueryCompoundIndex, ...), which a StorageBackend is not,
 // so the assertion names the three atomic methods.
 var _ interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
@@ -34,7 +34,7 @@ var _ interface {
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 } = tenantMetadataStore{}
 
-var _ = kvstore.AtomicKVStore(nil)
+var _ = qrdbsdk.AtomicKVStore(nil)
 
 func TestTenantMetadataStore_CompareAndSwapStaleExpectedIsRefused(t *testing.T) {
 	ctx := context.Background()
