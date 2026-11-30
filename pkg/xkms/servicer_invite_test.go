@@ -982,7 +982,7 @@ func (s *lostClaimStore) ClaimFirstCredential(ctx context.Context, userID []byte
 // wrappedRelease drops the wrapped claim's pending record, as its lease
 // running out and another ceremony recovering it would.
 func (s *lostClaimStore) wrappedRelease() error {
-	return s.claim.FirstCredentialClaim.Release(context.Background())
+	return s.claim.Release(context.Background())
 }
 
 type lostClaim struct {
