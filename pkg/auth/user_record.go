@@ -53,6 +53,12 @@ func bindToUserRecord(ctx context.Context, users UserRecordLookup, identity *Ide
 	if rec == nil {
 		return nil
 	}
+	if identity.Metadata[SubjectKindMetadataKey] == SubjectKindUserHandle {
+		uid, ok := decodeWebAuthnHandle(identity.Subject)
+		if !ok || uid != rec.ID {
+			return &errs.Message{Msg: "user record does not belong to the token subject"}
+		}
+	}
 	if !rec.Active {
 		return &errs.Message{Msg: "user account is not active"}
 	}
