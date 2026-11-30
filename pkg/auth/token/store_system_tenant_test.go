@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +29,7 @@ import (
 // tenant binding, so a call bound to any tenant other than the system one
 // is refused ("identity not in target tenant").
 func rbacServiceBind(ctx context.Context) (context.Context, error) {
-	if tid := qrdbtenant.FromContext(ctx); tid != "" && tid != qrdbsdk.SystemTenantID {
+	if tid, ok := qrdbsdk.TenantFromContext(ctx); ok && tid != qrdbsdk.SystemTenantID {
 		return nil, errors.New("identity not in target tenant")
 	}
 	return ctx, nil
@@ -51,7 +50,7 @@ func TestQRDBRefreshStore_RevokeBySubjectFromNonSystemRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	// DisableUser on a non-system request.
-	tenantCtx := qrdbtenant.WithTenantID(context.Background(), "acme")
+	tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
 	require.NoError(t, issuer.RevokeBySubject(tenantCtx, testIdentity().TenantID, testIdentity().Subject))
 
 	// After re-enable, the old refresh token stays refused.
@@ -79,7 +78,7 @@ func TestQRDBRefreshStore_RevokeBySubjectIsTenantScoped(t *testing.T) {
 	pairSys, err := issuer.Mint(context.Background(), alice(qrdbsdk.SystemTenantID))
 	require.NoError(t, err)
 
-	tenantCtx := qrdbtenant.WithTenantID(context.Background(), "tenant-a")
+	tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
 	require.NoError(t, issuer.RevokeBySubject(tenantCtx, "tenant-a", "alice"))
 
 	_, err = issuer.Refresh(context.Background(), pairA.RefreshToken)
@@ -133,7 +132,7 @@ func TestRefreshStore_PreUpgradeRecordRevokedInUserTenant(t *testing.T) {
 			require.NoError(t, err)
 
 			// alice is a tenant-a user; DisableUser runs on her tenant's request.
-			tenantCtx := qrdbtenant.WithTenantID(context.Background(), "tenant-a")
+			tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
 			require.NoError(t, issuer.RevokeBySubject(tenantCtx, "tenant-a", "alice"))
 
 			// After re-enable, the old refresh token stays refused.

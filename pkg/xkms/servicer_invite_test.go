@@ -35,9 +35,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
@@ -168,8 +168,8 @@ func newInviteFixtureIn(t *testing.T, tenant string) *inviteFixture {
 	}
 	// notPending is qrdb's refusal of a conditional activation.
 	notPending := func(u *qrdbtransport.User) error {
-		return &qrdbuser.AccountNotPendingError{
-			ID: u.ID, Lifecycle: qrdbuser.Lifecycle(u.Lifecycle), HasCredential: len(bindings[u.ID]) > 0,
+		return &auth.AccountNotPendingError{
+			ID: u.ID, Lifecycle: qrdbsdk.Lifecycle(u.Lifecycle), HasCredential: len(bindings[u.ID]) > 0,
 		}
 	}
 	users := &mockUserClient{

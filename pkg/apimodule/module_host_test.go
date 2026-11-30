@@ -24,7 +24,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -325,7 +324,7 @@ func TestModule_SelfBuiltSurfaceOnAnEnforcingNode(t *testing.T) {
 
 	// An account's own add-a-passkey begin still works on this path: the
 	// ceremony reads the session's user through the node's user service.
-	u, err := node.UserService().CreateUser(context.Background(), &qrdbuser.CreateUserRequest{
+	u, err := node.UserService().CreateUser(context.Background(), &qrdbsdk.CreateUserRequest{
 		Username: "carol@example.com",
 		Email:    "carol@example.com",
 		Name:     "Carol",

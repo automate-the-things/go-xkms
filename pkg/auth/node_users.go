@@ -34,6 +34,11 @@ var ErrNodeUsersNotServing = errors.New("auth: qrdb node user service not servin
 // qrdbuser.ErrActivationUnsupported.
 var ErrNodeUsersNoCertActivator = fmt.Errorf("auth: qrdb node user service cannot activate with a certificate binding: %w", qrdbuser.ErrActivationUnsupported)
 
+// AccountNotPendingError is qrdb's refusal of a conditional activation of an
+// account that is no longer pending: ActivatePendingUser and
+// ActivateWithCertBinding return it, and callers match it with errors.As.
+type AccountNotPendingError = qrdbuser.AccountNotPendingError
+
 // NodeUserClient looks users up through the embedded node's user service,
 // the path pkg/server's nodeCertUsers already resolves mTLS certificates
 // through. It serves the public (unauthenticated) routes -- WebAuthn

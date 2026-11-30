@@ -17,7 +17,7 @@ import (
 	"context"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -72,7 +72,7 @@ func TestBuildTokenIssuer_TenantRequestRevokeOnAuthEnforcingNode(t *testing.T) {
 	require.NoError(t, err)
 
 	// The disable runs on the administrator's request, bound to its tenant.
-	request := qrdbtenant.WithTenantID(context.Background(), "acme")
+	request := qrdbsdk.ContextWithTenant(context.Background(), "acme")
 	require.NoError(t, issuer.RevokeBySubject(request, "acme", "alice"))
 
 	// Re-enabled, the account's old refresh token stays revoked.
