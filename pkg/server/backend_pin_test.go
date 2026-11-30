@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
+	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -487,6 +488,35 @@ func TestRecoverBackendPINCustody_IgnoresOperatorCredentialNamedLikeTheJournal(t
 	require.True(t, bytes.HasPrefix(creds.value(name), []byte(backendPINTPMEnvelope)), "name holds the TPM-sealed envelope")
 	require.Equal(t, operatorValue, creds.value(operatorName), "the migration leaves the operator credential unchanged")
 	require.False(t, creds.has(backendPINCustodyJournal(name)), "no custody journal is left after the migration")
+}
+
+// TestRecoverBackendPINCustody_CredentialNameWithHash: a migration of a PIN
+// credential whose name holds '#', interrupted after the original was
+// deleted, is completed at restart through the real credential service.
+func TestRecoverBackendPINCustody_CredentialNameWithHash(t *testing.T) {
+	ctx := context.Background()
+	const name = "token#pin"
+	envelope := []byte(backendPINTPMEnvelope + `{"backend":"tpm2"}`)
+	s, _, _ := backendPINTestServer(t, "", nil, true, true)
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: credentialspkg.StrategyBarrier}, nil,
+		backendPINUnsealedBarrier(t), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	s.backendPINCredentials = svc
+	pv, err := qrdbsecret.NewSecretValue(ctx, "credential://"+name, envelope, qrdbsecret.StrategyCredential)
+	require.NoError(t, err)
+	s.config.Backends.PKCS11.Pin = pv
+	// Interrupted after step 2: the envelope is staged, the original deleted.
+	require.NoError(t, svc.StoreCredential(ctx, backendPINCustodyJournal(name), envelope))
+
+	require.NoError(t, s.recoverBackendPINCustody(ctx))
+	buf, err := svc.RetrieveCredentialBuffer(ctx, name)
+	require.NoError(t, err, "the PIN credential is restored from the journal")
+	got, err := secure.CopyOut(buf)
+	buf.Destroy()
+	require.NoError(t, err)
+	require.Equal(t, envelope, got)
+	_, err = svc.RetrieveCredentialBuffer(ctx, backendPINCustodyJournal(name))
+	require.ErrorIs(t, err, credentialspkg.ErrCredentialNotFound, "the journal is removed")
 }
 
 // Distinct backends.pkcs11.pin and rng.pkcs11.pin both enter the PIN
