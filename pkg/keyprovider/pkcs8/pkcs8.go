@@ -260,25 +260,34 @@ func (b *PKCS8Backend) rollbackGeneration(ctx context.Context, keyID string, key
 		return err
 	}
 	guarded := b.storage.(storage.CompareAndDeleter)
+	deleteBlob := func() error {
+		if _, err := guarded.CompareAndDelete(ctx, storage.KeyPath(keyID), keyData); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+		}
+		return nil
+	}
 	metaKey := metadataPath(keyID)
 	data, err := b.storage.Get(ctx, metaKey)
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
+		return deleteBlob()
 	case err != nil:
 		return &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
 	case bytes.Equal(data, metadataBytes):
+		// This generation's own record stays until its blob is gone, so a failed blob delete keeps the owner.
+		if err := deleteBlob(); err != nil {
+			return err
+		}
 		if _, err := guarded.CompareAndDelete(ctx, metaKey, data); err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return &errs.Wrapped{Msg: "failed to delete key metadata", Err: err}
 		}
+		return nil
 	default:
 		if _, err := b.releaseStaleMetadata(ctx, keyID); err != nil {
 			return err
 		}
+		return deleteBlob()
 	}
-	if _, err := guarded.CompareAndDelete(ctx, storage.KeyPath(keyID), keyData); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return &errs.Wrapped{Msg: "failed to delete key", Err: err}
-	}
-	return nil
 }
 
 // GenerateKey generates a new private key with the given attributes.
