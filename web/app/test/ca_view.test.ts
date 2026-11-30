@@ -309,3 +309,50 @@ describe("Sign flow", () => {
     expect(m.signCSR).not.toHaveBeenCalled();
   });
 });
+
+describe("Download flow", () => {
+  it("downloads the CA certificate from the status card", async () => {
+    await rendered();
+
+    const card = screen.getByRole("region", { name: "CA certificate" });
+    await fireEvent.click(within(card).getByRole("button", { name: "Download CA certificate" }));
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledOnce();
+  });
+
+  it("downloads the CA chain and says how many certificates it holds", async () => {
+    m.bundle.mockResolvedValue({
+      bundle_pem: textToB64(PEM + PEM),
+      certificates: [textToB64("a"), textToB64("b")],
+      content_type: "application/x-pem-file",
+    });
+    await rendered();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
+    await waitFor(() => expect(m.bundle).toHaveBeenCalledOnce());
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledOnce();
+    expect(m.toasts).toContainEqual({ kind: "success", message: "CA chain downloaded (2 certificates)." });
+  });
+
+  it("says what failed and what to do when the chain download fails", async () => {
+    m.bundle.mockRejectedValue(new Error("bundle unavailable"));
+    await rendered();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Download chain" }));
+    await waitFor(() =>
+      expect(m.toasts).toContainEqual({
+        kind: "error",
+        message: "Could not download the CA chain: bundle unavailable. Try again in a moment.",
+      }),
+    );
+  });
+
+  it("disables the chain download with the reason and makes no call when the role lacks certs:read", async () => {
+    allow("certs:issue");
+    render(CaView);
+
+    const button = await screen.findByRole("button", { name: "Download chain" });
+    expectGated(button, /Your role cannot download the CA chain/);
+    await fireEvent.click(button);
+    expect(m.bundle).not.toHaveBeenCalled();
+  });
+});
