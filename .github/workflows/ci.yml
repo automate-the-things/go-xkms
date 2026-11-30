@@ -731,7 +731,8 @@ env:
   # this content, builds each CI image once and pushes it to the pool
   # registry (the CI_IMAGE_REGISTRY secret); its consumers pull that image
   # by digest and never build their own. Main and fork PRs keep GHCR.
-  CI_POOL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+  # Off on github.com: ci-images runs on ubuntu-latest there and cannot reach the pool registry.
+  CI_POOL: ${{ github.server_url != 'https://github.com' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
   # The namespace the CI images live in. On the forge, the repository
   # variable CI_REGISTRY_OWNER: the release runner's registry user and public,
   # since Gitea 1.27 lets only a user namespace's owner or an admin write it
