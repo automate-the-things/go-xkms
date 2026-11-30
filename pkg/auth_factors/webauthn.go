@@ -16,6 +16,8 @@ package auth_factors
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
@@ -72,6 +74,8 @@ func (v *WebAuthnFactorVerifier) Type() qrdbtransport.FactorType {
 //
 // The challenge MUST carry:
 //
+//   - challenge.Nonce: the login nonce BeginChallenge returned; the
+//     assertion's clientData challenge must be its base64url encoding.
 //   - challenge.MethodMetadata["session_id"]: the WebAuthn session id
 //     returned by an earlier BeginLogin call.
 //   - challenge.MethodMetadata["assertion"]: the base64url-encoded
@@ -123,24 +127,45 @@ func (v *WebAuthnFactorVerifier) Verify(ctx context.Context, factor *qrdbsdk.Aut
 	if err != nil {
 		return &SignatureVerifyError{Reason: "parse webauthn assertion: " + err.Error()}
 	}
+	if !nonceMatchesClientData(challenge.Nonce, parsed.Response.CollectedClientData.Challenge) {
+		return &NonceMismatchError{}
+	}
 
 	// FinishAssertion verifies the assertion signature, RP id/origin, and
 	// sign counter against the stored credential and consumes the session.
 	// The session alone decides the ceremony; caller metadata is not used.
-	user, verifiedCredID, ferr := v.service.FinishAssertion(ctx, sessionID, parsed)
-	if ferr != nil {
+	// The binding check runs inside FinishAssertion, before the stored sign
+	// counter and LastUsedAt move: a valid assertion satisfies only the factor
+	// that names the credential go-webauthn verified, owned by its user.
+	var bindErr error
+	bind := func(user xkmswebauthn.User, verifiedCredID []byte) error {
+		if len(verifiedCredID) == 0 || !bytes.Equal(verifiedCredID, factor.Credential) {
+			bindErr = &CredentialMismatchError{}
+		} else if factor.UserID == 0 || user == nil || !bytes.Equal(user.WebAuthnID(), xkmswebauthn.HandleFromUserID(factor.UserID)) {
+			bindErr = &FactorUserMismatchError{}
+		}
+		return bindErr
+	}
+	if _, _, ferr := v.service.FinishAssertion(ctx, sessionID, parsed, bind); ferr != nil {
+		if bindErr != nil {
+			return bindErr
+		}
 		return &SignatureVerifyError{Reason: "webauthn assertion verification failed: " + ferr.Error()}
 	}
-
-	// A valid assertion satisfies only the factor that names the credential
-	// go-webauthn verified, owned by the user that credential belongs to.
-	if len(verifiedCredID) == 0 || !bytes.Equal(verifiedCredID, factor.Credential) {
-		return &CredentialMismatchError{}
-	}
-	if factor.UserID == 0 || user == nil || !bytes.Equal(user.WebAuthnID(), xkmswebauthn.HandleFromUserID(factor.UserID)) {
-		return &FactorUserMismatchError{}
-	}
 	return nil
+}
+
+// VerifyTenant implements the qrdb embedded TenantFactorVerifier capability:
+// it refuses a login whose tenant is not the WebAuthn service's tenant, then
+// runs Verify.
+func (v *WebAuthnFactorVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
+	if v.service == nil {
+		return &NilServiceError{Adapter: "webauthn"}
+	}
+	if tenantID == "" || tenantID != v.service.TenantID() {
+		return &TenantMismatchError{}
+	}
+	return v.Verify(ctx, factor, challenge)
 }
 
 // BeginChallenge implements the qrdb embedded FactorChallenger capability so
@@ -243,6 +268,34 @@ type FactorUserMismatchError struct{}
 // Error implements error.
 func (e *FactorUserMismatchError) Error() string {
 	return "auth_factors: authenticated user does not own persisted factor"
+}
+
+// nonceMatchesClientData reports whether the clientData challenge is the
+// unpadded base64url encoding of a non-empty login nonce, in constant time.
+func nonceMatchesClientData(nonce []byte, clientChallenge string) bool {
+	if len(nonce) == 0 {
+		return false
+	}
+	want := base64.RawURLEncoding.EncodeToString(nonce)
+	return subtle.ConstantTimeCompare([]byte(want), []byte(clientChallenge)) == 1
+}
+
+// NonceMismatchError is returned when the assertion does not answer the
+// login challenge's nonce.
+type NonceMismatchError struct{}
+
+// Error implements error.
+func (e *NonceMismatchError) Error() string {
+	return "auth_factors: assertion does not answer the login nonce"
+}
+
+// TenantMismatchError is returned when a login's tenant is not the tenant
+// the WebAuthn service is bound to.
+type TenantMismatchError struct{}
+
+// Error implements error.
+func (e *TenantMismatchError) Error() string {
+	return "auth_factors: login tenant does not match the webauthn service tenant"
 }
 
 // MissingMethodMetadataError is returned when the challenge omits a

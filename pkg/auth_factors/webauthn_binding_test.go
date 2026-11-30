@@ -45,6 +45,8 @@ type bindingFixture struct {
 	rp virtualwebauthn.RelyingParty
 	a  bindingAccount
 	b  bindingAccount
+	// nonces maps a ceremony's session id to the login nonce it returned.
+	nonces map[string][]byte
 }
 
 func newBindingFixture(t *testing.T) *bindingFixture {
@@ -72,8 +74,9 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 		t.Fatalf("verifier: %v", err)
 	}
 	f := &bindingFixture{
-		v:  v,
-		rp: virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: cfg.RPOrigins[0]},
+		v:      v,
+		rp:     virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: cfg.RPOrigins[0]},
+		nonces: map[string][]byte{},
 	}
 	f.a = enrolBindingAccount(t, svc, f.rp, "binding-a@example.com", "f-passkey-a")
 	f.b = enrolBindingAccount(t, svc, f.rp, "binding-b@example.com", "f-passkey-b")
@@ -135,7 +138,7 @@ func enrolBindingAccountWithCredential(t *testing.T, svc *xkmswebauthn.Service, 
 // an account's email) and returns the session id with signer's assertion.
 func (f *bindingFixture) assert(t *testing.T, hint string, signer bindingAccount) (string, string) {
 	t.Helper()
-	_, meta, _, err := f.v.BeginChallenge(context.Background(), "system", qrdbtransport.FactorTypeFIDO2, hint)
+	nonce, meta, _, err := f.v.BeginChallenge(context.Background(), "system", qrdbtransport.FactorTypeFIDO2, hint)
 	if err != nil {
 		t.Fatalf("BeginChallenge(%q): %v", hint, err)
 	}
@@ -143,6 +146,7 @@ func (f *bindingFixture) assert(t *testing.T, hint string, signer bindingAccount
 	if sessionID == "" {
 		t.Fatal("BeginChallenge did not return a session_id")
 	}
+	f.nonces[sessionID] = nonce
 	options, err := virtualwebauthn.ParseAssertionOptions(meta["options"])
 	if err != nil {
 		t.Fatalf("parse assertion options: %v", err)
@@ -156,7 +160,8 @@ func (f *bindingFixture) assert(t *testing.T, hint string, signer bindingAccount
 
 func (f *bindingFixture) verify(sessionID, assertion string, factor *qrdbsdk.AuthFactor) error {
 	return f.v.Verify(context.Background(), factor, qrdbtransport.VerifyChallenge{
-		Type: qrdbtransport.FactorTypeFIDO2,
+		Type:  qrdbtransport.FactorTypeFIDO2,
+		Nonce: f.nonces[sessionID],
 		MethodMetadata: map[string]string{
 			"session_id":    sessionID,
 			"assertion":     assertion,
