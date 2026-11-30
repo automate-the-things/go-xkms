@@ -738,9 +738,9 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 // withCommittedFirstCredential, so a decorator's side effects (a composer's
 // auth factor) apply only to a credential the account keeps. A ceremony
 // fenced out at Commit, or one that crashes before it, leaves none. If that
-// decorated Save fails, the credential is deleted through the configured
-// store, so the decorator undoes its own effect and the account may enrol
-// again. Once it succeeds the claim is settled. A crash between Commit and
+// decorated Save fails, the error is returned and the committed credential
+// stays unsettled, like a crash after Commit, for the invite resume to repair;
+// it is never deleted, since a concurrent resume may already have settled it. Once it succeeds the claim is settled. A crash between Commit and
 // the settle leaves the claim unsettled; the invite resume repeats the
 // decorated Save (reconcileFirstCredential), so a decorator's Save for a
 // first credential must be idempotent.
@@ -764,9 +764,7 @@ func (s *Service) saveFirstCredential(ctx context.Context, claim FirstCredential
 		if errors.Is(err, ErrFirstCredentialSettled) {
 			return nil
 		}
-		if delErr := s.creds.Delete(context.WithoutCancel(ctx), cred.ID); delErr != nil {
-			s.logger.Error("delete first credential after a failed decorated save", "error", delErr)
-		}
+		// The committed credential stays unsettled for the invite resume to repair.
 		return WrapError("save credential", err)
 	}
 	if err := s.creds.SettleFirstCredential(context.WithoutCancel(ctx), cred.UserID); err != nil {
