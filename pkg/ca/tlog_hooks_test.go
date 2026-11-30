@@ -133,3 +133,62 @@ func TestTlogHook_RevokeAppendsRevokedOnce(t *testing.T) {
 		"reason": RevocationReasonName(ReasonKeyCompromise),
 	}, rec.entries[0])
 }
+
+// requireCertIssuedEntry fails unless rec holds a cert-issued entry for der.
+func requireCertIssuedEntry(t *testing.T, rec *tlogRecorder, der []byte) map[string]any {
+	t.Helper()
+	sum := sha256.Sum256(der)
+	want := hex.EncodeToString(sum[:])
+	for i, e := range rec.entries {
+		if e["kind"] == tlog.KindCertIssued && e["sha256"] == want {
+			require.Equal(t, tlog.LogIssuance, rec.logs[i])
+			return e
+		}
+	}
+	t.Fatalf("no cert-issued entry for sha256 %s in %v", want, rec.entries)
+	return nil
+}
+
+func TestTlogHook_SubordinateIssuanceAppendsCertIssued(t *testing.T) {
+	rec := &tlogRecorder{}
+	c := newTlogHookCA(t, rec)
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert, err := c.IssueSubordinateCA(context.Background(), &SubordinateCARequest{
+		Subject:         pkix.Name{CommonName: "Tlog Intermediate"},
+		PublicKey:       k.Public(),
+		NameConstraints: &NameConstraints{Critical: true, PermittedURIDomains: []string{"acme"}},
+	})
+	require.NoError(t, err)
+
+	e := requireCertIssuedEntry(t, rec, cert.Raw)
+	require.Equal(t, cert.SerialNumber.Text(16), e["serial"])
+	require.Equal(t, ProfileNameCA, e["profile"])
+}
+
+func TestTlogHook_TCGIssuanceAppendsCertIssued(t *testing.T) {
+	rec := &tlogRecorder{}
+	c := createTestCAForTCG(t)
+	c.transparencyLog = rec
+	_, _, iakDER, idevidDER := enrollSoftwareDevice(t, c, softwareCSRModel, softwareCSRSerial)
+
+	for _, der := range [][]byte{iakDER, idevidDER} {
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		e := requireCertIssuedEntry(t, rec, der)
+		require.Equal(t, cert.SerialNumber.Text(16), e["serial"])
+	}
+}
+
+func TestTlogHook_SubordinateAppendFailureFailsIssuance(t *testing.T) {
+	c := newTlogHookCA(t, failingTlog{})
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, err = c.IssueSubordinateCA(context.Background(), &SubordinateCARequest{
+		Subject:         pkix.Name{CommonName: "Tlog Intermediate"},
+		PublicKey:       k.Public(),
+		NameConstraints: &NameConstraints{Critical: true, PermittedURIDomains: []string{"acme"}},
+	})
+	var appendErr *tlog.AppendError
+	require.ErrorAs(t, err, &appendErr)
+}
