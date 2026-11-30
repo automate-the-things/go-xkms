@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,4 +217,69 @@ func TestServeBootFailure_ReportsResealed(t *testing.T) {
 	assert.Contains(t, string(body), `"sealed":true`)
 
 	stop()
+}
+
+// TestServeBootFailure_ClosesTheNodeOnShutdown pins that the failed-boot
+// listener owns the node it was handed and closes it once, on shutdown.
+func TestServeBootFailure_ClosesTheNodeOnShutdown(t *testing.T) {
+	var closes atomic.Int32
+	bootErr := &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF}
+	bootErr.adoptNode(func() error { closes.Add(1); return nil })
+
+	_, _, stop := bootFailureTestListener(t, "", bootErr)
+	assert.Equal(t, int32(0), closes.Load(), "the node stays open while the failure is served")
+	stop()
+	assert.Equal(t, int32(1), closes.Load(), "shutdown closes the node once")
+	require.NoError(t, bootErr.Close())
+	assert.Equal(t, int32(1), closes.Load(), "a second Close does not close the node again")
+}
+
+// TestServeBootFailure_ClosesTheNodeOnRefusal pins that a refused listener
+// still closes the node it was handed and returns the close error.
+func TestServeBootFailure_ClosesTheNodeOnRefusal(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Server.Host = "0.0.0.0"
+	closeErr := errors.New("node close failed")
+	var closes atomic.Int32
+	bootErr := &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF}
+	bootErr.adoptNode(func() error { closes.Add(1); return closeErr })
+
+	err := ServeBootFailure(context.Background(), cfg, bootErr, slog.Default())
+	var bindErr *SealedWindowBindError
+	require.ErrorAs(t, err, &bindErr)
+	require.ErrorIs(t, err, closeErr)
+	assert.Equal(t, int32(1), closes.Load())
+}
+
+// TestReleaseOnBootFailure pins that a boot-completion failure takes the node
+// for the failed-boot listener and any other failure closes it at once.
+func TestReleaseOnBootFailure(t *testing.T) {
+	t.Run("boot completion keeps the node for the listener", func(t *testing.T) {
+		var closes atomic.Int32
+		inner := &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF}
+		err := releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: inner},
+			func() error { closes.Add(1); return nil })
+		nodeErr, ok := BootCompletionFailure(err)
+		require.True(t, ok)
+		assert.Equal(t, int32(0), closes.Load())
+		require.NoError(t, nodeErr.Close())
+		assert.Equal(t, int32(1), closes.Load())
+	})
+	t.Run("other failures close the node and keep the error", func(t *testing.T) {
+		for name, cause := range map[string]error{
+			"resealed": &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF, Resealed: true},
+			"other":    &QRDBNodeError{Stage: "open", Err: io.ErrUnexpectedEOF},
+		} {
+			t.Run(name, func(t *testing.T) {
+				closeErr := errors.New("node close failed")
+				var closes atomic.Int32
+				err := releaseOnBootFailure(cause, func() error { closes.Add(1); return closeErr })
+				assert.Equal(t, int32(1), closes.Load())
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.ErrorIs(t, err, closeErr)
+				_, ok := BootCompletionFailure(err)
+				assert.False(t, ok)
+			})
+		}
+	})
 }
