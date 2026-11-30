@@ -1864,7 +1864,14 @@ jobs:
   # first (v1.18) and keeps its own teardown last under `if: always()`.
   # v1.23: full tier only (CI_FULL_TIER's expression); never on a plain PR.
   integration:
-    name: Integration [integration image]
+    name: Integration [integration image] (${{ matrix.shard }})   # CUSTOMIZE (go-xkms): one job per shard
+    # >>> CUSTOMIZE (go-xkms)
+    # Each shard runs one suite group (make integration-test-shard-<n>).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
     needs: preflight   # v1.34
@@ -1879,7 +1886,7 @@ jobs:
     timeout-minutes: 180      # CUSTOMIZE (go-xkms): the Integration job's bound before v1.25
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}   # CUSTOMIZE (go-xkms): one project per shard
       # >>> CUSTOMIZE (go-xkms)
       # The suite also runs against a live xkmsd in compose.
       XKMS_COMPOSE_SERVER: "1"
@@ -1962,7 +1969,7 @@ jobs:
 
       - name: make integration-test (integration image)
         timeout-minutes: 150
-        run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+        run: make integration-test-shard-${{ matrix.shard }} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"   # CUSTOMIZE (go-xkms): this job's shard
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
