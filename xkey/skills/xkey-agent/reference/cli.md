@@ -116,6 +116,7 @@ Usage: `xkey acme renew [flags]`
 | `--domain` | string |  | identifier value to authorize (required) |
 | `--http-addr` | string | :80 | address the http-01 token is served on |
 | `--out` | string |  | file for the renewed PEM certificate (default stdout) |
+| `--timeout` | duration | 2m0s | deadline for the whole renewal |
 
 ## xkey acme revoke
 
