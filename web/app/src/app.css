@@ -30,6 +30,10 @@
   --color-verdigris: var(--xkms-verdigris);
   --color-ochre: var(--xkms-ochre);
   --color-wax: var(--xkms-wax);
+  /* State colours as text; each theme sets a variant that meets WCAG AA. */
+  --color-verdigris-text: var(--xkms-verdigris-text);
+  --color-ochre-text: var(--xkms-ochre-text);
+  --color-wax-text: var(--xkms-wax-text);
 }
 
 /* IDs, fingerprints and times only. */
@@ -46,6 +50,9 @@
   --color-base-200: var(--xkms-mist);
   --color-base-300: #DCE2E0;
   --color-base-content: var(--xkms-ink);
+  --xkms-verdigris-text: var(--xkms-verdigris);
+  --xkms-ochre-text: #735820;
+  --xkms-wax-text: var(--xkms-wax);
   --color-primary: var(--xkms-verdigris);
   --color-primary-content: var(--xkms-porcelain);
   --color-secondary: var(--xkms-ink);
@@ -71,6 +78,9 @@
   --color-base-200: #1D2934;
   --color-base-300: #283541;
   --color-base-content: var(--xkms-porcelain);
+  --xkms-verdigris-text: #5FB8A8;
+  --xkms-ochre-text: #D6B160;
+  --xkms-wax-text: #E8806F;
   --color-primary: var(--xkms-verdigris);
   --color-primary-content: var(--xkms-porcelain);
   --color-secondary: var(--xkms-porcelain);
