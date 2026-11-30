@@ -137,12 +137,31 @@ func TestAttestationEndorsementPutCmd(t *testing.T) {
 	assert.Equal(t, &client.PutAttestationEndorsementRequest{Name: "signer1", Kind: client.AttestationEndorsementReferenceSigner, PublicKeyPEM: data}, mock.putReq)
 }
 
+func TestAttestationEndorsementCmds_DeviceKinds(t *testing.T) {
+	path, data := writeEndorsementPEM(t)
+	for _, kind := range []string{"android-root", "ek-root"} {
+		t.Run(kind, func(t *testing.T) {
+			mock := &mockEndorsementClient{}
+			_, _, code := runEndorsementCmd(t, mock, attestationEndorsementPutCmd, "text", []string{"dev1"},
+				map[string]string{"kind": kind, "cert": path})
+			assert.Equal(t, -1, code)
+			assert.Equal(t, &client.PutAttestationEndorsementRequest{Name: "dev1", Kind: client.AttestationEndorsementKind(kind), CertificatePEM: data}, mock.putReq)
+
+			mock = &mockEndorsementClient{}
+			_, _, code = runEndorsementCmd(t, mock, attestationEndorsementListCmd, "text", nil,
+				map[string]string{"kind": kind})
+			assert.Equal(t, -1, code)
+			assert.Equal(t, &client.ListAttestationEndorsementsRequest{Kind: client.AttestationEndorsementKind(kind)}, mock.listReq)
+		})
+	}
+}
+
 func TestAttestationEndorsementPutCmd_Refusals(t *testing.T) {
 	path, _ := writeEndorsementPEM(t)
 	cases := map[string]map[string]string{
 		"both cert and public key": {"kind": "ak-root", "cert": path, "public-key": path},
 		"neither":                  {"kind": "ak-root"},
-		"unknown kind":             {"kind": "ek-root", "cert": path},
+		"unknown kind":             {"kind": "bogus-root", "cert": path},
 		"no kind":                  {"cert": path},
 		"missing file":             {"kind": "ak-root", "cert": filepath.Join(t.TempDir(), "absent.pem")},
 	}
@@ -178,7 +197,7 @@ func TestAttestationEndorsementListCmd(t *testing.T) {
 
 	mock = &mockEndorsementClient{}
 	_, _, code = runEndorsementCmd(t, mock, attestationEndorsementListCmd, "text", nil,
-		map[string]string{"kind": "ek-root"})
+		map[string]string{"kind": "bogus-root"})
 	assert.NotEqual(t, -1, code)
 	assert.NotEqual(t, 0, code)
 	assert.Zero(t, mock.calls)
