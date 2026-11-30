@@ -36,7 +36,7 @@ require (
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	github.com/jeremyhahn/go-enclave v0.8.0-alpha
 	github.com/jeremyhahn/go-frost v0.3.1-alpha
-	github.com/jeremyhahn/go-luks2 v1.0.0-rc.4 // held: v1.0.3-alpha requires go-enclave v0.11.1-alpha (enclave.ByteAccess) and the go-enclave replace pins v0.8.0-alpha
+	github.com/jeremyhahn/go-luks2 v1.0.1-rc.4 // held: v1.0.3-alpha requires go-enclave v0.11.1-alpha (enclave.ByteAccess) and the go-enclave replace pins v0.8.0-alpha
 	github.com/jeremyhahn/go-qrdb v0.51.0-alpha // held: v0.58.5-alpha requires go-enclave v0.11.1-alpha, go-truststrap v0.7.1-alpha and go-quicraft v0.24.3-alpha, and the go-enclave replace pins v0.8.0-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.51.0-alpha // held: v0.58.5-alpha requires go-enclave v0.11.1-alpha, go-truststrap v0.7.1-alpha and go-quicraft v0.24.3-alpha, and the go-enclave replace pins v0.8.0-alpha
 	github.com/jeremyhahn/go-truststrap v0.6.0-alpha // held: v0.7.1-alpha requires go-enclave v0.10.0-alpha (enclave.ByteAccess, enclave.As) and the go-enclave replace pins v0.8.0-alpha
@@ -184,7 +184,7 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0 // indirect
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-objstore v0.4.0-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v0.22.0-alpha // indirect
+	github.com/jeremyhahn/go-quicraft v0.22.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
