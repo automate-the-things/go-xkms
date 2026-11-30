@@ -192,3 +192,39 @@ func TestTlogHook_SubordinateAppendFailureFailsIssuance(t *testing.T) {
 	var appendErr *tlog.AppendError
 	require.ErrorAs(t, err, &appendErr)
 }
+
+// flakyTlog fails every append while down is set and records otherwise.
+type flakyTlog struct {
+	down bool
+	rec  tlogRecorder
+}
+
+func (f *flakyTlog) Append(ctx context.Context, log string, entry []byte) error {
+	if f.down {
+		return errTlogDown
+	}
+	return f.rec.Append(ctx, log, entry)
+}
+
+func TestTlogHook_FailedRevocationAppendIsRetried(t *testing.T) {
+	fl := &flakyTlog{}
+	c := newTlogHookCA(t, fl)
+	cert, err := c.SignCSR(context.Background(), tlogCSR(t, "retry.example.com"),
+		&SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	fl.rec.logs, fl.rec.entries = nil, nil
+
+	fl.down = true
+	var ae *tlog.AppendError
+	require.ErrorAs(t, c.Revoke(context.Background(), cert.SerialNumber, 1), &ae)
+	revoked, err := c.IsRevoked(cert.SerialNumber)
+	require.NoError(t, err)
+	require.True(t, revoked, "the revocation stays durable when its log append fails")
+
+	fl.down = false
+	require.NoError(t, c.Revoke(context.Background(), cert.SerialNumber, 1))
+	require.ErrorIs(t, c.Revoke(context.Background(), cert.SerialNumber, 1), ErrAlreadyRevoked)
+
+	require.Equal(t, []string{tlog.LogRevocation}, fl.rec.logs)
+	require.Equal(t, cert.SerialNumber.Text(16), fl.rec.entries[0]["serial"])
+}
