@@ -1,0 +1,81 @@
+package server
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
+)
+
+// TestInviteCallContext_ServiceGrantCoversRedemption runs every user call the
+// invite redemption routes make under the context Server wires into
+// SetInviteCallContext, on a real embedded node with the production grant.
+func TestInviteCallContext_ServiceGrantCoversRedemption(t *testing.T) {
+	cfg := qrdbsdk.DefaultDaemonConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.Unix = false
+	cfg.Protocols.MCP = false
+	cfg.Seal.Enabled = false
+	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, serviceprincipal.Option())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, node.Close()) })
+	s := &Server{qrdbNode: node}
+
+	bind := s.inviteCallContext()
+	require.NotNil(t, bind)
+	ctx, err := bind(context.Background())
+	require.NoError(t, err)
+	users := node.Client().Users()
+
+	created, err := users.CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+		Username: "invitee@example.com",
+		Email:    "invitee@example.com",
+		TenantID: qrdbsdk.SystemTenantID,
+		Pending:  true,
+	})
+	require.NoError(t, err)
+
+	_, err = users.GetUser(ctx, created.ID)
+	require.NoError(t, err, "GetInvite/BeginInviteRegistration read the invited user")
+
+	cert := inviteGrantTestCert(t)
+	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+	_, err = users.AddCertBinding(ctx, created.ID, thumbprint, cert.NotAfter.Unix())
+	require.NoError(t, err, "certificate redemption binds the enrolled certificate")
+
+	_, err = users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: created.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
+	require.NoError(t, err, "redemption activates the invited user")
+}
+
+func inviteGrantTestCert(t *testing.T) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "invitee"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
