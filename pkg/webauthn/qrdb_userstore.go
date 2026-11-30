@@ -70,6 +70,11 @@ func (s *qrdbUserStore) callContext(ctx context.Context) (context.Context, error
 	return bound, nil
 }
 
+// TenantID returns the tenant this store creates and looks up users in.
+func (s *qrdbUserStore) TenantID() string {
+	return s.tenantID
+}
+
 // NewQRDBUserStoreAdapter constructs the (UserStore, CredentialStore) pair
 // xkms's WebAuthn relying party runs on: users are go-qrdb's user records,
 // and credentials are go-qrdb DAO entities built from the injected factory.

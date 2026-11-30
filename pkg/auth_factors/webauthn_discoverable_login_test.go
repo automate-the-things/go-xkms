@@ -171,7 +171,7 @@ func (f *factorFixture) setStanding(t *testing.T, state qrdbsdk.Lifecycle, metho
 // result.
 func (f *factorFixture) discoverableLogin(t *testing.T) error {
 	t.Helper()
-	_, meta, _, err := f.v.BeginChallenge(context.Background(), "system", qrdbtransport.FactorTypeFIDO2, "")
+	nonce, meta, _, err := f.v.BeginChallenge(context.Background(), "system", qrdbtransport.FactorTypeFIDO2, "")
 	if err != nil {
 		t.Fatalf("BeginChallenge: %v", err)
 	}
@@ -196,7 +196,8 @@ func (f *factorFixture) discoverableLogin(t *testing.T) error {
 	// != 0) and drives FinishLogin with it, exactly as production does once
 	// qrdb has matched the credential id to an enrolled factor.
 	return f.v.Verify(context.Background(), f.factor, qrdbtransport.VerifyChallenge{
-		Type: qrdbtransport.FactorTypeFIDO2,
+		Type:  qrdbtransport.FactorTypeFIDO2,
+		Nonce: nonce,
 		MethodMetadata: map[string]string{
 			"session_id":    sessionID,
 			"assertion":     assertionResponse,
