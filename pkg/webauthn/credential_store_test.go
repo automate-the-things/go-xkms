@@ -394,6 +394,34 @@ func TestCredentialStore_ActivationReclaimsRecoveredClaim(t *testing.T) {
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the reclaimed claim is final")
 }
 
+// TestCredentialStore_LostClaimCredentialRemovedOnRead: a ceremony whose
+// claim another method won stops before removing its credential. The
+// credential cannot authenticate, and the read that finds it removes it.
+func TestCredentialStore_LostClaimCredentialRemovedOnRead(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+
+	other := newTestCredentialStore(t, factory)
+	other.now = pastClaimLease()
+	recovered, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("orphaned-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.NoError(t, recovered.Commit(ctx, cred))
+	require.NoError(t, activation.Reclaim(ctx))
+	// crash: the losing ceremony never removes its credential.
+
+	restarted := newTestCredentialStore(t, factory)
+	_, err = restarted.GetByCredentialID(ctx, cred.ID)
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the losing credential cannot authenticate")
+	_, err = restarted.getRaw(credentialScope(ctx), cred.ID)
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the read removed the losing credential")
+}
+
 // TestCredentialStore_RecoveredClaimFencesSlowClaimer proves the fence: a
 // live claimer slower than its lease, whose claim another ceremony
 // recovered, loses at commit, and the credential it saved is removed — the
