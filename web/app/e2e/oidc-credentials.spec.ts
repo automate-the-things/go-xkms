@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
- * The OIDC Credentials view in a real browser, against the mock API: the
+ * The OIDC credentials view in a real browser, against the mock API: the
  * status a dead login shows, a codex auth.json pasted and imported (the exact
  * request it sends), and a device login polled to completion.
  */
@@ -101,14 +101,14 @@ test.describe('OIDC credentials', () => {
     });
 
     await page.goto('/#/oidc/credentials');
-    await page.getByRole('button', { name: '+ Create' }).click();
+    await page.getByRole('button', { name: 'Create credential' }).click();
     await page.getByLabel('Name').fill('codex');
     await page.getByLabel('Visibility').selectOption('tenant');
     await page.getByLabel('Provider').selectOption('openai');
     await page.getByRole('tab', { name: 'Import tokens' }).click();
     await page.locator('#oidc-auth-json').fill(authJSON);
     await page.getByRole('button', { name: 'Fill from auth.json' }).click();
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Create credential' }).click();
 
     await expect.poll(() => created.length).toBe(1);
     const req = created[0] as { scope: string; name: string; config: { template: string }; tokens: Record<string, string> };

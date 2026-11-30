@@ -50,6 +50,12 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 }));
 
 const toasts: Array<{ kind: string; message: string }> = [];
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+  hasCapability: () => true,
+  sessionStore: { roles: [] },
+}));
+
 vi.mock("../src/stores/toast.svelte.ts", () => ({
   showToast: (kind: string, message: string) => {
     toasts.push({ kind, message });
@@ -93,8 +99,8 @@ afterEach(() => {
 
 async function openCreate(): Promise<void> {
   render(OidcCredentialsView);
-  await screen.findByText("No shared credentials.");
-  await fireEvent.click(screen.getByRole("button", { name: "+ Create" }));
+  await screen.findByText("No OIDC credentials yet");
+  await fireEvent.click(screen.getByRole("button", { name: "Create credential" }));
 }
 
 describe("OidcCredentialsView", () => {
@@ -137,17 +143,23 @@ describe("OidcCredentialsView", () => {
     expect(getAccessToken).not.toHaveBeenCalled();
   });
 
-  it("shows both empty states with no credentials", async () => {
+  it("invites the first credential with no credentials", async () => {
     list.mockResolvedValue({ credentials: [] });
     render(OidcCredentialsView);
-    expect(await screen.findByText("No shared credentials.")).toBeInTheDocument();
-    expect(screen.getByText("No personal credentials.")).toBeInTheDocument();
+    expect(await screen.findByText("No OIDC credentials yet")).toBeInTheDocument();
+    expect(screen.getByText("Create a credential to let the server hold and refresh a login.")).toBeInTheDocument();
+  });
+
+  it("shows the empty personal table beside shared credentials", async () => {
+    list.mockResolvedValue({ credentials: [credential()] });
+    render(OidcCredentialsView);
+    expect(await screen.findByText("No personal credentials.")).toBeInTheDocument();
   });
 
   it("surfaces a load error instead of a blank page", async () => {
     list.mockRejectedValue(new Error("barrier sealed"));
     render(OidcCredentialsView);
-    expect(await screen.findByText("barrier sealed")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load OIDC credentials: barrier sealed")).toBeInTheDocument();
   });
 
   it("creates an openai credential and walks its device login to active", async () => {
@@ -160,7 +172,7 @@ describe("OidcCredentialsView", () => {
 
     await openCreate();
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "codex" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create credential", hidden: true }).at(-1)!);
 
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0]![0]).toEqual({ scope: "tenant", name: "codex", config: { template: "openai" } });
@@ -218,7 +230,7 @@ describe("OidcCredentialsView", () => {
 
     // Import is the only method: no method tabs, the token field is shown.
     expect(screen.queryByRole("tab", { hidden: true })).not.toBeInTheDocument();
-    const createBtn = screen.getByRole("button", { name: "Create", hidden: true });
+    const createBtn = screen.getAllByRole("button", { name: "Create credential", hidden: true }).at(-1)!;
     expect(createBtn).toBeDisabled();
     await fireEvent.input(screen.getByLabelText("Token"), { target: { value: "sk-ant-oat01-x" } });
     await fireEvent.click(createBtn);
@@ -243,7 +255,7 @@ describe("OidcCredentialsView", () => {
     await openCreate();
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "okta" } });
     await fireEvent.change(screen.getByRole("combobox", { name: "Provider", hidden: true }), { target: { value: "okta" } });
-    const createBtn = screen.getByRole("button", { name: "Create", hidden: true });
+    const createBtn = screen.getAllByRole("button", { name: "Create credential", hidden: true }).at(-1)!;
     expect(createBtn).toBeDisabled();
     await fireEvent.input(screen.getByLabelText("Issuer URL"), { target: { value: "https://acme.okta.com" } });
     expect(createBtn).toBeDisabled();
@@ -266,7 +278,7 @@ describe("OidcCredentialsView", () => {
 
     await openCreate();
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "codex" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Create credential", hidden: true }).at(-1)!);
 
     expect(await screen.findByText("credential already exists")).toBeInTheDocument();
     expect(startDeviceLogin).not.toHaveBeenCalled();
@@ -293,7 +305,7 @@ describe("OidcCredentialsView", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Fill from auth.json", hidden: true }));
     expect(paste).toHaveValue("");
     expect(screen.getByLabelText("Access token")).toHaveValue("AT-secret");
-    await fireEvent.click(screen.getByRole("button", { name: "Import", hidden: true }));
+    await fireEvent.click(screen.getByRole("button", { name: "Import tokens", hidden: true }));
 
     await waitFor(() => expect(importTokens).toHaveBeenCalledOnce());
     expect(importTokens.mock.calls[0]).toEqual([
@@ -312,7 +324,7 @@ describe("OidcCredentialsView", () => {
     render(OidcCredentialsView);
     await fireEvent.click(await screen.findByRole("button", { name: "Import tokens into codex" }));
     await fireEvent.input(screen.getByLabelText("Access token"), { target: { value: "x" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Import", hidden: true }));
+    await fireEvent.click(screen.getByRole("button", { name: "Import tokens", hidden: true }));
 
     expect(await screen.findByText("token is not a JWT")).toBeInTheDocument();
   });
@@ -361,21 +373,22 @@ describe("OidcCredentialsView", () => {
     render(OidcCredentialsView);
     await fireEvent.click(await screen.findByRole("button", { name: "Delete codex" }));
     expect(del).not.toHaveBeenCalled();
-    expect(screen.getByText('Delete "codex"?')).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: "Delete", hidden: true }));
+    await fireEvent.input(screen.getByLabelText("Type codex to confirm"), { target: { value: "codex" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete credential", hidden: true }));
 
     await waitFor(() => expect(del).toHaveBeenCalledWith({ scope: "tenant", name: "codex" }));
     await waitFor(() => expect(toasts).toContainEqual({ kind: "success", message: 'OIDC credential "codex" deleted.' }));
   });
 
-  it("toasts a refused delete", async () => {
+  it("shows a refused delete in the dialog", async () => {
     list.mockResolvedValue({ credentials: [credential()] });
     del.mockRejectedValue(new Error("permission denied"));
 
     render(OidcCredentialsView);
     await fireEvent.click(await screen.findByRole("button", { name: "Delete codex" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Delete", hidden: true }));
+    await fireEvent.input(screen.getByLabelText("Type codex to confirm"), { target: { value: "codex" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete credential", hidden: true }));
 
-    await waitFor(() => expect(toasts).toContainEqual({ kind: "error", message: "permission denied" }));
+    expect(await screen.findByText(/Could not delete the credential: permission denied/)).toBeInTheDocument();
   });
 });

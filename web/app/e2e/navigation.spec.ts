@@ -46,7 +46,7 @@ const ROUTES: Array<[string, string]> = [
   ['/frost', 'FROST'],
   ['/tenants', 'Tenants'],
   ['/passwords', 'Passwords'],
-  ['/oidc/credentials', 'OIDC Credentials'],
+  ['/oidc/credentials', 'OIDC credentials'],
   ['/platform', 'Platform secrets'],
   ['/settings', 'Settings'],
 ];

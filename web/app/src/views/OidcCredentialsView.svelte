@@ -4,8 +4,11 @@
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
   import StatusBadge from "$components/StatusBadge.svelte";
+  import GatedButton from "$components/GatedButton.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { can } from "$stores/session.svelte.ts";
   import {
     PROVIDER_TEMPLATES,
     fmtTime,
@@ -72,6 +75,13 @@
 
   let deleteTarget = $state<OIDCCredential | null>(null);
   let deleteBusy = $state(false);
+  let deleteErr = $state<string | null>(null);
+
+  const canCreate = $derived(can("oidc_credentials", "create"));
+  const canUpdate = $derived(can("oidc_credentials", "update"));
+  const canToken = $derived(can("oidc_credentials", "token"));
+  const canDelete = $derived(can("oidc_credentials", "delete"));
+  const CHANGE_REASON = "Your role cannot change credentials.";
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
@@ -285,13 +295,14 @@
     if (deleteTarget === null) return;
     const target = deleteTarget;
     deleteBusy = true;
+    deleteErr = null;
     try {
       await getSDKClient().oidcCredentials.delete(refOf(target));
       showToast("success", `OIDC credential "${target.name}" deleted.`);
       deleteTarget = null;
       await load();
     } catch (e) {
-      showToast("error", message(e));
+      deleteErr = `Could not delete the credential: ${message(e)}. Check your access and try again.`;
     } finally {
       deleteBusy = false;
     }
@@ -337,28 +348,33 @@
             <td class="text-sm">{fmtTime(c.last_refresh)}</td>
             <td class="text-right whitespace-nowrap">
               {#if c.status === "active"}
-                <button class="btn btn-ghost btn-xs" aria-label={`Copy access token of ${c.name}`} onclick={() => copyToken(c)}>
+                <GatedButton class="btn btn-ghost btn-xs" label={`Copy access token of ${c.name}`} allowed={canToken} reason="Your role cannot fetch access tokens." onclick={() => copyToken(c)}>
                   Copy token
-                </button>
+                </GatedButton>
               {/if}
               {#if c.refreshable}
-                <button class="btn btn-ghost btn-xs" aria-label={`Refresh ${c.name}`} onclick={() => refresh(c)}>Refresh</button>
+                <GatedButton class="btn btn-ghost btn-xs" label={`Refresh ${c.name}`} allowed={canUpdate} reason={CHANGE_REASON} onclick={() => refresh(c)}>Refresh</GatedButton>
               {/if}
               {#if templateFor(c.config.template).methods.includes("device")}
-                <button class="btn btn-ghost btn-xs" aria-label={`Device login for ${c.name}`} onclick={() => startDevice(c)}>
+                <GatedButton class="btn btn-ghost btn-xs" label={`Device login for ${c.name}`} allowed={canUpdate} reason={CHANGE_REASON} onclick={() => startDevice(c)}>
                   Log in
-                </button>
+                </GatedButton>
               {/if}
-              <button class="btn btn-ghost btn-xs" aria-label={`Import tokens into ${c.name}`} onclick={() => openImport(c)}>
-                Import
-              </button>
-              <button
+              <GatedButton class="btn btn-ghost btn-xs" label={`Import tokens into ${c.name}`} allowed={canUpdate} reason={CHANGE_REASON} onclick={() => openImport(c)}>
+                Import tokens
+              </GatedButton>
+              <GatedButton
                 class="btn btn-ghost btn-xs text-error"
-                aria-label={`Delete ${c.name}`}
-                onclick={() => (deleteTarget = c)}
+                label={`Delete ${c.name}`}
+                allowed={canDelete}
+                reason="Your role cannot delete credentials."
+                onclick={() => {
+                  deleteErr = null;
+                  deleteTarget = c;
+                }}
               >
                 Delete
-              </button>
+              </GatedButton>
             </td>
           </tr>
         {/each}
@@ -412,16 +428,28 @@
   {/if}
 {/snippet}
 
-<PageHeader title="OIDC Credentials" subtitle="OAuth/OIDC logins the server holds and refreshes; consumers fetch an access token by name">
+<PageHeader title="OIDC credentials" subtitle="Logins the server holds and refreshes; consumers fetch an access token by name">
   {#snippet actions()}
-    <button class="btn btn-primary btn-sm" onclick={openCreate}>+ Create</button>
+    <GatedButton class="btn btn-primary btn-sm" allowed={canCreate} reason="Your role cannot create credentials." onclick={openCreate}>Create credential</GatedButton>
   {/snippet}
 </PageHeader>
 
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div class="flex justify-center py-12" role="status" aria-label="Loading credentials">
+    <span class="loading loading-spinner loading-lg motion-reduce:animate-none"></span>
+  </div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <span>Could not load OIDC credentials: {error}</span>
+    <button type="button" class="btn btn-sm" onclick={load}>Try again</button>
+  </Alert>
+{:else if credentials.length === 0}
+  <div class="card bg-base-100 border border-base-300">
+    <div class="card-body items-center text-center">
+      <h2 class="card-title">No OIDC credentials yet</h2>
+      <p class="text-sm">Create a credential to let the server hold and refresh a login.</p>
+    </div>
+  </div>
 {:else}
   <div class="space-y-6">
     {@render credentialTable(shared, "Shared with the tenant", "No shared credentials.")}
@@ -431,7 +459,7 @@
 
 {#if showCreate}
   <Modal open={showCreate} onClose={closeCreate} labelledby="create-oidc-credential-title">
-    <h3 id="create-oidc-credential-title" class="text-lg font-semibold mb-4">Create OIDC credential</h3>
+    <h3 id="create-oidc-credential-title" class="text-lg font-semibold mb-4">Create credential</h3>
     {#if cErr}<Alert kind="error" class="mb-3"><span>{cErr}</span></Alert>{/if}
     <div class="space-y-3">
       <input class="input input-bordered w-full" aria-label="Name" placeholder="Name" bind:value={cName} />
@@ -487,7 +515,7 @@
       <button class="btn btn-ghost" onclick={closeCreate} disabled={cBusy}>Cancel</button>
       <button class="btn btn-primary" onclick={create} disabled={cBusy || cInvalid}>
         {#if cBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
-        Create
+        Create credential
       </button>
     </div>
   </Modal>
@@ -505,7 +533,7 @@
       <button class="btn btn-ghost" onclick={closeImport} disabled={importBusy}>Cancel</button>
       <button class="btn btn-primary" onclick={importTokens} disabled={importBusy || tAccess === ""}>
         {#if importBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
-        Import
+        Import tokens
       </button>
     </div>
   </Modal>
@@ -543,17 +571,14 @@
 {/if}
 
 {#if deleteTarget}
-  <Modal open={deleteTarget !== null} onClose={() => (deleteTarget = null)} labelledby="delete-oidc-credential-title">
-    <h3 id="delete-oidc-credential-title" class="text-lg font-semibold mb-4">Delete "{deleteTarget.name}"?</h3>
-    <p class="text-sm text-base-content/70">
-      The login and its tokens are discarded. Consumers referencing this credential stop getting access tokens.
-    </p>
-    <div class="modal-action">
-      <button class="btn btn-ghost" onclick={() => (deleteTarget = null)} disabled={deleteBusy}>Cancel</button>
-      <button class="btn btn-error" onclick={confirmDelete} disabled={deleteBusy}>
-        {#if deleteBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
-        Delete
-      </button>
-    </div>
-  </Modal>
+  <TypedConfirm
+    open={deleteTarget !== null}
+    action="Delete credential"
+    name={deleteTarget.name}
+    description="The login and its tokens are discarded. Consumers that use this credential stop getting access tokens."
+    busy={deleteBusy}
+    error={deleteErr}
+    onConfirm={confirmDelete}
+    onCancel={() => (deleteTarget = null)}
+  />
 {/if}
