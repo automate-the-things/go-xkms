@@ -1,0 +1,1 @@
+FIDO2: a Selection presence grant is bound to the CTAPHID transport instance as well as the channel ID and is revoked when that transport closes, so a restarted xkey bridge or a second handler cannot use an earlier approval; the xkey HID queues hold two maximum-length CTAPHID messages, so a busy worker no longer loses message fragments (#2052).

@@ -36,7 +36,7 @@ import (
 )
 
 // fido2BridgeQueueSize bounds the HID packets waiting for the bridge worker.
-const fido2BridgeQueueSize = 64
+const fido2BridgeQueueSize = hidqueue.QueueSize
 
 // FIDO2 device service errors.
 var (

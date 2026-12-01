@@ -10,6 +10,15 @@ import (
 // ctaphidCancelInit is the CTAPHID_CANCEL init packet command byte.
 const ctaphidCancelInit byte = 0x11 | 0x80
 
+// MaxMessagePackets is the packet count of a maximum-length CTAPHID message:
+// one initialization packet and continuation packets with sequence 0..127.
+const MaxMessagePackets = 1 + 128
+
+// QueueSize is the HID packet queue between a reader and its worker: room
+// for two maximum-length messages, so a reader that outruns a busy worker
+// keeps every fragment of the message it is receiving.
+const QueueSize = 2 * MaxMessagePackets
+
 // IsCTAPHIDCancel reports whether packet is a CTAPHID_CANCEL init packet.
 func IsCTAPHIDCancel(packet []byte) bool {
 	return len(packet) > 4 && packet[4] == ctaphidCancelInit

@@ -804,7 +804,7 @@ func init() {
 // *uhid.Device satisfies it; tests inject a fake.
 // fido2EventQueueSize bounds the HID packets waiting for the event loop's
 // worker while a command is pending.
-const fido2EventQueueSize = 64
+const fido2EventQueueSize = fido2hid.QueueSize
 
 type hidPacketSource interface {
 	ReadOutput() ([]byte, error)
@@ -1346,8 +1346,8 @@ func (d *fido2Device) eventLoop(ctx context.Context) error {
 				continue
 			}
 
-			// The reader never blocks on the worker: a CTAP HID host sends
-			// nothing but CANCEL to a busy channel, so a full queue drops.
+			// The reader never blocks on the worker, so CANCEL stays readable;
+			// the queue holds two maximum-length messages before it drops.
 			w := pending.Add(ctx, packet)
 			select {
 			case work <- w:
