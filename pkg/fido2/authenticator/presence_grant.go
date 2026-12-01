@@ -31,23 +31,36 @@ const SelectionPresenceWindow = 30 * time.Second
 // selection idiom) leaves behind: bound to one CTAPHID channel, valid until
 // expires, consumed once.
 type selectionGrant struct {
-	channel uint32
+	channel ctaphidChannel
 	expires time.Time
+}
+
+// ctaphidChannel names a CTAPHID channel: the transport instance that
+// allocated it and its channel ID, since every transport allocates the same
+// first IDs.
+type ctaphidChannel struct {
+	instance uint64
+	cid      uint32
 }
 
 type ctaphidChannelKey struct{}
 
 // WithCTAPHIDChannel returns a context that carries the CTAPHID channel ID a
-// command arrived on. The CTAPHID transport sets it; a presence grant from
-// authenticatorSelection is bound to it.
+// command arrived on, with no transport instance. The CTAPHID transport sets
+// its own instance; a presence grant from authenticatorSelection is bound to
+// both.
 func WithCTAPHIDChannel(ctx context.Context, cid uint32) context.Context {
-	return context.WithValue(ctx, ctaphidChannelKey{}, cid)
+	return withCTAPHIDTransport(ctx, 0, cid)
 }
 
-// ctaphidChannelFrom returns the CTAPHID channel ID carried by ctx.
-func ctaphidChannelFrom(ctx context.Context) (uint32, bool) {
-	cid, ok := ctx.Value(ctaphidChannelKey{}).(uint32)
-	return cid, ok
+func withCTAPHIDTransport(ctx context.Context, instance uint64, cid uint32) context.Context {
+	return context.WithValue(ctx, ctaphidChannelKey{}, ctaphidChannel{instance: instance, cid: cid})
+}
+
+// ctaphidChannelFrom returns the CTAPHID channel carried by ctx.
+func ctaphidChannelFrom(ctx context.Context) (ctaphidChannel, bool) {
+	ch, ok := ctx.Value(ctaphidChannelKey{}).(ctaphidChannel)
+	return ch, ok
 }
 
 func (a *Authenticator) grantNow() time.Time {
@@ -87,10 +100,20 @@ func (a *Authenticator) clearPresenceGrant() {
 // reaching the authenticator (CTAPHID_CANCEL, or a deferred GetAssertion
 // that ends by cancel or safety timeout), so the grant cannot outlive the
 // ceremony it was given for and skip presence on a later operation.
-func (a *Authenticator) revokePresenceGrantForChannel(cid uint32) {
+func (a *Authenticator) revokePresenceGrantForChannel(instance uint64, cid uint32) {
 	a.grantMu.Lock()
 	defer a.grantMu.Unlock()
-	if a.presenceGrant != nil && a.presenceGrant.channel == cid {
+	if a.presenceGrant != nil && a.presenceGrant.channel == (ctaphidChannel{instance: instance, cid: cid}) {
+		a.presenceGrant = nil
+	}
+}
+
+// revokePresenceGrantsForTransport drops the grant bound to any channel of
+// the transport instance; the transport calls it when it closes.
+func (a *Authenticator) revokePresenceGrantsForTransport(instance uint64) {
+	a.grantMu.Lock()
+	defer a.grantMu.Unlock()
+	if a.presenceGrant != nil && a.presenceGrant.channel.instance == instance {
 		a.presenceGrant = nil
 	}
 }

@@ -164,6 +164,8 @@ type CTAPHIDHandler struct {
 	responseHandler func([]byte)
 	logger          *slog.Logger
 	closed          atomic.Bool
+	// instance identifies this transport in Selection presence grants.
+	instance uint64
 
 	// cancelCBOR cancels the context of the currently-executing CBOR command.
 	// Set by processCBORCommandLocked before dispatching, called by handleCancel
@@ -183,12 +185,16 @@ func NewCTAPHIDHandler(auth *Authenticator) *CTAPHIDHandler {
 		authenticator: auth,
 		channels:      make(map[uint32]*channelState),
 		nextCID:       0x01000000, // Start with a non-trivial CID
+		instance:      nextCTAPHIDInstance.Add(1),
 	}
 }
 
+// nextCTAPHIDInstance numbers CTAPHIDHandler instances; 0 is no handler.
+var nextCTAPHIDInstance atomic.Uint64
+
 // channelContext returns ctx carrying the CTAPHID channel cid of this handler.
 func (h *CTAPHIDHandler) channelContext(ctx context.Context, cid uint32) context.Context {
-	return WithCTAPHIDChannel(ctx, cid)
+	return withCTAPHIDTransport(ctx, h.instance, cid)
 }
 
 // SetResponseHandler sets the callback for HID response packets.
@@ -250,6 +256,9 @@ func (h *CTAPHIDHandler) HandleMessageContext(ctx context.Context, data []byte) 
 func (h *CTAPHIDHandler) Close() error {
 	if h.closed.Swap(true) {
 		return nil // Already closed
+	}
+	if h.authenticator != nil {
+		h.authenticator.revokePresenceGrantsForTransport(h.instance)
 	}
 
 	h.mu.Lock()
@@ -518,7 +527,7 @@ func (h *CTAPHIDHandler) handleCancel(cid uint32) {
 
 	// A cancelled ceremony on this channel ends any Selection presence
 	// grant bound to it.
-	h.authenticator.revokePresenceGrantForChannel(cid)
+	h.authenticator.revokePresenceGrantForChannel(h.instance, cid)
 
 	// Reset channel state.
 	h.channels[cid] = &channelState{cid: cid}
@@ -557,7 +566,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(parent context.Context, cid ui
 	// authenticatorSelection is bound to the channel it arrived on.
 	// A command the host cancelled before it started never runs.
 	if parent.Err() != nil {
-		h.authenticator.revokePresenceGrantForChannel(cid)
+		h.authenticator.revokePresenceGrantForChannel(h.instance, cid)
 		h.sendResponseLocked(cid, CTAPHIDCBOR, []byte{StatusKeepaliveCancel})
 		return
 	}
@@ -643,7 +652,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(parent context.Context, cid ui
 		// consume a Selection presence grant on this channel. Revoke it on
 		// both exits (cancel and safety timeout): the ceremony it was given
 		// for has ended, and a later credential operation must ask again.
-		h.authenticator.revokePresenceGrantForChannel(cid)
+		h.authenticator.revokePresenceGrantForChannel(h.instance, cid)
 
 		if h.logger != nil {
 			h.logger.Info("GetAssertion no-credentials deferral ended",
