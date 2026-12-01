@@ -259,6 +259,64 @@ describe("TpmPoliciesView detail", () => {
     expect(get).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: 'TPM policy "boot"', hidden: true })).not.toBeInTheDocument();
   });
+
+  it("discards a closed policy's late response instead of showing it under the next policy", async () => {
+    list.mockResolvedValue({ policies: [policy(), policy({ name: "old", approved: false })] });
+    const pending = new Map<string, { resolve: (p: TPMPolicy) => void; reject: (e: Error) => void }>();
+    get.mockImplementation(
+      (name: string) => new Promise<TPMPolicy>((resolve, reject) => pending.set(name, { resolve, reject })),
+    );
+    objects.mockImplementation(async (name: string) => ({ name, objects: name === "boot" ? ["key/boot-key"] : [] }));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+    await waitFor(() => expect(pending.has("boot")).toBe(true));
+    const closes = within(screen.getByRole("dialog", { hidden: true })).getAllByRole("button", {
+      name: "Close",
+      hidden: true,
+    });
+    await fireEvent.click(closes[closes.length - 1]!);
+    await fireEvent.click(screen.getByRole("button", { name: "Open old" }));
+    await waitFor(() => expect(pending.has("old")).toBe(true));
+
+    pending.get("old")!.resolve(policy({ name: "old", approved: false, auto_unseal: false, description: "legacy" }));
+    expect(await screen.findByText("legacy")).toBeInTheDocument();
+    pending.get("boot")!.resolve(policy({ description: "firmware", auto_unseal: true }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.getByRole("heading", { name: 'TPM policy "old"', hidden: true })).toBeInTheDocument();
+    expect(screen.getByText("legacy")).toBeInTheDocument();
+    expect(screen.queryByText("firmware")).not.toBeInTheDocument();
+    expect(screen.getByText("Auto-unseal off")).toBeInTheDocument();
+    expect(screen.queryByText("key/boot-key")).not.toBeInTheDocument();
+  });
+
+  it("keeps the next policy's detail when a closed policy's request fails late", async () => {
+    list.mockResolvedValue({ policies: [policy(), policy({ name: "old", approved: false })] });
+    const pending = new Map<string, { resolve: (p: TPMPolicy) => void; reject: (e: Error) => void }>();
+    get.mockImplementation(
+      (name: string) => new Promise<TPMPolicy>((resolve, reject) => pending.set(name, { resolve, reject })),
+    );
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Open boot" }));
+    await waitFor(() => expect(pending.has("boot")).toBe(true));
+    const closes = within(screen.getByRole("dialog", { hidden: true })).getAllByRole("button", {
+      name: "Close",
+      hidden: true,
+    });
+    await fireEvent.click(closes[closes.length - 1]!);
+    await fireEvent.click(screen.getByRole("button", { name: "Open old" }));
+    await waitFor(() => expect(pending.has("old")).toBe(true));
+
+    pending.get("boot")!.reject(new Error("boot gone"));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByText("boot gone")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading policy old", hidden: true })).toBeInTheDocument();
+    pending.get("old")!.resolve(policy({ name: "old", approved: false, description: "legacy" }));
+    expect(await screen.findByText("legacy")).toBeInTheDocument();
+  });
 });
 
 /** dialogButton finds a button inside the open dialog (jsdom leaves <dialog> content hidden). */
