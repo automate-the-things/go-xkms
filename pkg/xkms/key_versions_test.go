@@ -894,6 +894,43 @@ func TestOmittedTenant_CreateThenUseInCallerTenant(t *testing.T) {
 	assert.ErrorIs(t, err, ErrKeyNotFound, "the imported key is not in the system tenant")
 }
 
+// TestIdentityLessCreate_ForeignTenantRefused proves a caller with no
+// identity (the system tenant) cannot create or import a key in another tenant.
+func TestIdentityLessCreate_ForeignTenantRefused(t *testing.T) {
+	svc := setupDeriveService(t)
+	sys := context.Background()
+	var refused *TenantBindingError
+
+	_, err := svc.GenerateKey(sys, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "gen", TenantID: "acme", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.ErrorAs(t, err, &refused, "GenerateKey with no identity naming another tenant")
+
+	req := otaKey("software", "cm4")
+	req.TenantID = "acme"
+	_, err = svc.CreateOTAImageKey(sys, req)
+	require.ErrorAs(t, err, &refused, "CreateOTAImageKey with no identity naming another tenant")
+
+	exportable := true
+	_, err = svc.GenerateKey(sys, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "src", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
+	})
+	require.NoError(t, err)
+	exp, err := svc.ExportKey(sys, &transport.ExportKeyRequest{
+		Backend: "software", KeyID: "src", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
+	})
+	require.NoError(t, err)
+	_, err = svc.ImportKey(sys, &transport.ImportKeyRequest{
+		Backend: "software", KeyID: "imp", TenantID: "acme", KeyType: "symmetric", KeySize: 256, Exportable: &exportable,
+		WrappedKeyMaterial: exp.WrappedKeyMaterial, Algorithm: exp.Algorithm, ImportToken: exp.ImportToken, Metadata: exp.Metadata,
+	})
+	require.ErrorAs(t, err, &refused, "ImportKey with no identity naming another tenant")
+
+	acme, err := svc.ListKeys(identityCtx("acme"), "software")
+	require.NoError(t, err)
+	assert.Empty(t, acme.Keys, "no key reached the foreign tenant")
+}
+
 // TestGenerateKey_TenantSymmetricKeyStaysInTenant proves a tenant's
 // symmetric key is created in the tenant -- visible to it and to no other
 // tenant -- so it can be listed, used and rotated there.
