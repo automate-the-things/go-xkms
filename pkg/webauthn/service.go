@@ -71,8 +71,17 @@ type Service struct {
 	tenantID string
 }
 
-// TenantID returns the tenant this relying party serves.
-func (s *Service) TenantID() string { return s.tenantID }
+// TenantID returns the tenant this relying party serves: the tenant of its
+// user store when that store is tenant-scoped, else the tenant it was built
+// or scoped for (forTenant), or "" for neither.
+func (s *Service) TenantID() string {
+	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
+		if id := scoped.TenantID(); id != "" {
+			return id
+		}
+	}
+	return s.tenantID
+}
 
 // forTenant returns a shallow copy of s whose decoys are scoped to
 // tenantID. The copy shares every store, so a ceremony begun on it is
@@ -873,15 +882,6 @@ func (s *Service) DeleteUser(ctx context.Context, userID []byte) error {
 // Config returns the service configuration.
 func (s *Service) Config() *Config {
 	return s.config
-}
-
-// TenantID returns the tenant of the service's user store, or "" when the
-// store is not tenant-scoped.
-func (s *Service) TenantID() string {
-	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
-		return scoped.TenantID()
-	}
-	return ""
 }
 
 // generateToken creates a token for the authenticated user.

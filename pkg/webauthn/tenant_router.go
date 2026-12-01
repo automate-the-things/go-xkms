@@ -179,6 +179,9 @@ type emptyUserStore struct{}
 
 func (emptyUserStore) GetByID(context.Context, []byte) (User, error)    { return nil, ErrUserNotFound }
 func (emptyUserStore) GetByEmail(context.Context, string) (User, error) { return nil, ErrUserNotFound }
+func (emptyUserStore) GetByUsername(context.Context, string) (User, error) {
+	return nil, ErrUserNotFound
+}
 func (emptyUserStore) Create(context.Context, string, string) (User, error) {
 	return nil, errDecoyStore
 }
@@ -195,6 +198,9 @@ func (emptyCredentialStore) GetByUserID(context.Context, []byte) ([]*Credential,
 func (emptyCredentialStore) GetByCredentialID(context.Context, []byte) (*Credential, error) {
 	return nil, ErrCredentialNotFound
 }
-func (emptyCredentialStore) Update(context.Context, *Credential) error    { return ErrCredentialNotFound }
+func (emptyCredentialStore) Update(context.Context, *Credential) error { return ErrCredentialNotFound }
+func (emptyCredentialStore) UpdateSignCount(context.Context, *Credential, uint32) error {
+	return ErrCredentialNotFound
+}
 func (emptyCredentialStore) Delete(context.Context, []byte) error         { return ErrCredentialNotFound }
 func (emptyCredentialStore) DeleteByUserID(context.Context, []byte) error { return nil }
