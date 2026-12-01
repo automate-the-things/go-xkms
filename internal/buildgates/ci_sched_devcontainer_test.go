@@ -449,6 +449,10 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		hosted   = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
 		integSH  = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 		mainOnly = "runner=[\"self-hosted\",\"linux\",\"x64\",\"m1\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\n"
+		// v1.67 (DS-11073): CI_QUEUE_RUNNER_LABEL on every self-hosted list
+		// of a push to main or a merge_group run.
+		mainOnlyQ = "runner=[\"self-hosted\",\"linux\",\"x64\",\"m1\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\",\"merge-queue\"]\n"
+		integQ    = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
 	)
 	hostedJob := `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
 	twelve := make([]string, 12)
@@ -478,6 +482,14 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"POOL="}, integSH, "ci-template v1.64", false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
+		{"balanced, push to main, queue label", "false", "push", "refs/heads/main", twelve,
+			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnlyQ, "runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.67)", false},
+		{"pool unset, merge_group, queue label", "false", "merge_group", queue, twelve,
+			[]string{"POOL=", "QL=merge-queue"}, integQ, "ci-template v1.67", false},
+		{"pool unset, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL=", "QL=merge-queue"}, integSH, "ci-template v1.64", false},
+		{"balanced, push to main, invalid queue label", "false", "push", "refs/heads/main", twelve,
+			[]string{"ML=m1", "MLD=m1-docker", "QL=Bad_Label"}, mainOnly, "is not a runner label", false},
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
 			[]string{"PRIVATE=false"}, integSH, "overflow:", true},
 	} {
