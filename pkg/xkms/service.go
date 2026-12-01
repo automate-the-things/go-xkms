@@ -75,11 +75,8 @@ type XKMSService struct {
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
 
-	// keyQuota limits the number of keys per tenant; nil means no limit.
-	keyQuota KeyQuota
-
-	// keyQuotaPending holds releases the quota refused, for retry.
-	keyQuotaPending keyQuotaPending
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
 
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns

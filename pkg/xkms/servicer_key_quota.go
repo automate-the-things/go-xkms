@@ -4,20 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"maps"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
-// KeyQuota counts the keys each tenant holds against the tenant's key limit.
-type KeyQuota interface {
-	// ReserveKey takes one key from the tenant's quota, or returns an error
-	// when the tenant is at its limit.
-	ReserveKey(ctx context.Context, tenantID string) error
-	// ReleaseKey returns one key to the tenant's quota.
-	ReleaseKey(ctx context.Context, tenantID string) error
-}
-
-// ErrKeyQuota reports a key create refused by the tenant's key quota.
+// ErrKeyQuota is returned when creating a key would exceed the tenant's
+// go-qrdb MaxKeys quota.
 type ErrKeyQuota struct {
 	TenantID string
 	Err      error
@@ -28,128 +24,102 @@ func (e *ErrKeyQuota) Error() string {
 	return fmt.Sprintf("key quota exceeded for tenant %q: %v", e.TenantID, e.Err)
 }
 
-// Unwrap returns the quota's own error.
+// Unwrap returns go-qrdb's quota error.
 func (e *ErrKeyQuota) Unwrap() error { return e.Err }
 
-// SetKeyQuota sets the per-tenant key quota; nil removes the limit.
-func (s *XKMSService) SetKeyQuota(q KeyQuota) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.keyQuota = q
+// keyQuota serialises key reservations and counts the creations in flight.
+type keyQuota struct {
+	mu       sync.Mutex
+	inFlight map[string]int64
 }
 
-func (s *XKMSService) currentKeyQuota() KeyQuota {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.keyQuota
-}
-
-// ErrKeyQuotaRelease reports a key slot the quota did not take back; the
-// release is kept and retried by RetryKeyQuotaReleases and each reservation.
-type ErrKeyQuotaRelease struct {
-	TenantID string
-	Err      error
-}
-
-// Error returns the error message.
-func (e *ErrKeyQuotaRelease) Error() string {
-	return fmt.Sprintf("key quota release failed for tenant %q (kept for retry): %v", e.TenantID, e.Err)
-}
-
-// Unwrap returns the quota's own error.
-func (e *ErrKeyQuotaRelease) Unwrap() error { return e.Err }
-
-// keyQuotaPending counts, per tenant, the releases the quota refused.
-type keyQuotaPending struct {
-	mu      sync.Mutex
-	tenants map[string]int
-}
-
-func (p *keyQuotaPending) add(tenantID string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.tenants == nil {
-		p.tenants = make(map[string]int)
-	}
-	p.tenants[tenantID]++
-}
-
-func (p *keyQuotaPending) total() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	n := 0
-	for _, c := range p.tenants {
-		n += c
-	}
-	return n
-}
-
-// retry releases every pending slot it can and returns the failures joined.
-func (p *keyQuotaPending) retry(ctx context.Context, q KeyQuota) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var errs []error
-	for tenantID, c := range p.tenants {
-		for ; c > 0; c-- {
-			if err := q.ReleaseKey(ctx, tenantID); err != nil {
-				errs = append(errs, &ErrKeyQuotaRelease{TenantID: tenantID, Err: err})
-				break
-			}
-		}
-		if c == 0 {
-			delete(p.tenants, tenantID)
-		} else {
-			p.tenants[tenantID] = c
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// PendingKeyQuotaReleases returns the number of key releases awaiting retry.
-func (s *XKMSService) PendingKeyQuotaReleases() int {
-	return s.keyQuotaPending.total()
-}
-
-// RetryKeyQuotaReleases retries the key releases the quota refused earlier.
-func (s *XKMSService) RetryKeyQuotaReleases(ctx context.Context) error {
-	q := s.currentKeyQuota()
-	if q == nil {
-		return nil
-	}
-	return s.keyQuotaPending.retry(context.WithoutCancel(ctx), q)
-}
-
-// reserveKey takes one key from the tenant's quota and returns the release
-// to call if the create then fails; the release returns err joined with any
-// release failure.
-func (s *XKMSService) reserveKey(ctx context.Context, tenantID string) (func(err error) error, error) {
-	q := s.currentKeyQuota()
-	if q == nil {
-		return func(err error) error { return err }, nil
-	}
+// reserveKey admits one new key for the tenant against its go-qrdb MaxKeys
+// quota; the caller runs done when the creation has finished or failed.
+func (s *XKMSService) reserveKey(ctx context.Context, tenantID string) (done func(), err error) {
 	tenantID = recordTenant(tenantID)
-	if err := s.keyQuotaPending.retry(context.WithoutCancel(ctx), q); err != nil {
-		slog.WarnContext(ctx, "key quota release retry failed", "error", err)
+	limit, err := s.tenantKeyLimit(ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
-	if err := q.ReserveKey(ctx, tenantID); err != nil {
-		return nil, &ErrKeyQuota{TenantID: tenantID, Err: err}
+	if limit <= 0 {
+		return func() {}, nil
 	}
-	return func(err error) error {
-		return errors.Join(err, s.releaseKey(ctx, tenantID))
+
+	q := &s.keyQuota
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	held, err := s.tenantKeyCount(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if current := held + q.inFlight[tenantID]; current >= limit {
+		return nil, &ErrKeyQuota{TenantID: tenantID, Err: &quota.ExceededError{
+			TenantID: tenantID, Resource: quota.ResourceKeys, Current: current, Limit: limit,
+		}}
+	}
+	if q.inFlight == nil {
+		q.inFlight = make(map[string]int64)
+	}
+	q.inFlight[tenantID]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			if q.inFlight[tenantID]--; q.inFlight[tenantID] <= 0 {
+				delete(q.inFlight, tenantID)
+			}
+		})
 	}, nil
 }
 
-// releaseKey returns one key to the tenant's quota; a refused release is
-// kept for retry and returned as *ErrKeyQuotaRelease.
-func (s *XKMSService) releaseKey(ctx context.Context, tenantID string) error {
-	q := s.currentKeyQuota()
-	if q == nil {
-		return nil
+// tenantKeyLimit returns the tenant's MaxKeys from the tenant service; 0
+// means no limit.
+func (s *XKMSService) tenantKeyLimit(ctx context.Context, tenantID string) (int64, error) {
+	if s.tenantService == nil {
+		return 0, nil
 	}
-	tenantID = recordTenant(tenantID)
-	if err := q.ReleaseKey(context.WithoutCancel(ctx), tenantID); err != nil {
-		s.keyQuotaPending.add(tenantID)
-		return &ErrKeyQuotaRelease{TenantID: tenantID, Err: err}
+	lookup := tenantID
+	if lookup == "" {
+		lookup = qrdbsdk.SystemTenantID
 	}
-	return nil
+	info, err := s.tenantService.GetTenant(ctx, lookup)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if info == nil || info.Quotas == nil || info.Quotas.MaxKeys <= 0 {
+		return 0, nil
+	}
+	return info.Quotas.MaxKeys, nil
+}
+
+// tenantKeyCount returns the number of keys the tenant holds across the
+// backends; versions of one key count once.
+func (s *XKMSService) tenantKeyCount(ctx context.Context, tenantID string) (int64, error) {
+	s.mu.RLock()
+	backends := maps.Clone(s.backends)
+	s.mu.RUnlock()
+
+	type storedKey struct{ backend, keyID string }
+	seen := make(map[storedKey]struct{})
+	for name, b := range backends {
+		keys, err := b.ListKeys(ctx)
+		if err != nil {
+			return 0, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		}
+		for _, attrs := range keys {
+			if attrs == nil || recordTenant(attrs.TenantID) != tenantID {
+				continue
+			}
+			keyID, _, ok := keyversion.Parse(attrs.CN)
+			if !ok {
+				keyID = attrs.CN
+			}
+			seen[storedKey{backend: name, keyID: keyID}] = struct{}{}
+		}
+	}
+	return int64(len(seen)), nil
 }
