@@ -142,6 +142,7 @@
         entries = resp.passwords;
       } else {
         entries = [];
+        forgetRevealed();
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -178,6 +179,7 @@
 
   async function lock(): Promise<void> {
     busy = true;
+    forgetRevealed();
     try {
       await getSDKClient().passwords.lock();
       showToast("success", "Vault locked.");
@@ -214,15 +216,18 @@
 
   async function confirmDelete(): Promise<void> {
     if (!pendingDelete) return;
+    const target = pendingDelete;
     busy = true;
     delErr = null;
     try {
-      await getSDKClient().passwords.delete(pendingDelete.id);
-      showToast("success", `Entry "${pendingDelete.name}" deleted.`);
-      pendingDelete = null;
+      await getSDKClient().passwords.delete(target.id);
+      showToast("success", `Entry "${target.name}" deleted.`);
+      if (pendingDelete === target) pendingDelete = null;
       await load();
     } catch (e) {
-      delErr = `Could not delete the entry: ${e instanceof Error ? e.message : String(e)}. Try again, or lock and unlock the vault.`;
+      const msg = `Could not delete the entry: ${e instanceof Error ? e.message : String(e)}. Try again, or lock and unlock the vault.`;
+      if (pendingDelete === target) delErr = msg;
+      else showToast("error", msg);
     } finally {
       busy = false;
     }
@@ -230,20 +235,31 @@
 
   // Passwords stay hidden until revealed one entry at a time; they live only
   // in component state, never in the URL, title or console.
-  let revealed = $state<Record<string, string>>({});
+  let revealed = $state(new Map<string, string>());
   let revealErr = $state<string | null>(null);
+  // Bumped whenever the vault locks, so a reveal still in flight is dropped.
+  let revealEpoch = 0;
+
+  function forgetRevealed(): void {
+    revealEpoch++;
+    revealed = new Map();
+  }
 
   async function toggleReveal(e: PasswordInfo): Promise<void> {
     revealErr = null;
-    if (e.id in revealed) {
-      const { [e.id]: _, ...rest } = revealed;
-      revealed = rest;
+    if (revealed.has(e.id)) {
+      const next = new Map(revealed);
+      next.delete(e.id);
+      revealed = next;
       return;
     }
+    const epoch = revealEpoch;
     try {
       const detail = await getSDKClient().passwords.get(e.id);
-      revealed = { ...revealed, [e.id]: detail.password };
+      if (epoch !== revealEpoch) return;
+      revealed = new Map(revealed).set(e.id, detail.password);
     } catch (err) {
+      if (epoch !== revealEpoch) return;
       revealErr = `Could not show the password: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
@@ -348,12 +364,12 @@
               <td>{e.url ?? "—"}</td>
               <td>
                 <div class="flex items-center gap-2">
-                  {#if e.id in revealed}
-                    <code class="font-mono text-sm select-all">{revealed[e.id]}</code>
+                  {#if revealed.has(e.id)}
+                    <code class="font-mono text-sm select-all">{revealed.get(e.id)}</code>
                   {:else}
                     <span class="font-mono text-base-content/70" aria-hidden="true">••••••••</span>
                   {/if}
-                  <button class="btn btn-ghost btn-xs" aria-label={`${e.id in revealed ? "Hide" : "Show"} password for ${e.name}`} onclick={() => void toggleReveal(e)}>{e.id in revealed ? "Hide" : "Show"}</button>
+                  <button class="btn btn-ghost btn-xs" aria-label={`${revealed.has(e.id) ? "Hide" : "Show"} password for ${e.name}`} onclick={() => void toggleReveal(e)}>{revealed.has(e.id) ? "Hide" : "Show"}</button>
                 </div>
               </td>
               <td class="text-right">
