@@ -107,6 +107,48 @@ describe("BackendsView details", () => {
     expect(region).toHaveTextContent("Signing");
   });
 
+  it("ignores a stale details response that resolves after a newer one", async () => {
+    const yk: BackendInfo = { id: "yk-0", type: "yubikey", hardware_backed: true, capabilities: caps({ Attestation: true }) };
+    await session({ "backends:read": true });
+    list.mockResolvedValue({ backends: [tpm, yk] } as ListBackendsResponse);
+    let resolveTpm!: (b: BackendInfo) => void;
+    get.mockImplementation((id) =>
+      id === "tpm-0" ? new Promise<BackendInfo>((r) => (resolveTpm = r)) : Promise.resolve(yk),
+    );
+    render(BackendsView);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Show details for tpm-0" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Show details for yk-0" }));
+    const region = await screen.findByRole("region", { name: "yk-0 details" });
+    await waitFor(() => expect(region).toHaveTextContent("Attestation"));
+
+    resolveTpm(tpm);
+    await new Promise((r) => setTimeout(r, 0));
+    const after = screen.getByRole("region", { name: "yk-0 details" });
+    expect(after).toHaveTextContent("Attestation");
+    expect(after).not.toHaveTextContent("Sealing");
+  });
+
+  it("ignores a stale details failure that arrives after a newer success", async () => {
+    const yk: BackendInfo = { id: "yk-0", type: "yubikey", hardware_backed: true, capabilities: caps({ Attestation: true }) };
+    await session({ "backends:read": true });
+    list.mockResolvedValue({ backends: [tpm, yk] } as ListBackendsResponse);
+    let rejectTpm!: (e: Error) => void;
+    get.mockImplementation((id) =>
+      id === "tpm-0" ? new Promise<BackendInfo>((_, j) => (rejectTpm = j)) : Promise.resolve(yk),
+    );
+    render(BackendsView);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Show details for tpm-0" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Show details for yk-0" }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "yk-0 details" })).toHaveTextContent("Attestation"));
+
+    rejectTpm(new Error("not found"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText(/Could not load/)).toBeNull();
+    expect(screen.getByRole("region", { name: "yk-0 details" })).toHaveTextContent("Attestation");
+  });
+
   it("reports a details failure with the fix", async () => {
     await session({ "backends:read": true });
     list.mockResolvedValue({ backends: [tpm] } as ListBackendsResponse);
