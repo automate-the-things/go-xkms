@@ -2,6 +2,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // rotatorService returns a service with a key policy store, as a host
@@ -155,6 +158,97 @@ func TestKeyRotatorTick_RetiresVersionsBeyondRetainVersions(t *testing.T) {
 		3: string(transport.KeyVersionEnabled),
 		4: string(transport.KeyVersionEnabled),
 	}, states)
+}
+
+// failingDeleteBackend fails DeleteKey for the backend key named failCN
+// while fail is set.
+type failingDeleteBackend struct {
+	Backend
+	failCN string
+	fail   bool
+}
+
+func (b *failingDeleteBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if b.fail && attrs != nil && attrs.CN == b.failCN {
+		return errors.New("delete failed")
+	}
+	return b.Backend.DeleteKey(ctx, attrs)
+}
+
+// rotatorServiceWith is rotatorService with the software backend wrapped.
+func rotatorServiceWith(t *testing.T, wrap func(Backend) Backend) *XKMSService {
+	t.Helper()
+	Reset()
+	t.Cleanup(Reset)
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+	require.NoError(t, err)
+	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": wrap(b)}, DefaultBackend: "software"}))
+	svc, err := Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+	return svc
+}
+
+// versionStates returns the state of each version of the system key keyID.
+func versionStates(t *testing.T, svc *XKMSService, keyID string) map[uint32]string {
+	t.Helper()
+	listed, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: keyID})
+	require.NoError(t, err)
+	states := map[uint32]string{}
+	for _, v := range listed.Versions {
+		states[v.Version] = string(v.State)
+	}
+	return states
+}
+
+// TestKeyRotatorTick_RetirementFailureKeepsCompletedRetirements proves a
+// failed deletion keeps the retirements before it, and a later tick finishes
+// the retention although no rotation is due.
+func TestKeyRotatorTick_RetirementFailureKeepsCompletedRetirements(t *testing.T) {
+	failing := &failingDeleteBackend{failCN: "k--v2", fail: true}
+	svc := rotatorServiceWith(t, func(b Backend) Backend { failing.Backend = b; return failing })
+	now := time.Unix(1_900_000_000, 0)
+	genKey(t, svc, "", "k", "ecdsa", 0)
+	rotate(t, svc, "", "k")
+	rotate(t, svc, "", "k")
+	rot := autoRotate(now.Unix())
+	rot.RetainVersions = 1
+	putRotation(t, svc, "", "k", rot)
+
+	tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+	require.NoError(t, err)
+	require.Len(t, tick.Results, 1)
+	assert.Equal(t, transport.KeyRotationRotated, tick.Results[0].State)
+	assert.Equal(t, []uint32{1}, tick.Results[0].Retired)
+	assert.NotEmpty(t, tick.Results[0].Error)
+	assert.Equal(t, map[uint32]string{
+		1: string(transport.KeyVersionRetired),
+		2: string(transport.KeyVersionEnabled),
+		3: string(transport.KeyVersionEnabled),
+		4: string(transport.KeyVersionEnabled),
+	}, versionStates(t, svc, "k"))
+
+	failing.fail = false
+	tick, err = NewKeyRotator(svc).Tick(context.Background(), now.Add(time.Minute))
+	require.NoError(t, err)
+	require.Len(t, tick.Results, 1)
+	assert.Empty(t, tick.Results[0].Error)
+	assert.Equal(t, []uint32{2, 3}, tick.Results[0].Retired)
+	assert.Equal(t, 0, tick.Rotated)
+	assert.Equal(t, uint32(4), versionOf(t, svc, "", "k"))
+	assert.Equal(t, map[uint32]string{
+		1: string(transport.KeyVersionRetired),
+		2: string(transport.KeyVersionRetired),
+		3: string(transport.KeyVersionRetired),
+		4: string(transport.KeyVersionEnabled),
+	}, versionStates(t, svc, "k"))
 }
 
 // TestKeyRotatorTick_TenantKeys proves a tick reaches every tenant's due
