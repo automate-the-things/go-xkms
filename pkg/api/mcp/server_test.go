@@ -293,6 +293,7 @@ func TestServer_HandleRequest_MoreMethods(t *testing.T) {
 
 	// Test xkms.deleteKey through InvokeMethod
 	t.Run("routes xkms.deleteKey", func(t *testing.T) {
+		withKeyPolicyStore(t)
 		// First generate a key to delete
 		delParams := map[string]interface{}{
 			"key_id":    "test-delete-req-key",

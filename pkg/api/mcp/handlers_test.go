@@ -525,6 +525,7 @@ func TestHandler_DeleteKey(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes existing key", func(t *testing.T) {
 		params := DeleteKeyParams{
@@ -3715,6 +3716,7 @@ func TestHandler_DeleteKey_SymmetricBackendSearch(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes symmetric key without specifying backend", func(t *testing.T) {
 		params := DeleteKeyParams{
@@ -4557,6 +4559,7 @@ func TestHandler_DeleteKey_SearchFallback(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key without specifying backend", func(t *testing.T) {
 		params := DeleteKeyParams{
@@ -4752,6 +4755,7 @@ func TestHandler_DeleteKey_WithBackend(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key with backend specified", func(t *testing.T) {
 		params := DeleteKeyParams{
@@ -5190,6 +5194,7 @@ func TestHandler_DeleteKey_SearchSymmetric(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key found in search", func(t *testing.T) {
 		params := DeleteKeyParams{

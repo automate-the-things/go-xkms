@@ -379,6 +379,7 @@ func TestDeleteKeyHandler_Success(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	ks.SetKey("del-key", ecKey)
+	withKeyPolicyStore(t)
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)

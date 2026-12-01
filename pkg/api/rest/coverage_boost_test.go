@@ -480,12 +480,15 @@ func TestDeleteKeyHandler_DeleteError(t *testing.T) {
 		return errors.New("delete error")
 	}
 
+	svc := withKeyPolicyStore(t)
+
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/del-err-key?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusOK, w.Code, "DELETE schedules the deletion")
+	assert.ErrorContains(t, purgeDeletedKeys(svc), "delete error", "the backend failure surfaces at purge")
 }
 
 // ==========================================================================
