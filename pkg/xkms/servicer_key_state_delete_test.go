@@ -45,6 +45,16 @@ func TestDeleteKey_SchedulesDeletion(t *testing.T) {
 	assert.ErrorIs(t, svc.DeleteKey(ctx, "software", "signer"), keypolicy.ErrDeletionPending)
 }
 
+func TestDeleteKey_WithoutPolicyStoreRefusesAndKeepsTheKey(t *testing.T) {
+	svc := setupDeriveService(t)
+	ctx := context.Background()
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+
+	assert.ErrorIs(t, svc.DeleteKey(ctx, "software", "signer"), ErrKeyPoliciesNotConfigured)
+	_, err := svc.GetKey(ctx, "software", "signer")
+	require.NoError(t, err, "a key whose deletion cannot be scheduled is kept")
+}
+
 // TestDeleteKey_GoneOnlyAfterPurge proves the key is removed only by a purge
 // past its deletion date.
 func TestDeleteKey_GoneOnlyAfterPurge(t *testing.T) {
