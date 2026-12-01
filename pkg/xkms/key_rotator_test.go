@@ -175,6 +175,36 @@ func TestKeyRotatorTick_TenantKeys(t *testing.T) {
 	assert.Equal(t, uint32(1), versionOf(t, svc, "globex", "k"), "another tenant's key is untouched")
 }
 
+// TestKeyRotatorTick_SystemPolicyKeepsToSystemKey proves a system-tenant
+// policy rotates and retires the system key even when tenant keys share its ID.
+func TestKeyRotatorTick_SystemPolicyKeepsToSystemKey(t *testing.T) {
+	for _, tenant := range []string{"aaa", "zzz"} {
+		t.Run(tenant, func(t *testing.T) {
+			svc := rotatorService(t)
+			now := time.Unix(1_900_000_000, 0)
+			genKey(t, svc, tenant, "k", "ecdsa", 0)
+			genKey(t, svc, "", "k", "ecdsa", 0)
+			rotate(t, svc, tenant, "k")
+			rot := autoRotate(now.Unix())
+			rot.RetainVersions = 1
+			putRotation(t, svc, "", "k", rot)
+
+			tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+			require.NoError(t, err)
+			require.Len(t, tick.Results, 1)
+			assert.Equal(t, transport.KeyRotationRotated, tick.Results[0].State, tick.Results[0].Error)
+			assert.Equal(t, []uint32{1}, tick.Results[0].Retired)
+			assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
+			assert.Equal(t, uint32(2), versionOf(t, svc, tenant, "k"), "the tenant key is untouched")
+			listed, err := svc.ListKeyVersions(ctxFor(tenant), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k", TenantID: tenant})
+			require.NoError(t, err)
+			for _, v := range listed.Versions {
+				assert.Equal(t, string(transport.KeyVersionEnabled), string(v.State), "tenant version %d", v.Version)
+			}
+		})
+	}
+}
+
 // TestKeyRotatorTick_ConcurrentTicksRotateOnce proves ticks running at once
 // for the same instant rotate a due key once between them.
 func TestKeyRotatorTick_ConcurrentTicksRotateOnce(t *testing.T) {
