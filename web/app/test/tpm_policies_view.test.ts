@@ -62,7 +62,7 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
-import { loadSession } from "../src/stores/session.svelte.ts";
+import { clearSession, loadSession } from "../src/stores/session.svelte.ts";
 import TpmPoliciesView from "../src/views/TpmPoliciesView.svelte";
 
 const ACTIONS = ["list", "get", "create", "delete", "update", "revoke", "verify", "rotate"];
@@ -146,6 +146,24 @@ describe("TpmPoliciesView list", () => {
     expect(screen.getByText("Approved")).toBeInTheDocument();
     expect(screen.getByText("Revoked")).toBeInTheDocument();
     expect(screen.getAllByText("PCR sha256 [0, 7]")).toHaveLength(2);
+  });
+
+  it("counts bound objects once a delayed session grants tpm_policy:get", async () => {
+    clearSession();
+    list.mockResolvedValue({ policies: [policy()] });
+    objects.mockResolvedValue({ name: "boot", objects: ["key/db-key", "sealed/backup"] });
+
+    render(TpmPoliciesView);
+
+    const count = await screen.findByRole("button", { name: "Objects bound to boot" });
+    expect(count).toHaveTextContent("–");
+    expect(objects).not.toHaveBeenCalled();
+
+    await signIn();
+
+    await waitFor(() => expect(count).toHaveTextContent("2"));
+    expect(objects).toHaveBeenCalledWith("boot");
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it("disables the actions a read-only role lacks, says why, and calls nothing", async () => {

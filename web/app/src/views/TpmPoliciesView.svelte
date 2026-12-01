@@ -92,27 +92,44 @@
   let showRotateConfirm = $state(false);
   let rotateBusy = $state(false);
 
-  /** load fetches the policy list, then each policy's bound-object count. */
+  // The policy list whose bound-object counts were last requested.
+  let countedList: TPMPolicy[] | null = null;
+
+  /** loadCounts fetches each listed policy's bound-object count. */
+  async function loadCounts(list: TPMPolicy[]): Promise<void> {
+    const counts: Record<string, number> = {};
+    await Promise.all(
+      list.map(async (p) => {
+        try {
+          const objs = await getSDKClient().tpmPolicies.objects(p.name);
+          counts[p.name] = objs.objects.length;
+        } catch {
+          // Object counting is advisory; a failed lookup leaves it unknown
+          // rather than blocking the whole list from rendering.
+          counts[p.name] = 0;
+        }
+      }),
+    );
+    if (countedList === list) objectCounts = counts;
+  }
+
+  // Counts follow the list and the session: a session that grants
+  // tpm_policy:get after the list loaded still fetches them.
+  $effect(() => {
+    const list = policies;
+    if (loading || !allowed("get") || list === countedList) return;
+    countedList = list;
+    void loadCounts(list);
+  });
+
+  /** load fetches the policy list; the effect above fetches its bound-object counts. */
   async function load(): Promise<void> {
     loading = true;
     error = null;
     try {
       const resp = await getSDKClient().tpmPolicies.list();
+      objectCounts = {};
       policies = resp.policies;
-      const counts: Record<string, number> = {};
-      if (allowed("get")) await Promise.all(
-        policies.map(async (p) => {
-          try {
-            const objs = await getSDKClient().tpmPolicies.objects(p.name);
-            counts[p.name] = objs.objects.length;
-          } catch {
-            // Object counting is advisory; a failed lookup leaves it unknown
-            // rather than blocking the whole list from rendering.
-            counts[p.name] = 0;
-          }
-        }),
-      );
-      objectCounts = counts;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
