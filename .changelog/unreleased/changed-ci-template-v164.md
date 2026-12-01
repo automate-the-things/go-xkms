@@ -1,0 +1,1 @@
+- **CI template v1.64 and code review v5.14.0.** CI moves to template v1.64 (merge queue trigger, hosted runners unless the repository selects the balanced pool, Integration stays on the large-disk pool) and code review to v5.14.0.
