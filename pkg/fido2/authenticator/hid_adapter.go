@@ -186,6 +186,11 @@ func NewCTAPHIDHandler(auth *Authenticator) *CTAPHIDHandler {
 	}
 }
 
+// channelContext returns ctx carrying the CTAPHID channel cid of this handler.
+func (h *CTAPHIDHandler) channelContext(ctx context.Context, cid uint32) context.Context {
+	return WithCTAPHIDChannel(ctx, cid)
+}
+
 // SetResponseHandler sets the callback for HID response packets.
 // The handler is called with each 64-byte HID packet that should be sent.
 // This must be called before processing any messages.
@@ -556,7 +561,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(parent context.Context, cid ui
 		h.sendResponseLocked(cid, CTAPHIDCBOR, []byte{StatusKeepaliveCancel})
 		return
 	}
-	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(parent, cid))
+	ctx, cancel := context.WithCancel(h.channelContext(parent, cid))
 	h.cancelCBOR = cancel
 	h.cborCID = cid
 
