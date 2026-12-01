@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import DataTable from "$components/DataTable.svelte";
   import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
@@ -119,6 +119,14 @@
   // correct and immune to an $effect re-running on unrelated state.
   onMount(() => {
     void load();
+  });
+
+  // The view stays mounted across #/keys and #/keys/<id>, so the selection follows the id.
+  $effect(() => {
+    const want = id;
+    untrack(() => {
+      if (!loading) selected = want ? (keys.find((k) => k.key_id === want) ?? null) : null;
+    });
   });
 </script>
 
