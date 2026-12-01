@@ -713,6 +713,8 @@ type persistedRevocation struct {
 	DeletedKeys bool      `json:"deleted_keys"`
 	// LogPending marks a revocation whose transparency-log append has not completed.
 	LogPending bool `json:"log_pending,omitempty"`
+	// LogClaimed marks a pending revocation whose log append one completer has claimed.
+	LogClaimed bool `json:"log_claimed,omitempty"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -837,6 +839,11 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 
 // completeRevocationLog appends the revoked entry of a LogPending revocation
 // record and clears the flag; completed is false when nothing was pending.
+//
+// A completer first claims the record with a compare-and-swap, so of several
+// completers (on one node or many) only the claimer appends. A record found
+// already claimed is treated as appended and only has its flag cleared, so a
+// retry after a failed clear appends nothing a second time.
 func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (completed bool, err error) {
 	ca.revocationLogMu.Lock()
 	defer ca.revocationLogMu.Unlock()
@@ -845,26 +852,87 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 	if err != nil {
 		return false, err
 	}
-	var rec persistedRevocation
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return false, &errs.Detail{Err: ErrRevocationRecordCorrupt, Detail: fmt.Sprintf("serial %s: %v", serial.Text(10), err)}
+	rec, err := decodeRevocation(serial, data)
+	if err != nil {
+		return false, err
 	}
 	if !rec.LogPending {
 		return false, nil
 	}
+	if rec.LogClaimed {
+		return true, ca.clearRevocationLogPending(ctx, serial, data, rec)
+	}
+
+	claimed := rec
+	claimed.LogClaimed = true
+	claimedData, err := json.Marshal(claimed)
+	if err != nil {
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+	}
+	swapped, err := ca.swapRevocation(ctx, serial, data, claimedData)
+	if err != nil {
+		return false, err
+	}
+	if !swapped {
+		// Another completer changed the record first and owns its append.
+		return true, nil
+	}
+
 	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
 		Serial: serial.Text(16),
 		Reason: RevocationReasonName(rec.Reason),
 	}); err != nil {
+		// Release the claim so a later retry appends the entry.
+		if _, releaseErr := ca.swapRevocation(ctx, serial, claimedData, data); releaseErr != nil {
+			return false, errors.Join(err, releaseErr)
+		}
 		return false, err
 	}
-	rec.LogPending = false
+	return true, ca.clearRevocationLogPending(ctx, serial, claimedData, claimed)
+}
+
+// decodeRevocation parses a stored revocation record.
+func decodeRevocation(serial *big.Int, data []byte) (persistedRevocation, error) {
+	var rec persistedRevocation
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return rec, &errs.Detail{Err: ErrRevocationRecordCorrupt, Detail: fmt.Sprintf("serial %s: %v", serial.Text(10), err)}
+	}
+	return rec, nil
+}
+
+// clearRevocationLogPending swaps the stored record data for rec with its log
+// flags cleared; a record another completer already changed is left as it is.
+func (ca *CA) clearRevocationLogPending(ctx context.Context, serial *big.Int, data []byte, rec persistedRevocation) error {
+	rec.LogPending, rec.LogClaimed = false, false
 	buf, err := json.Marshal(rec)
 	if err != nil {
-		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
 	}
-	if err := ca.revocationStore.Put(ctx, revocationKey(serial)+".json", buf); err != nil {
-		return false, &errs.Joined{Lead: ErrStorageError, Detail: "clear revocation log pending", Cause: err}
+	_, err = ca.swapRevocation(ctx, serial, data, buf)
+	return err
+}
+
+// swapRevocation replaces the serial's stored record with next only when it
+// still holds expected: a guarded write when the store offers one, else a
+// read-compare-write under revocationLogMu.
+func (ca *CA) swapRevocation(ctx context.Context, serial *big.Int, expected, next []byte) (bool, error) {
+	key := revocationKey(serial) + ".json"
+	if cas, ok := ca.revocationStore.(storage.CompareAndSwapper); ok {
+		swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
+		if err != nil {
+			return false, &errs.Joined{Lead: ErrStorageError, Detail: "swap revocation", Cause: err}
+		}
+		return swapped, nil
+	}
+	current, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	if err := ca.revocationStore.Put(ctx, key, next); err != nil {
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "swap revocation", Cause: err}
 	}
 	return true, nil
 }
