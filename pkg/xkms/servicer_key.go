@@ -1317,11 +1317,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err != nil {
 		return nil, roleLookupError("unwrapping key", req.UnwrappingKeyID, err)
 	}
-	if err := s.admitKey(ctx, unwrappingKey, keypolicy.OpUnwrapKey); err != nil {
-		return nil, err
-	}
 	mech, err := resolveWrapMechanism(req.Algorithm, "unwrap")
 	if err != nil {
+		return nil, err
+	}
+	if err := s.admitKeyUse(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated()}); err != nil {
 		return nil, err
 	}
 	versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())

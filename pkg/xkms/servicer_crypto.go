@@ -545,7 +545,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}); err != nil {
 		return nil, err
 	}
 	versions, err := k.trialVersions(req.KeyVersion)
@@ -883,7 +883,7 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: decryptionAuthenticated(k.representative(), req)}); err != nil {
 		return nil, err
 	}
 	return decryptVersioned(ctx, k, req)
@@ -1497,7 +1497,7 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: version.number}); err != nil {
 		return nil, err
 	}
 

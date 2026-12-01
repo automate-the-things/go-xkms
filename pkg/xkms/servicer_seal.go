@@ -312,7 +312,7 @@ func (s *XKMSService) Unseal(ctx context.Context, req *transport.UnsealRequest) 
 	}
 	versions := []keyVersion{{attrs: attrs}}
 	if k != nil {
-		if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
+		if err := s.admitKeyUse(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: true}); err != nil {
 			return nil, err
 		}
 		// Every seal construction authenticates its ciphertext, so a blob

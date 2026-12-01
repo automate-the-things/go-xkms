@@ -142,7 +142,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		return nil, err
 	}
 	// Each ciphertext is one decryption.
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt, make([]uint64, len(req.Items))...); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpDecrypt, keyUse{trial: true}, make([]uint64, len(req.Items))...); err != nil {
 		return nil, err
 	}
 
@@ -304,7 +304,7 @@ func (s *XKMSService) VerifyHMAC(ctx context.Context, req *transport.VerifyHMACR
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerifyMAC); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpVerifyMAC, keyUse{requested: req.KeyVersion, trial: true}); err != nil {
 		return nil, err
 	}
 	versions, err := k.selectVersions(req.KeyVersion, true)

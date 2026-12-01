@@ -16,7 +16,6 @@ package xkms
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -65,14 +64,10 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 
 // auditKeyUse writes one key-use event for a gate decision on k. It carries
 // identifiers only, never key material.
-func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, outcome, reason string) error {
+func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, version, outcome, reason string) error {
 	sink := s.keyUseAudit.load()
 	if sink == nil {
 		return nil
-	}
-	var version string
-	if k.record != nil {
-		version = fmt.Sprint(k.record.Current)
 	}
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),

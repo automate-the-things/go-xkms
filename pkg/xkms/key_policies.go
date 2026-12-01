@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -134,6 +135,40 @@ func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*k
 // resolve k again to its newest version, so a caller reads k's version
 // (k.current) only after admitKey returns.
 func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
+	return s.admitKeyUse(ctx, k, op, keyUse{}, sizes...)
+}
+
+// keyUse names the key versions one use may run with.
+type keyUse struct {
+	// requested is the version the request names; 0 names none.
+	requested uint32
+	// trial is set when a use naming no version tries every enabled version.
+	trial bool
+}
+
+// versions is the audit record of the versions use selects in k: the named
+// one, every enabled one for a trial, else the current one.
+func (u keyUse) versions(k *versionedKey) string {
+	if u.requested != 0 {
+		return fmt.Sprint(u.requested)
+	}
+	if k.record == nil {
+		return ""
+	}
+	if !u.trial {
+		return fmt.Sprint(k.record.Current)
+	}
+	enabled := k.record.Enabled()
+	names := make([]string, 0, len(enabled))
+	for _, n := range enabled {
+		names = append(names, fmt.Sprint(n))
+	}
+	return strings.Join(names, ",")
+}
+
+// admitKeyUse is admitKey for a use selecting its versions as use says, and
+// records those versions in the key-use audit event.
+func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -143,7 +178,7 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	if !decided {
 		return err
 	}
-	if auditErr := s.auditKeyUse(ctx, k, op, outcome, reason); auditErr != nil {
+	if auditErr := s.auditKeyUse(ctx, k, op, use.versions(k), outcome, reason); auditErr != nil {
 		return auditErr
 	}
 	return err

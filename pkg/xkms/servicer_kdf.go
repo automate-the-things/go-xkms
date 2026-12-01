@@ -110,7 +110,7 @@ func (s *XKMSService) deriveFromStoredKey(ctx context.Context, req *transport.De
 	if err != nil {
 		return nil, 0, roleLookupError("key", req.KeyID, err)
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: version.number}); err != nil {
 		return nil, 0, err
 	}
 
