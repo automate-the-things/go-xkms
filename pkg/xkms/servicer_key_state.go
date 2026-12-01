@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -54,10 +55,19 @@ func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tena
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
+	store, err := s.requirePolicyStore()
+	if err != nil {
+		return nil, err
+	}
 	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
 	if err != nil {
 		return nil, err
 	}
+	release, err := store.Claim(ctx, k.tenant, k.backendName, k.keyID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
 		return rec.CancelDeletion(now)
 	})
@@ -113,6 +123,7 @@ func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.
 		return nil, err
 	}
 	var purged []string
+	var errs []error
 	for _, listed := range records {
 		if !listed.PurgeDue(now) {
 			continue
@@ -122,17 +133,31 @@ func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.
 		}
 		done, err := s.purgeIfDue(ctx, store, tenant, listed.Backend, listed.KeyID, now)
 		if err != nil {
-			return purged, err
+			errs = append(errs, fmt.Errorf("purge %s/%s: %w", listed.Backend, listed.KeyID, err))
+			continue
 		}
 		if done {
 			purged = append(purged, listed.KeyID)
 		}
 	}
-	return purged, nil
+	return purged, errors.Join(errs...)
 }
 
 // purgeIfDue destroys one key under its record's lock when the reloaded record is still due.
 func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, now time.Time) (bool, error) {
+	// Lock order: deletion claim, then version lock, then policy lock, as rotation takes them.
+	release, err := store.Claim(ctx, tenant, backend, keyID, time.Now())
+	if errors.Is(err, keypolicy.ErrDeletionInProgress) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if versions := s.keyVersions.load(); versions != nil {
+		unlock := versions.Lock(tenant, backend, keyID)
+		defer unlock()
+	}
 	unlock := store.Lock(tenant, backend, keyID)
 	defer unlock()
 
@@ -146,14 +171,14 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	if s.purgeDueHook != nil {
 		s.purgeDueHook(keyID)
 	}
-	k, err := s.resolveKeyIn(ctx, backend, tenant, keyID)
+	k, err := s.resolveKeyInTenant(ctx, backend, tenant, keyID)
 	if errors.Is(err, ErrKeyNotFound) {
 		return true, store.Delete(ctx, tenant, backend, keyID)
 	}
 	if err != nil {
 		return false, err
 	}
-	if err := s.deleteAllVersions(ctx, k); err != nil {
+	if err := s.deleteVersionsLocked(ctx, k); err != nil {
 		return false, err
 	}
 	if err := store.Delete(ctx, tenant, k.backendName, k.keyID); err != nil {
