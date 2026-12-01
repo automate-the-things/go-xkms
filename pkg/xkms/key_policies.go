@@ -144,14 +144,7 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	principal := callerSubject(ctx)
 	now := time.Now()
 
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-	if err != nil {
-		return err
-	}
-	if !rec.Tracks() {
-		return rec.Check(principal, op, sizes[0], now)
-	}
-
+	// Every admitted use is counted, whether or not a limit is enforced.
 	// Counting is one step under the record's lock: the counters are pointed
 	// at the version k will use, checked and charged. A rotation moves them
 	// to its new version under the same lock (keyRotated), and Material never
@@ -159,7 +152,8 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	// never erased by a rotation publishing a newer version.
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
-	if rec, _, err = store.Load(ctx, k.tenant, k.backendName, k.keyID); err != nil {
+	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+	if err != nil {
 		return err
 	}
 	if !rec.Material(k.record.Current) {

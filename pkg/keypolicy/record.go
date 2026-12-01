@@ -202,10 +202,11 @@ func (r *Record) Tracks() bool {
 }
 
 // Empty reports whether the record holds nothing worth storing, so that
-// deleting its last policy can delete the record too.
+// deleting its last policy can delete the record too. Usage history is kept.
 func (r *Record) Empty() bool {
 	return r.Status == "" && r.DisplayName == "" && r.Description == "" && len(r.Tags) == 0 &&
-		r.Policy == nil && r.Rotation == nil && r.Safety == nil
+		r.Policy == nil && r.Rotation == nil && r.Safety == nil &&
+		r.Usage.Uses == 0 && len(r.OperationCounts) == 0
 }
 
 // Check returns why the record refuses op by principal at now, or nil. A
