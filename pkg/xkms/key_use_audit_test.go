@@ -126,3 +126,44 @@ func TestKeyUseAudit_NoSinkKeepsTheGate(t *testing.T) {
 	_, call := auditedWrap(t, nil)
 	require.NoError(t, call())
 }
+
+// TestKeyUseAudit_RecordsTheVersionUsed proves the event names the version a
+// request selects, not the key's current version.
+func TestKeyUseAudit_RecordsTheVersionUsed(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	data := []byte("historical")
+	old := sign(t, svc, "signer", data)
+	rotate(t, svc, "", "signer")
+
+	resp, err := verify(svc, "signer", data, old.Signature, 1)
+	require.NoError(t, err)
+	require.True(t, resp.Valid)
+
+	events := keyUseEvents(rec, "signer")
+	require.Len(t, events, 2)
+	assert.Equal(t, "1", events[0].Details["version"], "sign before rotation")
+	assert.Equal(t, "1", events[1].Details["version"], "verify naming version 1")
+}
+
+// TestKeyUseAudit_TrialRecordsTheCandidateVersions proves a request naming no
+// version records every enabled version it may be tried with.
+func TestKeyUseAudit_TrialRecordsTheCandidateVersions(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	data := []byte("historical")
+	old := sign(t, svc, "signer", data)
+	rotate(t, svc, "", "signer")
+
+	resp, err := verify(svc, "signer", data, old.Signature, 0)
+	require.NoError(t, err)
+	require.True(t, resp.Valid)
+
+	events := keyUseEvents(rec, "signer")
+	require.Len(t, events, 2)
+	assert.Equal(t, "2,1", events[1].Details["version"])
+}
