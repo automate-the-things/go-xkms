@@ -176,7 +176,7 @@ func (b *failingDeleteBackend) DeleteKey(ctx context.Context, attrs *types.KeyAt
 }
 
 // rotatorServiceWith is rotatorService with the software backend wrapped.
-func rotatorServiceWith(t *testing.T, wrap func(Backend) Backend) *XKMSService {
+func rotatorServiceWith(t *testing.T, wrap func(Backend) map[string]Backend) *XKMSService {
 	t.Helper()
 	Reset()
 	t.Cleanup(Reset)
@@ -186,7 +186,7 @@ func rotatorServiceWith(t *testing.T, wrap func(Backend) Backend) *XKMSService {
 	require.NoError(t, err)
 	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": wrap(b)}, DefaultBackend: "software"}))
+	require.NoError(t, Initialize(&ServiceConfig{Backends: wrap(b), DefaultBackend: "software"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)
@@ -213,7 +213,10 @@ func versionStates(t *testing.T, svc *XKMSService, keyID string) map[uint32]stri
 // the retention although no rotation is due.
 func TestKeyRotatorTick_RetirementFailureKeepsCompletedRetirements(t *testing.T) {
 	failing := &failingDeleteBackend{failCN: "k--v2", fail: true}
-	svc := rotatorServiceWith(t, func(b Backend) Backend { failing.Backend = b; return failing })
+	svc := rotatorServiceWith(t, func(b Backend) map[string]Backend {
+		failing.Backend = b
+		return map[string]Backend{"software": failing}
+	})
 	now := time.Unix(1_900_000_000, 0)
 	genKey(t, svc, "", "k", "ecdsa", 0)
 	rotate(t, svc, "", "k")
@@ -261,19 +264,9 @@ func (unavailableBackend) ListKeys(context.Context) ([]*types.KeyAttributes, err
 // TestKeyRotatorTick_UnavailableBackendLeavesOthersRotating proves a backend
 // that cannot be listed is reported while due keys of healthy backends rotate.
 func TestKeyRotatorTick_UnavailableBackendLeavesOthersRotating(t *testing.T) {
-	svc := rotatorService(t)
-	healthy, err := svc.LookupBackend("software")
-	require.NoError(t, err)
-	require.NoError(t, Initialize(&ServiceConfig{
-		Backends:       map[string]Backend{"software": healthy, "aaa-broken": unavailableBackend{healthy}},
-		DefaultBackend: "software",
-	}))
-	svc, err = Get()
-	require.NoError(t, err)
-	wireKeyVersionStore(t)
-	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
-	require.NoError(t, err)
-	svc.SetKeyPolicyStore(store)
+	svc := rotatorServiceWith(t, func(b Backend) map[string]Backend {
+		return map[string]Backend{"software": b, "aaa-broken": unavailableBackend{b}}
+	})
 	now := time.Unix(1_900_000_000, 0)
 	genKey(t, svc, "", "k", "ecdsa", 0)
 	putRotation(t, svc, "", "k", autoRotate(now.Unix()))
