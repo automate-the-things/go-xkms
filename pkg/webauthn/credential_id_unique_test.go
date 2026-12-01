@@ -15,10 +15,15 @@ package webauthn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/descope/virtualwebauthn"
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,11 +33,14 @@ import (
 type overwritingCredentialStore struct {
 	CredentialStore
 	lookupErr error
-	saves     int
+	saves     atomic.Int32
+	saveMu    sync.Mutex
 }
 
 func (s *overwritingCredentialStore) Save(ctx context.Context, cred *Credential) error {
-	s.saves++
+	s.saves.Add(1)
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	if _, err := s.CredentialStore.GetByCredentialID(ctx, cred.ID); err == nil {
 		if err := s.Delete(ctx, cred.ID); err != nil {
 			return err
@@ -117,8 +125,94 @@ func TestFinishRegistration_CredentialLookupErrorFailsClosed(t *testing.T) {
 	credential := newEC2Credential(t)
 	_, err = f.attest(t, options, sessionID, credential)
 	require.ErrorIs(t, err, lookupErr)
-	assert.Zero(t, store.saves, "nothing is saved when the lookup fails")
+	assert.Zero(t, store.saves.Load(), "nothing is saved when the lookup fails")
 
 	_, err = f.creds.GetByCredentialID(ctx, credential.ID)
 	require.ErrorIs(t, err, ErrCredentialNotFound)
+}
+
+// lookupBarrierStore holds each not-found lookup until two lookups arrived or a timeout passed.
+type lookupBarrierStore struct {
+	*overwritingCredentialStore
+	mu      sync.Mutex
+	arrived int
+	both    chan struct{}
+}
+
+func (s *lookupBarrierStore) GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error) {
+	cred, err := s.overwritingCredentialStore.GetByCredentialID(ctx, credID)
+	if !errors.Is(err, ErrCredentialNotFound) {
+		return cred, err
+	}
+	s.mu.Lock()
+	s.arrived++
+	if s.arrived == 2 {
+		close(s.both)
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.both:
+	case <-time.After(300 * time.Millisecond):
+	}
+	return cred, err
+}
+
+func TestFinishRegistration_ConcurrentSameIDOnlyOneSucceeds(t *testing.T) {
+	f, inner := newOverwritingEnrollFixture(t)
+	ctx := context.Background()
+	store := &lookupBarrierStore{overwritingCredentialStore: inner, both: make(chan struct{})}
+	allow := true
+	cfg := validTestConfig()
+	cfg.AllowPublicRegistration = &allow
+	svc, err := NewService(ServiceParams{
+		Config:          cfg,
+		UserStore:       f.users,
+		SessionStore:    NewMemorySessionStore(),
+		CredentialStore: store,
+	})
+	require.NoError(t, err)
+
+	credential := newEC2Credential(t)
+	sessions := make([]string, 2)
+	responses := make([]*protocol.ParsedCredentialCreationData, 2)
+	for i, name := range []string{"first@example.com", "second@example.com"} {
+		options, sessionID, err := svc.BeginRegistration(ctx, name, name)
+		require.NoError(t, err)
+		optionsJSON, err := json.Marshal(options.Response)
+		require.NoError(t, err)
+		parsedOptions, err := virtualwebauthn.ParseAttestationOptions(string(optionsJSON))
+		require.NoError(t, err)
+		attestation := virtualwebauthn.CreateAttestationResponse(f.rp, virtualwebauthn.NewAuthenticator(), credential, *parsedOptions)
+		parsed, err := parseAttestationResponse(attestation)
+		require.NoError(t, err)
+		sessions[i], responses[i] = sessionID, parsed
+	}
+
+	users := make([]User, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range sessions {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, users[i], errs[i] = svc.FinishRegistration(ctx, sessions[i], responses[i])
+		}(i)
+	}
+	wg.Wait()
+
+	var winner User
+	refused := 0
+	for i, err := range errs {
+		if err == nil {
+			winner = users[i]
+			continue
+		}
+		require.ErrorIs(t, err, ErrCredentialAlreadyExists)
+		refused++
+	}
+	require.Equal(t, 1, refused, "exactly one registration of the shared ID is refused")
+	require.NotNil(t, winner)
+	stored, err := f.creds.GetByCredentialID(ctx, credential.ID)
+	require.NoError(t, err)
+	assert.Equal(t, winner.WebAuthnID(), stored.UserID)
 }
