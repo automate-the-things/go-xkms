@@ -160,9 +160,9 @@ printf 200
 // runRunnerSelect runs the selector script with the stub curl, as a pull
 // request with FORK_PR=fork, and returns its GITHUB_OUTPUT and the API
 // URLs it asked for.
-// preflightRunsOn is the preflight runs-on: always GitHub-hosted, so a fork
-// never reaches a self-hosted pool.
-const preflightRunsOn = "ubuntu-latest"
+// preflightRunsOn is the v1.65 preflight runs-on: CI_PREFLIGHT_RUNS_ON only on
+// the balanced pool for a push to main or a same-repository pull request.
+const preflightRunsOn = "${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}"
 
 func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	wf := readDigestWorkflow(t)
@@ -179,8 +179,50 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 			t.Errorf("%s runs-on names %q: it must stay hosted", preflightJob, label)
 		}
 	}
-	if strings.Contains(j.RunsOn, "CI_PREFLIGHT_RUNS_ON") {
-		t.Errorf("%s runs-on still reads CI_PREFLIGHT_RUNS_ON: %q", preflightJob, j.RunsOn)
+	// Pool unset: the whole selection sits behind the balanced guard, so every
+	// event falls through to the trailing ubuntu-latest.
+	const guard, tail = "${{ vars.CI_RUNNER_POOL == 'balanced' && (", ") || 'ubuntu-latest' }}"
+	if !strings.HasPrefix(j.RunsOn, guard) || !strings.HasSuffix(j.RunsOn, tail) {
+		t.Fatalf("%s runs-on is not guarded by the balanced pool with a hosted fallback: %q", preflightJob, j.RunsOn)
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(j.RunsOn, guard), tail)
+	depth := 0
+	for i, r := range inner {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth < 0 {
+			t.Fatalf("%s runs-on guard closes early at %d: %q", preflightJob, i, inner)
+		}
+	}
+	if depth != 0 {
+		t.Fatalf("%s runs-on guarded selection is unbalanced: %q", preflightJob, inner)
+	}
+	// Balanced pool: only a push to main or a same-repository pull request on
+	// github.com reads CI_PREFLIGHT_RUNS_ON; a fork and merge_group stay hosted.
+	for _, want := range []string{
+		"github.server_url == 'https://github.com' && (",
+		"(github.event_name == 'push' && github.ref == 'refs/heads/main')",
+		"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)",
+		"&& vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest'",
+	} {
+		if !strings.Contains(inner, want) {
+			t.Errorf("%s runs-on guarded selection lacks %q: %q", preflightJob, want, inner)
+		}
+	}
+	if n := strings.Count(inner, "github.event_name =="); n != 2 {
+		t.Errorf("%s runs-on tests github.event_name %d times, want 2 (push to main, same-repository pull request)", preflightJob, n)
+	}
+	for _, bad := range []string{"merge_group", "pull_request_target", "github.event_name !=", "head.repo.fork"} {
+		if strings.Contains(inner, bad) {
+			t.Errorf("%s runs-on guarded selection names %q: only a push to main or a same-repository pull request may leave the hosted pool", preflightJob, bad)
+		}
+	}
+	if strings.Count(inner, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_RUNNER_POOL") != 1 {
+		t.Errorf("%s runs-on reads CI_PREFLIGHT_RUNS_ON outside the balanced guard: %q", preflightJob, j.RunsOn)
 	}
 }
 
