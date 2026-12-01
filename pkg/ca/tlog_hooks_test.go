@@ -40,6 +40,12 @@ func (r *tlogRecorder) Append(_ context.Context, log string, entry []byte) error
 
 func newTlogHookCA(t *testing.T, rec tlog.Appender) *CA {
 	t.Helper()
+	return newTlogHookCAStore(t, rec, storage.NewMemory())
+}
+
+// newTlogHookCAStore is newTlogHookCA over the given revocation store.
+func newTlogHookCAStore(t *testing.T, rec tlog.Appender, revocations storage.Backend) *CA {
+	t.Helper()
 	sw, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
 	backend, err := xkms.New(&xkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
@@ -54,7 +60,7 @@ func newTlogHookCA(t *testing.T, rec tlog.Appender) *CA {
 		Config:          config,
 		KeyStore:        backend,
 		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		RevocationStore: revocations,
 		CertStore:       cs,
 		TransparencyLog: rec,
 	})
