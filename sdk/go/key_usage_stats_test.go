@@ -25,7 +25,7 @@ import (
 // type KeyMetadata carries.
 func TestKeyUsageStats_Alias(t *testing.T) {
 	stats := &KeyUsageStats{Uses: 3, Operations: map[string]uint64{"sign": 3}, SafetyLevel: "ok"}
-	var viaTransport *transport.KeyUsageStats = stats
+	viaTransport := func(s *transport.KeyUsageStats) *transport.KeyUsageStats { return s }(stats)
 	md := KeyMetadata{KeyID: "k", UsageStats: viaTransport}
 	assert.Same(t, stats, md.UsageStats)
 	assert.Equal(t, uint64(3), md.UsageStats.Operations["sign"])
