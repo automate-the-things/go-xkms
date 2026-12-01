@@ -12,6 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import {
+  BrowserCredentialProvider,
   isNetworkFailure,
   isUserDeclined,
   type AuthMethod,
@@ -65,6 +66,16 @@ const CAPABILITY_FOR: Record<AuthMethod, string> = {
   certificate: "piv_login_enabled",
 };
 
+/** browserSupportsPasskeys reports whether this browser exposes the WebAuthn API. */
+export function browserSupportsPasskeys(): boolean {
+  const credentials = (globalThis.navigator as Navigator | undefined)?.credentials;
+  return (
+    typeof globalThis.PublicKeyCredential === "function" &&
+    typeof credentials?.get === "function" &&
+    typeof credentials?.create === "function"
+  );
+}
+
 /** loadSignInOptions reads the provider's methods and the server's public capability flags. */
 export async function loadSignInOptions(
   provider: CredentialProvider,
@@ -76,6 +87,9 @@ export async function loadSignInOptions(
     offered = Array.isArray(listed) ? (listed as AuthMethod[]) : ["passkey"];
   } catch {
     offered = ["passkey"];
+  }
+  if (provider instanceof BrowserCredentialProvider && !browserSupportsPasskeys()) {
+    offered = offered.filter((m) => m !== "passkey");
   }
   // A failed probe must not lock the operator out: a missing flag counts as on.
   let caps: Record<string, boolean> = {};
