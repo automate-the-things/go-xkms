@@ -51,7 +51,7 @@ func TestDEKReexportsAreGoQRDBTypes(t *testing.T) {
 // usable where the sdk/go DEKClient is expected, with no adapter.
 func TestDEKClientAcceptsGoQRDBClient(t *testing.T) {
 	var qc qrdbtransport.DEKClient
-	var c DEKClient = qc
+	c := DEKClient(qc)
 	if c != nil {
 		t.Fatalf("nil go-qrdb DEKClient converted to non-nil %T", c)
 	}
