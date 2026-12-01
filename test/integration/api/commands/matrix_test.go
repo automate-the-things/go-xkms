@@ -481,13 +481,16 @@ func TestMatrix_FixtureServicesDeclared(t *testing.T) {
 	}
 	seal, _ := fixtureValue(cfg, "credentials.seal_strategy").(string)
 	pinOn, _ := fixtureValue(cfg, "pin.enabled").(bool)
-	noiseOn, _ := fixtureValue(cfg, "bootstrap.noise.enabled").(bool)
+	// Server.Start starts the bootstrap listener on protocols.noise, bound to server.noise_port.
+	noiseOn, _ := fixtureValue(cfg, "protocols.noise").(bool)
+	noisePort, _ := fixtureValue(cfg, "server.noise_port").(int)
+	noiseOn = noiseOn && noisePort > 0
 	needs := []need{
 		{key: "pin.enabled", enabled: pinOn, cmds: PINCommands(), secrets: CategoryPIN},
 		// manual and barrier both leave the platform store uninstalled
 		// (pkg/server/platform_store.go).
 		{key: "credentials.seal_strategy", enabled: seal != "" && seal != "manual" && seal != "barrier", cmds: PlatformCommands()},
-		{key: "bootstrap.noise.enabled", enabled: noiseOn, cmds: []CommandDefinition{matrixCommand(t, "bootstrap-show-keys")}},
+		{key: "protocols.noise", enabled: noiseOn, cmds: []CommandDefinition{matrixCommand(t, "bootstrap-show-keys")}},
 	}
 	for _, n := range needs {
 		if len(n.cmds) == 0 {
