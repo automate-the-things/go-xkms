@@ -285,7 +285,8 @@ func (r *TestRunner) BuildCommandArgs(cmd CommandDefinition, overrides map[strin
 
 	// Add required positional args
 	for _, arg := range cmd.RequiredArgs {
-		if arg.IsPositional {
+		switch {
+		case arg.IsPositional:
 			value := arg.Value
 			if override, ok := overrides[arg.Flag]; ok {
 				value = override
@@ -293,9 +294,9 @@ func (r *TestRunner) BuildCommandArgs(cmd CommandDefinition, overrides map[strin
 				value = override
 			}
 			args = append(args, value)
-		} else if arg.IsBoolean {
+		case arg.IsBoolean:
 			args = append(args, "--"+arg.Flag)
-		} else {
+		default:
 			value := arg.Value
 			if override, ok := overrides[arg.Flag]; ok {
 				value = override
