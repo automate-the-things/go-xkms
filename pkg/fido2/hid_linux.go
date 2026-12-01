@@ -30,10 +30,11 @@ import (
 // Absolute roots of the two kernel-exported trees this enumerator walks:
 // /dev holds the hidraw character devices themselves, and the sysfs class
 // directory holds the matching metadata (vendor, product, serial) for each.
-const (
-	devDir         = "/dev"
-	hidrawClassDir = "/sys/class/hidraw"
-)
+const devDir = "/dev"
+
+// hidrawClassDir is the sysfs class directory of hidraw devices. It is a
+// variable so tests can point enumeration at a directory that does not exist.
+var hidrawClassDir = "/sys/class/hidraw"
 
 // LinuxHIDDevice implements HIDDevice for Linux using raw HID access
 type LinuxHIDDevice struct {
