@@ -37,6 +37,10 @@ const (
 
 // SetKeyUseAuditLogger sets the go-qrdb audit sink every decision of the
 // per-key policy gate is written to; nil writes none.
+// ErrKeyUseAuditNotConfigured refuses a gated key use when no key-use audit
+// sink is set.
+var ErrKeyUseAuditNotConfigured = errors.New("xkms: key-use audit sink not configured")
+
 func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
 	s.keyUseAudit.store(sink)
 }

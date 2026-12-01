@@ -122,11 +122,6 @@ func TestKeyUseAudit_FailedWriteFailsTheUse(t *testing.T) {
 	assert.ErrorIs(t, err, sinkErr)
 }
 
-func TestKeyUseAudit_NoSinkKeepsTheGate(t *testing.T) {
-	_, call := auditedWrap(t, nil)
-	require.NoError(t, call())
-}
-
 // TestKeyUseAudit_RecordsTheVersionUsed proves the event names the version a
 // request selects, not the key's current version.
 func TestKeyUseAudit_RecordsTheVersionUsed(t *testing.T) {
@@ -166,4 +161,84 @@ func TestKeyUseAudit_TrialRecordsTheCandidateVersions(t *testing.T) {
 	events := keyUseEvents(rec, "signer")
 	require.Len(t, events, 2)
 	assert.Equal(t, "2,1", events[1].Details["version"])
+}
+
+// TestKeyUseAudit_NoSinkFailsTheUse pins that a gated use with no audit sink
+// is refused rather than run unaudited.
+func TestKeyUseAudit_NoSinkFailsTheUse(t *testing.T) {
+	_, call := auditedWrap(t, nil)
+	require.ErrorIs(t, call(), ErrKeyUseAuditNotConfigured)
+}
+
+// TestKeyUseAudit_NoPolicyStoreAuditsTheImplicitAllow pins that a use with no
+// policy record store still writes its allow decision.
+func TestKeyUseAudit_NoPolicyStoreAuditsTheImplicitAllow(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := setupDeriveService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	sign(t, svc, "signer", []byte("data"))
+
+	events := keyUseEvents(rec, "signer")
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonAllowed, events[0].Details["reason"])
+}
+
+// TestKeyUseAudit_BatchRecordsTheItemVersions pins that a batch decryption
+// records only the versions its items select.
+func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
+	ctx := context.Background()
+	enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
+		Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}},
+	})
+	require.NoError(t, err)
+	rotate(t, svc, "", "aead")
+
+	v1 := decryptItem(enc.Results[0].Result)
+	v1.KeyVersion = 1
+	unnamed := decryptItem(enc.Results[0].Result)
+	unnamed.KeyVersion = 0
+	for _, tc := range []struct {
+		name  string
+		items []transport.DecryptBatchItem
+		want  string
+	}{
+		{"explicit", []transport.DecryptBatchItem{v1, v1}, "1"},
+		{"mixed", []transport.DecryptBatchItem{v1, unnamed}, "1,2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(keyUseEvents(rec, "aead"))
+			_, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: tc.items})
+			require.NoError(t, err)
+			events := keyUseEvents(rec, "aead")
+			require.Len(t, events, before+1)
+			assert.Equal(t, tc.want, events[before].Details["version"])
+		})
+	}
+}
+
+// TestKeyUseAudit_EventTenantIsTheKeyTenant pins that the canonical event
+// tenant is the resolved key's tenant, not the caller identity's.
+func TestKeyUseAudit_EventTenantIsTheKeyTenant(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "acme", "signer", "ecdsa", 0)
+
+	_, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", TenantID: "acme", Data: []byte("data")})
+	require.NoError(t, err)
+
+	var tenants []string
+	for _, r := range rec.Records() {
+		if r.Action == KeyUseAuditAction {
+			tenants = append(tenants, r.TenantID)
+		}
+	}
+	require.NotEmpty(t, tenants)
+	assert.Equal(t, qrdbsdk.NormalizeTenantID("acme"), tenants[len(tenants)-1])
 }
