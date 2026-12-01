@@ -15,6 +15,8 @@
   let detailId = $state<string | null>(null);
   let detailError = $state<string | null>(null);
   let detailLoading = $state(false);
+  // Only the latest details request may update the panel.
+  let detailGen = 0;
 
   const readReason = "Your role does not allow reading backend details (backends:read).";
   const canRead = $derived(can("backends", "read"));
@@ -38,16 +40,18 @@
 
   async function showDetails(id: string): Promise<void> {
     if (!canRead) return;
+    const gen = ++detailGen;
     detailId = id;
     selected = null;
     detailError = null;
     detailLoading = true;
     try {
-      selected = await getSDKClient().backends.get(id);
+      const info = await getSDKClient().backends.get(id);
+      if (gen === detailGen) selected = info;
     } catch (e) {
-      detailError = message(e);
+      if (gen === detailGen) detailError = message(e);
     } finally {
-      detailLoading = false;
+      if (gen === detailGen) detailLoading = false;
     }
   }
 
