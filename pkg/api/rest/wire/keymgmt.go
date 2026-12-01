@@ -128,7 +128,7 @@ func (c KeyManagementClient) CancelKeyDeletion(ctx context.Context, req *transpo
 		return nil, ErrNilRequest
 	}
 	var resp transport.KeyDeletionResponse
-	if err := callJSON(ctx, c.Do, http.MethodDelete, KeyActionPath(req.KeyID, DeletionAction), req, &resp); err != nil {
+	if err := callJSON(ctx, c.Do, http.MethodDelete, keyPath(req, DeletionAction), nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
