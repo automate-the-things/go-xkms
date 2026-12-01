@@ -72,7 +72,7 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 	}
 
 	// The key is created in the tenant that Sign and GetPublicKey later resolve.
-	tenant, err := createTenant(ctx, "GenerateKey", req.TenantID)
+	tenant, err := ownTenant(ctx, "GenerateKey", req.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +454,7 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	}
 
 	// The key is imported into the tenant its later lookups resolve.
-	tenant, err := createTenant(ctx, "ImportKey", req.TenantID)
+	tenant, err := ownTenant(ctx, "ImportKey", req.TenantID)
 	if err != nil {
 		return nil, err
 	}

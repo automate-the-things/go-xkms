@@ -48,7 +48,7 @@ import (
 // to succeed for every case these tests construct.
 func runImportCeremony(t *testing.T, svc *XKMSService, tenantID, keyID, keyType string, keySize int, curve, wrapAlgorithm string, keyMaterial []byte) error {
 	t.Helper()
-	ctx := context.Background()
+	ctx := ctxFor(tenantID)
 
 	params, err := svc.GetImportParameters(ctx, &transport.GetImportParametersRequest{
 		Backend:   "software",
@@ -313,9 +313,9 @@ func setupImportUnsupportedService(t *testing.T) *XKMSService {
 // the way its base does rather than claiming a capability the provider lacks.
 func TestImportKeyUnsupportedProvider(t *testing.T) {
 	svc := setupImportUnsupportedService(t)
-	ctx := context.Background()
 
 	for _, tenantID := range []string{"", "acme"} {
+		ctx := ctxFor(tenantID)
 		name := "untenanted"
 		if tenantID != "" {
 			name = "tenant " + tenantID
