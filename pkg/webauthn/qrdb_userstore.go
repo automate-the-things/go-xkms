@@ -30,6 +30,7 @@ import (
 type QRDBUsers interface {
 	GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error)
 	GetUserByEmail(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error)
+	GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbtransport.User, error)
 	CreateUser(ctx context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error)
 	UpdateUser(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error)
 	DeleteUser(ctx context.Context, id uint64) error

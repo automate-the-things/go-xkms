@@ -81,6 +81,11 @@ func (u *TenantNodeUsers) GetUserByEmail(ctx context.Context, tenantID, email st
 	return u.client.GetUserByEmail(ctx, tenantID, email)
 }
 
+// GetUserByUsername retrieves a user by tenant-scoped username.
+func (u *TenantNodeUsers) GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbtransport.User, error) {
+	return u.client.GetUserByUsername(ctx, tenantID, username)
+}
+
 // CreateUser creates a passwordless user in the request's tenant.
 func (u *TenantNodeUsers) CreateUser(ctx context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
 	return u.client.CreateUser(ctx, req)
