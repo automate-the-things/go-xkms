@@ -251,6 +251,48 @@ func TestKeyRotatorTick_RetirementFailureKeepsCompletedRetirements(t *testing.T)
 	}, versionStates(t, svc, "k"))
 }
 
+// unavailableBackend fails every listing.
+type unavailableBackend struct{ Backend }
+
+func (unavailableBackend) ListKeys(context.Context) ([]*types.KeyAttributes, error) {
+	return nil, errors.New("backend unavailable")
+}
+
+// TestKeyRotatorTick_UnavailableBackendLeavesOthersRotating proves a backend
+// that cannot be listed is reported while due keys of healthy backends rotate.
+func TestKeyRotatorTick_UnavailableBackendLeavesOthersRotating(t *testing.T) {
+	svc := rotatorService(t)
+	healthy, err := svc.LookupBackend("software")
+	require.NoError(t, err)
+	require.NoError(t, Initialize(&ServiceConfig{
+		Backends:       map[string]Backend{"software": healthy, "aaa-broken": unavailableBackend{healthy}},
+		DefaultBackend: "software",
+	}))
+	svc, err = Get()
+	require.NoError(t, err)
+	wireKeyVersionStore(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+	now := time.Unix(1_900_000_000, 0)
+	genKey(t, svc, "", "k", "ecdsa", 0)
+	putRotation(t, svc, "", "k", autoRotate(now.Unix()))
+
+	tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tick.Rotated)
+	assert.Equal(t, 1, tick.Failed)
+	var failed []string
+	for _, r := range tick.Results {
+		if r.State == transport.KeyRotationFailed {
+			failed = append(failed, r.Backend)
+			assert.Contains(t, r.Error, "backend unavailable")
+		}
+	}
+	assert.Equal(t, []string{"aaa-broken"}, failed)
+	assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
+}
+
 // TestKeyRotatorTick_TenantKeys proves a tick reaches every tenant's due
 // keys and rotates each in its own tenant.
 func TestKeyRotatorTick_TenantKeys(t *testing.T) {
