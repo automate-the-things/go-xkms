@@ -1,0 +1,1 @@
+- **The embedded console carries the restyled TPM policies screen.** The committed bundles that `xkmsd` and the desktop shell serve are rebuilt, and the policy list fetches bound object counts once a session that loads after the list grants `tpm_policy:get`, instead of showing zero (go-xkms#2501).
