@@ -53,7 +53,9 @@
 # own runs-on is unchanged: v1.66 removed every variable value from it.
 # testdata/runner-select-tests.py part Q holds the cases.
 # go-xkms (DS-11073/11074, handbook 9272cac): (2) was already here (CI_FULL_TIER
-# and integration's `if:` since #2515); (3) does not apply (no automerge.yml);
+# and integration's `if:` since #2515); (3) automerge.yml moves from v10 to
+# v13.4 verbatim in the same PR (DS-11081, handbook 9272cac), with
+# code-review.yml v5.14.4 (handbook 673f49f, #176);
 # (5) also adds the label to runner_integration (CUSTOMIZE, Tenant order
 # 2026-11-27 17:18Z). internal/buildgates pins the held preflight and gate.
 # v1.66 (2026-12-01, handbook 32e4d41, issue 172, DS-11032; owner item 393 a,
@@ -1501,6 +1503,14 @@ jobs:
       - name: Code review cancelled attempt tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # Reviews are never parked; Dependabot dependency updates need no Codex round (code-review v5.14.4).
+      - name: Code review no-park tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # automerge v13.4's approver-list check (DS-11081).
+      - name: Automerge approver tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/automerge-approvers-tests.py
 
       - name: Is every changed file docs or markdown?
         id: diff
