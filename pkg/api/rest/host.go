@@ -542,6 +542,28 @@ func BuildWebAuthnTenantRouter(p WebAuthnTenantRouterParams) (*webauthn.TenantRo
 	})
 }
 
+// hostCeremonyUsers returns the tenant-confined user clients of a host's
+// tenant relying parties, or nil when the host supplies no node user
+// service.
+func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserClient {
+	if hc.CeremonyUserService == nil || hc.QRDBClient == nil {
+		return nil
+	}
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, hc.CeremonyUserService, hc.QRDBClient.Users())
+	}
+}
+
+// hostTenantCallContext binds a host's tenant relying parties' user calls:
+// the confined ceremony users carry their own tenant context, otherwise the
+// calls run on the host's service call context, as the system one does.
+func hostTenantCallContext(hc *HostConfig) webauthn.CallContext {
+	if hostCeremonyUsers(hc) != nil {
+		return nil
+	}
+	return hc.ServiceCallContext
+}
+
 // isNilCredentialStore reports whether cs carries no usable store. It
 // catches both an untyped nil and a TYPED nil -- a (*T)(nil) a decorator
 // returned by mistake compares != nil as an interface and would panic on the
@@ -734,6 +756,14 @@ type HostConfig struct {
 	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
 	ServiceCallContext webauthn.CallContext
 
+	// CeremonyUserService returns the embedded qrdb node's user service.
+	// Each tenant relying party (go-xkms#2319) reads and updates its
+	// accounts through auth.CeremonyUsers over it, confined to that tenant,
+	// as pkg/server does: the service principal is a system-tenant identity
+	// and may not read another tenant's users. Nil leaves tenant relying
+	// parties on QRDBClient.Users() under ServiceCallContext.
+	CeremonyUserService func() auth.CeremonyUserService
+
 	// WebAuthnCredentialStoreDecorator wraps the qrdb-backed credential
 	// store the WebAuthn relying party persists passkeys through, letting
 	// the composing host add its own side effects (an identity-plane auth
@@ -925,9 +955,11 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 						CredentialStoreDecorator: hc.WebAuthnCredentialStoreDecorator,
 						Logger:                   logger,
 						AuditLogger:              hc.AuditLogger,
+						CallContext:              hostTenantCallContext(hc),
 					},
 					System:       svc,
 					TenantExists: hc.XKMSService.WebAuthnTenantExists,
+					TenantUsers:  hostCeremonyUsers(hc),
 				})
 				if rErr != nil {
 					logger.Error("host REST surface: WebAuthn tenant router construction failed; login stays system-tenant only", "error", rErr)
