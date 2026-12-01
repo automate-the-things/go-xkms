@@ -79,7 +79,7 @@ const assertion = {
 
 const REJECTED = "Sign-in failed. Check your details and try again.";
 const CANCELLED =
-  "The passkey prompt was closed before sign-in finished. Select Sign in with passkey to try again.";
+  "Sign-in failed. Check your details and try again. If you closed the passkey prompt, select Sign in with passkey to try again.";
 const NO_PASSKEY =
   "No passkey is available on this device. Use the device or security key that holds your passkey, or sign in with a certificate.";
 const UNREACHABLE = "Can't reach the server. Check your network connection, then try again.";
