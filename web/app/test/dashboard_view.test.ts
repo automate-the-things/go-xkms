@@ -18,8 +18,14 @@ import type { HealthResponse } from "@go-xkms/sdk";
 const page = (total: number) => ({ page: 1, page_size: 50, total, has_more: false });
 
 const health = vi.fn<() => Promise<HealthResponse>>();
-const keysList = vi.fn<() => Promise<unknown>>();
-const certsList = vi.fn<() => Promise<unknown>>();
+const keysList = vi.fn<(backend?: string) => Promise<unknown>>();
+const certsList = vi.fn<(backend?: string) => Promise<unknown>>();
+
+// The REST handlers answer 400 to a key or certificate list without a backend.
+function perBackend(rows: Record<string, unknown>): (backend?: string) => Promise<unknown> {
+  return (backend?: string) =>
+    backend && backend in rows ? Promise.resolve(rows[backend]) : Promise.reject(new Error("backend is required"));
+}
 const backendsList = vi.fn<() => Promise<unknown>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
@@ -36,6 +42,7 @@ let granted = new Set<string>();
 vi.mock("../src/stores/session.svelte.ts", () => ({
   can: (resource: string, action: string) => granted.has(`${resource}:${action}`),
   hasCapability: () => false,
+  sessionStore: { me: {} },
 }));
 
 import DashboardView from "../src/views/DashboardView.svelte";
@@ -43,15 +50,25 @@ import DashboardView from "../src/views/DashboardView.svelte";
 const ALL = ["keys:list", "keys:create", "certs:list", "backends:list"];
 
 function populated(): void {
-  keysList.mockResolvedValue({ keys: [{}, {}, {}], pagination: page(3) });
-  certsList.mockResolvedValue({ certificates: [{}], pagination: page(1) });
-  backendsList.mockResolvedValue({ backends: [{}, {}], pagination: page(2) });
+  keysList.mockImplementation(
+    perBackend({
+      soft: { keys: [{}, {}], pagination: page(2) },
+      pkcs11: { keys: [{}], pagination: page(1) },
+    }),
+  );
+  certsList.mockImplementation(
+    perBackend({
+      soft: { certificates: [{}], pagination: page(1) },
+      pkcs11: { certificates: [], pagination: page(0) },
+    }),
+  );
+  backendsList.mockResolvedValue({ backends: [{ id: "soft" }, { id: "pkcs11" }], pagination: page(2) });
 }
 
 function empty(): void {
-  keysList.mockResolvedValue({ keys: [], pagination: page(0) });
-  certsList.mockResolvedValue({ certificates: [], pagination: page(0) });
-  backendsList.mockResolvedValue({ backends: [], pagination: page(0) });
+  keysList.mockImplementation(perBackend({ soft: { keys: [], pagination: page(0) } }));
+  certsList.mockImplementation(perBackend({ soft: { certificates: [], pagination: page(0) } }));
+  backendsList.mockResolvedValue({ backends: [{ id: "soft" }], pagination: page(1) });
 }
 
 beforeEach(() => {
@@ -142,7 +159,21 @@ describe("DashboardView overview", () => {
     expect(screen.queryByRole("region", { name: "Backends" })).toBeNull();
     expect(certsList).not.toHaveBeenCalled();
     expect(backendsList).not.toHaveBeenCalled();
-    expect(keysList).toHaveBeenCalledOnce();
+    expect(keysList).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Counting keys needs the backends:list permission/)).toBeInTheDocument();
+  });
+
+  it("counts keys and certificates across every backend, each call naming its backend", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    render(DashboardView);
+    const keys = await screen.findByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+    const certs = screen.getByRole("region", { name: "Certificates" });
+    await waitFor(() => expect(within(certs).getByText("1")).toBeInTheDocument());
+    expect(keysList.mock.calls.map((c) => c[0]).sort()).toEqual(["pkcs11", "soft"]);
+    expect(certsList.mock.calls.map((c) => c[0]).sort()).toEqual(["pkcs11", "soft"]);
+    expect(backendsList).toHaveBeenCalledOnce();
   });
 
   it("says so when the role may see no summary at all", async () => {

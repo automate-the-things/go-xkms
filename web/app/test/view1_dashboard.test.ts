@@ -30,6 +30,7 @@ const hasCapabilityMock = vi.fn<(name: string) => boolean>();
 vi.mock("../src/stores/session.svelte.ts", () => ({
   can: () => true,
   hasCapability: (name: string) => hasCapabilityMock(name),
+  sessionStore: { me: {} },
 }));
 
 import DashboardView from "../src/views/DashboardView.svelte";
