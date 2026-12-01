@@ -33,6 +33,7 @@ import (
 type QRDBUsers interface {
 	GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error)
 	GetUserByEmail(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error)
+	GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbtransport.User, error)
 	CreateUser(ctx context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error)
 	UpdateUser(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error)
 	DeleteUser(ctx context.Context, id uint64) error
@@ -214,6 +215,24 @@ func (s *qrdbUserStore) GetByEmail(ctx context.Context, email string) (User, err
 		return nil, err
 	}
 	u, err := s.users.GetUserByEmail(ctx, s.tenantID, email)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	return s.materialize(ctx, u)
+}
+
+// GetByUsername looks up a user by the tenant-scoped username. A user created
+// without an email (the first-boot admin) is reachable only this way
+// (go-xkms #1759).
+func (s *qrdbUserStore) GetByUsername(ctx context.Context, username string) (User, error) {
+	if username == "" {
+		return nil, ErrUserNotFound
+	}
+	callCtx, err := s.callContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUserByUsername(callCtx, s.tenantID, username)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
