@@ -56,3 +56,80 @@ func TestDEKClientAcceptsGoQRDBClient(t *testing.T) {
 		t.Fatalf("nil go-qrdb DEKClient converted to non-nil %T", c)
 	}
 }
+
+// TestDEKRequestsAreTenantScoped pins that every keyring request names its
+// tenant through an optional tenant_id field (empty = caller's own tenant).
+func TestDEKRequestsAreTenantScoped(t *testing.T) {
+	for _, typ := range []reflect.Type{
+		reflect.TypeOf(DEKRequest{}),
+		reflect.TypeOf(DEKRetireRequest{}),
+		reflect.TypeOf(DEKEncryptRequest{}),
+		reflect.TypeOf(DEKDecryptRequest{}),
+		reflect.TypeOf(DEKRewrapRequest{}),
+	} {
+		f, ok := typ.FieldByName("TenantID")
+		if !ok {
+			t.Errorf("%v has no TenantID field", typ)
+			continue
+		}
+		if f.Type.Kind() != reflect.String {
+			t.Errorf("%v.TenantID is %v, want string", typ, f.Type)
+		}
+		if got := f.Tag.Get("json"); got != "tenant_id,omitempty" {
+			t.Errorf("%v.TenantID json tag = %q, want %q", typ, got, "tenant_id,omitempty")
+		}
+	}
+}
+
+// TestDEKMetadataCarriesNoKeyMaterial pins that keyring status and version
+// metadata hold no byte fields, so no key can leave the server through them.
+func TestDEKMetadataCarriesNoKeyMaterial(t *testing.T) {
+	for _, typ := range []reflect.Type{
+		reflect.TypeOf(DEKStatusResponse{}),
+		reflect.TypeOf(DEKVersion{}),
+	} {
+		for i := 0; i < typ.NumField(); i++ {
+			if f := typ.Field(i); containsBytes(f.Type, map[reflect.Type]bool{}) {
+				t.Errorf("%v.%s (%v) can carry raw bytes", typ, f.Name, f.Type)
+			}
+		}
+	}
+}
+
+// TestDEKRewrapReturnsNoPlaintext pins that a rewrap response carries only
+// ciphertext and versions.
+func TestDEKRewrapReturnsNoPlaintext(t *testing.T) {
+	typ := reflect.TypeOf(DEKRewrapResponse{})
+	want := map[string]bool{"Ciphertext": true, "FromVersion": true, "ToVersion": true}
+	for i := 0; i < typ.NumField(); i++ {
+		if name := typ.Field(i).Name; !want[name] {
+			t.Errorf("DEKRewrapResponse has unexpected field %s", name)
+		}
+	}
+}
+
+// containsBytes reports whether t is, or transitively holds, a byte slice or array.
+func containsBytes(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return true
+		}
+		return containsBytes(t.Elem(), seen)
+	case reflect.Pointer:
+		return containsBytes(t.Elem(), seen)
+	case reflect.Map:
+		return containsBytes(t.Key(), seen) || containsBytes(t.Elem(), seen)
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if t.Field(i).IsExported() && containsBytes(t.Field(i).Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
