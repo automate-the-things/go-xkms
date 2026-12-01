@@ -107,9 +107,6 @@ func Defaults() *Config {
 		TLS: TLSConfig{
 			IncludeLocalhostSANs: true,
 		},
-		Keys: KeysConfig{
-			PurgeInterval: DefaultKeyPurgeInterval,
-		},
 	}
 }
 

@@ -2598,14 +2598,16 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	}()
 }
 
-// startKeyPurge purges keys past their deletion date every
-// keys.purge_interval until Shutdown; each node purges and a purge is idempotent.
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// until Shutdown; each node purges and a purge is idempotent.
 func (s *Server) startKeyPurge() {
-	interval := s.config.Keys.PurgeInterval
-	if s.xkmsService == nil || interval <= 0 {
+	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(keyPurgeInterval)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
