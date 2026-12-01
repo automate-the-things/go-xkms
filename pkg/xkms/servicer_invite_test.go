@@ -91,6 +91,8 @@ type inviteFixture struct {
 	certBindings func(userID uint64) []string
 	// credentials is the webauthn credential store the fixture wires.
 	credentials webauthn.CredentialStore
+	// webAuthnUsers is the webauthn user store the fixture wires.
+	webAuthnUsers webauthn.UserStore
 	// setGetUserGate installs a hook run at the start of every GetUser;
 	// call it before any concurrent use.
 	setGetUserGate func(func())
@@ -281,11 +283,12 @@ func newInviteFixtureIn(t *testing.T, tenant string) *inviteFixture {
 
 	return &inviteFixture{
 		svc: svc, users: users,
-		rp:           virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: cfg.RPOrigins[0]},
-		inviteTTL:    time.Hour,
-		tenant:       tenant,
-		certBindings: certBindings,
-		credentials:  waStores.Credentials,
+		rp:            virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: cfg.RPOrigins[0]},
+		inviteTTL:     time.Hour,
+		tenant:        tenant,
+		certBindings:  certBindings,
+		credentials:   waStores.Credentials,
+		webAuthnUsers: waStores.Users,
 		setGetUserGate: func(g func()) {
 			getUserGate = g
 		},
@@ -959,6 +962,83 @@ func TestActivateInvitePIV_ConcurrentClaimsOneWinner(t *testing.T) {
 	}
 	assert.Equal(t, 1, wins, "exactly one activation must win")
 	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1, "exactly one certificate may be bound")
+}
+
+// lostLeaseCredStore hands out first-credential claims that lose their
+// lease just before their first Commit: the hook models another instance
+// recovering the expired claim and committing its own passkey under it.
+type lostLeaseCredStore struct {
+	webauthn.CredentialStore
+	beforeCommit func(held webauthn.FirstCredentialClaim)
+}
+
+func (s *lostLeaseCredStore) ClaimFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
+	claim, err := s.CredentialStore.ClaimFirstCredential(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return &lostLeaseClaim{FirstCredentialClaim: claim, beforeCommit: s.beforeCommit}, nil
+}
+
+type lostLeaseClaim struct {
+	webauthn.FirstCredentialClaim
+	beforeCommit func(held webauthn.FirstCredentialClaim)
+	once         sync.Once
+}
+
+func (c *lostLeaseClaim) Commit(ctx context.Context, cred *webauthn.Credential) error {
+	c.once.Do(func() { c.beforeCommit(c.FirstCredentialClaim) })
+	return c.FirstCredentialClaim.Commit(ctx, cred)
+}
+
+// A PIV activation whose first-credential claim expired, while another
+// instance recovered it and committed a passkey, binds nothing when it
+// resumes: its claim commit, which runs before the certificate binding,
+// is refused. The account keeps only the passkey and stays pending; the
+// invitation is not spent.
+func TestActivateInvitePIV_ExpiredClaimLostToPasskeyBindsNothing(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	handle := webauthn.HandleFromUserID(inviteFixtureQRDBUserID)
+	passkey := &webauthn.Credential{ID: []byte("recovered-passkey"), UserID: handle}
+	ctx := context.Background()
+	store := &lostLeaseCredStore{CredentialStore: f.credentials}
+	store.beforeCommit = func(held webauthn.FirstCredentialClaim) {
+		// The PIV claim's lease ran out: another instance recovers the
+		// account's claim and commits its passkey; its activation fails, so
+		// the account is left pending.
+		require.NoError(t, held.Release(ctx))
+		recovered, rErr := f.credentials.ClaimFirstCredential(ctx, handle)
+		require.NoError(t, rErr)
+		require.NoError(t, recovered.Save(ctx, passkey))
+		require.NoError(t, recovered.Commit(ctx, passkey))
+	}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config:          &webauthn.Config{RPID: "example.com", RPDisplayName: "xkms test", RPOrigins: []string{"https://example.com"}},
+		UserStore:       f.webAuthnUsers,
+		SessionStore:    webauthn.NewMemorySessionStore(),
+		CredentialStore: store,
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	before := f.lifecycle(t, inviteFixtureQRDBUserID)
+	_, err = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	assert.Empty(t, f.certBindings(inviteFixtureQRDBUserID), "a PIV request that lost its claim binds no certificate")
+	assert.Equal(t, before, f.lifecycle(t, inviteFixtureQRDBUserID), "the account stays pending")
+
+	creds, err := f.credentials.GetByUserID(ctx, handle)
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	assert.Equal(t, passkey.ID, creds[0].ID)
+
+	_, err = f.getInvite(inviteFixtureTenant, token)
+	require.NoError(t, err, "a refused activation must not spend the invitation")
 }
 
 // A request whose chain fails verification does not claim the invitation:

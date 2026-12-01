@@ -215,6 +215,9 @@ func (c *daoFirstCredentialClaim) Commit(ctx context.Context, cred *Credential) 
 		return WrapError("commit first-credential claim", err)
 	}
 	if swapped {
+		// Release now compares against the committed record, so a caller
+		// whose own write after the commit failed can still drop it.
+		c.claim = committed
 		return nil
 	}
 	// A lost swap may mean a recoverer rolled this very claim forward after
@@ -239,8 +242,9 @@ func (c *daoFirstCredentialClaim) Save(ctx context.Context, cred *Credential) er
 	return c.store.save(ctx, cred, c.claim.Token)
 }
 
-// Release deletes this pending claim only if it is still this claimer's:
-// a claim another ceremony recovered is left in place.
+// Release deletes this claim only if it is still this claimer's record:
+// the pending one, or the one this claimer's own Commit wrote. A claim
+// another ceremony recovered is left in place.
 func (c *daoFirstCredentialClaim) Release(ctx context.Context) error {
 	ctx = credentialScope(ctx)
 	if _, err := c.store.claims.DeleteIfMatch(ctx, c.claim); err != nil && !qrdbsdk.IsDAONotFound(err) {

@@ -364,6 +364,54 @@ func TestCredentialStore_RecoveredClaimFencesSlowClaimer(t *testing.T) {
 	assert.Equal(t, won.ID, owned[0].ID)
 }
 
+// A PIV activation commits its claim with no credential before it binds
+// anything. Once its lease ran out and another ceremony recovered the claim
+// and committed a passkey, that commit is refused, so the PIV request binds
+// nothing and the passkey stays the account's only credential.
+func TestCredentialStore_RecoveredClaimFencesNilCredentialCommit(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	piv := newTestCredentialStore(t, factory)
+	pivClaim, err := piv.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+
+	recoverer := newTestCredentialStore(t, factory)
+	recoverer.now = pastClaimLease()
+	claim, err := recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	passkey := &Credential{ID: []byte("passkey-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, passkey))
+	require.NoError(t, claim.Commit(ctx, passkey))
+
+	require.ErrorIs(t, pivClaim.Commit(ctx, nil), ErrFirstCredentialClaimed)
+	// The loser's Release leaves the recoverer's committed claim in place.
+	require.NoError(t, pivClaim.Release(ctx))
+	_, err = piv.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+
+	owned, err := piv.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	assert.Equal(t, passkey.ID, owned[0].ID)
+}
+
+// A claimer whose write after its own nil-credential commit failed releases
+// the committed claim, so a later activation claims afresh.
+func TestCredentialStore_ReleaseAfterOwnCommitFreesTheClaim(t *testing.T) {
+	ctx := context.Background()
+	store := newTestCredentialStore(t, newTestDAOFactory())
+	claim, err := store.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, claim.Commit(ctx, nil))
+	_, err = store.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a committed claim is held")
+
+	require.NoError(t, claim.Release(ctx))
+	again, err := store.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NotNil(t, again)
+}
+
 // TestCredentialStore_StaleClaimerCrashAfterSaveLeavesNoCredential: a slow
 // claimer whose claim was recovered saves its credential and crashes before
 // Commit, so its cleanup never runs. A restarted store must still expose

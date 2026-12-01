@@ -469,6 +469,22 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 			_ = claim.Release(context.WithoutCancel(ctx))
 		}
 	}
+	// The claim is committed before anything is bound: the commit is the
+	// fence. A request that outlived the claim's lease, while another
+	// ceremony recovered the claim and enrolled a passkey, loses the
+	// commit here and binds nothing; go-qrdb's ActivateWithCertBinding
+	// checks the lifecycle, never the claim, so a commit after it could not
+	// undo the binding. Once committed, no passkey enrolled under any other
+	// claim becomes readable.
+	if claim != nil {
+		if err := claim.Commit(context.WithoutCancel(ctx), nil); err != nil {
+			if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+				return nil, ErrInviteUnusable
+			}
+			releaseClaim()
+			return nil, &ErrUserOperation{Operation: "commit invited user's first-credential claim", Err: err}
+		}
+	}
 
 	// The binding and the activation are one conditional commit: an
 	// account that left pending after the check above (an administrator's
@@ -478,17 +494,13 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// redeemed only after it, so a failed activation spends no token.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+		// Nothing was bound: drop the committed claim so a later
+		// activation, by either method, may claim afresh.
 		releaseClaim()
 		if notPending := (*qrdbuser.AccountNotPendingError)(nil); errors.As(err, &notPending) {
 			return nil, ErrInviteUnusable
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
-	}
-	if claim != nil {
-		// The activation is the commit point: the account is active, so no
-		// WebAuthn invite finish can enrol it whatever becomes of the claim.
-		// Committing it with no credential keeps it held for good.
-		_ = claim.Commit(context.WithoutCancel(ctx), nil)
 	}
 	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
