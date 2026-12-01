@@ -79,7 +79,8 @@ func TestPIVFactor_Enroll_CustomSlotAndAlgorithm(t *testing.T) {
 	// the default-only round trip skips.
 	f := New(Config{})
 	enrollment, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{
-		UserID: "u-custom",
+		UserID:   "u-custom",
+		TenantID: "tenant-t",
 		MethodParams: map[string]any{
 			"slot":      "9c",
 			"algorithm": "ecdsap384",
@@ -103,7 +104,7 @@ func TestPIVFactor_Enroll_GeneratePIVKeyError(t *testing.T) {
 	f := New(Config{Generator: stub})
 
 	var inv *qrdbsdk.AuthFactorEnrollmentInvalidError
-	_, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1"})
+	_, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1", TenantID: "tenant-t"})
 	if !errors.As(err, &inv) {
 		t.Fatalf("expected EnrollmentInvalidError, got %v", err)
 	}
@@ -117,7 +118,7 @@ func TestPIVFactor_Enroll_BuildCertError(t *testing.T) {
 	f := New(Config{Generator: stub})
 
 	var inv *qrdbsdk.AuthFactorEnrollmentInvalidError
-	_, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1"})
+	_, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1", TenantID: "tenant-t"})
 	if !errors.As(err, &inv) {
 		t.Fatalf("expected EnrollmentInvalidError, got %v", err)
 	}
@@ -150,7 +151,7 @@ func TestPIVFactor_Verify_RejectsNilChallenge(t *testing.T) {
 
 func TestPIVFactor_Verify_RejectsNilResponse(t *testing.T) {
 	f := New(Config{})
-	enrollment, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1"})
+	enrollment, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1", TenantID: "tenant-t"})
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestPIVFactor_Verify_RejectsNilResponse(t *testing.T) {
 
 func TestPIVFactor_Verify_RejectsMalformedPEM(t *testing.T) {
 	f := New(Config{})
-	enrollment, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1"})
+	enrollment, err := f.Enroll(context.Background(), &qrdbsdk.AuthFactorEnrollParams{UserID: "u1", TenantID: "tenant-t"})
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
