@@ -315,8 +315,11 @@ func (s *QRDBStore) Query(filter QueryFilter) ([]Entry, error) {
 	}
 	var matched []Entry
 	skipped := 0
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// The walk is several page queries; Log holds s.mu shared, so taking it
+	// exclusively here keeps writes from evicting unread ring entries
+	// between pages (a stable snapshot for the whole walk).
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	err := walkSink(context.Background(), s.sink, qf, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
 		e := qrdbEventToEntry(ev)
 		if !filter.matches(e) {
