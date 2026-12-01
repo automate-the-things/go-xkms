@@ -106,21 +106,29 @@ func TestAutoInitialize_CustomDefaultBackend(t *testing.T) {
 	assert.NotNil(t, kp)
 }
 
-func TestAutoInitialize_InvalidDefaultBackendFallback(t *testing.T) {
+func TestAutoInitialize_InvalidDefaultBackendFails(t *testing.T) {
 	t.Cleanup(func() { Reset() })
 
 	// Request a backend that does not exist (not compiled in without build tag)
 	err := AutoInitialize(&AutoConfig{
 		DefaultBackend: "nonexistent-backend",
 	})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrFeatureNotCompiled)
 
-	assert.True(t, IsInitialized())
+	assert.False(t, IsInitialized())
+}
 
-	// Should have fallen back to an available backend
+func TestAutoInitialize_NoDefaultBackendSelectsSoftware(t *testing.T) {
+	t.Cleanup(func() { Reset() })
+
+	require.NoError(t, AutoInitialize(&AutoConfig{}))
+	require.True(t, IsInitialized())
+
 	b, err := DefaultBackend()
 	require.NoError(t, err)
-	assert.NotNil(t, b)
+	sw, err := GetBackend(string(BackendSoftware))
+	require.NoError(t, err)
+	assert.Same(t, sw, b)
 }
 
 func TestAutoInitialize_AlreadyInitialized(t *testing.T) {
@@ -234,23 +242,24 @@ func TestAutoConfig_DefaultValues(t *testing.T) {
 }
 
 // TestAutoInitialize_UnregisteredBackendConfigFailsClosed proves a
-// BackendConfigs entry for a backend no build option registers (avr has no
-// factory) fails AutoInitialize instead of being skipped, and leaves the
+// BackendConfigs entry for a registered backend with no factory fails AutoInitialize instead of being skipped, and leaves the
 // service uninitialized.
 func TestAutoInitialize_UnregisteredBackendConfigFailsClosed(t *testing.T) {
-	t.Cleanup(func() { Reset() })
+	noFactory := uniqueExternalBackend("nofactory")
+	forgetBackendAfterTest(t, noFactory)
+	RegisterBackend(noFactory)
 
 	err := AutoInitialize(&AutoConfig{
 		BackendConfigs: map[BackendType]map[string]interface{}{
 			BackendSoftware: {},
-			BackendAVR:      {},
+			noFactory:       {},
 		},
 	})
 	require.ErrorIs(t, err, ErrFeatureNotCompiled)
 
 	var featureErr *FeatureNotCompiledError
 	require.True(t, errors.As(err, &featureErr))
-	assert.Equal(t, string(BackendAVR), featureErr.Feature)
+	assert.Equal(t, string(noFactory), featureErr.Feature)
 	assert.Empty(t, featureErr.Toggle)
 	assert.False(t, IsInitialized())
 }
@@ -273,9 +282,11 @@ func TestAutoInitialize_UnknownBackendConfigFailsClosed(t *testing.T) {
 // DefaultBackend naming a known backend that is not compiled in fails
 // closed rather than falling back to software.
 func TestAutoInitialize_UnregisteredDefaultBackendFailsClosed(t *testing.T) {
-	t.Cleanup(func() { Reset() })
+	noFactory := uniqueExternalBackend("nofactory")
+	forgetBackendAfterTest(t, noFactory)
+	RegisterBackend(noFactory)
 
-	err := AutoInitialize(&AutoConfig{DefaultBackend: string(BackendAVR)})
+	err := AutoInitialize(&AutoConfig{DefaultBackend: string(noFactory)})
 	require.ErrorIs(t, err, ErrFeatureNotCompiled)
 	assert.False(t, IsInitialized())
 }

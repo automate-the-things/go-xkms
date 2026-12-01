@@ -314,12 +314,7 @@ const (
 	StoreQuantum  StoreType = "quantum"
 	StoreFrost    StoreType = "frost"
 	StorePhone    StoreType = "phone"
-	// StoreAVR labels a key that lives in the secure element of an AVR
-	// device reached over the trusted-firmware wire protocol. The private
-	// half never leaves the element; what xkms holds is the public point
-	// and the device's attestation evidence.
-	StoreAVR     StoreType = "avr"
-	StoreUnknown StoreType = "unknown"
+	StoreUnknown  StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +332,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreAVR:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
 		return true
 	default:
 		return false
@@ -369,8 +364,6 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
-	case "avr":
-		return StoreAVR
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -401,7 +394,6 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
-	BackendTypeAVR          BackendType = "avr"          // AVR device with a DICE-rooted identity, over the trusted-firmware wire protocol
 )
 
 // =============================================================================
