@@ -2,8 +2,10 @@ package ca
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
@@ -83,4 +85,60 @@ func TestTlogHook_PendingRevocationLogHasOneCompleter(t *testing.T) {
 	require.Equal(t, []string{tlog.LogRevocation}, g.logs(), "two completers of one pending entry append it once")
 	require.ErrorIs(t, c1.Revoke(ctx, serial, 1), ErrAlreadyRevoked)
 	require.Len(t, g.logs(), 1)
+}
+
+var errStoreDown = errors.New("store down")
+
+// writeFailStore fails every write while fail is set.
+type writeFailStore struct {
+	storage.Backend
+	fail atomic.Bool
+}
+
+func (s *writeFailStore) Put(ctx context.Context, key string, value []byte) error {
+	if s.fail.Load() {
+		return errStoreDown
+	}
+	return s.Backend.Put(ctx, key, value)
+}
+
+func (s *writeFailStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	if s.fail.Load() {
+		return false, nil, errStoreDown
+	}
+	return s.Backend.(storage.CompareAndSwapper).CompareAndSwap(ctx, key, expected, next)
+}
+
+// hookTlog records appends while up and runs after once an append succeeds.
+type hookTlog struct {
+	flakyTlog
+	after func()
+}
+
+func (h *hookTlog) Append(ctx context.Context, log string, entry []byte) error {
+	if err := h.flakyTlog.Append(ctx, log, entry); err != nil {
+		return err
+	}
+	if h.after != nil {
+		h.after()
+	}
+	return nil
+}
+
+func TestTlogHook_RetryAfterFailedClearDoesNotAppendTwice(t *testing.T) {
+	ctx := context.Background()
+	store := &writeFailStore{Backend: storage.NewMemory()}
+	h := &hookTlog{}
+	c := newTlogHookCAStore(t, h, store)
+	serial := pendingRevocation(t, c, &h.flakyTlog, "clear.example.com")
+	h.rec.logs, h.rec.entries = nil, nil
+
+	h.after = func() { store.fail.Store(true) }
+	require.ErrorIs(t, c.Revoke(ctx, serial, 1), errStoreDown, "the append succeeds and clearing the flag fails")
+	store.fail.Store(false)
+	h.after = nil
+
+	require.NoError(t, c.Revoke(ctx, serial, 1))
+	require.ErrorIs(t, c.Revoke(ctx, serial, 1), ErrAlreadyRevoked)
+	require.Equal(t, []string{tlog.LogRevocation}, h.rec.logs, "a retry after a failed clear appends nothing again")
 }
