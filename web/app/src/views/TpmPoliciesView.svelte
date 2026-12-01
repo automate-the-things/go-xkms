@@ -83,6 +83,7 @@
   let detailObjects = $state<string[]>([]);
   let detailLoading = $state(false);
   let detailErr = $state<string | null>(null);
+  let detailGen = 0;
 
   let deleteName = $state<string | null>(null);
   let deleteTyped = $state("");
@@ -253,6 +254,7 @@
   /** openDetail loads one policy and the objects bound to it. */
   async function openDetail(name: string): Promise<void> {
     if (!allowed("get")) return;
+    const gen = ++detailGen;
     detailName = name;
     detailPolicy = null;
     detailObjects = [];
@@ -263,13 +265,21 @@
         getSDKClient().tpmPolicies.get(name),
         getSDKClient().tpmPolicies.objects(name),
       ]);
+      if (gen !== detailGen) return;
       detailPolicy = p;
       detailObjects = objs.objects;
     } catch (e) {
+      if (gen !== detailGen) return;
       detailErr = e instanceof Error ? e.message : String(e);
     } finally {
-      detailLoading = false;
+      if (gen === detailGen) detailLoading = false;
     }
+  }
+
+  /** closeDetail closes the policy dialog and discards its in-flight request. */
+  function closeDetail(): void {
+    detailGen++;
+    detailName = null;
   }
 
   function openDelete(name: string): void {
@@ -606,7 +616,7 @@
 {/if}
 
 {#if detailName !== null}
-  <Modal open={detailName !== null} onClose={() => (detailName = null)} labelledby="policy-detail-title">
+  <Modal open={detailName !== null} onClose={closeDetail} labelledby="policy-detail-title">
       <h3 id="policy-detail-title" class="text-lg font-semibold mb-4">TPM policy "{detailName}"</h3>
       {#if detailLoading}
         <div role="status" aria-label={`Loading policy ${detailName}`} class="flex justify-center py-6">
@@ -647,7 +657,7 @@
         {/if}
       {/if}
       <div class="modal-action">
-        <button class="btn btn-ghost" onclick={() => (detailName = null)}>Close</button>
+        <button class="btn btn-ghost" onclick={closeDetail}>Close</button>
       </div>
   </Modal>
 {/if}
