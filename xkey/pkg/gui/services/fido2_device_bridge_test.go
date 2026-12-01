@@ -109,6 +109,38 @@ func TestRunHIDReader_ShortReportsDropped(t *testing.T) {
 // Stop with packets still queued: the worker owns the device reference it
 // was started with and hands no queued packet to the device once stopCh is
 // closed, even after the service's device field is cleared.
+// While the worker is busy, the GUI reader queues every fragment of a
+// maximum-length CTAPHID message (1 init + 128 continuation packets).
+func TestRunHIDReader_KeepsMaxMessageFragments(t *testing.T) {
+	s := bridgeTestService()
+	reports := [][]byte{hidReport(7, 0x81)}
+	for seq := 0; seq < 128; seq++ {
+		reports = append(reports, hidReport(7, byte(seq)))
+	}
+	in := &scriptedOutput{reports: reports, done: make(chan struct{})}
+	dev := &recordingDevice{}
+	work := make(chan *hidqueue.HIDWork, fido2BridgeQueueSize)
+	pending := hidqueue.NewHIDPending()
+	stopCh := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		s.runHIDReader(context.Background(), stopCh, in, dev, work, pending)
+	}()
+
+	<-in.done
+	close(stopCh)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader did not exit after stop")
+	}
+
+	if got := len(work); got != len(reports) {
+		t.Fatalf("queued %d of %d fragments", got, len(reports))
+	}
+}
+
 func TestRunHIDWorker_StopWithQueuedWork(t *testing.T) {
 	s := bridgeTestService()
 	dev := &recordingDevice{}
