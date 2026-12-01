@@ -110,6 +110,8 @@ type XKMSService struct {
 	keyPolicies   subsystem[*keypolicy.Store]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
+	// purgeDueHook, when set by a test, runs once the purge has found a record due.
+	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
