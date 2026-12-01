@@ -143,3 +143,28 @@ func TestPIVSkipReasonNamesMissingManager(t *testing.T) {
 		t.Errorf("PIVSkipReason skips an unrelated failure: %q", reason)
 	}
 }
+
+// TestUnsupportedOnBackendSkipsPIVWithoutManager checks that the all-commands
+// runner skips a PIV cell whose server or embedded service has no PIV
+// manager, naming why, and still fails any other PIV error.
+func TestUnsupportedOnBackendSkipsPIVWithoutManager(t *testing.T) {
+	var pivList CommandDefinition
+	for _, def := range PIVCommands() {
+		if def.Name == "piv-list" {
+			pivList = def
+		}
+	}
+	if pivList.Name == "" {
+		t.Fatal("piv-list not declared")
+	}
+	reason, skip := unsupportedOnBackend(pivList, &TestResult{Stderr: "Error: failed to list PIV slots: piv manager not initialized"})
+	if !skip || !strings.Contains(reason, "PIV manager") {
+		t.Errorf("piv-list without a PIV manager: got %q, %v; want a skip naming the PIV manager", reason, skip)
+	}
+	if _, skip := unsupportedOnBackend(pivList, &TestResult{Stderr: "Error: slot 9a is empty"}); skip {
+		t.Error("unrelated PIV failure skipped")
+	}
+	if _, skip := unsupportedOnBackend(pivList, &TestResult{Passed: true}); skip {
+		t.Error("passing piv-list skipped")
+	}
+}
