@@ -128,3 +128,18 @@ func TestSecretsSetupOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestPIVSkipReasonNamesMissingManager(t *testing.T) {
+	for _, output := range []string{
+		"Error: piv manager not initialized",
+		"rpc error: code = FailedPrecondition desc = PIV manager not initialized",
+	} {
+		reason, skip := PIVSkipReason(output)
+		if !skip || !strings.Contains(reason, "PIV manager") {
+			t.Errorf("PIVSkipReason(%q) = %q, %v; want a skip naming the PIV manager", output, reason, skip)
+		}
+	}
+	if reason, skip := PIVSkipReason("Error: slot 9a is empty"); skip {
+		t.Errorf("PIVSkipReason skips an unrelated failure: %q", reason)
+	}
+}
