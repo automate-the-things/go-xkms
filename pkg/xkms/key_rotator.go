@@ -153,7 +153,7 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRotationClaimed
 		return result
 	}
-	rotated, err := r.svc.rotateKey(ctx, b, backendName, rec.KeyID)
+	rotated, err := r.svc.rotateKeyOf(ctx, b, backendName, rec.KeyID, &tenant)
 	if err != nil {
 		return fail(errors.Join(err, releaseRotation(ctx, store, tenant, rec.Backend, rec.KeyID, claimed)))
 	}
@@ -231,7 +231,7 @@ func settleRotation(ctx context.Context, store *keypolicy.Store, tenant, backend
 // versions, and returns the versions it retired, oldest first.
 func (s *XKMSService) retireBeyond(ctx context.Context, backendName, tenant, keyID string, retain int) ([]uint32, error) {
 	var retired []uint32
-	_, err := s.updateVersions(ctx, backendName, tenant, keyID, func(k *versionedKey) (bool, error) {
+	_, err := s.updateVersionsOf(ctx, backendName, tenant, keyID, &tenant, func(k *versionedKey) (bool, error) {
 		if len(k.record.Versions) <= retain {
 			return false, nil
 		}

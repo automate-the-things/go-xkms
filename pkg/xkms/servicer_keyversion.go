@@ -158,11 +158,17 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 // store is required, so a change the caller cannot persist is never
 // reported as made.
 func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
+	return s.updateVersionsOf(ctx, backendName, tenantID, keyID, nil, change)
+}
+
+// updateVersionsOf is updateVersions restricted, when only is non-nil, to the
+// key of that tenant ("" is the system tenant), as resolveKeyOf.
+func (s *XKMSService) updateVersionsOf(ctx context.Context, backendName, tenantID, keyID string, only *string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
 	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	k, err := s.resolveKey(ctx, b, resolvedName, keyID)
+	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, only)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +179,7 @@ func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID,
 
 	unlock := store.Lock(k.tenant, resolvedName, keyID)
 	defer unlock()
-	if k, err = s.resolveKey(ctx, b, resolvedName, keyID); err != nil {
+	if k, err = s.resolveKeyOf(ctx, b, resolvedName, keyID, only); err != nil {
 		return nil, err
 	}
 
