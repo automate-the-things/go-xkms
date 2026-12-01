@@ -120,15 +120,11 @@ func TestImportKey_ParamsAndRequestAgreeOnFieldNames(t *testing.T) {
 	// field "wrapped_key_material". The mapping is intentional and is what
 	// Transport.ImportKey implements.
 	renamed := map[string]string{"wrapped_key_material": "wrapped_key"}
-	notOnTheWire := map[string]bool{"tenant_id": true}
 
 	requestTags := jsonTagSet(t, transport.ImportKeyRequest{})
 	paramsTags := jsonTagSet(t, xkmsmcp.ImportKeyParams{})
 
 	for tag := range requestTags {
-		if notOnTheWire[tag] {
-			continue
-		}
 		want := tag
 		if mapped, ok := renamed[tag]; ok {
 			want = mapped

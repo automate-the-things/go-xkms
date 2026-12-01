@@ -25,13 +25,9 @@ import (
 // has a params field of the same name, so the key type the caller declares
 // is not dropped on the way to the handler.
 func TestGetImportParameters_ParamsAndRequestAgreeOnFieldNames(t *testing.T) {
-	notOnTheWire := map[string]bool{"tenant_id": true}
 	requestTags := jsonTagSet(t, transport.GetImportParametersRequest{})
 	paramsTags := jsonTagSet(t, xkmsmcp.GetImportParametersParams{})
 	for tag := range requestTags {
-		if notOnTheWire[tag] {
-			continue
-		}
 		assert.Truef(t, paramsTags[tag], "transport.GetImportParametersRequest field %q has no counterpart on xkmsmcp.GetImportParametersParams", tag)
 	}
 	for tag := range paramsTags {
