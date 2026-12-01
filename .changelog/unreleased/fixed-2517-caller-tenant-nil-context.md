@@ -1,0 +1,1 @@
+- **Tenant binding with a nil context.** Resolving the caller's tenant from a nil context panicked; a nil context now counts as a caller with no identity (the system tenant), and a tenant refusal from it names no caller tenant.

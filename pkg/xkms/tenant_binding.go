@@ -63,6 +63,10 @@ func (e *TenantBindingError) Unwrap() error {
 // tenant, and like every other system-tenant caller it is confined to that
 // tenant.
 func callerTenant(ctx context.Context) string {
+	// A nil context carries no identity.
+	if ctx == nil {
+		return scope.SystemTenant
+	}
 	identity := auth.GetIdentity(ctx)
 	if identity == nil {
 		return scope.SystemTenant
@@ -72,6 +76,9 @@ func callerTenant(ctx context.Context) string {
 
 func refuseTenant(ctx context.Context, op, target string) error {
 	refusal := &TenantBindingError{Op: op, TargetTenantID: target}
+	if ctx == nil {
+		return refusal
+	}
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		refusal.CallerTenantID = identity.TenantID
 	}
