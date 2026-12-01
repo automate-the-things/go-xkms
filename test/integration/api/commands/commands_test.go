@@ -72,3 +72,27 @@ func TestClusterWorkflowRemovesSpareBeforeAdd(t *testing.T) {
 	require.NotEqual(t, -1, add, "cluster-add not defined")
 	assert.Less(t, remove, add, "cluster workflow adds the existing spare replica before removing it: %v", names)
 }
+
+func TestRequiredBooleanFlagsEmittedBare(t *testing.T) {
+	r := &TestRunner{}
+	for _, cmd := range AllCommands() {
+		for _, arg := range cmd.RequiredArgs {
+			if !arg.IsBoolean {
+				continue
+			}
+			args := r.BuildCommandArgs(cmd, map[string]string{})
+			i := slices.Index(args, "--"+arg.Flag)
+			require.NotEqual(t, -1, i, "%s: --%s missing from %v", cmd.Name, arg.Flag, args)
+			if i+1 < len(args) {
+				assert.NotEqual(t, "", args[i+1], "%s: --%s followed by an empty argument: %q", cmd.Name, arg.Flag, args)
+			}
+		}
+	}
+	for _, cmd := range UserCommands() {
+		if cmd.Name != "user-update" {
+			continue
+		}
+		args := r.BuildCommandArgs(cmd, map[string]string{"Username": "u1"})
+		assert.Equal(t, []string{"user", "update", "u1", "--enable"}, args)
+	}
+}
