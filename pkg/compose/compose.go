@@ -281,8 +281,8 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		st.KeyPolicies = built(b, FeatureKeyPolicies, func() (*keypolicy.Store, error) {
 			return BuildKeyPolicyStore(d.DAOs)
 		})
-		st.KeyUseAudit = d.Audit
 	}
+	st.KeyUseAudit = d.Audit
 
 	if b.need(FeatureTrustRoots, d.DAOs != nil, "DAO factory") {
 		st.TrustRoots = built(b, FeatureTrustRoots, func() (*truststore.DAOStore, error) {

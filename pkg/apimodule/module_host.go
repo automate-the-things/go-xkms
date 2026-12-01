@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -168,6 +169,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 			}
 			deps.Storage = open
 			deps.DAOs = daos
+			deps.Audit = audit.ClientSink(client)
 			// The host node's lease primitive serializes OIDC credential
 			// refreshes and elects their scheduler across the host's
 			// cluster. A client whose transport carries no coordination

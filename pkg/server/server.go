@@ -1034,6 +1034,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TPMPolicies:     s.tpmPolicies,
 		KeyVersions:     s.keyVersions,
 		KeyPolicies:     s.keyPolicies,
+		KeyUseAudit:     s.auditLogger,
 		OIDCCredentials: s.oidcCredentials,
 	}
 	if invite, err := compose.BuildInviteStore(s.createStorage); err != nil {
