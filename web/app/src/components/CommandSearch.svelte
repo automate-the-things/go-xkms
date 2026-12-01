@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Search } from "lucide-svelte";
+  import Modal from "./Modal.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
   import { can, hasCapability } from "$stores/session.svelte.ts";
@@ -57,10 +58,7 @@
   }
 
   function onkeydown(e: KeyboardEvent): void {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-    } else if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       if (results.length > 0) active = (active + 1) % results.length;
     } else if (e.key === "ArrowUp") {
@@ -73,14 +71,14 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-start justify-center bg-base-content/30 pt-[15vh] px-4">
-  <button type="button" class="absolute inset-0 cursor-default" tabindex="-1" aria-label="Close search" onclick={close}></button>
-  <div
-    role="dialog"
-    aria-modal="true"
-    aria-label="Search"
-    class="relative w-full max-w-xl rounded-lg border border-base-300 bg-base-100 shadow-xl"
-  >
+<Modal
+  open={true}
+  onClose={close}
+  labelledby="command-search-title"
+  class="modal items-start pt-[15vh]"
+  boxClass="modal-box w-full max-w-xl rounded-lg border border-base-300 bg-base-100 p-0 shadow-xl"
+>
+    <h2 id="command-search-title" class="sr-only">Search</h2>
     <div class="flex items-center gap-2 border-b border-base-300 px-3">
       <Search size={16} aria-hidden="true" />
       <input
@@ -119,5 +117,4 @@
         <li class="px-3 py-2 text-sm text-base-content/70">No matches.</li>
       {/each}
     </ul>
-  </div>
-</div>
+</Modal>
