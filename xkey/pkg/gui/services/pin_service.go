@@ -375,8 +375,23 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 
 	s.log.Debug("ChangeUserPIN: attempting PIN change", "strategy", svc.Strategy())
 
+	// Re-seal the barrier root key before the PIN changes, so a failed
+	// re-seal leaves both credentials as they were. A barrier that holds a
+	// password of its own (setup's separate barrier password) refuses the
+	// current PIN as its credential and keeps that password.
+	resealed, err := s.resealBarrierWithPIN(currentUserPIN, newUserPIN)
+	if err != nil {
+		return err
+	}
+
 	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
+		if resealed {
+			if rbErr := s.barrierSvc.Load().ChangePassword(newUserPIN, currentUserPIN); rbErr != nil {
+				s.log.Error("ChangeUserPIN: barrier rollback failed", "error", rbErr)
+				err = errors.Join(err, ErrBarrierResealFailed, rbErr)
+			}
+		}
 		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
 			"operation": "change",
 			"type":      "user_pin",
@@ -393,23 +408,36 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	}); auditErr != nil {
 		return auditErr
 	}
-
-	// Re-seal the barrier root key with the new password so that
-	// the next unseal after restart uses the updated credential.
-	if bsvc := s.barrierSvc.Load(); bsvc != nil {
-		if err := bsvc.ChangePassword(currentUserPIN, newUserPIN); err != nil {
-			s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
-			if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
-				"operation": "barrier_reseal",
-				"type":      "user_pin",
-			}); auditErr != nil {
-				return auditErr
-			}
-			return ErrBarrierResealFailed
-		}
-		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
-	}
 	return nil
+}
+
+// resealBarrierWithPIN re-seals the barrier root key from currentUserPIN to
+// newUserPIN, so the next unseal after restart uses the new PIN. It reports
+// whether it re-sealed: a barrier that rejects currentUserPIN as its
+// credential is sealed under a password of its own, which it keeps. Any
+// other failure is ErrBarrierResealFailed.
+func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (bool, error) {
+	bsvc := s.barrierSvc.Load()
+	if bsvc == nil {
+		return false, nil
+	}
+	err := bsvc.ChangePassword(currentUserPIN, newUserPIN)
+	switch {
+	case err == nil:
+		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
+		return true, nil
+	case errors.Is(err, qrdbsdk.ErrInvalidCredentials):
+		s.log.Info("ChangeUserPIN: barrier keeps its own password")
+		return false, nil
+	}
+	s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
+	if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+		"operation": "barrier_reseal",
+		"type":      "user_pin",
+	}); auditErr != nil {
+		return false, auditErr
+	}
+	return false, ErrBarrierResealFailed
 }
 
 // VerifyUserPIN verifies the provided user PIN.

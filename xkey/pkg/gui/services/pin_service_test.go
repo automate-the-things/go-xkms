@@ -677,6 +677,55 @@ func TestPINService_ChangeUserPIN_BarrierResealFails(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBarrierResealFailed)
 }
 
+// TestPINService_ChangeUserPIN_SeparateBarrierPassword: setup sealed the
+// barrier under its own password (UseUserPinAsMaster false), not the PIN. The
+// PIN change succeeds, and the barrier still unseals with its own password,
+// not with either PIN.
+func TestPINService_ChangeUserPIN_SeparateBarrierPassword(t *testing.T) {
+	backend := &mockPINBackend{
+		strategy:   qrdbsdk.PINStrategySoftware,
+		userPINSet: true,
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("barrier-password", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	require.NoError(t, svc.ChangeUserPIN("old-pin", "new-pin"))
+
+	require.NoError(t, barrierSvc.Seal())
+	for _, pin := range []string{"old-pin", "new-pin"} {
+		reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+		require.Error(t, reopened.Unseal(pin, "passphrase"), "barrier must not unseal with %q", pin)
+	}
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("barrier-password", "passphrase"))
+	assert.True(t, reopened.IsUnsealed())
+}
+
+// TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier: a barrier sealed
+// under the PIN is re-sealed before the PIN changes; when the PIN change then
+// fails, the barrier goes back to the current PIN.
+func TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier(t *testing.T) {
+	backend := &mockPINBackend{
+		strategy:      qrdbsdk.PINStrategySoftware,
+		userPINSet:    true,
+		changeUserErr: errors.New("pin change refused"),
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	require.Error(t, svc.ChangeUserPIN("old-pin", "new-pin"))
+
+	require.NoError(t, barrierSvc.Seal())
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("old-pin", "passphrase"))
+}
+
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
 	backend := &mockPINBackend{
 		strategy:   qrdbsdk.PINStrategySoftware,
