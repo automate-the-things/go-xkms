@@ -3,6 +3,7 @@ package buildgates
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
