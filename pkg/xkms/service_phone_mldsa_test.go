@@ -12,6 +12,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -48,11 +50,21 @@ func (p *phoneServiceBackend) GetKey(ctx context.Context, attrs *types.KeyAttrib
 	return p.phone.GetKey(ctx, attrs)
 }
 
+func (p *phoneServiceBackend) ListKeys(context.Context) ([]*types.KeyAttributes, error) {
+	return []*types.KeyAttributes{{
+		CN:                "pq-key",
+		KeyType:           types.KeyTypeSigning,
+		StoreType:         types.StorePhone,
+		KeyAlgorithm:      x509.MLDSA,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
+	}}, nil
+}
+
 // TestSign_PhoneMLDSA_PureMessage checks that the service Sign helper hands a
 // phone ML-DSA key the original message with crypto.Hash(0).
 // initPhoneMLDSAService initialises the service with a phone backend whose
 // ML-DSA-65 key "pq-key" is held by the returned private key.
-func initPhoneMLDSAService(t *testing.T) *mldsa.PrivateKey {
+func phoneMLDSAConfig(t *testing.T) (*mldsa.PrivateKey, *xkms.ServiceConfig) {
 	t.Helper()
 	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
@@ -99,16 +111,60 @@ func initPhoneMLDSAService(t *testing.T) *mldsa.PrivateKey {
 	if err != nil {
 		t.Fatalf("phone.NewBackend: %v", err)
 	}
-
-	xkms.Reset()
-	t.Cleanup(xkms.Reset)
-	if err := xkms.Initialize(&xkms.ServiceConfig{
+	return priv, &xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{"phone": &phoneServiceBackend{phone: b}},
 		DefaultBackend: "phone",
-	}); err != nil {
+	}
+}
+
+func initPhoneMLDSAService(t *testing.T) *mldsa.PrivateKey {
+	t.Helper()
+	priv, cfg := phoneMLDSAConfig(t)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	if err := xkms.Initialize(cfg); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	return priv
+}
+
+func TestTransportSignVerify_PhoneMLDSA_RoundTrip(t *testing.T) {
+	_, cfg := phoneMLDSAConfig(t)
+	svc, err := xkms.NewService(cfg)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	tr, err := embedded.NewWithService(svc)
+	if err != nil {
+		t.Fatalf("embedded.NewWithService: %v", err)
+	}
+	ctx := context.Background()
+	msg := []byte("phone ML-DSA transport round trip")
+
+	for _, hash := range []string{"", "NONE"} {
+		signResp, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "pq-key", Data: msg, Hash: hash})
+		if err != nil {
+			t.Fatalf("Sign(hash=%q): %v", hash, err)
+		}
+		ok, err := tr.Verify(ctx, &transport.VerifyRequest{KeyID: "pq-key", Data: msg, Signature: signResp.Signature, Hash: hash})
+		if err != nil {
+			t.Fatalf("Verify(hash=%q): %v", hash, err)
+		}
+		if !ok.Valid {
+			t.Fatalf("Verify(hash=%q) = invalid, want valid: %s", hash, ok.Message)
+		}
+		bad, err := tr.Verify(ctx, &transport.VerifyRequest{KeyID: "pq-key", Data: []byte("another message"), Signature: signResp.Signature, Hash: hash})
+		if err != nil {
+			t.Fatalf("Verify other message (hash=%q): %v", hash, err)
+		}
+		if bad.Valid {
+			t.Fatalf("Verify over another message (hash=%q) = valid, want invalid", hash)
+		}
+	}
+
+	if _, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "pq-key", Data: msg, DataIsDigest: true}); err == nil {
+		t.Fatal("Sign with DataIsDigest = nil error, want refusal for pure ML-DSA")
+	}
 }
 
 func TestSign_PhoneMLDSA_PureMessage(t *testing.T) {

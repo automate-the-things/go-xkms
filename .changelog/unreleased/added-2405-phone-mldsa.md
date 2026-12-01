@@ -6,3 +6,4 @@
 - Phone backend: GetKey refuses a stored key whose ML-DSA parameter set differs from the one the request names (#2405).
 - Service Verify accepts ML-DSA signatures from quantum backend keys (`quantum:signing:ml-dsa-65:<name>`) (#2405).
 - FIDO2 authenticator: the config accepts an ML-DSA algorithm only with a key backend that advertises it (#2405).
+- XKMSService Sign and Verify (the SDK and transport path) sign and verify pure ML-DSA over the message, refusing a pre-computed digest, Ed25519ph-style pre-hash or a context string (#2405).

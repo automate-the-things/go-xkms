@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
@@ -384,6 +385,20 @@ func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *t
 		}, nil
 	}
 
+	if _, isMLDSA, _ := mldsaPublicKey(attrs, signer.Public()); isMLDSA {
+		if err := checkPureMLDSARequest(req.DataIsDigest, req.PreHash, req.Context); err != nil {
+			return nil, err
+		}
+		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
+		if signErr != nil {
+			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
+		}
+		return &transport.SignResponse{
+			Signature: sig,
+			Algorithm: algorithmString(attrs),
+		}, nil
+	}
+
 	// Only Ed25519 signs an empty message (RFC 8032); everything else needs
 	// data to hash, so an empty payload is a client error rather than a
 	// signature over nothing.
@@ -458,6 +473,34 @@ func signWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req *t
 		Signature: sig,
 		Algorithm: algorithmString(attrs),
 	}, nil
+}
+
+// mldsaPublicKey reports whether the key is ML-DSA and returns its public key.
+func mldsaPublicKey(attrs *types.KeyAttributes, pub crypto.PublicKey) (*mldsa.PublicKey, bool, error) {
+	switch k := pub.(type) {
+	case *mldsa.PublicKey:
+		return k, true, nil
+	case interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}:
+		mlPub, err := k.MLDSA()
+		return mlPub, true, err
+	}
+	if attrs != nil && attrs.KeyAlgorithm == x509.MLDSA {
+		return nil, true, fmt.Errorf("unsupported ML-DSA public key type %T", pub)
+	}
+	return nil, false, nil
+}
+
+// checkPureMLDSARequest refuses inputs pure ML-DSA (FIPS 204) does not take here.
+func checkPureMLDSARequest(dataIsDigest, preHash bool, sigContext []byte) error {
+	if dataIsDigest || preHash {
+		return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "ML-DSA signs the message itself; send the message without a pre-computed digest"}
+	}
+	if len(sigContext) > 0 {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "ML-DSA context strings are not supported"}
+	}
+	return nil
 }
 
 // signEd25519Variant signs message under the Ed25519ctx or Ed25519ph
@@ -607,6 +650,20 @@ func verifyWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, req 
 		}
 		valid := ed25519.Verify(edPub, req.Data, req.Signature)
 		return &transport.VerifyResponse{Valid: valid}, nil
+	}
+
+	mlPub, isMLDSA, err := mldsaPublicKey(attrs, pubKey)
+	if err != nil {
+		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
+	}
+	if isMLDSA {
+		if err := checkPureMLDSARequest(req.DataIsDigest, req.PreHash, req.Context); err != nil {
+			return nil, err
+		}
+		if verifyErr := mldsa.Verify(mlPub, req.Data, req.Signature, nil); verifyErr != nil {
+			return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
+		}
+		return &transport.VerifyResponse{Valid: true}, nil
 	}
 
 	// Only Ed25519 verifies over an empty message (RFC 8032); everything else
