@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,47 @@ func TestKeyPolicySetupDeclared(t *testing.T) {
 	if lastPolicy != "tpm-policy-delete" {
 		t.Errorf("tpm-policy-delete must be the last policy command, got %s", lastPolicy)
 	}
+}
+
+// TestKeyPolicyLooksUpATPMKey pins key-policy's setup to a TPM2 key: the
+// lookup reads the TPM policy assignment registry, which only the tpm2
+// backend writes, so a software key answers ErrNotAssigned on every
+// transport.
+func TestKeyPolicyLooksUpATPMKey(t *testing.T) {
+	byName := map[string]CommandDefinition{}
+	for _, def := range AllCommands() {
+		byName[def.Name] = def
+	}
+	policy, ok := byName["key-policy"]
+	if !ok {
+		t.Fatal("key-policy is not declared")
+	}
+	if len(policy.SetupSteps) != 1 {
+		t.Fatalf("key-policy SetupSteps = %v, want one TPM2 key generation", policy.SetupSteps)
+	}
+	setup, ok := byName[policy.SetupSteps[0]]
+	if !ok {
+		t.Fatalf("setup step %q is not declared", policy.SetupSteps[0])
+	}
+	runner := NewTestRunner().WithBackend("software")
+	args := runner.BuildCommandArgs(setup, nil)
+	if !containsPair(args, "--backend", "tpm2") || containsPair(args, "--backend", "software") {
+		t.Errorf("setup %s args %v: want --backend tpm2 and no runner backend", setup.Name, args)
+	}
+	keyID := policy.RequiredArgs[0].Value
+	if !slices.Contains(args, keyID) {
+		t.Errorf("setup %s args %v do not generate key-policy's key %q", setup.Name, args, keyID)
+	}
+}
+
+// containsPair reports whether args holds flag immediately followed by value.
+func containsPair(args []string, flag, value string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && args[i+1] == value {
+			return true
+		}
+	}
+	return false
 }
 
 // TestKeyPolicyCellsPerTransport checks every verb has a cell on each CLI
