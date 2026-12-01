@@ -869,17 +869,35 @@ func PolicyCommands() []CommandDefinition {
 			return def
 		}(),
 		{
-			// The ECDSA key survives KeyCommands (key-delete removes test-key).
-			Name:            "key-policy",
-			Category:        CategoryPolicy,
-			Command:         []string{"key", "policy"},
-			Description:     "Show the TPM policy a key is bound to",
-			RequiresBackend: true,
-			RequiresKeyDir:  true,
-			RequiresServer:  true,
-			RequiresSetup:   true,
-			SetupSteps:      []string{"key-generate-ecdsa"},
-			RequiredArgs:    []ArgDefinition{keyIDArg("test-ecdsa-key")},
+			// key policy reads the TPM policy assignment registry, which only
+			// the tpm2 backend writes: a software key has no assignment. This
+			// key is bound to the built-in platform policy (no --tpm-policy),
+			// so tpm-policy-revoke/-delete of it-tpm-policy leave it alone.
+			Name:           "key-generate-tpm2",
+			Category:       CategoryPolicy,
+			Command:        []string{"key", "generate"},
+			Description:    "Generate a TPM2 ECDSA key bound to the platform policy",
+			RequiresKeyDir: true,
+			RequiresServer: true,
+			RequiredArgs:   []ArgDefinition{keyIDArg("it-tpm2-policy-key")},
+			OptionalArgs: []ArgDefinition{
+				{Flag: "backend", Value: "tpm2", Description: "TPM2 backend: the one that records policy assignments"},
+				{Flag: "key-type", Value: "ecdsa", Description: "Key type"},
+				{Flag: "key-algorithm", Value: "ecdsa", Description: "Algorithm"},
+				{Flag: "curve", Value: "P-256", Description: "Curve"},
+			},
+		},
+		{
+			Name:                   "key-policy",
+			Category:               CategoryPolicy,
+			Command:                []string{"key", "policy"},
+			Description:            "Show the TPM policy a key is bound to",
+			RequiresKeyDir:         true,
+			RequiresServer:         true,
+			RequiresSetup:          true,
+			SetupSteps:             []string{"key-generate-tpm2"},
+			RequiredArgs:           []ArgDefinition{keyIDArg("it-tpm2-policy-key")},
+			ExpectedOutputContains: []string{"it-tpm2-policy-key"},
 		},
 		policyCommand("tpm-authority-rotate", "Rotate the TPM policy authority key",
 			[]string{"tpm", "authority", "rotate"}, create, false),

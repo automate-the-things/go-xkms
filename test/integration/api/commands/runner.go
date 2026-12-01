@@ -575,6 +575,7 @@ func uniqueKeyIDs(runID int64) map[string]string {
 		"test-symmetric-exportable": fmt.Sprintf("test-symmetric-exportable-%d", runID),
 		"test-symmetric-sensitive":  fmt.Sprintf("test-symmetric-sensitive-%d", runID),
 		"test-import-key":           fmt.Sprintf("test-import-key-%d", runID),
+		"it-tpm2-policy-key":        fmt.Sprintf("it-tpm2-policy-key-%d", runID),
 	}
 }
 
