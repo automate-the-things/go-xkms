@@ -287,6 +287,9 @@ class Expr:
         if n == "success":
             self.used_status = True
             return self.status
+        if n == "cancelled":
+            self.used_status = True
+            return False
         if n == "contains":
             hay, needle = args
             if isinstance(hay, list):
@@ -350,15 +353,25 @@ def context(action, labels, code, row, label=None, draft=False, trusted="true"):
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": GH, "repository": REPO, "event": event},
+    return {"github": {"server_url": GH, "repository": REPO, "event_name": "pull_request_target", "event": event},
             "needs": {"scope": {"outputs": {"skip": "false", "code": code, "row": row, "trusted": trusted}},
                       "review": {"outputs": {"agent": ""}}}}
 
 
 def review_runs(src, ctx):
-    cond = key(job(src, "review"), "if")
-    v, _ = evaluate(cond, ctx)
-    return truthy(v)
+    """v5.13.0: on Gitea the review job's if: decides; on GitHub the job runs
+    for a same-repository PR and its guard step's if: decides. Both must agree."""
+    text = job(src, "review")
+    gitea = json.loads(json.dumps(ctx))
+    gitea["github"]["server_url"] = "https://gitea.example"
+    gitea["needs"]["scope"]["result"] = "success"
+    on_gitea = truthy(evaluate(key(text, "if"), gitea)[0])
+    guard = step(text, "Check the container, the request, the head and any standing verdict")
+    m = re.search(r"\n        if: >-\n((?:          [^\n]*\n?)+)", "\n" + guard)
+    cond = " ".join(line.strip() for line in m.group(1).splitlines() if line.strip()) if m else "false"
+    on_github = truthy(evaluate(key(text, "if"), ctx)[0]) and truthy(evaluate(cond, ctx)[0])
+    check(on_gitea == on_github, f"J the GitHub guard step and the Gitea job if agree (Gitea {on_gitea}, GitHub {on_github})")
+    return on_gitea and on_github
 
 
 def gate_routes(names, labels, verdict, author=TRUSTED, fork=False):
@@ -457,7 +470,7 @@ def main():
         rc, out, _, o = run_fake(pre + snippet + "echo WENT_ON\n", [], dict(base_env, CODE=code))
         went = "WENT_ON" in out
         check(rc == 0 and o == want and went == (not nocode), f"R2 CODE={code!r} author {author} fork={fork}: no-code approval={nocode} (got {o}, {went})")
-    env_ok = "          CODE: ${{ needs.scope.outputs.code }}\n" in review
+    env_ok = "          CODE: ${{ steps.code.outputs.code || needs.scope.outputs.code }}\n" in review
     check(env_ok, "R3 the guard reads the scope job's code output")
 
     # B

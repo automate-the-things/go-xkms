@@ -200,6 +200,9 @@ class Expr:
         if n == "success":
             self.used_status = True
             return self.status
+        if n == "cancelled":
+            self.used_status = True
+            return False
         if n == "contains":
             hay, needle = args
             if isinstance(hay, list):
@@ -231,7 +234,7 @@ def context(action, draft, labels, label=None, server=GH, agent=""):
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
+    return {"github": {"server_url": server, "repository": REPO, "event_name": "pull_request_target", "event": event},
             "needs": {"scope": {"outputs": {"skip": "false", "code": "true", "row": "true"}}, "review": {"outputs": {"agent": agent}}}}
 
 
@@ -249,6 +252,8 @@ def simulate(jobs, ctx):
     ran = {}
     for jid, cond, needs in jobs:
         ok_needs = all(ran.get(n, False) for n in needs)
+        for n in needs:
+            ctx.setdefault("needs", {}).setdefault(n, {})["result"] = "success" if ran.get(n) else "skipped"
         if cond is None:
             ran[jid] = ok_needs
             continue
@@ -291,10 +296,14 @@ def job_problems(src):
                 if ran.get(j):
                     bad.append(f"a draft's {action} on {server} runs {j}")
     for action, label in (("ready_for_review", None), ("synchronize", None), ("labeled", "code-review")):
-        ran = simulate(jobs, context(action, False, ("code-review", "task:ready"), label))
+        ran = simulate(jobs, context(action, False, ("code-review", "task:ready"), label, GITEA))
         for j in ("scope", "review", "gate"):
             if not ran.get(j):
-                bad.append(f"a ready PR's {action} does not run {j}")
+                bad.append(f"a ready PR's {action} on Gitea does not run {j}")
+        # v5.13.0: on GitHub a same-repository PR runs the review job alone.
+        ran = simulate(jobs, context(action, False, ("code-review", "task:ready"), label))
+        if not ran.get("review"):
+            bad.append(f"a ready PR's {action} on GitHub does not run review")
     ran = simulate(jobs, context("labeled", False, ("code-review", "task:ready", "agent:opencode"),
                                  "agent:opencode", GITEA, "opencode"))
     if not ran.get("review-opencode"):
@@ -376,8 +385,10 @@ def main():
     clause = "github.event.pull_request.draft != true\n      && "
     for j in ("scope", "review", "review-opencode"):
         text = job(src, j)
-        mutated = src.replace(text, text.replace(clause, "", 1), 1)
-        check(mutated != src and job_problems(mutated), f"N1 {j} without its draft clause fails J")
+        # The clause is removed from the job's if:, not from a name: expression.
+        at = text.find("\n    if:")
+        mutated = src.replace(text, text[:at] + text[at:].replace(clause, "", 1), 1)
+        check(at >= 0 and mutated != src and job_problems(mutated), f"N1 {j} without its draft clause fails J")
     for n, (j, before, after, _) in enumerate(SITES, 1):
         text = job(src, j)
         line = draft_line(text, before, after)
