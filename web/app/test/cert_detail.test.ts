@@ -26,7 +26,10 @@ const getChain = vi.fn<(id: string) => Promise<GetCertChainResponse>>();
 const tlsBundle = vi.fn<(id: string) => Promise<GetTLSCertificateResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ certs: { list, get, getChain, tlsBundle } }),
+  getSDKClient: () => ({
+    backends: { list: async () => ({ backends: [{ id: "pkcs8" }] }) },
+    certs: { list, get, getChain, tlsBundle },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -106,7 +109,7 @@ describe("CertDetailView", () => {
     expect(screen.getByText("CN=Intermediate")).toBeInTheDocument();
     expect(screen.getByText("0a")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /cert-1/ })).toBeInTheDocument();
-    expect(get).toHaveBeenCalledWith("cert-1", "");
+    expect(get).toHaveBeenCalledWith("cert-1", "pkcs8");
   });
 
   it("moves between tabs with the arrow keys and keeps the tab in the hash", async () => {
@@ -128,7 +131,7 @@ describe("CertDetailView", () => {
     expect(items[1]!.textContent).toContain("CN=Intermediate");
     expect(items[1]!.textContent).toContain("2030-01-01");
     expect(items[2]!.textContent).toContain("Subject not available");
-    expect(getChain).toHaveBeenCalledWith("cert-1");
+    expect(getChain).toHaveBeenCalledWith("cert-1", "pkcs8");
   });
 
   it("exports the PEM by copy and download and the TLS bundle by download", async () => {
@@ -144,7 +147,7 @@ describe("CertDetailView", () => {
     expect(downloads).toContainEqual({ name: "cert-1.pem", text: pem("LEAF") });
 
     await fireEvent.click(screen.getByRole("button", { name: "Download TLS bundle" }));
-    await waitFor(() => expect(tlsBundle).toHaveBeenCalledWith("cert-1"));
+    await waitFor(() => expect(tlsBundle).toHaveBeenCalledWith("cert-1", "pkcs8"));
     await waitFor(() =>
       expect(downloads).toContainEqual({ name: "cert-1-bundle.pem", text: `${pem("LEAF")}\n${pem("INT")}\n` }),
     );
