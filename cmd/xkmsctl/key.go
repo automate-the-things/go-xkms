@@ -1362,11 +1362,16 @@ func unwrapKey(cfg *Config, printer *Printer, wrapped *client.WrappedKeyMaterial
 	if len(importToken) == 0 {
 		importToken = params.ImportToken
 	}
+	// The wrapping public key selects the unwrapping private key; the MCP
+	// handler refuses an unwrap without it. A params file without one still
+	// reaches backends that select by import token alone.
+	wrappingPubKey, _ := params.WrappingPublicKey.([]byte)
 	req := &client.UnwrapKeyRequest{
 		Backend:            cfg.Backend,
 		WrappedKeyMaterial: wrapped.WrappedKey,
 		Algorithm:          string(params.Algorithm),
 		ImportToken:        importToken,
+		WrappingPublicKey:  wrappingPubKey,
 		KeySpec:            params.KeySpec,
 	}
 
