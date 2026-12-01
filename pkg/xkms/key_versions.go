@@ -618,14 +618,6 @@ func (s *XKMSService) tpmPolicyOf(ctx context.Context, cur *types.KeyAttributes)
 // versions with no record, which resolve as an unrotated key and are all
 // deleted again by a retry; the other order could leave a record naming keys
 // that no longer exist, which a new key of the same ID would inherit.
-func (s *XKMSService) deleteAllVersions(ctx context.Context, k *versionedKey) error {
-	if store := s.keyVersions.load(); store != nil {
-		unlock := store.Lock(k.tenant, k.backendName, k.keyID)
-		defer unlock()
-	}
-	return s.deleteVersionsLocked(ctx, k)
-}
-
 // deleteVersionsLocked is deleteAllVersions for a caller holding k's version lock.
 func (s *XKMSService) deleteVersionsLocked(ctx context.Context, k *versionedKey) error {
 	if store := s.keyVersions.load(); store != nil {
