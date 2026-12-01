@@ -221,5 +221,7 @@ func TestEmpty(t *testing.T) {
 	assert.False(t, (&Record{Status: StatusDisabled}).Empty())
 	assert.False(t, (&Record{Tags: map[string]string{"a": "b"}}).Empty())
 	assert.False(t, (&Record{Rotation: &Rotation{}}).Empty())
-	assert.True(t, (&Record{KeyID: "k", Usage: Usage{Uses: 3}}).Empty())
+	assert.False(t, (&Record{KeyID: "k", Usage: Usage{Uses: 3}}).Empty())
+	assert.False(t, (&Record{KeyID: "k", OperationCounts: map[Operation]uint64{OpSign: 1}}).Empty())
+	assert.True(t, (&Record{KeyID: "k", Usage: Usage{Version: 2}}).Empty())
 }

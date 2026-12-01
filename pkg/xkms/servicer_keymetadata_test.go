@@ -46,6 +46,43 @@ func TestKeyMetadata_ReportsUsageCounters(t *testing.T) {
 	assert.NotZero(t, got.Metadata.LastUsedAt)
 }
 
+func TestKeyMetadata_CountsUsageWithoutLimits(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	for i := 0; i < 3; i++ {
+		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+		require.NoError(t, err)
+	}
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(3), stats.Uses)
+	assert.Equal(t, map[string]uint64{string(keypolicy.OpEncrypt): 3}, stats.Operations)
+	assert.NotZero(t, got.Metadata.LastUsedAt)
+}
+
+func TestKeyMetadata_ClearingSafetyKeepsUsageCounters(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 4})
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+		require.NoError(t, err)
+	}
+	_, err = svc.ClearKeySafety(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(2), stats.Uses)
+	assert.Equal(t, map[string]uint64{string(keypolicy.OpEncrypt): 2}, stats.Operations)
+}
+
 func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 	svc := keyManagementService(t)
 	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("signer"))
