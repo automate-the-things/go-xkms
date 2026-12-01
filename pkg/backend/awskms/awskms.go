@@ -270,6 +270,13 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	// Releasing the alias needs DeleteAlias, which the exported KMSClient
+	// contract does not list. Refuse before scheduling anything when the
+	// client cannot release it, so no key is left half deleted.
+	deleter, canRelease := b.client.(aliasDeleter)
+	if ownsAlias && !canRelease {
+		return fmt.Errorf("awskms: delete %q: releasing alias/%s needs a KMS client with DeleteAlias: %w", attrs.CN, attrs.CN, errors.ErrUnsupported)
+	}
 
 	// Schedule key deletion in KMS (7 day minimum waiting period).
 	// Only "already gone" outcomes (the key does not exist, or it is
@@ -295,7 +302,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		if _, still, err := b.resolveAlias(ctx, attrs.CN, keyID); err != nil {
 			return err
 		} else if still {
-			if err := b.deleteAlias(ctx, attrs.CN); err != nil {
+			if err := deleteAlias(ctx, deleter, attrs.CN); err != nil {
 				return err
 			}
 		}
@@ -359,11 +366,22 @@ func (b *Backend) describeAlias(ctx context.Context, cn string) (target, arn str
 	return aws.ToString(described.KeyMetadata.KeyId), aws.ToString(described.KeyMetadata.Arn), true, nil
 }
 
+// aliasDeleter is the alias release Delete needs. It is not part of the
+// exported KMSClient contract: the AWS SDK client and MockKMSClient provide
+// it, and Delete refuses with errors.ErrUnsupported for a custom client that
+// does not.
+type aliasDeleter interface {
+	DeleteAlias(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error)
+}
+
+// The SDK client NewBackend builds releases aliases.
+var _ aliasDeleter = (*kms.Client)(nil)
+
 // deleteAlias deletes alias/<cn> after its key went pending deletion. A
 // missing alias is success; any other failure is returned, since a kept
 // alias blocks the CN.
-func (b *Backend) deleteAlias(ctx context.Context, cn string) error {
-	if _, err := b.client.DeleteAlias(ctx, &kms.DeleteAliasInput{AliasName: aws.String(fmt.Sprintf("alias/%s", cn))}); err != nil {
+func deleteAlias(ctx context.Context, client aliasDeleter, cn string) error {
+	if _, err := client.DeleteAlias(ctx, &kms.DeleteAliasInput{AliasName: aws.String(fmt.Sprintf("alias/%s", cn))}); err != nil {
 		var notFound *awstypes.NotFoundException
 		if !errors.As(err, &notFound) {
 			return &errs.Wrapped{Msg: "failed to delete KMS key alias", Err: err}
