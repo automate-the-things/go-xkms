@@ -9,9 +9,9 @@
 VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-LDFLAGS := -X github.com/jeremyhahn/go-xkms/pkg/cli.Version=$(VERSION) \
-           -X github.com/jeremyhahn/go-xkms/pkg/cli.GitCommit=$(GIT_COMMIT) \
-           -X github.com/jeremyhahn/go-xkms/pkg/cli.BuildDate=$(BUILD_DATE)
+LDFLAGS := -X main.Version=$(VERSION) \
+           -X main.GitCommit=$(GIT_COMMIT) \
+           -X main.BuildDate=$(BUILD_DATE)
 
 # Every pinned tool version and download checksum: GO_IMAGE, GOLANGCI_VERSION,
 # ACTIONLINT_VERSION, TRIVY_VERSION and the rest. One file, also sourced by the
@@ -284,12 +284,12 @@ GITEA_INSTEADOF_KEY = url.http://x:$(FORGE_MODULE_TOKEN)@$(GITEA_HOST)/jeremyhah
 # the file is LOADED, so it fails a public checkout before any service starts,
 # which is the opposite of the public-resolution path this exists to provide.
 ifneq ($(GIT_CONFIG_KEY_0),)
-GOMODAUTH_GOPRIVATE := $(if $(GOPRIVATE),$(GOPRIVATE),github.com/jeremyhahn/*)
+GOMODAUTH_GOPRIVATE := $(GOPRIVATE)
 GOMODAUTH_GIT_CONFIG_COUNT := 1
 GOMODAUTH_GIT_CONFIG_KEY_0 := $(GIT_CONFIG_KEY_0)
 GOMODAUTH_GIT_CONFIG_VALUE_0 := $(GIT_CONFIG_VALUE_0)
 else ifneq ($(and $(FORGE_MODULE_TOKEN),$(GITEA_HOST)),)
-GOMODAUTH_GOPRIVATE := github.com/jeremyhahn/*
+GOMODAUTH_GOPRIVATE := $(GOPRIVATE)
 GOMODAUTH_GIT_CONFIG_COUNT := 1
 GOMODAUTH_GIT_CONFIG_KEY_0 := $(GITEA_INSTEADOF_KEY)
 GOMODAUTH_GIT_CONFIG_VALUE_0 := https://github.com/jeremyhahn/
@@ -480,6 +480,8 @@ TEST_FLAGS_FIPS := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,
 # excluded by every other test lane, which always carries frost (go-xkms#1249).
 TEST_TAGS_NOFROST := $(filter-out frost,$(TEST_TAGS))
 TEST_FLAGS_NOFROST := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS_NOFROST))"
+# Headless variant: TEST_TAGS plus noui, so the noui-tagged tests (no console at /ui/) build and run.
+TEST_FLAGS_NOUI := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) noui)"
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 # Where `make agsim` puts the trusted-firmware host simulators. Exported so every
 # go test the Makefile runs finds them (sdk/go/tfwsim reads TFWSIM_DIR).
@@ -584,12 +586,20 @@ build-cli-gui:
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
 .PHONY: build-server
-## build-server: Build the unified xkmsd server binary (uses Docker for CGO deps)
+## build-server: Build the unified xkmsd server binary with the embedded web console (uses Docker for CGO deps)
 build-server: $(CGO_BUILDER_DEP)
 	@echo "$(CYAN)$(BOLD)→ Building unified xkmsd server...$(RESET)"
 	@mkdir -p $(BIN_DIR)
 	@$(CGO_RUN) "CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/xkmsd ./cmd/xkmsd/"
 	@echo "$(GREEN)✓ Unified server binary built: $(BIN_DIR)/xkmsd$(RESET)"
+
+.PHONY: build-server-noui
+## build-server-noui: Build the headless xkmsd (noui tag, no web console) as $(BIN_DIR)/xkmsd-noui (uses Docker for CGO deps)
+build-server-noui: $(CGO_BUILDER_DEP)
+	@echo "$(CYAN)$(BOLD)→ Building headless xkmsd server (noui)...$(RESET)"
+	@mkdir -p $(BIN_DIR)
+	@$(CGO_RUN) "CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS) noui)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/xkmsd-noui ./cmd/xkmsd/"
+	@echo "$(GREEN)✓ Headless server binary built: $(BIN_DIR)/xkmsd-noui$(RESET)"
 
 .PHONY: build-servers
 ## build-servers: Build server binary (alias for build-server)
@@ -692,14 +702,6 @@ else
 	@mkdir -p web/desktop/frontend/dist && rm -rf web/desktop/frontend/dist && mkdir -p web/desktop/frontend/dist && cp -r $(WEB_APP_DIR)/dist/. web/desktop/frontend/dist/
 	@echo "$(GREEN)✓ web UI built and staged (web/dist, web/desktop/frontend/dist)$(RESET)"
 endif
-
-.PHONY: build-ui
-## build-ui: Build xkmsd with the embedded web UI (requires build-web first)
-build-ui: build-web
-	@echo "$(CYAN)$(BOLD)→ Building xkmsd with embedded web UI...$(RESET)"
-	@mkdir -p $(BIN_DIR)
-	@$(GO) build -tags "$(call go_tags,ui $(SERVER_BUILD_TAGS))" -o $(BIN_DIR)/xkmsd ./cmd/xkmsd
-	@echo "$(GREEN)✓ xkmsd (with web UI) built: $(BIN_DIR)/xkmsd$(RESET)"
 
 .PHONY: dev-web
 ## dev-web: Run the SPA dev server (proxies to XKMS_DEV_API, default :8443)
@@ -1033,7 +1035,7 @@ release-cli:
 	@echo "$(GREEN)✓ xkmsctl binaries built for all platforms$(RESET)"
 
 .PHONY: release-server
-## release-server: Build xkmsd for all platforms with ALL build tags (including pkcs11)
+## release-server: Build xkmsd with the embedded web console for all platforms with ALL build tags (including pkcs11)
 release-server:
 	@echo "$(CYAN)$(BOLD)→ Building xkmsd for all platforms (with all tags including pkcs11)...$(RESET)"
 	@mkdir -p $(BIN_DIR)/release
@@ -1050,6 +1052,17 @@ release-server:
 	@echo "$(CYAN)  Building windows/arm64...$(RESET)"
 	@GOOS=windows GOARCH=arm64 CGO_ENABLED=1 $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS))" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-windows-arm64.exe ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for windows/arm64 requires appropriate cross-compiler$(RESET)"
 	@echo "$(GREEN)✓ xkmsd binaries built for all platforms$(RESET)"
+
+.PHONY: release-server-noui
+## release-server-noui: Build the headless xkmsd (noui tag) for linux/amd64 and linux/arm64 as xkmsd-noui-linux-*
+release-server-noui:
+	@echo "$(CYAN)$(BOLD)→ Building headless xkmsd (noui) for linux...$(RESET)"
+	@mkdir -p $(BIN_DIR)/release
+	@echo "$(CYAN)  Building linux/amd64...$(RESET)"
+	@GOOS=linux GOARCH=amd64 CGO_ENABLED=1 $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-amd64 ./cmd/xkmsd/
+	@echo "$(CYAN)  Building linux/arm64...$(RESET)"
+	@GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for linux/arm64 requires aarch64-linux-gnu-gcc$(RESET)"
+	@echo "$(GREEN)✓ headless xkmsd binaries built$(RESET)"
 
 .PHONY: lib
 ## lib: Build shared library (libxkms-VERSION.so) using Docker for CGO deps
@@ -1076,6 +1089,7 @@ test:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-go
 	@$(MAKE) --no-print-directory test-nofrost
+	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@$(MAKE) --no-print-directory check-wailsjs
@@ -1115,6 +1129,8 @@ test-scripts:
 	@bash test/scripts/ci-registry.test.sh
 	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
+	@bash test/scripts/touched-features.test.sh
+	@bash test/scripts/touched-packages.test.sh
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
 # test-buildgates: the CI tier gate (#1483) -- every ci.yml job is in CI Gate
@@ -1182,6 +1198,15 @@ test-nofrost:
 	@echo "$(CYAN)$(BOLD)→ Running !frost stub unit tests...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_NOFROST) ./pkg/api/rest/... ./pkg/api/mcp/... ./pkg/api/grpc/... ./pkg/server/...
 	@echo "$(GREEN)✓ !frost stub unit tests complete$(RESET)"
+
+.PHONY: test-noui
+## test-noui: Run the headless (noui) unit tests of pkg/api/rest and web with
+## the CI tags plus noui; test-go builds without noui, so without this lane the
+## noui-tagged tests never build in CI.
+test-noui:
+	@echo "$(CYAN)$(BOLD)→ Running noui (headless) unit tests...$(RESET)"
+	@$(GOTEST) $(TEST_FLAGS_NOUI) ./pkg/api/rest/... ./web/...
+	@echo "$(GREEN)✓ noui unit tests complete$(RESET)"
 
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
@@ -1867,8 +1892,39 @@ coverage-xkmsctl:
 # integration-test-bootstrap runs first (ruling 981): Make runs prerequisites
 # in order, and a bootstrap image build failure at the end of the list used to
 # cost the whole two-hour suite; first, it costs minutes.
-integration-test: clean-test-containers integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-all integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+#
+# integration-images runs before the first suite (#2266): it builds the
+# softhsm, swtpm and xkms-server compose images once for the run, and the
+# target-specific XKMS_SERVER_UP_BUILD below makes every PKCS#11 suite start
+# those prebuilt tags instead of rebuilding all three (7-14 min each).
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-all integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
+
+# The suites of one integration-test run start the images integration-images
+# built; a sub-suite run on its own keeps the default --build (#2266).
+integration-test: XKMS_SERVER_UP_BUILD :=
+integration-test: SUITE_BUILD :=
+
+# CI runs integration-test as these shards, one matrix job each; together they run its suites.
+INTEGRATION_SHARDS := 1 2 3 4 5
+integration-test-shard-1: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2
+integration-test-shard-2: clean-test-containers integration-images integration-test-challenges
+integration-test-shard-3: clean-test-containers integration-images integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+integration-test-shard-4: clean-test-containers integration-images integration-test-api-all
+integration-test-shard-5: clean-test-containers integration-images integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-1: SUITE_BUILD :=
+integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-2: SUITE_BUILD :=
+integration-test-shard-3: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-3: SUITE_BUILD :=
+integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-4: SUITE_BUILD :=
+integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-5: SUITE_BUILD :=
+.PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
+$(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
+	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
 
 # run-image-refs sets the shell variable refs to this run's images: each
 # image of a repository on XKMS_IMAGE_REPOS that carries XKMS_IMAGE_TAG. Its
@@ -1920,6 +1976,7 @@ clean-run-images:
 	else \
 		$(call run-image-refs,r=) 2>/dev/null; \
 		if [ -n "$$(echo $$refs)" ]; then docker rmi -f $$refs >/dev/null 2>&1 || true; fi; \
+		docker volume rm -f $(XKMS_GOCACHE_VOLUME) >/dev/null 2>&1 || true; \
 		echo "$(GREEN)✓ Removed this run's images tagged :$(XKMS_IMAGE_TAG)$(RESET)"; \
 	fi
 
@@ -1947,6 +2004,14 @@ clean-test-containers:
 		cat $(BUILD_DIR)/clean-test-containers.log; \
 		exit 1; \
 	fi
+	@docker volume rm -f $(XKMS_GOCACHE_VOLUME) >/dev/null 2>&1 || true
+	@# CLEAN_RUN_IMAGES=1 (CI teardown only) also removes this run's images: run-image-refs (XKMS_IMAGE_REPOS at tag XKMS_IMAGE_TAG), never IT_IMAGE.
+	@if [ "$(CLEAN_RUN_IMAGES)" = 1 ] && [ -n "$(IT_PROJECT)" ] && [ -n "$(XKMS_IMAGE_TAG)" ]; then \
+		$(call run-image-refs,r=) 2>/dev/null; \
+		keep=""; for ref in $$refs; do [ "$$ref" = '$(IT_IMAGE)' ] || keep="$$keep $$ref"; done; \
+		if [ -n "$$(echo $$keep)" ]; then docker rmi -f $$keep >/dev/null 2>&1 || true; fi; \
+		echo "$(GREEN)✓ Removed this run's images tagged :$(XKMS_IMAGE_TAG)$(RESET)"; \
+	fi
 
 # ==============================================================================
 # Storage Integration Tests
@@ -1959,18 +2024,20 @@ integration-test-storage: integration-test-storage-file integration-test-storage
 
 .PHONY: integration-test-storage-file
 ## integration-test-storage-file: Run file storage integration tests
-integration-test-storage-file:
+integration-test-storage-file: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running file storage integration tests...$(RESET)"
 	@cd test/integration/storage && $(call compose,storage) down -v >/dev/null 2>&1 || true
+	$(if $(SUITE_BUILD),@cd test/integration/storage && $(call compose,storage) build test)
 	@cd test/integration/storage && trap '$(call compose,storage) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,storage) run --rm test-file
 	@echo "$(GREEN)✓ File storage integration tests complete$(RESET)"
 
 .PHONY: integration-test-storage-memory
 ## integration-test-storage-memory: Run memory storage integration tests
-integration-test-storage-memory:
+integration-test-storage-memory: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running memory storage integration tests...$(RESET)"
 	@cd test/integration/storage && $(call compose,storage) down -v >/dev/null 2>&1 || true
+	$(if $(SUITE_BUILD),@cd test/integration/storage && $(call compose,storage) build test)
 	@cd test/integration/storage && trap '$(call compose,storage) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,storage) run --rm test-memory
 	@echo "$(GREEN)✓ Memory storage integration tests complete$(RESET)"
@@ -1988,18 +2055,20 @@ integration-test-yubikey:
 
 .PHONY: integration-test-storage-hardware-pkcs11
 ## integration-test-storage-hardware-pkcs11: Run PKCS#11 hardware storage tests
-integration-test-storage-hardware-pkcs11:
+integration-test-storage-hardware-pkcs11: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running PKCS#11 hardware storage tests...$(RESET)"
 	@cd test/integration/storage && $(call compose,storage) down -v >/dev/null 2>&1 || true
+	$(if $(SUITE_BUILD),@cd test/integration/storage && $(call compose,storage) build test)
 	@cd test/integration/storage && trap '$(call compose,storage) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,storage) run --rm test-hardware-pkcs11
 	@echo "$(GREEN)✓ PKCS#11 hardware storage tests complete$(RESET)"
 
 .PHONY: integration-test-storage-hardware-tpm2
 ## integration-test-storage-hardware-tpm2: Run TPM2 hardware storage tests
-integration-test-storage-hardware-tpm2:
+integration-test-storage-hardware-tpm2: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running TPM2 hardware storage tests...$(RESET)"
 	@cd test/integration/storage && $(call compose,storage) down -v >/dev/null 2>&1 || true
+	$(if $(SUITE_BUILD),@cd test/integration/storage && $(call compose,storage) build test)
 	@cd test/integration/storage && $(call compose,storage) up -d tpm-simulator
 	@sleep 3
 	@cd test/integration/storage && trap '$(call compose,storage) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
@@ -2130,11 +2199,11 @@ integration-test-symmetric:
 
 .PHONY: integration-test-pkcs8
 ## integration-test-pkcs8: Run PKCS8 asymmetric backend integration tests
-integration-test-pkcs8:
+integration-test-pkcs8: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running PKCS8 integration tests...$(RESET)"
 	@cd test/integration/pkcs8 && $(call compose,pkcs8) down -v >/dev/null 2>&1 || true
 	@cd test/integration/pkcs8 && trap '$(call compose,pkcs8) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,pkcs8) run --build --rm test
+		$(call compose,pkcs8) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ PKCS8 integration tests complete$(RESET)"
 
 .PHONY: integration-test-pkcs11-backend integration-test-pkcs11
@@ -2145,11 +2214,11 @@ integration-test-pkcs8:
 # the PKCS#11 module xkms PROVIDES to other applications. Keeping the two apart
 # matters: a green run of one says nothing about the other.
 integration-test-pkcs11: integration-test-pkcs11-backend
-integration-test-pkcs11-backend:
+integration-test-pkcs11-backend: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running PKCS11/SoftHSM integration tests...$(RESET)"
 	@cd test/integration/pkcs11 && $(call compose,pkcs11) down -v >/dev/null 2>&1 || true
 	@cd test/integration/pkcs11 && trap '$(call compose,pkcs11) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,pkcs11) run --build --rm test
+		$(call compose,pkcs11) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ PKCS11 integration tests complete$(RESET)"
 
 .PHONY: integration-test-pkcs11-barrier
@@ -2158,12 +2227,12 @@ integration-test-pkcs11-backend:
 # swtpm and must unseal unattended, then must refuse to start once the
 # platform PCR moves. The swtpm is the compose service, never the
 # devcontainer's TPM. compose run waits for the simulator's healthcheck.
-integration-test-pkcs11-barrier:
+integration-test-pkcs11-barrier: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running TPM-sealed PKCS#11 barrier PIN integration tests (SoftHSM + swtpm)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@cd test/integration/pkcs11/barrier && $(call compose,pkcs11-barrier) down -v >/dev/null 2>&1 || true
 	@cd test/integration/pkcs11/barrier && trap '$(call compose,pkcs11-barrier) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,pkcs11-barrier) run --build --rm test \
+		$(call compose,pkcs11-barrier) run $(SUITE_BUILD) --rm test \
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 pkcs11_barrier codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
@@ -2472,14 +2541,14 @@ integration-test-pkcs11-fips-enforcement:
 
 .PHONY: integration-test-tpm2
 ## integration-test-tpm2: Run TPM2 simulator integration tests
-integration-test-tpm2:
+integration-test-tpm2: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running TPM2 simulator integration tests...$(RESET)"
 	@cd test/integration/tpm2 && $(call compose,tpm2) down -v >/dev/null 2>&1 || true
 	@cd test/integration/tpm2 && $(call compose,tpm2) up -d tpm-simulator
 	@echo "$(CYAN)  Waiting for TPM simulator to be ready...$(RESET)"
 	@sleep 3
 	@cd test/integration/tpm2 && trap '$(call compose,tpm2) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,tpm2) run --build --rm -e TPM2_SIMULATOR_HOST=tpm-simulator -e TPM2_SIMULATOR_PORT=2421 test
+		$(call compose,tpm2) run $(SUITE_BUILD) --rm -e TPM2_SIMULATOR_HOST=tpm-simulator -e TPM2_SIMULATOR_PORT=2421 test
 	@echo "$(GREEN)✓ TPM2 integration tests complete$(RESET)"
 
 .PHONY: integration-test-peergate
@@ -2487,7 +2556,7 @@ integration-test-tpm2:
 # The same swtpm compose as integration-test-tpm2, narrowed to the peer gate
 # tests. compose run waits for the simulator's healthcheck (depends_on:
 # service_healthy), so no fixed delay is needed.
-integration-test-peergate:
+integration-test-peergate: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running attested-caller gate integration tests (swtpm)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@cd test/integration/tpm2 && $(call compose,peergate) down -v >/dev/null 2>&1 || true
@@ -2527,15 +2596,15 @@ integration-test-acme-tpm:
 integration-test-challenges:
 	@echo "$(CYAN)$(BOLD)→ Running ACME challenge-framework integration tests...$(RESET)"
 	@cd test/integration/challenges && $(call compose,challenges) down -v >/dev/null 2>&1 || true
-	@cd test/integration/challenges && $(call compose,challenges) up -d --build acme-server
+	@cd test/integration/challenges && $(call compose,challenges) up -d $(SUITE_BUILD) acme-server
 	@echo "$(CYAN)  Waiting for the ACME server to be ready...$(RESET)"
 	@cd test/integration/challenges && trap '$(call compose,challenges) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,challenges) run --build --rm test
+		$(call compose,challenges) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ ACME challenge-framework integration tests complete$(RESET)"
 
 .PHONY: test-tpm2-encryption
 ## test-tpm2-encryption: Run TPM2 session encryption verification tests with packet capture
-test-tpm2-encryption:
+test-tpm2-encryption: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running TPM2 session encryption verification tests...$(RESET)"
 	@cd test/integration/tpm2 && $(call compose,tpm2) down -v >/dev/null 2>&1 || true
 	@cd test/integration/tpm2 && $(call compose,tpm2) up -d tpm-simulator
@@ -2561,50 +2630,50 @@ test-tpm2-encryption-local:
 
 .PHONY: integration-test-awskms
 ## integration-test-awskms: Run AWS KMS/Floci integration tests
-integration-test-awskms:
+integration-test-awskms: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running AWS KMS/Floci integration tests...$(RESET)"
 	@cd test/integration/awskms && $(call compose,awskms) down -v >/dev/null 2>&1 || true
 	@cd test/integration/awskms && $(call compose,awskms) up -d floci
 	@cd test/integration/awskms && trap '$(call compose,awskms) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,awskms) run --build --rm test
+		$(call compose,awskms) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ AWS KMS integration tests complete$(RESET)"
 
 .PHONY: integration-test-gcpkms
 ## integration-test-gcpkms: Run GCP KMS integration tests (Floci emulator + mock client)
-integration-test-gcpkms:
+integration-test-gcpkms: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running GCP KMS integration tests (Floci emulator + mock client)...$(RESET)"
 	@cd test/integration/gcpkms && $(call compose,gcpkms) down -v >/dev/null 2>&1 || true
 	@cd test/integration/gcpkms && trap '$(call compose,gcpkms) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,gcpkms) run --build --rm test
+		$(call compose,gcpkms) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ GCP KMS integration tests complete$(RESET)"
 
 .PHONY: integration-test-azurekv
 ## integration-test-azurekv: Run Azure Key Vault integration tests with mock client
-integration-test-azurekv:
+integration-test-azurekv: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running Azure Key Vault integration tests...$(RESET)"
 	@cd test/integration/azurekv && $(call compose,azurekv) down -v >/dev/null 2>&1 || true
 	@cd test/integration/azurekv && trap '$(call compose,azurekv) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,azurekv) run --build --rm test
+		$(call compose,azurekv) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ Azure Key Vault integration tests complete$(RESET)"
 
 .PHONY: integration-test-vault
 ## integration-test-vault: Run HashiCorp Vault integration tests
-integration-test-vault:
+integration-test-vault: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running HashiCorp Vault integration tests...$(RESET)"
 	@cd test/integration/vault && $(call compose,vault) down -v >/dev/null 2>&1 || true
 	@cd test/integration/vault && $(call compose,vault) up -d vault
-	@cd test/integration/vault && $(call compose,vault) build test
+	$(if $(SUITE_BUILD),@cd test/integration/vault && $(call compose,vault) build test)
 	@cd test/integration/vault && trap '$(call compose,vault) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,vault) run --build --rm test
+		$(call compose,vault) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ Vault integration tests complete$(RESET)"
 
 .PHONY: integration-test-quantum
 ## integration-test-quantum: Run quantum-safe cryptography integration tests (ML-DSA, ML-KEM)
-integration-test-quantum:
+integration-test-quantum: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running quantum-safe cryptography integration tests...$(RESET)"
 	@echo "$(YELLOW)Note: Testing ML-DSA signatures and ML-KEM key encapsulation$(RESET)"
 	@cd test/integration/quantum && $(call compose,quantum) down -v >/dev/null 2>&1 || true
-	@cd test/integration/quantum && $(call compose,quantum) build --no-cache quantum-test
+	$(if $(SUITE_BUILD),@cd test/integration/quantum && $(call compose,quantum) build --no-cache quantum-test)
 	@cd test/integration/quantum && trap '$(call compose,quantum) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,quantum) run --rm quantum-test
 	@echo "$(GREEN)✓ Quantum-safe integration tests complete$(RESET)"
@@ -2618,12 +2687,12 @@ test-frost:
 
 .PHONY: integration-test-frost
 ## integration-test-frost: Run FROST threshold signature integration tests
-integration-test-frost:
+integration-test-frost: integration-gocache
 ifeq ($(WITH_FROST),1)
 	@echo "$(CYAN)$(BOLD)→ Running FROST threshold signature integration tests...$(RESET)"
 	@echo "$(YELLOW)Note: Testing FROST key generation, signing rounds, and CLI commands$(RESET)"
 	@cd test/integration/frost && $(call compose,frost) down -v >/dev/null 2>&1 || true
-	@cd test/integration/frost && $(call compose,frost) build frost-test
+	$(if $(SUITE_BUILD),@cd test/integration/frost && $(call compose,frost) build frost-test)
 	@cd test/integration/frost && trap '$(call compose,frost) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,frost) run --rm frost-test
 	@echo "$(GREEN)✓ FROST integration tests complete$(RESET)"
@@ -2738,6 +2807,16 @@ endef
 #   XKMS_COMPOSE_SERVER=1   always start it, building the image if necessary
 #   XKMS_COMPOSE_SERVER=0   never start it; always use the fallback
 XKMS_COMPOSE_SERVER ?= auto
+# The compose build flag compose_up_xkms_server passes to `up`. integration-test
+# sets it empty because integration-images already built the images (#2266).
+XKMS_SERVER_UP_BUILD ?= --build
+
+# Suite image builds; integration-test empties it after integration-images built them.
+SUITE_BUILD ?= --build
+
+# Go build cache volume shared by the suite containers of one run.
+XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
+export XKMS_GOCACHE_VOLUME
 
 define compose_up_xkms_server
 	@$(MAKE) --no-print-directory stage-gomodauth
@@ -2746,12 +2825,12 @@ define compose_up_xkms_server
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
 		1|yes|on) \
 			echo "$(CYAN)$(BOLD)→ Starting xkms-server (compose)...$(RESET)"; \
-			$(DOCKER_COMPOSE) up -d --build xkms-server; \
+			$(DOCKER_COMPOSE) up -d $(XKMS_SERVER_UP_BUILD) xkms-server; \
 			$(MAKE) --no-print-directory devcontainer-server-wait ;; \
 		*) \
 			if docker image inspect $(XKMS_SERVER_IMAGE) >/dev/null 2>&1; then \
 				echo "$(CYAN)$(BOLD)→ Starting xkms-server (compose)...$(RESET)"; \
-				$(DOCKER_COMPOSE) up -d --build xkms-server || true; \
+				$(DOCKER_COMPOSE) up -d $(XKMS_SERVER_UP_BUILD) xkms-server || true; \
 				$(MAKE) --no-print-directory devcontainer-server-wait || \
 					$(DOCKER_COMPOSE) stop xkms-server >/dev/null 2>&1 || true; \
 			else \
@@ -2870,6 +2949,28 @@ devcontainer-verify: stage-gomodauth
 devcontainer-server-build:
 	$(DOCKER_COMPOSE) build xkms-server
 
+# One build of the compose images per Integration run (#2266): every PKCS#11
+# suite of integration-test used to run `up -d --build xkms-server`, which
+# rebuilt softhsm, swtpm and xkms-server each time. The images carry the
+# per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
+.PHONY: integration-images
+## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
+integration-images:
+	@$(MAKE) --no-print-directory stage-gomodauth
+	$(DOCKER_COMPOSE) build softhsm swtpm xkms-server
+	$(SUITE_COMPOSE) build suite suite-softhsm
+	cd test/integration/challenges && $(call compose,challenges) build
+	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
+	$(API_COMPOSE) build
+
+.PHONY: integration-gocache
+## integration-gocache: Create the Go build cache volume the suite containers share
+integration-gocache:
+	@docker volume create $(XKMS_GOCACHE_VOLUME) >/dev/null
+
+# The shared suite image every compose suite's `test` service runs in.
+SUITE_COMPOSE := $(call compose,suite) -f $(CURDIR)/test/integration/compose.suite.yml
+
 .PHONY: devcontainer-server-up
 ## devcontainer-server-up: Start the compose xkms-server service and wait for its Unix socket
 # Deliberately does NOT pass --build. The image's build context is the whole
@@ -2960,7 +3061,7 @@ devcontainer-server-wait:
 # seam (cmd/xkmsctl/fido2_virtual.go) the CLI-exec tests below need. The release
 # binary (make build / make release-*) never carries those tags. See #807.
 integration-test-fido2:
-	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration$(comma)fido2$(comma)gms_pure_go)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration$(comma)fido2)' ./test/integration/fido2/... -timeout 10m,integration-test-fido2)
+	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration fido2 gms_pure_go codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration fido2 $(BUILD_TAGS))' ./test/integration/fido2/... -timeout 10m,integration-test-fido2)
 
 .PHONY: integration-test-fido2-cli
 ## integration-test-fido2-cli: Run FIDO2 CLI command tests (runs in devcontainer)
@@ -2977,7 +3078,7 @@ integration-test-fido2-hardware:
 .PHONY: integration-test-fido2-webauthn
 ## integration-test-fido2-webauthn: Run FIDO2 WebAuthn server integration tests (runs in devcontainer)
 integration-test-fido2-webauthn:
-	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration$(comma)fido2$(comma)gms_pure_go)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration$(comma)fido2$(comma)webauthn)' ./test/integration/fido2/... -run 'WebAuthn' -timeout 10m,integration-test-fido2-webauthn)
+	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration fido2 gms_pure_go codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration fido2 webauthn $(BUILD_TAGS))' ./test/integration/fido2/... -run 'WebAuthn' -timeout 10m,integration-test-fido2-webauthn)
 
 .PHONY: integration-test-fido2-multiprotocol
 ## integration-test-fido2-multiprotocol: Run FIDO2 multi-protocol tests with virtual device (runs in devcontainer)
@@ -3161,7 +3262,7 @@ integration-test-cli:
 	@$(DOCKER_COMPOSE) down >/dev/null 2>&1 || true
 	@test -d $(API_TEST_DIR) || (echo "$(RED)ERROR: API test directory not found: $(API_TEST_DIR)$(RESET)" && exit 1)
 	@cd $(API_TEST_DIR) && $(call compose,api) down -v >/dev/null 2>&1 || true
-	@cd $(API_TEST_DIR) && $(call compose,api) build
+	$(if $(SUITE_BUILD),@cd $(API_TEST_DIR) && $(call compose,api) build)
 	@cd $(API_TEST_DIR) && trap '$(call compose,api) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,api) run --rm integration-tests
 	@echo "$(GREEN)✓ CLI integration tests complete$(RESET)"
@@ -4056,10 +4157,29 @@ check-insecure-tls:
 	@bash scripts/check-insecure-tls.sh
 
 .PHONY: check-public-literals
-## check-public-literals: Public-release readiness gate -- no lab/fleet/owner literals (go-xkms#1030)
+## check-public-literals: Public-release readiness gate -- no listed internal literal (go-xkms#1030); patterns from RELEASABILITY_PATTERNS or RELEASABILITY_PATTERNS_FILE
+# The pattern list is private, so it is an input: with neither variable set
+# the target refuses (exit 1) rather than pass without checking a literal, so
+# `make lint-gates` and every CI caller must hand it the list; with one set it
+# returns the script's own exit status. The one opt-out is
+# PUBLIC_LITERALS_SKIP=fork-pr, which ci.yml sets only on a pull request whose
+# run has no RELEASABILITY_PATTERNS secret (a fork); the target announces the
+# skip and passes. Any other PUBLIC_LITERALS_SKIP value is refused.
 check-public-literals:
-	@echo "$(CYAN)$(BOLD)→ Checking for internal literals (lab/fleet/owner)...$(RESET)"
-	@bash scripts/check-public-literals.sh
+	@echo "$(CYAN)$(BOLD)→ Checking for internal literals (pattern list from input)...$(RESET)"
+	@if [ -z "$${RELEASABILITY_PATTERNS:-}" ] && [ -z "$${RELEASABILITY_PATTERNS_FILE:-}" ]; then \
+		if [ "$${PUBLIC_LITERALS_SKIP-unset}" = fork-pr ]; then \
+			echo "check-public-literals: skipped -- no pattern input on a pull request without the secret (PUBLIC_LITERALS_SKIP=fork-pr); pushes run the gate"; \
+			exit 0; \
+		fi; \
+		if [ -n "$${PUBLIC_LITERALS_SKIP+set}" ]; then \
+			echo "check-public-literals: refused -- PUBLIC_LITERALS_SKIP accepts only fork-pr" >&2; \
+			exit 1; \
+		fi; \
+		echo "check-public-literals: refused -- no pattern input: set RELEASABILITY_PATTERNS (class<TAB>regex lines) or RELEASABILITY_PATTERNS_FILE (a path to them)" >&2; \
+		exit 1; \
+	fi; \
+	bash scripts/check-public-literals.sh
 
 # GOFLAGS takes one comma-separated -tags value.
 EMPTY :=
@@ -4867,10 +4987,10 @@ integration-test-api-all: integration-test-api-kill integration-test-api-unix in
 integration-test-api-unix:
 	@echo "$(CYAN)$(BOLD)→ Running Unix socket protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/unix/... -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/unix/... -timeout 10m"
 	@echo "$(GREEN)✓ Unix socket protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-api-rest
@@ -4878,10 +4998,10 @@ integration-test-api-unix:
 integration-test-api-rest:
 	@echo "$(CYAN)$(BOLD)→ Running REST API protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/rest/... -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/rest/... -timeout 10m"
 	@echo "$(GREEN)✓ REST API protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-api-grpc
@@ -4889,10 +5009,10 @@ integration-test-api-rest:
 integration-test-api-grpc:
 	@echo "$(CYAN)$(BOLD)→ Running gRPC protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/grpc/... -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/grpc/... -timeout 10m"
 	@echo "$(GREEN)✓ gRPC protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-api-quic
@@ -4900,10 +5020,10 @@ integration-test-api-grpc:
 integration-test-api-quic:
 	@echo "$(CYAN)$(BOLD)→ Running QUIC/HTTP3 protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/quic/... -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/quic/... -timeout 10m"
 	@echo "$(GREEN)✓ QUIC/HTTP3 protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-api-mcp
@@ -4911,10 +5031,10 @@ integration-test-api-quic:
 integration-test-api-mcp:
 	@echo "$(CYAN)$(BOLD)→ Running MCP protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'MCP|Mcp' -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'MCP|Mcp' -timeout 10m"
 	@echo "$(GREEN)✓ MCP protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-api-ssh
@@ -4922,10 +5042,10 @@ integration-test-api-mcp:
 integration-test-api-ssh:
 	@echo "$(CYAN)$(BOLD)→ Running SSH multi-protocol integration tests (xkey CLI vs xkmsd)...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
 	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-ssh-backends
@@ -4962,10 +5082,10 @@ integration-test-api-frost:
 ifeq ($(WITH_FROST),1)
 	@echo "$(CYAN)$(BOLD)→ Running FROST API integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'FROST' -timeout 15m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'FROST' -timeout 15m"
 	@echo "$(GREEN)✓ FROST API integration tests complete$(RESET)"
 else
 	@echo "$(YELLOW)⚠ Skipping FROST API tests (WITH_FROST=0)$(RESET)"
@@ -4977,10 +5097,10 @@ endif
 integration-test-api-parity:
 	@echo "$(CYAN)$(BOLD)→ Running API protocol parity tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols' -timeout 20m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols' -timeout 20m"
 	@echo "$(GREEN)✓ API protocol parity tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go
@@ -4994,7 +5114,7 @@ integration-test-sdk-go:
 ## integration-test-sshagent: Run agent-only SSH session acceptance tests (real git commit -S through the agent socket)
 integration-test-sshagent:
 	@echo "$(CYAN)$(BOLD)→ Running agent-only SSH session integration tests...$(RESET)"
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/sshagent/... -timeout 5m,integration-test-sshagent)
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/sshagent/... -timeout 5m,integration-test-sshagent)
 	@echo "$(GREEN)✓ Agent-only SSH session integration tests complete$(RESET)"
 
 .PHONY: integration-test-initceremony
@@ -5009,7 +5129,7 @@ integration-test-initceremony:
 integration-test-sdk-go-remote:
 	@echo "$(CYAN)$(BOLD)→ Running Go SDK remote integration tests...$(RESET)"
 	$(call kill_integration_containers)
-	@$(API_COMPOSE) build
+	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "go test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocolRemote' -timeout 20m"
@@ -5027,11 +5147,11 @@ AWSKMS_COMPOSE := $(call compose,awskms) -f $(CURDIR)/test/integration/awskms/do
 
 .PHONY: integration-test-bootstrap
 ## integration-test-bootstrap: Run bootstrap integration tests (DANE/TLSA, Noise, SPKI, Direct, Auto)
-integration-test-bootstrap: stage-gomodauth
+integration-test-bootstrap: stage-gomodauth integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running bootstrap integration tests...$(RESET)"
 	@cd test/integration/bootstrap && $(call compose,bootstrap) down -v >/dev/null 2>&1 || true
-	@cd test/integration/bootstrap && trap '$(call compose,bootstrap) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,bootstrap) run --build --rm test
+	@cd test/integration/bootstrap && trap 'rc=$$?; if [ $$rc -ne 0 ]; then echo "--- xkms-server log ---"; $(call compose,bootstrap) logs --no-color --tail=200 xkms-server; echo "--- xkms-server health ---"; docker inspect --format "{{json .State.Health}}" $$($(call compose,bootstrap) ps -aq xkms-server) || true; fi; $(call compose,bootstrap) down -v --remove-orphans >/dev/null 2>&1; trap - EXIT; exit $$rc' EXIT INT TERM && \
+		$(call compose,bootstrap) run $(SUITE_BUILD) --rm test
 	@echo "$(GREEN)✓ Bootstrap integration tests complete$(RESET)"
 
 .PHONY: integration-test-acmeadmin
@@ -5058,7 +5178,7 @@ integration-test-cluster: stage-gomodauth
 integration-test-truststrap:
 	@echo "$(CYAN)$(BOLD)→ Running xkey TrustService truststrap integration tests...$(RESET)"
 	@cd test/integration/bootstrap && $(call compose,bootstrap) --profile xkey down -v >/dev/null 2>&1 || true
-	@cd test/integration/bootstrap && $(call compose,bootstrap) --profile xkey build xkey-truststrap-test
+	@cd test/integration/bootstrap && $(call compose,bootstrap) --profile xkey build test
 	@cd test/integration/bootstrap && trap '$(call compose,bootstrap) --profile xkey down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,bootstrap) --profile xkey run --rm xkey-truststrap-test
 	@echo "$(GREEN)✓ xkey TrustService truststrap integration tests complete$(RESET)"
@@ -5437,6 +5557,19 @@ integration_dir = $(or $(wildcard ./test/integration/$(1)),$(error ./test/integr
 # simulator and fail without it, so the per-package targets that reach them
 # build it first, as test-go, race and coverage-full do.
 test-acme coverage-acme: agsim
+
+# Unit tests of one package directory under the unit-test flags and tags
+# ($(TEST_FLAGS), from $(TEST_TAGS)) (handbook testing-guidelines.md
+# section 4): make test-pkg PKG=pkg/acme/admin.
+# scripts/touched-packages.sh <base> <tip> prints the PKG values a diff needs.
+.PHONY: test-pkg
+test-pkg: $(if $(filter pkg/acme/%,$(PKG)/),agsim)
+	@if [ -z "$(PKG)" ] || [ ! -d "./$(PKG)" ]; then \
+		echo "usage: make test-pkg PKG=<package dir>, e.g. PKG=pkg/acme/admin" >&2; exit 2; \
+	fi
+	@echo "$(CYAN)→ Running tests for ./$(PKG)...$(RESET)"
+	@$(GO) test $(TEST_FLAGS) ./$(PKG)
+	@echo "$(GREEN)✓ Tests passed for ./$(PKG)$(RESET)"
 
 # Dynamic test target for individual packages and binaries
 # Usage: make test-backend, make test-xkms, make test-xkmsd, etc.
