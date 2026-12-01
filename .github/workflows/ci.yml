@@ -1,4 +1,13 @@
-# ci-template: v1.64 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# ci-template: v1.65 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# v1.65 (2026-12-01, the Tenant Agent's order at 04:54Z, handbook issue #159,
+# the v1.64 defect: a balanced repository's preflight waited in the hosted
+# queue): when the repository variable CI_RUNNER_POOL is `balanced`,
+# preflight takes its v1.63 runs-on expression again (in go-xkms the v1.52
+# one: CI_PREFLIGHT_RUNS_ON, read again, for a push to main and a
+# same-repository pull request, otherwise ubuntu-latest; go-xkms has no
+# main-only preflight label). merge_group and every other event stay
+# ubuntu-latest. Without `balanced`, preflight is ubuntu-latest on every
+# event, as in v1.64.
 # v1.64 (2026-12-01, owner direction relayed by the Tenant Agent: merge
 # queues, and every CI job on GitHub-hosted runners): (a) a `merge_group`
 # trigger (types: checks_requested), so the ruleset rule "Require merge
@@ -15,7 +24,8 @@
 # (ruling 1137)` outputs the hosted default for every event with a
 # ::notice, unless the repository variable CI_RUNNER_POOL is `balanced`,
 # which restores the v1.63 selection (the self-hosted balance and the
-# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read. A job
+# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read (v1.65
+# reads it again under `balanced`). A job
 # that needs AMD SEV or board, debugger or other hardware keeps its own
 # runs-on with `# self-hosted: hardware: <reason>` (ruling 999). The release
 # job is unchanged. testdata/merge-queue-tests.py holds the cases.
@@ -875,7 +885,13 @@ jobs:
     # v1.64 (owner direction 12-01): ubuntu-latest on every event; the
     # v1.49, v1.52 and v1.63 self-hosted placements and CI_PREFLIGHT_RUNS_ON
     # are withdrawn. Off github.com it was already the ubuntu-latest label.
-    runs-on: ubuntu-latest   # v1.64
+    # v1.65 (Tenant Agent order 04:54Z, the v1.64 defect): when the
+    # repository variable CI_RUNNER_POOL is `balanced`, preflight takes the
+    # v1.52 expression above again (CI_PREFLIGHT_RUNS_ON read again, for a
+    # push to main and a same-repository pull request only), so a balanced
+    # run no longer waits in the hosted queue for its preflight. Without
+    # `balanced`, ubuntu-latest on every event, as in v1.64.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
