@@ -16,6 +16,7 @@ package rest
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -88,6 +89,13 @@ func validateCORSOrigin(origin string) error {
 		// An IPv6 literal must be bracketed; do not rely on url.Parse
 		// (or its GODEBUG settings) to refuse scheme://::1.
 		return refuse("IPv6 host must be bracketed (scheme://[addr][:port])")
+	case hostEndsInNumber(u.Hostname()):
+		// A browser parses such a host as IPv4 (WHATWG URL "ends in a
+		// number"): out-of-range parts fail, and short, hex or octal forms
+		// are re-serialised, so only canonical dotted decimal can match.
+		if a, err := netip.ParseAddr(u.Hostname()); err != nil || !a.Is4() {
+			return refuse("numeric host must be a dotted-decimal IPv4 address (four parts 0-255, no leading zeros)")
+		}
 	case !validOriginHostname(u.Hostname()):
 		return refuse("host must be a DNS name or IPv4 address in ASCII (letters, digits, '-', '_', non-empty dot-separated labels)")
 	}
@@ -126,6 +134,28 @@ func validOriginHostname(h string) bool {
 			default:
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// hostEndsInNumber reports whether a browser's URL parser treats h as an
+// IPv4 host (WHATWG URL "ends in a number"): its last dot-separated label,
+// after one trailing empty label is dropped, is all ASCII digits or "0x"
+// followed by hex digits.
+func hostEndsInNumber(h string) bool {
+	h = strings.TrimSuffix(h, ".")
+	last := h[strings.LastIndex(h, ".")+1:]
+	if last == "" {
+		return false
+	}
+	digits, base := last, "0123456789"
+	if len(last) >= 2 && last[0] == '0' && (last[1] == 'x' || last[1] == 'X') {
+		digits, base = last[2:], "0123456789abcdefABCDEF"
+	}
+	for i := 0; i < len(digits); i++ {
+		if !strings.ContainsRune(base, rune(digits[i])) {
+			return false
 		}
 	}
 	return true
