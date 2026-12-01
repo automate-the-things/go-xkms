@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -107,6 +108,7 @@ type Config struct {
 // validateTenantHosts checks every tenant host names a tenant and is the
 // host of one of RPOrigins.
 func (c *Config) validateTenantHosts() error {
+	seen := make(map[string]string, len(c.TenantHosts))
 	for host, tenant := range c.TenantHosts {
 		if tenant == "" {
 			return &errs.Message{Msg: fmt.Sprintf("tenant host %s names no tenant", host)}
@@ -114,14 +116,26 @@ func (c *Config) validateTenantHosts() error {
 		if !c.isOriginHost(host) {
 			return &errs.Message{Msg: fmt.Sprintf("tenant host %s is not the host of an RP origin", host)}
 		}
+		key := normalizeHost(host)
+		if other, dup := seen[key]; dup {
+			return &errs.Message{Msg: fmt.Sprintf("tenant hosts %s and %s name the same DNS host", other, host)}
+		}
+		seen[key] = host
 	}
 	return nil
 }
 
+// normalizeHost folds a DNS host name to its canonical spelling: DNS names
+// are case-insensitive and a trailing root dot names the same host.
+func normalizeHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
 func (c *Config) isOriginHost(host string) bool {
+	want := normalizeHost(host)
 	for _, origin := range c.RPOrigins {
 		u, err := url.Parse(origin)
-		if err == nil && u.Host == host {
+		if err == nil && normalizeHost(u.Host) == want {
 			return true
 		}
 	}
@@ -129,17 +143,21 @@ func (c *Config) isOriginHost(host string) bool {
 }
 
 // TenantForHost returns the tenant mapped to the request host, matching the
-// host as given and without its port.
+// host as given and without its port. DNS names match case-insensitively
+// and without a trailing root dot.
 func (c *Config) TenantForHost(host string) (string, bool) {
 	if c == nil || len(c.TenantHosts) == 0 || host == "" {
 		return "", false
 	}
-	if tenant, ok := c.TenantHosts[host]; ok {
-		return tenant, true
-	}
+	want := normalizeHost(host)
+	bare := want
 	if h, _, err := net.SplitHostPort(host); err == nil {
-		tenant, ok := c.TenantHosts[h]
-		return tenant, ok
+		bare = normalizeHost(h)
+	}
+	for configured, tenant := range c.TenantHosts {
+		if n := normalizeHost(configured); n == want || n == bare {
+			return tenant, true
+		}
 	}
 	return "", false
 }

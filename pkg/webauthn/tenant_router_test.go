@@ -185,6 +185,35 @@ func TestConfig_TenantHostsMustBeOrigins(t *testing.T) {
 	require.Error(t, cfg.Validate())
 }
 
+// TestConfig_TenantForHostFoldsDNSCase pins that DNS host names match the
+// tenant host rule case-insensitively and without a trailing root dot, with
+// or without a port, on both sides of the map.
+func TestConfig_TenantForHostFoldsDNSCase(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.RPOrigins = append(cfg.RPOrigins, "https://B.Example.COM")
+	cfg.TenantHosts = map[string]string{"B.Example.COM": routerTestTenantB}
+	cfg.SetDefaults()
+	require.NoError(t, cfg.Validate())
+
+	for _, host := range []string{"b.example.com", "B.EXAMPLE.COM", "b.Example.com:8443", "B.EXAMPLE.COM."} {
+		tenant, ok := cfg.TenantForHost(host)
+		require.True(t, ok, host)
+		require.Equal(t, routerTestTenantB, tenant, host)
+	}
+	_, ok := cfg.TenantForHost("c.example.com")
+	require.False(t, ok)
+}
+
+// TestConfig_TenantHostsCaseDuplicatesRejected pins that two tenant hosts
+// naming the same DNS host in different case are refused.
+func TestConfig_TenantHostsCaseDuplicatesRejected(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.RPOrigins = append(cfg.RPOrigins, "https://b.example.com")
+	cfg.TenantHosts = map[string]string{"b.example.com": routerTestTenantB, "B.EXAMPLE.COM": "tenant-c"}
+	cfg.SetDefaults()
+	require.Error(t, cfg.Validate())
+}
+
 func TestQRDBAdapter_GetByID_OtherTenantIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	factory := newTestDAOFactory()

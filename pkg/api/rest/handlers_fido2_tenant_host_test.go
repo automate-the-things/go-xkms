@@ -84,7 +84,7 @@ func sdkLogin(t *testing.T, mux *chi.Mux, host, bodyTenant, headerTenant string,
 	asOpts, err := virtualwebauthn.ParseAssertionOptions(string(raw))
 	require.NoError(t, err)
 
-	rp := virtualwebauthn.RelyingParty{Name: "xkms test", ID: "example.com", Origin: "https://" + host}
+	rp := virtualwebauthn.RelyingParty{Name: "xkms test", ID: "example.com", Origin: "https://" + strings.ToLower(host)}
 	as := virtualwebauthn.CreateAssertionResponse(rp, a.authn, a.cred, *asOpts)
 	return post("/webauthn/sdk/authentication/finish", transport.FinishAuthenticationRequest{
 		SessionID: begin.SessionID, Email: tenantLoginEmail, AssertionJSON: as, TenantID: bodyTenant,
@@ -129,5 +129,23 @@ func TestSDKLogin_HostRule(t *testing.T) {
 	})
 	t.Run("header tenant mismatch is decoyed", func(t *testing.T) {
 		decoyed(t, sdkLogin(t, mux, tenantLoginHostB, "", "system", sys))
+	})
+
+	// DNS host names are case-insensitive: a mixed-case Host header is the
+	// same mapped host on begin and finish.
+	mixedB := strings.ToUpper(tenantLoginHostB)
+	t.Run("mixed-case host selects tenant", func(t *testing.T) {
+		rec := sdkLogin(t, mux, mixedB, "", "", tenantB)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp transport.FinishAuthenticationResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		id := authenticateMinted(t, f.issuer, resp.Token)
+		require.Equal(t, tenantLoginTenantB, id.TenantID)
+	})
+	t.Run("mixed-case host body tenant mismatch is decoyed", func(t *testing.T) {
+		decoyed(t, sdkLogin(t, mux, mixedB, "system", "", sys))
+	})
+	t.Run("mixed-case host header tenant mismatch is decoyed", func(t *testing.T) {
+		decoyed(t, sdkLogin(t, mux, mixedB+":8443", "", "system", sys))
 	})
 }
