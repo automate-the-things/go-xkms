@@ -924,7 +924,7 @@ func (s *Server) handleGetTLSCertificate(ctx context.Context, req *JSONRPCReques
 // handleGetImportParameters handles getting import parameters for key import
 func (s *Server) handleGetImportParameters(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params GetImportParametersParams
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
 
@@ -933,10 +933,6 @@ func (s *Server) handleGetImportParameters(ctx context.Context, req *JSONRPCRequ
 	}
 
 	if err := s.refuseUnknownBackend(params.Backend); err != nil {
-		return nil, err
-	}
-
-	if err := rejectSuppliedTenant(params.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -1078,7 +1074,7 @@ func (s *Server) handleUnwrapKey(ctx context.Context, req *JSONRPCRequest) (inte
 // (go-xkms#222).
 func (s *Server) handleImportKeyMaterial(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params ImportKeyParams
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
 
@@ -1089,10 +1085,6 @@ func (s *Server) handleImportKeyMaterial(ctx context.Context, req *JSONRPCReques
 	// The backend name is refused here, through the service's own lookup,
 	// so the refusal is classifiable before the import is attempted.
 	if err := s.refuseUnknownBackend(params.Backend); err != nil {
-		return nil, err
-	}
-
-	if err := rejectSuppliedTenant(params.TenantID); err != nil {
 		return nil, err
 	}
 

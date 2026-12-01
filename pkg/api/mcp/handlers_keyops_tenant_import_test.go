@@ -159,9 +159,9 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 		{
 			name:   "getImportParameters",
 			method: "xkms.getImportParameters",
-			params: &GetImportParametersParams{
-				KeyID: "k", Backend: "software",
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
+			params: map[string]interface{}{
+				"key_id": "k", "backend": "software",
+				"algorithm": "RSAES_OAEP_SHA_256", "tenant_id": "tenant-b",
 			},
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleGetImportParameters(ctx, r)
@@ -170,10 +170,10 @@ func TestHandler_ImportCeremony_RejectsSuppliedTenant(t *testing.T) {
 		{
 			name:   "importKey",
 			method: "xkms.importKey",
-			params: &ImportKeyParams{
-				KeyID: "k", Backend: "software", KeyType: "symmetric",
-				KeySize: 256, WrappedKey: []byte("blob"),
-				Algorithm: "RSAES_OAEP_SHA_256", TenantID: "tenant-b",
+			params: map[string]interface{}{
+				"key_id": "k", "backend": "software", "key_type": "symmetric",
+				"key_size": 256, "wrapped_key": []byte("blob"),
+				"algorithm": "RSAES_OAEP_SHA_256", "tenant_id": "tenant-b",
 			},
 			invoke: func(s *Server, ctx context.Context, r *JSONRPCRequest) (interface{}, error) {
 				return s.handleImportKeyMaterial(ctx, r)

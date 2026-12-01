@@ -35,9 +35,8 @@ import (
 //	POST /api/v1/keys/rotate-all                         rotate every key of a tenant
 //
 // Each names its key's backend with the "backend" query parameter, as the
-// other key routes do, and acts in the caller's tenant. rotate-all takes the
-// tenant from its JSON body ({"tenant_id": ...}); only a system caller may
-// name another tenant. Responses are the pkg/api/transport types.
+// other key routes do, and acts in the caller's tenant. rotate-all refuses a body
+// tenant_id that differs from the caller's tenant. Responses are the pkg/api/transport types.
 
 // keyVersionTarget reads the key ID and backend every per-key version route
 // names, writing the 400 for a missing one.
@@ -131,18 +130,25 @@ func (h *HandlerContext) allKeyVersionsAction(w http.ResponseWriter, r *http.Req
 }
 
 // RotateScopeKeysHandler handles POST /api/v1/keys/rotate-all. The body is
-// optional: without one the caller's own tenant is rotated.
+// optional: the caller's own tenant is rotated, and a body tenant_id naming
+// any other tenant is refused.
 func (h *HandlerContext) RotateScopeKeysHandler(w http.ResponseWriter, r *http.Request) {
-	var req transport.RotateScopeKeysRequest
-	if err := decodeOptionalJSON(r, &req); err != nil {
+	var body struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	if body.TenantID != "" && body.TenantID != callerTenantID(r.Context()) {
+		writeError(w, ErrForbidden, http.StatusForbidden)
 		return
 	}
 	if h.xkmsService == nil {
 		mapKeyOpError(w, xkms.ErrNotInitialized)
 		return
 	}
-	resp, err := h.xkmsService.RotateScopeKeys(r.Context(), &req)
+	resp, err := h.xkmsService.RotateScopeKeys(r.Context(), &transport.RotateScopeKeysRequest{})
 	respondKeyOp(w, resp, err)
 }
 
