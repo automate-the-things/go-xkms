@@ -225,5 +225,21 @@ missing=$(cd "$ROOT" && git ls-files -- '.github/workflows/*.yml' |
 	done)
 eq "no workflow runs softhsm2-util outside the pinned release" "" "$missing"
 
+section "every curl fetch of the toolchain and integration images retries any HTTP error"
+# The toolchain and integration images (ci-registry.sh builds them on a PR
+# runner when main has not published the content tag) are built from the
+# devcontainer Dockerfile. A fetch there without --retry-all-errors fails the
+# whole image on one refused request, as the SoftHSM fetch did (DS-10777).
+DEVCONTAINER="$ROOT/build/docker/devcontainer/Dockerfile"
+fetches=$(grep -vE '^[[:space:]]*#' "$DEVCONTAINER" | grep -E 'curl -[a-zA-Z]*f[a-zA-Z]* ')
+if [ -n "$fetches" ]; then ok "the devcontainer Dockerfile has curl fetches to check"; else no "the devcontainer Dockerfile has curl fetches to check" "curl -f... lines" "none"; fi
+bare=$(printf '%s\n' "$fetches" | grep -v -e '--retry-all-errors')
+eq "every curl fetch retries on any HTTP error" "" "$bare"
+few=$(printf '%s\n' "$fetches" | while read -r line; do
+	n=$(printf '%s\n' "$line" | sed -n 's/.*--retry \([0-9][0-9]*\).*/\1/p')
+	if [ -z "$n" ] || [ "$n" -lt 3 ]; then printf '%s\n' "$line"; fi
+done)
+eq "every curl fetch retries at least 3 times" "" "$few"
+
 printf '\npassed %d, failed %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
