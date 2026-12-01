@@ -293,6 +293,8 @@ func (r *TestRunner) BuildCommandArgs(cmd CommandDefinition, overrides map[strin
 				value = override
 			}
 			args = append(args, value)
+		} else if arg.IsBoolean {
+			args = append(args, "--"+arg.Flag)
 		} else {
 			value := arg.Value
 			if override, ok := overrides[arg.Flag]; ok {
