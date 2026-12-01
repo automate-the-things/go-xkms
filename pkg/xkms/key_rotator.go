@@ -77,6 +77,9 @@ func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick,
 		certified := map[string]map[string]struct{}{}
 		for _, rec := range records {
 			if !rotationDue(rec.Rotation, now) {
+				if result, ok := r.retainDue(ctx, tenant, rec); ok {
+					tick.add(result)
+				}
 				continue
 			}
 			tick.add(r.rotateDue(ctx, store, tenant, rec, now, certified))
@@ -231,26 +234,74 @@ func settleRotation(ctx context.Context, store *keypolicy.Store, tenant, backend
 // versions, and returns the versions it retired, oldest first.
 func (s *XKMSService) retireBeyond(ctx context.Context, backendName, tenant, keyID string, retain int) ([]uint32, error) {
 	var retired []uint32
+	var deleteErr error
 	_, err := s.updateVersionsOf(ctx, backendName, tenant, keyID, &tenant, func(k *versionedKey) (bool, error) {
-		if len(k.record.Versions) <= retain {
-			return false, nil
-		}
-		for _, v := range k.record.Versions[:len(k.record.Versions)-retain] {
-			if v.State == keyversion.StateRetired || v.Number == k.record.Current {
-				continue
-			}
+		for _, n := range retirable(k.record, retain) {
 			// The key material goes before the record says so, as RetireKeyVersion does.
-			if attrs, ok := k.present[v.Number]; ok {
+			if attrs, ok := k.present[n]; ok {
 				if err := k.backend.DeleteKey(ctx, attrs); err != nil {
-					return false, &ErrKeyOperation{Operation: "retire key version", KeyID: keyversion.Name(k.keyID, v.Number), Err: err}
+					deleteErr = &ErrKeyOperation{Operation: "retire key version", KeyID: keyversion.Name(k.keyID, n), Err: err}
+					break
 				}
 			}
-			if err := k.record.Retire(v.Number); err != nil {
-				return false, err
+			if err := k.record.Retire(n); err != nil {
+				deleteErr = err
+				break
 			}
-			retired = append(retired, v.Number)
+			retired = append(retired, n)
 		}
+		// Completed retirements are recorded even when a later one failed.
 		return len(retired) > 0, nil
 	})
-	return retired, err
+	return retired, errors.Join(err, deleteErr)
 }
+
+// retirable returns the versions of rec, oldest first, that retention to
+// retain versions retires: not retired, not current, beyond the newest retain.
+func retirable(rec *keyversion.Record, retain int) []uint32 {
+	if retain <= 0 || len(rec.Versions) <= retain {
+		return nil
+	}
+	var out []uint32
+	for _, v := range rec.Versions[:len(rec.Versions)-retain] {
+		if v.State != keyversion.StateRetired && v.Number != rec.Current {
+			out = append(out, v.Number)
+		}
+	}
+	return out
+}
+
+// retainDue retires the versions of a key that is not due for rotation but
+// still holds more than its RetainVersions, as a failed retirement leaves it.
+// It returns false when the key has nothing to retire.
+func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolicy.Record) (KeyRotatorResult, bool) {
+	rot := rec.Rotation
+	if rot == nil || !rot.Enabled || !rot.AutoRotate || rot.RetainVersions <= 0 {
+		return KeyRotatorResult{}, false
+	}
+	versions := r.svc.keyVersions.load()
+	if versions == nil {
+		return KeyRotatorResult{}, false
+	}
+	result := KeyRotatorResult{TenantID: tenant, KeyRotationResult: transport.KeyRotationResult{Backend: rec.Backend, KeyID: rec.KeyID}}
+	_, backendName, err := r.svc.resolveTenantBackendWithName(rec.Backend, tenant)
+	if err == nil {
+		var vrec *keyversion.Record
+		var found bool
+		if vrec, found, err = versions.Load(ctx, tenant, backendName, rec.KeyID); err == nil && (!found || len(retirable(vrec, int(rot.RetainVersions))) == 0) {
+			return KeyRotatorResult{}, false
+		}
+	}
+	if err == nil {
+		result.Retired, err = r.svc.retireBeyond(ctx, backendName, tenant, rec.KeyID, int(rot.RetainVersions))
+	}
+	result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRetentionOnly
+	if err != nil {
+		result.State, result.Error = transport.KeyRotationFailed, err.Error()
+	}
+	return result, true
+}
+
+// SkipReasonRetentionOnly is the reason of a key not due for rotation whose
+// versions beyond RetainVersions a tick retired.
+const SkipReasonRetentionOnly = "not due; retired versions beyond the retention"
