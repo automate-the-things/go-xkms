@@ -31,10 +31,32 @@
   let typed = $state("");
   let deleteBusy = $state(false);
   let deleteError = $state<string | null>(null);
-  const canDelete = $derived(can("certs", "delete"));
+  let backend = $state("");
+  // DELETE /api/v1/certs/{id} requires certs:revoke.
+  const canDelete = $derived(can("certs", "revoke"));
 
   const entries = $derived(chainEntries(chain, listed));
   const expiry = $derived(certExpiry(info?.not_after));
+
+  // findBackend returns the backend holding the certificate with that backend's certificates.
+  async function findBackend(certId: string): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
+    const client = getSDKClient();
+    const { backends } = await client.backends.list();
+    for (const b of backends) {
+      const certs: CertificateInfo[] = [];
+      try {
+        for (let page = 1; ; page++) {
+          const resp = await client.certs.list(b.id, { page });
+          certs.push(...resp.certificates);
+          if (resp.pagination?.has_more !== true) break;
+        }
+      } catch {
+        continue;
+      }
+      if (certs.some((c) => c.key_id === certId)) return { backend: b.id, certs };
+    }
+    return null;
+  }
 
   async function load(certId: string): Promise<void> {
     loading = true;
@@ -42,11 +64,31 @@
     info = null;
     certPem = "";
     chain = [];
+    listed = [];
+    backend = "";
+    let found: Awaited<ReturnType<typeof findBackend>>;
+    try {
+      found = await findBackend(certId);
+    } catch (e) {
+      if (certId !== id) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      error = `Could not load certificate ${certId}: ${msg}. Check the id and try again.`;
+      loading = false;
+      return;
+    }
+    if (certId !== id) return;
+    if (found === null) {
+      error = `Could not load certificate ${certId}: no backend holds it. Check the id and try again.`;
+      loading = false;
+      return;
+    }
+    backend = found.backend;
+    listed = found.certs;
+    info = listed.find((c) => c.key_id === certId) ?? null;
     const client = getSDKClient();
-    const [got, all, ch] = await Promise.allSettled([
-      client.certs.get(certId, ""),
-      client.certs.list(),
-      client.certs.getChain(certId),
+    const [got, ch] = await Promise.allSettled([
+      client.certs.get(certId, found.backend),
+      client.certs.getChain(certId, found.backend),
     ]);
     if (certId !== id) return;
     if (got.status === "fulfilled") {
@@ -54,10 +96,6 @@
     } else {
       const msg = got.reason instanceof Error ? got.reason.message : String(got.reason);
       error = `Could not load certificate ${certId}: ${msg}. Check the id and try again.`;
-    }
-    if (all.status === "fulfilled") {
-      listed = all.value.certificates;
-      info = listed.find((c) => c.key_id === certId) ?? null;
     }
     // The chain is optional: a certificate without one shows an empty Chain tab.
     chain = ch.status === "fulfilled" ? ch.value.cert_chain_pem : [];
@@ -89,11 +127,11 @@
   }
 
   async function confirmDelete(): Promise<void> {
-    if (typed !== id || !canDelete) return;
+    if (typed !== id || !canDelete || !backend) return;
     deleteBusy = true;
     deleteError = null;
     try {
-      await getSDKClient().certs.delete(id, "");
+      await getSDKClient().certs.delete(id, backend);
       showDelete = false;
       showToast("success", `Deleted certificate ${id}.`);
       navigateTo("/certs");
@@ -120,9 +158,10 @@
   }
 
   async function downloadBundle(): Promise<void> {
+    if (!backend) return;
     bundleBusy = true;
     try {
-      const b = await getSDKClient().certs.tlsBundle(id);
+      const b = await getSDKClient().certs.tlsBundle(id, backend);
       const text = [b.certificate_pem, ...(b.chain_pem ?? [])].join("\n") + "\n";
       downloadText(`${id}-bundle.pem`, text);
       showToast("success", "Downloaded TLS bundle.");
@@ -158,7 +197,7 @@
   <input id="delete-cert-confirm" class="input input-bordered w-full mb-4" autocomplete="off" bind:value={typed} />
   <div class="flex justify-end gap-2">
     <button class="btn btn-sm btn-ghost" onclick={() => (showDelete = false)}>Cancel</button>
-    <button class="btn btn-sm btn-error" disabled={typed !== id || deleteBusy} onclick={confirmDelete}>Delete</button>
+    <button class="btn btn-sm btn-error" disabled={typed !== id || deleteBusy || !backend} onclick={confirmDelete}>Delete</button>
   </div>
 </Modal>
 
@@ -226,7 +265,7 @@
       <div class="flex flex-wrap gap-2 mb-4">
         <button class="btn btn-sm" onclick={copyPem} disabled={!certPem}>Copy PEM</button>
         <button class="btn btn-sm" onclick={downloadPem} disabled={!certPem}>Download PEM</button>
-        <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy}>Download TLS bundle</button>
+        <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy || !backend}>Download TLS bundle</button>
       </div>
       {#if certPem}
         <pre class="bg-base-200 rounded p-3 text-xs overflow-x-auto max-w-3xl">{certPem}</pre>
