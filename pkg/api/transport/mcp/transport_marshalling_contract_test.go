@@ -206,3 +206,60 @@ func TestCopyKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	assert.Equal(t, "dst.example", params.DestKeyID)
 	assert.Equal(t, "RSAES_OAEP_SHA_256", params.Algorithm)
 }
+
+// TestWrapKey_ResultCarriesTheCiphertext pins the response side of wrapKey:
+// the handler answers with xkmsmcp.WrapKeyResult ("wrapped_key"), the
+// transport response field is "wrapped_key_material". Decoding the one into
+// the other directly succeeds with empty material, and xkmsctl then writes a
+// wrapped file with no ciphertext.
+func TestWrapKey_ResultCarriesTheCiphertext(t *testing.T) {
+	var resp *transport.WrapKeyResponse
+	captureParams(t, xkmsmcp.WrapKeyResult{
+		WrappedKey:  []byte("ciphertext"),
+		Algorithm:   "RSAES_OAEP_SHA_256",
+		ImportToken: []byte("token"),
+		Metadata:    map[string]string{"k": "v"},
+	}, func(tr *Transport) error {
+		var err error
+		resp, err = tr.WrapKey(context.Background(), &transport.WrapKeyRequest{
+			Backend:           "software",
+			KeyMaterial:       []byte{0x01},
+			Algorithm:         "RSAES_OAEP_SHA_256",
+			WrappingPublicKey: wrappingKeyDER(t),
+		})
+		return err
+	})
+
+	require.NotNil(t, resp)
+	assert.Equal(t, []byte("ciphertext"), resp.WrappedKeyMaterial)
+	assert.Equal(t, "RSAES_OAEP_SHA_256", resp.Algorithm)
+	assert.Equal(t, []byte("token"), resp.ImportToken)
+	assert.Equal(t, map[string]string{"k": "v"}, resp.Metadata)
+}
+
+// TestExportKey_ResultCarriesTheCiphertext is the exportKey counterpart of
+// TestWrapKey_ResultCarriesTheCiphertext.
+func TestExportKey_ResultCarriesTheCiphertext(t *testing.T) {
+	var resp *transport.ExportKeyResponse
+	captureParams(t, xkmsmcp.ExportKeyResult{
+		WrappedKey:  []byte("ciphertext"),
+		Algorithm:   "RSAES_OAEP_SHA_256",
+		ImportToken: []byte("token"),
+		Metadata:    map[string]string{"k": "v"},
+	}, func(tr *Transport) error {
+		var err error
+		resp, err = tr.ExportKey(context.Background(), &transport.ExportKeyRequest{
+			Backend:   "software",
+			KeyID:     "exported.example",
+			Algorithm: "RSAES_OAEP_SHA_256",
+		})
+		return err
+	})
+
+	require.NotNil(t, resp)
+	assert.Equal(t, "exported.example", resp.KeyID)
+	assert.Equal(t, []byte("ciphertext"), resp.WrappedKeyMaterial)
+	assert.Equal(t, "RSAES_OAEP_SHA_256", resp.Algorithm)
+	assert.Equal(t, []byte("token"), resp.ImportToken)
+	assert.Equal(t, map[string]string{"k": "v"}, resp.Metadata)
+}

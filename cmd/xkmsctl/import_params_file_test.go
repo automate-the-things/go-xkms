@@ -161,12 +161,19 @@ func TestImportChain_CarriesImportToken(t *testing.T) {
 	if !bytes.Equal(wrapped.ImportToken, token) {
 		t.Fatalf("wrapped file ImportToken = %q, want %q", wrapped.ImportToken, token)
 	}
+	if !bytes.Equal(wrapped.WrappedKey, []byte("wrapped-bytes")) {
+		t.Fatalf("wrapped file ciphertext = %q, want the WrapKey response's material", wrapped.WrappedKey)
+	}
 
 	captureStdout(t, func() {
 		keyUnwrapCmd.Run(keyUnwrapCmd, []string{wrappedFile, paramsFile, filepath.Join(dir, "unwrapped.bin")})
 	})
 	if mock.unwrapKeyReq == nil || !bytes.Equal(mock.unwrapKeyReq.ImportToken, token) {
 		t.Fatalf("UnwrapKey request did not carry the import token: %+v", mock.unwrapKeyReq)
+	}
+	// The MCP handler refuses an unwrap without the wrapping public key.
+	if !bytes.Equal(mock.unwrapKeyReq.WrappingPublicKey, der) {
+		t.Fatalf("UnwrapKey request WrappingPublicKey = %x, want the params file's key %x", mock.unwrapKeyReq.WrappingPublicKey, der)
 	}
 
 	if err := keyImportCmd.Flags().Set("key-type", "aes"); err != nil {
