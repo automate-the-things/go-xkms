@@ -341,7 +341,7 @@ func TestPIVFactor_Challenge_TTLOverride(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := New(Config{ChallengeTTLSeconds: configuredTTL})
-			enrollment, err := f.Enroll(ctx, &qrdbsdk.AuthFactorEnrollParams{UserID: "u1"})
+			enrollment, err := f.Enroll(ctx, &qrdbsdk.AuthFactorEnrollParams{UserID: "u1", TenantID: "tenant-t"})
 			if err != nil {
 				t.Fatalf("Enroll: %v", err)
 			}
