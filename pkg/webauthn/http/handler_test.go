@@ -685,6 +685,17 @@ func TestHandler_WithLogger(t *testing.T) {
 	// Test that WithLogger returns the handler
 	result := h.WithLogger(nil)
 	assert.Same(t, h, result)
+	require.NotNil(t, h.logger, "WithLogger(nil) keeps a usable logger")
+
+	// A nil logger must not panic the error paths that log: the storage
+	// failure (Error) and the login-finish failure (Warn) still answer.
+	rec := httptest.NewRecorder()
+	require.NotPanics(t, func() { h.handleServiceError(rec, errors.New("storage down")) })
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	rec = httptest.NewRecorder()
+	require.NotPanics(t, func() { h.handleLoginFinishError(rec, errors.New("bad assertion")) })
+	assert.GreaterOrEqual(t, rec.Code, 400)
 }
 
 // TestHandleServiceError_UnclassifiedLogsCauseAtError proves an error no

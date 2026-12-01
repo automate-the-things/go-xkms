@@ -42,6 +42,9 @@ func NewHandler(service *webauthn.Service) *Handler {
 
 // WithLogger sets a custom logger for the handler.
 func (h *Handler) WithLogger(logger *slog.Logger) *Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	h.logger = logger
 	return h
 }
