@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -72,4 +73,20 @@ func TestKeyDeletionREST_Refusals(t *testing.T) {
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
 	_, err = c.CancelKeyDeletion(ctx, nil)
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
+}
+
+func TestKeyDeletionREST_RefusalStatuses(t *testing.T) {
+	f := newKeyManagementRESTFixture(t)
+	path := wire.KeyActionPath("signer", wire.DeletionAction) + "?backend=software"
+
+	w := f.serve(http.MethodPost, path, `{"backend":"software","key_id":"signer","window_seconds":3600}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code, "short window: %s", w.Body.String())
+
+	w = f.serve(http.MethodDelete, path, "")
+	assert.Equal(t, http.StatusConflict, w.Code, "cancel without pending deletion: %s", w.Body.String())
+
+	w = f.serve(http.MethodPost, path, `{"backend":"software","key_id":"signer"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = f.serve(http.MethodPost, path, `{"backend":"software","key_id":"signer"}`)
+	assert.Equal(t, http.StatusConflict, w.Code, "duplicate schedule: %s", w.Body.String())
 }
