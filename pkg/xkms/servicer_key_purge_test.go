@@ -60,6 +60,29 @@ func TestPurgeAllDueKeysCoversEveryTenant(t *testing.T) {
 	assert.Zero(t, purged, "a second run finds nothing to purge")
 }
 
+func TestPurgeDueKeys_CancelAfterListKeepsTheKey(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+
+	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
+	cancelled := false
+	svc.purgeListedHook = func(keyID string) {
+		if keyID != "signer" || cancelled {
+			return
+		}
+		cancelled = true
+		_, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
+		require.NoError(t, err)
+	}
+
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	assert.True(t, cancelled, "the hook ran between List and the purge")
+	assert.Empty(t, purged)
+	_, err = svc.GetKey(ctx, "software", "signer")
+	require.NoError(t, err, "a key whose deletion was cancelled is kept")
+}
+
 // TestRunKeyPurgePurgesOnEachTick proves the purge loop purges at the time
 // each tick carries and returns when its context ends.
 func TestRunKeyPurgePurgesOnEachTick(t *testing.T) {

@@ -113,31 +113,51 @@ func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.
 		return nil, err
 	}
 	var purged []string
-	for _, rec := range records {
-		if !rec.PurgeDue(now) {
+	for _, listed := range records {
+		if !listed.PurgeDue(now) {
 			continue
 		}
-		k, err := s.resolveKeyIn(ctx, rec.Backend, tenant, rec.KeyID)
-		if errors.Is(err, ErrKeyNotFound) {
-			if err := store.Delete(ctx, tenant, rec.Backend, rec.KeyID); err != nil {
-				return purged, err
-			}
-			purged = append(purged, rec.KeyID)
-			continue
+		if s.purgeListedHook != nil {
+			s.purgeListedHook(listed.KeyID)
 		}
+		done, err := s.purgeIfDue(ctx, store, tenant, listed.Backend, listed.KeyID, now)
 		if err != nil {
 			return purged, err
 		}
-		if err := s.deleteAllVersions(ctx, k); err != nil {
-			return purged, err
+		if done {
+			purged = append(purged, listed.KeyID)
 		}
-		if err := s.deletePolicyRecord(ctx, k); err != nil {
-			return purged, err
-		}
-		decrementKeysTotal(k.backendName)
-		purged = append(purged, rec.KeyID)
 	}
 	return purged, nil
+}
+
+// purgeIfDue destroys one key under its record's lock when the reloaded record is still due.
+func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, now time.Time) (bool, error) {
+	unlock := store.Lock(tenant, backend, keyID)
+	defer unlock()
+
+	rec, found, err := store.Load(ctx, tenant, backend, keyID)
+	if err != nil {
+		return false, err
+	}
+	if !found || !rec.PurgeDue(now) {
+		return false, nil
+	}
+	k, err := s.resolveKeyIn(ctx, backend, tenant, keyID)
+	if errors.Is(err, ErrKeyNotFound) {
+		return true, store.Delete(ctx, tenant, backend, keyID)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := s.deleteAllVersions(ctx, k); err != nil {
+		return false, err
+	}
+	if err := store.Delete(ctx, tenant, k.backendName, k.keyID); err != nil {
+		return false, err
+	}
+	decrementKeysTotal(k.backendName)
+	return true, nil
 }
 
 // PurgeAllDueKeys runs PurgeDueKeys for every tenant holding a policy
