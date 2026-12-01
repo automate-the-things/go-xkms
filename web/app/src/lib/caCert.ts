@@ -73,6 +73,18 @@ export function expiryState(notBefore: string, notAfter: string, now: number = D
   };
 }
 
+
+/** Milliseconds from now until the expiry state or its day count next changes, or null when it never does. */
+export function nextExpiryChange(notBefore: string, notAfter: string, now: number = Date.now()): number | null {
+  const start = Date.parse(notBefore);
+  const end = Date.parse(notAfter);
+  if (Number.isNaN(start) || Number.isNaN(end)) return null;
+  if (now < start) return start - now;
+  if (now >= end) return null;
+  const remainder = (end - now) % DAY_MS;
+  return remainder === 0 ? DAY_MS : remainder;
+}
+
 /** pemBodyToDER extracts the DER bytes of the first PEM block in text. */
 export function pemBodyToDER(pem: string): Uint8Array<ArrayBuffer> | null {
   const match = /-----BEGIN [^-]+-----([\s\S]*?)-----END [^-]+-----/.exec(pem);

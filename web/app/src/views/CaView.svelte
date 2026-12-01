@@ -5,7 +5,9 @@
   import Alert from "$components/Alert.svelte";
   import EmptyState from "$components/EmptyState.svelte";
   import { can } from "$stores/session.svelte.ts";
-  import { expiryState, sha256Fingerprint } from "$lib/caCert.ts";
+  import { expiryState, nextExpiryChange, sha256Fingerprint } from "$lib/caCert.ts";
+
+  const MAX_TIMER_MS = 2_147_483_647;
   import {
     decodePEM,
     encodePEM,
@@ -41,7 +43,17 @@
   let error = $state<string | null>(null);
   let loading = $state(can("certs", "read"));
   const hasCert = $derived(caCert !== null && caCert.certificate_pem !== "");
-  const expiry = $derived(caCert === null ? null : expiryState(caCert.not_before, caCert.not_after));
+  let now = $state(Date.now());
+  const expiry = $derived(caCert === null ? null : expiryState(caCert.not_before, caCert.not_after, now));
+
+  // Re-render the expiry state at the next validity boundary or day-count change.
+  $effect(() => {
+    if (caCert === null) return;
+    const delay = nextExpiryChange(caCert.not_before, caCert.not_after, now);
+    if (delay === null) return;
+    const timer = setTimeout(() => (now = Date.now()), Math.min(delay, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  });
 
   type Tab = "issue" | "csr" | "revoke";
   let tab = $state<Tab>("issue");
@@ -83,6 +95,7 @@
     fingerprint = null;
     try {
       caCert = await getSDKClient().ca.certificate();
+      now = Date.now();
       if (caCert.certificate_pem !== "") {
         fingerprint = await sha256Fingerprint(decodePEM(caCert.certificate_pem)).catch(() => null);
       }
