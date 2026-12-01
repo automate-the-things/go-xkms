@@ -11,7 +11,15 @@
   import WrapPanel from "$components/keys/WrapPanel.svelte";
   import DerivePanel from "$components/keys/DerivePanel.svelte";
   import TransferPanel from "$components/keys/TransferPanel.svelte";
-  import type { KeyInfo } from "@go-xkms/sdk";
+  import {
+    KEY_OPERATIONS,
+    KEY_TABS,
+    visibleKeyTabs,
+    visibleOperations,
+    type KeyOperation,
+    type KeyTab,
+  } from "$lib/keyDetailTabs.ts";
+  import type { KeyInfo, KeyVersionInfo, KeyVersionState } from "@go-xkms/sdk";
 
   interface Props {
     keyInfo: KeyInfo;
@@ -22,22 +30,75 @@
   }
   let { keyInfo, allKeys, onClose, onChanged }: Props = $props();
 
-  type Tab =
-    | "overview"
-    | "sign"
-    | "verify"
-    | "encrypt"
-    | "decrypt"
-    | "wrap"
-    | "derive"
-    | "transfer"
-    | "advanced";
-  let tab = $state<Tab>("overview");
+  const tabs = $derived(visibleKeyTabs(keyInfo, can));
+  let chosen = $state<KeyTab>("overview");
+  const tab = $derived<KeyTab>(tabs.includes(chosen) ? chosen : "overview");
+  const ops = $derived(visibleOperations(keyInfo, can));
+  let chosenOp = $state<KeyOperation | null>(null);
+  const op = $derived<KeyOperation | undefined>(chosenOp !== null && ops.includes(chosenOp) ? chosenOp : ops[0]);
 
-  // Decryption is symmetric-only: encrypt-asym is one-way by design, and the
-  // private half of an asymmetric key is used through sign and unwrap, both of
-  // which are separately authorized.
-  const symmetric = $derived(keyInfo.key_type === "symmetric");
+  function tabLabel(id: KeyTab): string {
+    return KEY_TABS.find((t) => t.id === id)?.label ?? id;
+  }
+
+  function opLabel(id: KeyOperation): string {
+    return KEY_OPERATIONS.find((o) => o.id === id)?.label ?? id;
+  }
+
+  // Arrow keys, Home and End move between the tabs of one tab list.
+  function arrowNav<T extends string>(e: KeyboardEvent, list: T[], current: T, pick: (t: T) => void, prefix: string): void {
+    const i = list.indexOf(current);
+    let next = i;
+    if (e.key === "ArrowRight") next = (i + 1) % list.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    else return;
+    e.preventDefault();
+    const t = list[next];
+    if (t === undefined) return;
+    pick(t);
+    document.getElementById(`${prefix}${t}`)?.focus();
+  }
+
+  // Versions section: read-only list of the open key's versions.
+  let versions = $state<KeyVersionInfo[] | null>(null);
+  let versionsErr = $state<string | null>(null);
+  let versionsFor = "";
+
+  async function loadVersions(id: string, backend: string): Promise<void> {
+    versionsErr = null;
+    try {
+      const resp = await getSDKClient().keys.versions.list(id, backend);
+      versions = resp.versions;
+    } catch (e) {
+      versionsErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // Overview state is the current version's; created is the first version's.
+  const currentVersion = $derived(versions?.find((v) => v.current));
+  const firstCreated = $derived(
+    versions?.slice().sort((a, b) => a.version - b.version).find((v) => v.created_at)?.created_at ?? "",
+  );
+  const stateLabel = $derived(
+    currentVersion ? currentVersion.state.charAt(0).toUpperCase() + currentVersion.state.slice(1) : "",
+  );
+
+  $effect(() => {
+    if ((tab !== "overview" && tab !== "versions") || !tabs.includes("versions")) return;
+    const k = `${keyInfo.backend}/${keyInfo.key_id}`;
+    if (k === versionsFor) return;
+    versionsFor = k;
+    versions = null;
+    void loadVersions(keyInfo.key_id, keyInfo.backend);
+  });
+
+  const versionStateClass: Record<KeyVersionState, string> = {
+    enabled: "text-verdigris-text",
+    disabled: "text-ochre-text",
+    retired: "text-wax-text",
+  };
 
   // Sign panel.
   let signData = $state("");
@@ -189,37 +250,62 @@
         <button class="btn btn-ghost btn-sm btn-square" aria-label="Close" onclick={onClose}>✕</button>
       </div>
 
-      <div role="tablist" class="tabs tabs-bordered mb-4">
-        <button role="tab" class="tab" class:tab-active={tab === "overview"} onclick={() => (tab = "overview")}>Overview</button>
-        {#if can("keys", "sign")}
-          <button role="tab" class="tab" class:tab-active={tab === "sign"} onclick={() => (tab = "sign")}>Sign</button>
-        {/if}
-        {#if can("keys", "verify")}
-          <button role="tab" class="tab" class:tab-active={tab === "verify"} onclick={() => (tab = "verify")}>Verify</button>
-        {/if}
-        {#if can("keys", "encrypt")}
-          <button role="tab" class="tab" class:tab-active={tab === "encrypt"} onclick={() => (tab = "encrypt")}>Encrypt</button>
-        {/if}
-        {#if symmetric && can("keys", "decrypt")}
-          <button role="tab" class="tab" class:tab-active={tab === "decrypt"} onclick={() => (tab = "decrypt")}>Decrypt</button>
-        {/if}
-        {#if can("keys", "wrap")}
-          <button role="tab" class="tab" class:tab-active={tab === "wrap"} onclick={() => (tab = "wrap")}>Wrap</button>
-        {/if}
-        {#if can("keys", "derive")}
-          <button role="tab" class="tab" class:tab-active={tab === "derive"} onclick={() => (tab = "derive")}>Derive</button>
-        {/if}
-        <button role="tab" class="tab" class:tab-active={tab === "transfer"} onclick={() => (tab = "transfer")}>Transfer</button>
-        <button role="tab" class="tab" class:tab-active={tab === "advanced"} onclick={() => (tab = "advanced")}>Advanced</button>
+      <div role="tablist" aria-label="Key sections" class="tabs tabs-bordered mb-4">
+        {#each tabs as t (t)}
+          <button
+            role="tab"
+            id={`kd-tab-${t}`}
+            class="tab"
+            class:tab-active={tab === t}
+            aria-selected={tab === t}
+            aria-controls="kd-panel"
+            tabindex={tab === t ? 0 : -1}
+            onclick={() => (chosen = t)}
+            onkeydown={(e) => arrowNav(e, tabs, tab, (n) => (chosen = n), "kd-tab-")}>{tabLabel(t)}</button
+          >
+        {/each}
       </div>
 
+      <div role="tabpanel" id="kd-panel" aria-labelledby={`kd-tab-${tab}`}>
       {#if tab === "overview"}
-        {#if keyInfo.public_key_pem}
-          <div class="mb-4">
-            <div class="text-xs uppercase text-base-content/60 mb-1">Public key</div>
-            <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto">{keyInfo.public_key_pem}</pre>
-          </div>
+        <div class="flex items-start gap-4">
+          <FingerprintGlyph fingerprint={keyInfo.key_id} size={48} decorative />
+          <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            {#if stateLabel}<dt class="text-base-content/60">State</dt><dd>{stateLabel}</dd>{/if}
+            <dt class="text-base-content/60">Algorithm</dt><dd>{keyInfo.algorithm}</dd>
+            <dt class="text-base-content/60">Type</dt><dd>{keyInfo.key_type}</dd>
+            <dt class="text-base-content/60">Backend</dt><dd>{keyInfo.backend}</dd>
+            {#if keyInfo.key_version !== undefined}<dt class="text-base-content/60">Version</dt><dd>{keyInfo.key_version}</dd>{/if}
+            {#if firstCreated}<dt class="text-base-content/60">Created</dt><dd>{firstCreated}</dd>{/if}
+          </dl>
+        </div>
+      {:else if tab === "versions"}
+        {#if versionsErr}<Alert kind="error"><span>{versionsErr}</span></Alert>{/if}
+        {#if versions === null && !versionsErr}
+          <p class="text-sm text-base-content/60">Loading versions…</p>
+        {:else if versions !== null && versions.length === 0}
+          <p class="text-sm text-base-content/60">This key has no recorded versions.</p>
+        {:else if versions !== null}
+          <table class="table table-sm">
+            <thead><tr><th>Version</th><th>State</th><th>Created</th></tr></thead>
+            <tbody>
+              {#each versions as v (v.version)}
+                <tr>
+                  <td>{v.version}{#if v.current} <span class="badge badge-sm ml-1">Current</span>{/if}</td>
+                  <td class={versionStateClass[v.state]}>{v.state.charAt(0).toUpperCase() + v.state.slice(1)}</td>
+                  <td>{v.created_at ?? "Not recorded"}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
         {/if}
+      {:else if tab === "public-key"}
+        {#if keyInfo.public_key_pem}
+          <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto">{keyInfo.public_key_pem}</pre>
+        {:else}
+          <p class="text-sm text-base-content/60">The backend did not return a public key for this key.</p>
+        {/if}
+      {:else if tab === "lifecycle"}
         <div class="flex gap-2">
           {#if can("keys", "rotate")}
             <button class="btn btn-sm" onclick={rotate} disabled={opBusy}>Rotate</button>
@@ -228,7 +314,24 @@
             <button class="btn btn-sm btn-error btn-outline" onclick={del} disabled={opBusy}>Delete</button>
           {/if}
         </div>
-      {:else if tab === "sign"}
+      {:else if tab === "operations"}
+        <div role="tablist" aria-label="Operations" class="tabs tabs-bordered tabs-sm mb-4 flex-wrap">
+          {#each ops as o (o)}
+            <button
+              role="tab"
+              id={`kd-op-${o}`}
+              class="tab"
+              class:tab-active={op === o}
+              aria-selected={op === o}
+              aria-controls="kd-op-panel"
+              tabindex={op === o ? 0 : -1}
+              onclick={() => (chosenOp = o)}
+              onkeydown={(e) => arrowNav(e, ops, op ?? o, (n) => (chosenOp = n), "kd-op-")}>{opLabel(o)}</button
+            >
+          {/each}
+        </div>
+        <div role="tabpanel" id="kd-op-panel" aria-labelledby={`kd-op-${op}`}>
+      {#if op === "sign"}
         <div class="space-y-3">
           <label class="form-control">
             <span class="label-text">Message</span>
@@ -249,7 +352,7 @@
             </div>
           {/if}
         </div>
-      {:else if tab === "verify"}
+      {:else if op === "verify"}
         <div class="space-y-3">
           <label class="form-control">
             <span class="label-text">Message</span>
@@ -273,17 +376,17 @@
             </Alert>
           {/if}
         </div>
-      {:else if tab === "encrypt"}
+      {:else if op === "encrypt"}
         <EncryptPanel {keyInfo} />
-      {:else if tab === "decrypt"}
+      {:else if op === "decrypt"}
         <DecryptPanel {keyInfo} />
-      {:else if tab === "wrap"}
+      {:else if op === "wrap"}
         <WrapPanel {keyInfo} {allKeys} {onChanged} />
-      {:else if tab === "derive"}
+      {:else if op === "derive"}
         <DerivePanel {keyInfo} />
-      {:else if tab === "transfer"}
+      {:else if op === "transfer"}
         <TransferPanel {keyInfo} {onChanged} />
-      {:else if tab === "advanced"}
+      {:else if op === "attestation"}
         <div class="space-y-4">
           {#if advErr}<Alert kind="error"><span>{advErr}</span></Alert>{/if}
 
@@ -317,6 +420,9 @@
 
         </div>
       {/if}
+        </div>
+      {/if}
+      </div>
     </div>
   </div>
 </div>
