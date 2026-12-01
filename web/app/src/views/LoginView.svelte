@@ -19,8 +19,9 @@
 
   // Every rejection on begin or finish shares one message, so the screen cannot reveal which accounts exist.
   const REJECTED = "Sign-in failed. Check your details and try again.";
+  // WebAuthn reports a closed prompt and an unknown account's missing credential alike.
   const CANCELLED =
-    "The passkey prompt was closed before sign-in finished. Select Sign in with passkey to try again.";
+    "Sign-in failed. Check your details and try again. If you closed the passkey prompt, select Sign in with passkey to try again.";
   const EMPTY_EMAIL = "Enter your email address to sign in with a passkey.";
   const NO_TOKEN =
     "Sign-in did not return a session. Try again, and if it happens again ask your administrator.";
