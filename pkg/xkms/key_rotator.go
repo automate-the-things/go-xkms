@@ -2,7 +2,10 @@ package xkms
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -183,9 +186,11 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 // SkipReasonRotationClaimed says another tick claimed the key's rotation.
 const SkipReasonRotationClaimed = "another tick is rotating the key"
 
-// rotationClaim is a claimed rotation: the deadline it rotates and its lease epoch.
+// rotationClaim is a held rotation lease: the deadline it rotates and the owner token of this tick.
 type rotationClaim struct {
-	deadline, epoch int64
+	deadline  int64
+	owner     string
+	claimedAt time.Time
 }
 
 // claimRotation claims the rotation of the due key on the shared store and
@@ -193,8 +198,12 @@ type rotationClaim struct {
 // left alone until the rotation succeeds. A nil claim means another tick holds
 // the rotation or the key is no longer due.
 func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, now time.Time) (*rotationClaim, int32, error) {
-	claim := &rotationClaim{deadline: due.Rotation.NextRotation, epoch: rotationEpoch(now)}
-	ok, err := store.ClaimRotation(ctx, tenant, due.Backend, due.KeyID, claim.deadline, claim.epoch)
+	owner := make([]byte, 16)
+	if _, err := rand.Read(owner); err != nil {
+		return nil, 0, err
+	}
+	claim := &rotationClaim{deadline: due.Rotation.NextRotation, owner: hex.EncodeToString(owner), claimedAt: time.Now()}
+	ok, err := store.ClaimRotation(ctx, tenant, due.Backend, due.KeyID, claim.owner, now, KeyRotationLease)
 	if err != nil || !ok {
 		return nil, 0, err
 	}
@@ -211,19 +220,21 @@ func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, d
 // epoch and the next tick after it claims the rotation again.
 const KeyRotationLease = 15 * time.Minute
 
-// rotationEpoch returns the lease epoch now falls in.
-func rotationEpoch(now time.Time) int64 {
-	return now.Unix() / int64(KeyRotationLease/time.Second)
-}
-
 // release removes the claim from the shared store.
 func (c *rotationClaim) release(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record) error {
-	return store.ReleaseRotation(ctx, tenant, due.Backend, due.KeyID, c.deadline, c.epoch)
+	return store.ReleaseRotation(ctx, tenant, due.Backend, due.KeyID, c.owner)
 }
 
 // settleRotation sets the deadline one interval past the tick's now, over the
 // one the rotation set from the wall clock, and releases the claim.
 func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, claim *rotationClaim, now time.Time) error {
+	held, err := store.HoldsRotation(ctx, tenant, due.Backend, due.KeyID, claim.owner, now.Add(time.Since(claim.claimedAt)))
+	if err == nil && !held {
+		err = fmt.Errorf("rotation lease of %q expired before the deadline was moved", due.KeyID)
+	}
+	if err != nil {
+		return err
+	}
 	unlock := store.Lock(tenant, due.Backend, due.KeyID)
 	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
 	if err == nil && found && rec.Rotation != nil && rec.Rotation.AutoRotate {
