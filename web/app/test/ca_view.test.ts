@@ -13,6 +13,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import type { GetCACertificateResponse } from "@go-xkms/sdk";
 import { textToB64 } from "../src/lib/b64.ts";
 
@@ -162,6 +163,30 @@ describe("CA certificate expiry state", () => {
     const card = await screen.findByRole("region", { name: "CA certificate" });
     return within(card).getByTestId("ca-expiry");
   }
+
+  it("follows the clock across the warning and expiry boundaries while mounted", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(Date.parse(NOT_AFTER) - 30 * DAY - 1);
+    m.certificate.mockResolvedValue(caCert());
+    render(CaView);
+    const card = await screen.findByRole("region", { name: "CA certificate" });
+    const el = (): HTMLElement => within(card).getByTestId("ca-expiry");
+    expect(el().textContent).toContain("Valid");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(el().textContent).toContain("Expires in 30 days");
+    expect(el().className).toContain("badge-warning");
+
+    await vi.advanceTimersByTimeAsync(29 * DAY);
+    await tick();
+    expect(el().textContent).toContain("Expires in 1 day");
+
+    await vi.advanceTimersByTimeAsync(DAY);
+    await tick();
+    expect(el().textContent).toContain("Expired");
+    expect(el().className).toContain("badge-error");
+  });
 
   it("is valid more than 30 days before expiry", async () => {
     const el = await stateAt(Date.parse(NOT_AFTER) - 30 * DAY - 1);
