@@ -127,6 +127,47 @@ func TestCORSOptionsValidate_HostSyntax(t *testing.T) {
 	}
 }
 
+// A host whose last label is a number is an IPv4 address to a browser's
+// URL parser (WHATWG "ends in a number"): it either fails to parse or is
+// re-serialised as dotted decimal, so only canonical dotted-decimal IPv4
+// can match the Origin a browser sends.
+func TestCORSOptionsValidate_NumericHost(t *testing.T) {
+	for _, origin := range []string{
+		"https://192.0.2.1",
+		"https://0.0.0.0",
+		"https://255.255.255.255:8443",
+		"https://1.example",
+		"https://app.1x",
+	} {
+		t.Run("valid "+origin, func(t *testing.T) {
+			require.NoError(t, (&CORSOptions{AllowedOrigins: []string{origin}}).Validate())
+		})
+	}
+
+	for _, origin := range []string{
+		"https://256.1.1.1",
+		"https://999.999.999.999",
+		"https://1.1.1.256:8443",
+		"https://1.2.3",
+		"https://127.1",
+		"https://4294967295",
+		"https://1.2.3.4.5",
+		"https://010.0.0.1",
+		"https://0x7f.0.0.1",
+		"https://127.0.0.0x1",
+		"https://app.example.0x",
+		"https://app.123",
+		"https://1.2.3.4.",
+	} {
+		t.Run("refused "+origin, func(t *testing.T) {
+			err := (&CORSOptions{AllowedOrigins: []string{"https://ok.example", origin}}).Validate()
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidCORSOrigin)
+			require.Contains(t, err.Error(), "IPv4")
+		})
+	}
+}
+
 // TestNewServer_RefusesWildcardCORS pins #2331: NewServer refuses "*".
 func TestNewServer_RefusesWildcardCORS(t *testing.T) {
 	cfg := &Config{
