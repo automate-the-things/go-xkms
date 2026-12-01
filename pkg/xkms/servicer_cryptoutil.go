@@ -141,8 +141,12 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	if err != nil {
 		return nil, err
 	}
-	// Each ciphertext is one decryption.
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpDecrypt, keyUse{trial: true}, make([]uint64, len(req.Items))...); err != nil {
+	// Each ciphertext is one decryption, selecting its versions as decryptVersioned does.
+	uses := make([]keyUse, len(req.Items))
+	for i, item := range req.Items {
+		uses[i] = keyUse{requested: item.KeyVersion, trial: decryptionAuthenticated(k.representative(), &transport.DecryptRequest{})}
+	}
+	if err := s.admitKeyUses(ctx, k, keypolicy.OpDecrypt, uses, make([]uint64, len(req.Items))...); err != nil {
 		return nil, err
 	}
 

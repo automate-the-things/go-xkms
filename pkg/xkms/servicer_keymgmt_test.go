@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -36,6 +37,7 @@ func keyManagementService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 	return svc

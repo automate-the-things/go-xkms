@@ -336,9 +336,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyVersions != nil {
 		svc.SetKeyVersionStore(st.KeyVersions)
 	}
+	svc.SetKeyUseAuditLogger(st.KeyUseAudit)
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
-		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)

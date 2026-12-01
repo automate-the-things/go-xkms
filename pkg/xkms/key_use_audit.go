@@ -71,8 +71,9 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, version, outcome, reason string) error {
 	sink := s.keyUseAudit.load()
 	if sink == nil {
-		return nil
+		return ErrKeyUseAuditNotConfigured
 	}
+	tenant := qrdbsdk.NormalizeTenantID(k.tenant)
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),
 		Subject:    callerSubject(ctx),
@@ -80,8 +81,9 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 		Resource:   "keys",
 		ResourceID: k.keyID,
 		Outcome:    outcome,
+		TenantID:   tenant,
 		Details: map[string]string{
-			"tenant":    qrdbsdk.NormalizeTenantID(k.tenant),
+			"tenant":    tenant,
 			"backend":   k.backendName,
 			"key_id":    k.keyID,
 			"version":   version,

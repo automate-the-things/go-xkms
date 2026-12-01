@@ -146,22 +146,33 @@ type keyUse struct {
 	trial bool
 }
 
-// versions is the audit record of the versions use selects in k: the named
-// one, every enabled one for a trial, else the current one.
-func (u keyUse) versions(k *versionedKey) string {
+// selected lists the versions use selects in k: the named one, every enabled
+// one for a trial, else the current one.
+func (u keyUse) selected(k *versionedKey) []uint32 {
 	if u.requested != 0 {
-		return fmt.Sprint(u.requested)
+		return []uint32{u.requested}
 	}
 	if k.record == nil {
-		return ""
+		return nil
 	}
 	if !u.trial {
-		return fmt.Sprint(k.record.Current)
+		return []uint32{k.record.Current}
 	}
-	enabled := k.record.Enabled()
-	names := make([]string, 0, len(enabled))
-	for _, n := range enabled {
-		names = append(names, fmt.Sprint(n))
+	return k.record.Enabled()
+}
+
+// keyUseVersions is the audit record of the versions uses select in k, each
+// listed once in first-selected order.
+func keyUseVersions(k *versionedKey, uses []keyUse) string {
+	seen := make(map[uint32]bool)
+	var names []string
+	for _, u := range uses {
+		for _, n := range u.selected(k) {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, fmt.Sprint(n))
+			}
+		}
 	}
 	return strings.Join(names, ",")
 }
@@ -169,16 +180,23 @@ func (u keyUse) versions(k *versionedKey) string {
 // admitKeyUse is admitKey for a use selecting its versions as use says, and
 // records those versions in the key-use audit event.
 func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, sizes ...uint64) error {
-	store := s.keyPolicies.load()
-	if store == nil {
+	return s.admitKeyUses(ctx, k, op, []keyUse{use}, sizes...)
+}
+
+// admitKeyUses is admitKeyUse for a request carrying several uses, such as a
+// batch; with no policy store the use is an implicit allow, still audited.
+func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, uses []keyUse, sizes ...uint64) error {
+	var err error
+	if store := s.keyPolicies.load(); store != nil {
+		err = s.admitKeyDecision(ctx, store, k, op, sizes...)
+	} else if s.keyUseAudit.load() == nil {
 		return nil
 	}
-	err := s.admitKeyDecision(ctx, store, k, op, sizes...)
 	outcome, reason, decided := keyUseDecision(err)
 	if !decided {
 		return err
 	}
-	if auditErr := s.auditKeyUse(ctx, k, op, use.versions(k), outcome, reason); auditErr != nil {
+	if auditErr := s.auditKeyUse(ctx, k, op, keyUseVersions(k, uses), outcome, reason); auditErr != nil {
 		return auditErr
 	}
 	return err
