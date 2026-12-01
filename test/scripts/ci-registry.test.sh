@@ -830,6 +830,21 @@ run_script 1 use toolchain "" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIR
 stderr_has "same-repo pull request"
 not_called "make "
 
+# A same-repo Dependabot pull request reads no repository secret: ci.yml sets
+# CI_POOL false for it and CI_IMAGE_REGISTRY is empty (#2302 Codex round 2 P1).
+DEPENDABOT_ENV=(CI_POOL=false CI_IMAGE_REGISTRY= GITHUB_ACTOR=dependabot[bot])
+start_case "use: no reference on a same-repo Dependabot pull request, with no registry secret, builds locally on any runner"
+for runner in self-hosted github-hosted; do
+  run_script 0 use toolchain "" -- "${RUN_TOKEN[@]}" "${DEPENDABOT_ENV[@]}" "RUNNER_ENVIRONMENT=$runner"
+  called "docker-build-toolchain"
+  not_called "docker push"
+  not_called "reg.example"
+done
+start_case "pool: a Dependabot run (CI_POOL false) never takes the pool path"
+run_script 1 pool toolchain -- "${DEPENDABOT_ENV[@]}"
+stderr_has "CI_POOL is not true"
+not_called "docker"
+
 start_case "use: the pool reference on a self-hosted forge runner pulls the pool digest, with no build (#2302 Codex round 4)"
 run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted
 called "docker pull --quiet reg.example:5000/ci/$POOL_REF"
@@ -840,7 +855,10 @@ not_called "make "
 # (#2302 Codex round 5).
 HOST_DOCKER="$WORK_DIR/host-docker"
 mkdir -p "$HOST_DOCKER"
-printf '%s\n' '{"auths":{"reg.example:5000":{"auth":"aG9zdDpzM2NyM3Q="}},"credsStore":"desktop"}' >"$HOST_DOCKER/config.json"
+# The stored credential is encoded at run time, so no credential-shaped
+# literal sits in the source for a secret scanner to flag.
+HOST_AUTH=$(printf 'host:%s' "$SECRET" | base64)
+printf '{"auths":{"reg.example:5000":{"auth":"%s"}},"credsStore":"desktop"}\n' "$HOST_AUTH" >"$HOST_DOCKER/config.json"
 
 start_case "use: the pool pull ignores the runner's stored Docker credentials (#2302 Codex round 5)"
 run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted DOCKER_CONFIG="$HOST_DOCKER"

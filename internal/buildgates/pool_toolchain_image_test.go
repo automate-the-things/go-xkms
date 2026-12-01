@@ -29,7 +29,46 @@ const (
 	poolSecretEnv   = "CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}"
 	sameRepoPR      = "github.event.pull_request.head.repo.full_name == github.repository"
 	poolRunnerLabel = `"bigdisk-docker"`
+	// notDependabot keeps a Dependabot run off the pool path: Dependabot runs
+	// read no repository Actions secret, so CI_IMAGE_REGISTRY is empty there
+	// (#2302 Codex round 2 P1).
+	notDependabot = "github.actor != 'dependabot[bot]'"
 )
+
+// TestDependabotPRsKeepTheSecretFreePath: a same-repo Dependabot pull
+// request never takes the pool path (CI_POOL false, ci-images off the
+// self-hosted pool), so it keeps the resolve or local-build fallback that
+// needs no secret.
+func TestDependabotPRsKeepTheSecretFreePath(t *testing.T) {
+	src := readWorkflow(t)
+	poolLine := regexp.MustCompile(`(?m)^  CI_POOL: [^\n]*$`).FindString(src)
+	if poolLine == "" {
+		t.Fatal("workflow env has no CI_POOL")
+	}
+	if !strings.Contains(poolLine, sameRepoPR) || !strings.Contains(poolLine, notDependabot) {
+		t.Errorf("CI_POOL does not exclude Dependabot runs: %s", poolLine)
+	}
+	job := jobBlock(src, "ci-images")
+	if job == "" {
+		t.Fatal("no ci-images job")
+	}
+	found := false
+	for _, line := range strings.Split(job, "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.HasPrefix(trim, "runs-on:") {
+			continue
+		}
+		found = true
+		pool := strings.Index(trim, poolRunnerLabel)
+		guard := strings.Index(trim, notDependabot)
+		if pool < 0 || guard < 0 || guard > pool {
+			t.Errorf("ci-images takes the self-hosted pool for a Dependabot run: %s", trim)
+		}
+	}
+	if !found {
+		t.Error("ci-images has no runs-on")
+	}
+}
 
 // aptGetWord finds apt-get as a command word (not apt-get-something).
 var aptGetWord = regexp.MustCompile(`(^|[^A-Za-z0-9_/-])apt-get([^A-Za-z0-9_-]|$)`)
