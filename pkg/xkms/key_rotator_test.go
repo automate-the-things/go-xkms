@@ -372,6 +372,54 @@ func TestKeyRotatorTick_ConcurrentTicksRotateOnce(t *testing.T) {
 	assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
 }
 
+// TestKeyRotatorTick_ClaimHeldByAnotherNode proves a rotation claimed through
+// another store on the shared datastore is not rotated again, and that the
+// claim leaves the enforced deadline alone: the overdue key stays refused
+// until a rotation succeeds, which a later lease epoch lets this node do.
+func TestKeyRotatorTick_ClaimHeldByAnotherNode(t *testing.T) {
+	ctx := context.Background()
+	svc := rotatorService(t)
+	daos := testutil.NewMemoryDAOFactory()
+	local, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(local)
+	other, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+
+	now := time.Unix(1_900_000_000, 0)
+	deadline := now.Unix() - 60
+	genKey(t, svc, "", "k", "ecdsa", 0)
+	rec := keypolicy.Implicit("k", "software")
+	rot := autoRotate(deadline)
+	rec.Rotation = &rot
+	rec.Policy = &keypolicy.Policy{RotationRequired: true}
+	require.NoError(t, local.Put(ctx, "", rec))
+	held, err := other.ClaimRotation(ctx, "", "software", "k", deadline, rotationEpoch(now))
+	require.NoError(t, err)
+	require.True(t, held)
+
+	tick, err := NewKeyRotator(svc).Tick(ctx, now)
+	require.NoError(t, err)
+	require.Len(t, tick.Results, 1)
+	assert.Equal(t, transport.KeyRotationSkipped, tick.Results[0].State)
+	assert.Equal(t, SkipReasonRotationClaimed, tick.Results[0].Reason)
+	assert.Equal(t, uint32(1), versionOf(t, svc, "", "k"))
+	assert.Equal(t, deadline, rotationOf(t, svc, "", "k").NextRotation, "a claim does not move the deadline")
+	loaded, _, err := local.Load(ctx, "", "software", "k")
+	require.NoError(t, err)
+	assert.Error(t, loaded.Check("", keypolicy.OpSign, 0, now), "the overdue key stays refused while the rotation is claimed")
+
+	later := now.Add(KeyRotationLease)
+	tick, err = NewKeyRotator(svc).Tick(ctx, later)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tick.Rotated, "an unfinished claim expires with its lease epoch")
+	assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
+	assert.Equal(t, later.Unix()+3600, rotationOf(t, svc, "", "k").NextRotation)
+	loaded, _, err = local.Load(ctx, "", "software", "k")
+	require.NoError(t, err)
+	assert.NoError(t, loaded.Check("", keypolicy.OpSign, 0, later))
+}
+
 // TestKeyRotatorTick_NeedsPolicyStore proves a tick without a key policy
 // store is refused.
 func TestKeyRotatorTick_NeedsPolicyStore(t *testing.T) {
