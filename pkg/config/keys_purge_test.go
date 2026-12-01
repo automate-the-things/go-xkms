@@ -14,42 +14,13 @@
 package config
 
 import (
+	"reflect"
 	"testing"
-	"time"
 )
 
-// TestLoad_KeysPurgeInterval proves keys.purge_interval defaults to
-// DefaultKeyPurgeInterval and the environment can set or disable it.
-func TestLoad_KeysPurgeInterval(t *testing.T) {
-	t.Run("defaults layer", func(t *testing.T) {
-		cfg, err := Load(writeServerConfig(t, ""))
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if cfg.Keys.PurgeInterval != DefaultKeyPurgeInterval {
-			t.Fatalf("Keys.PurgeInterval = %v, want %v", cfg.Keys.PurgeInterval, DefaultKeyPurgeInterval)
-		}
-	})
-
-	t.Run("environment sets it", func(t *testing.T) {
-		t.Setenv("XKMS_KEYS_PURGE_INTERVAL", "5m")
-		cfg, err := Load(writeServerConfig(t, ""))
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if cfg.Keys.PurgeInterval != 5*time.Minute {
-			t.Fatalf("Keys.PurgeInterval = %v, want 5m", cfg.Keys.PurgeInterval)
-		}
-	})
-
-	t.Run("zero disables it", func(t *testing.T) {
-		t.Setenv("XKMS_KEYS_PURGE_INTERVAL", "0s")
-		cfg, err := Load(writeServerConfig(t, ""))
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if cfg.Keys.PurgeInterval != 0 {
-			t.Fatalf("Keys.PurgeInterval = %v, want 0", cfg.Keys.PurgeInterval)
-		}
-	})
+// TestConfig_HasNoKeyPurgeSetting proves the key purge interval is not a config setting.
+func TestConfig_HasNoKeyPurgeSetting(t *testing.T) {
+	if _, ok := reflect.TypeOf(Config{}).FieldByName("Keys"); ok {
+		t.Fatal("Config.Keys exists: the key purge interval is fixed, not configured")
+	}
 }
