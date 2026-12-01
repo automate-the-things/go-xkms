@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"reflect"
 	"time"
 
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -190,11 +191,7 @@ func xkmsFactorVerifiers(o AuthFactorOptions) []embedded.FactorVerifier {
 	var out []embedded.FactorVerifier
 	switch {
 	case o.FIDO2Verifier != nil:
-		if t := o.FIDO2Verifier.Type(); t != qrdbtransport.FactorTypeFIDO2 {
-			out = append(out, refusingVerifier{factorType: qrdbtransport.FactorTypeFIDO2, cause: &qrdb.FactorTypeUnsupportedError{Type: string(t)}})
-		} else {
-			out = append(out, o.FIDO2Verifier)
-		}
+		out = append(out, explicitVerifier(qrdbtransport.FactorTypeFIDO2, o.FIDO2Verifier))
 	case o.WebAuthnService != nil:
 		v, err := newWebAuthnFactorVerifier(o.WebAuthnService)
 		if err != nil {
@@ -232,10 +229,27 @@ func xkmsFactorVerifiers(o AuthFactorOptions) []embedded.FactorVerifier {
 
 // explicitVerifier returns v when it verifies ft, otherwise a verifier that refuses ft.
 func explicitVerifier(ft qrdbtransport.FactorType, v embedded.FactorVerifier) embedded.FactorVerifier {
+	if isNilVerifier(v) {
+		return refusingVerifier{factorType: ft}
+	}
 	if t := v.Type(); t != ft {
 		return refusingVerifier{factorType: ft, cause: &qrdb.FactorTypeUnsupportedError{Type: string(t)}}
 	}
 	return v
+}
+
+// isNilVerifier reports whether v is a nil interface or holds a nil pointer, func, map, chan or slice.
+func isNilVerifier(v embedded.FactorVerifier) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Chan, reflect.Slice, reflect.Interface:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 // FactorVerifierNotConfiguredError reports a factor type whose verifier has no configured dependency.
