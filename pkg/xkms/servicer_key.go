@@ -410,27 +410,9 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	tenantID := scopedTenantIDFromContext(ctx)
-	if s.keyPolicies.load() != nil {
-		// With a key-policy store the key waits out the default deletion window.
-		_, err = s.scheduleKeyDeletionIn(ctx, backendName, tenantID, keyID, 0)
-		return err
-	}
-
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
-	if err != nil {
-		return err
-	}
-
-	if err := s.deleteAllVersions(ctx, k); err != nil {
-		return err
-	}
-	if err := s.deletePolicyRecord(ctx, k); err != nil {
-		return err
-	}
-
-	decrementKeysTotal(k.backendName)
-	return nil
+	// The key waits out the default deletion window; without a policy store it is refused.
+	_, err = s.scheduleKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID, 0)
+	return err
 }
 
 // ImportKey imports externally generated key material into a backend using

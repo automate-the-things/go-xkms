@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +54,24 @@ func TestDeleteKey_WithoutPolicyStoreRefusesAndKeepsTheKey(t *testing.T) {
 	assert.ErrorIs(t, svc.DeleteKey(ctx, "software", "signer"), ErrKeyPoliciesNotConfigured)
 	_, err := svc.GetKey(ctx, "software", "signer")
 	require.NoError(t, err, "a key whose deletion cannot be scheduled is kept")
+}
+
+// withKeyPolicyStore wires an in-memory key policy store into svc when it has none.
+func withKeyPolicyStore(t *testing.T, svc *XKMSService) {
+	t.Helper()
+	if svc.KeyPolicyStore() != nil {
+		return
+	}
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+}
+
+// purgeDeletedKeys purges every key whose default deletion window has run out.
+func purgeDeletedKeys(t *testing.T, svc *XKMSService) {
+	t.Helper()
+	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
 }
 
 // TestDeleteKey_GoneOnlyAfterPurge proves the key is removed only by a purge
