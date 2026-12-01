@@ -154,7 +154,7 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 		return result
 	}
 
-	claimed, retain, err := claimRotation(ctx, store, tenant, rec.Backend, rec.KeyID, now)
+	claimed, retain, err := claimRotation(ctx, store, tenant, rec, now)
 	if err != nil {
 		return fail(err)
 	}
@@ -164,10 +164,10 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 	}
 	rotated, err := r.svc.rotateKeyOf(ctx, b, backendName, rec.KeyID, &tenant)
 	if err != nil {
-		return fail(errors.Join(err, releaseRotation(ctx, store, tenant, rec.Backend, rec.KeyID, claimed)))
+		return fail(errors.Join(err, claimed.release(ctx, store, tenant, rec)))
 	}
 	result.State, result.KeyVersion = transport.KeyRotationRotated, rotated.version
-	if err := settleRotation(ctx, store, tenant, rec.Backend, rec.KeyID, claimed); err != nil {
+	if err := settleRotation(ctx, store, tenant, rec, claimed, now); err != nil {
 		result.Error = err.Error()
 	}
 	if retain > 0 {
@@ -183,57 +183,56 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 // SkipReasonRotationClaimed says another tick claimed the key's rotation.
 const SkipReasonRotationClaimed = "another tick is rotating the key"
 
-// rotationClaim is the next rotation a claim replaced and the one it set.
+// rotationClaim is a claimed rotation: the deadline it rotates and its lease epoch.
 type rotationClaim struct {
-	previous, claimed int64
+	deadline, epoch int64
 }
 
-// claimRotation advances the key's next rotation one interval past now when
-// it is still due, and returns the claim and the policy's RetainVersions. A
-// nil claim means the key is no longer due.
-func claimRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, now time.Time) (*rotationClaim, int32, error) {
-	unlock := store.Lock(tenant, backend, keyID)
-	defer unlock()
-	rec, found, err := store.Load(ctx, tenant, backend, keyID)
-	if err != nil {
+// claimRotation claims the rotation of the due key on the shared store and
+// returns the claim and the policy's RetainVersions. The enforced deadline is
+// left alone until the rotation succeeds. A nil claim means another tick holds
+// the rotation or the key is no longer due.
+func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, now time.Time) (*rotationClaim, int32, error) {
+	claim := &rotationClaim{deadline: due.Rotation.NextRotation, epoch: rotationEpoch(now)}
+	ok, err := store.ClaimRotation(ctx, tenant, due.Backend, due.KeyID, claim.deadline, claim.epoch)
+	if err != nil || !ok {
 		return nil, 0, err
 	}
-	if !found || !rotationDue(rec.Rotation, now) {
-		return nil, 0, nil
+	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
+	if err == nil && found && rotationDue(rec.Rotation, now) && rec.Rotation.NextRotation == claim.deadline {
+		return claim, rec.Rotation.RetainVersions, nil
 	}
-	claim := &rotationClaim{previous: rec.Rotation.NextRotation, claimed: now.Unix() + rec.Rotation.IntervalSeconds}
-	rec.Rotation.NextRotation = claim.claimed
-	rec.UpdatedAt = now.Unix()
-	if err := store.Put(ctx, tenant, rec); err != nil {
-		return nil, 0, err
-	}
-	return claim, rec.Rotation.RetainVersions, nil
+	// Another node finished this rotation, or the policy changed, since the listing.
+	return nil, 0, errors.Join(err, claim.release(ctx, store, tenant, due))
 }
 
-// releaseRotation restores the next rotation a claim replaced, unless the
-// policy changed since.
-func releaseRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, claim *rotationClaim) error {
-	unlock := store.Lock(tenant, backend, keyID)
-	defer unlock()
-	rec, found, err := store.Load(ctx, tenant, backend, keyID)
-	if err != nil || !found || rec.Rotation == nil || rec.Rotation.NextRotation != claim.claimed {
-		return err
-	}
-	rec.Rotation.NextRotation = claim.previous
-	return store.Put(ctx, tenant, rec)
+// KeyRotationLease is how long a rotation claim holds: a claim a node never
+// releases, because it stopped mid-rotation, lapses at the end of its lease
+// epoch and the next tick after it claims the rotation again.
+const KeyRotationLease = 15 * time.Minute
+
+// rotationEpoch returns the lease epoch now falls in.
+func rotationEpoch(now time.Time) int64 {
+	return now.Unix() / int64(KeyRotationLease/time.Second)
 }
 
-// settleRotation sets the next rotation a claim chose, measured from the
-// tick's now, over the one a rotation sets from the wall clock.
-func settleRotation(ctx context.Context, store *keypolicy.Store, tenant, backend, keyID string, claim *rotationClaim) error {
-	unlock := store.Lock(tenant, backend, keyID)
-	defer unlock()
-	rec, found, err := store.Load(ctx, tenant, backend, keyID)
-	if err != nil || !found || rec.Rotation == nil || !rec.Rotation.AutoRotate || rec.Rotation.NextRotation == claim.claimed {
-		return err
+// release removes the claim from the shared store.
+func (c *rotationClaim) release(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record) error {
+	return store.ReleaseRotation(ctx, tenant, due.Backend, due.KeyID, c.deadline, c.epoch)
+}
+
+// settleRotation sets the deadline one interval past the tick's now, over the
+// one the rotation set from the wall clock, and releases the claim.
+func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, claim *rotationClaim, now time.Time) error {
+	unlock := store.Lock(tenant, due.Backend, due.KeyID)
+	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
+	if err == nil && found && rec.Rotation != nil && rec.Rotation.AutoRotate {
+		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		rec.UpdatedAt = now.Unix()
+		err = store.Put(ctx, tenant, rec)
 	}
-	rec.Rotation.NextRotation = claim.claimed
-	return store.Put(ctx, tenant, rec)
+	unlock()
+	return errors.Join(err, claim.release(ctx, store, tenant, due))
 }
 
 // retireBeyond retires every version of keyID older than its newest retain
