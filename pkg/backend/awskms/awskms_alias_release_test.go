@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -290,4 +291,48 @@ type failingDeleteAliasKMS struct{ *aliasKMS }
 
 func (f *failingDeleteAliasKMS) DeleteAlias(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error) {
 	return nil, &awstypes.KMSInternalException{Message: aws.String("denied")}
+}
+
+// noAliasDeleteKMS is a custom client written against the exported KMSClient
+// contract: it exposes only KMSClient's methods, so it has no DeleteAlias.
+type noAliasDeleteKMS struct {
+	KMSClient
+}
+
+// TestKMSClient_ContractHasNoDeleteAlias keeps alias deletion out of the
+// exported client contract: custom clients passed to NewBackendWithClient
+// keep satisfying it.
+func TestKMSClient_ContractHasNoDeleteAlias(t *testing.T) {
+	if _, ok := reflect.TypeOf((*KMSClient)(nil)).Elem().MethodByName("DeleteAlias"); ok {
+		t.Fatal("KMSClient lists DeleteAlias: alias deletion must stay behind an unexported interface")
+	}
+}
+
+// TestBackend_DeleteWithoutAliasDeleterIsUnsupported covers a custom client
+// without DeleteAlias: Delete of a key whose alias it would have to release
+// fails with an unsupported error before it schedules anything, so the key
+// stays reachable and nothing is half deleted.
+func TestBackend_DeleteWithoutAliasDeleterIsUnsupported(t *testing.T) {
+	ctx := context.Background()
+	fake := newAliasKMS(t)
+	b := newAliasReleaseBackend(t, noAliasDeleteKMS{KMSClient: fake})
+	attrs := &types.KeyAttributes{CN: "custom-client-key", KeyType: backend.KEY_TYPE_SIGNING, KeyAlgorithm: x509.ECDSA, StoreType: backend.STORE_AWSKMS}
+
+	if _, err := b.CreateKey(attrs); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	err := b.DeleteKey(ctx, attrs)
+	if !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("DeleteKey error = %v, want errors.ErrUnsupported for a client without DeleteAlias", err)
+	}
+	fake.mu.Lock()
+	pending := len(fake.pending)
+	deleted := len(fake.deletedAlias)
+	fake.mu.Unlock()
+	if pending != 0 || deleted != 0 {
+		t.Fatalf("pending deletions = %d, deleted aliases = %d, want none after an unsupported Delete", pending, deleted)
+	}
+	if _, err := b.Signer(ctx, attrs); err != nil {
+		t.Fatalf("Signer() after the refused Delete: %v, want the key still reachable", err)
+	}
 }
