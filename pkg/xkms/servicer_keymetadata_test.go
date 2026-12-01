@@ -63,6 +63,40 @@ func TestKeyMetadata_CountsUsageWithoutLimits(t *testing.T) {
 	assert.NotZero(t, got.Metadata.LastUsedAt)
 }
 
+func TestKeyMetadata_UpdateAfterUseInitializesRecord(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+
+	_, err = svc.UpdateKeyMetadata(ctx, &transport.UpdateKeyMetadataRequest{Backend: "software", KeyID: "aead", Name: "named"})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	assert.NotZero(t, got.Metadata.CreatedAt)
+	assert.Equal(t, uint64(1), got.Metadata.UsageStats.Uses)
+}
+
+func TestKeyMetadata_RotationAdvancesUsageWithoutLimits(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), got.Metadata.Version)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Zero(t, stats.SafetyOperations)
+	assert.Zero(t, stats.Bytes)
+	assert.Equal(t, uint64(1), stats.Uses)
+	assert.Equal(t, map[string]uint64{string(keypolicy.OpEncrypt): 1}, stats.Operations)
+}
+
 func TestKeyMetadata_ClearingSafetyKeepsUsageCounters(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := ctxFor("")
