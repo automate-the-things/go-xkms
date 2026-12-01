@@ -1905,6 +1905,27 @@ integration-test: clean-test-containers integration-images integration-test-boot
 integration-test: XKMS_SERVER_UP_BUILD :=
 integration-test: SUITE_BUILD :=
 
+# CI runs integration-test as these shards, one matrix job each; together they run its suites.
+INTEGRATION_SHARDS := 1 2 3 4 5
+integration-test-shard-1: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2
+integration-test-shard-2: clean-test-containers integration-images integration-test-challenges
+integration-test-shard-3: clean-test-containers integration-images integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+integration-test-shard-4: clean-test-containers integration-images integration-test-api-all
+integration-test-shard-5: clean-test-containers integration-images integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-1: SUITE_BUILD :=
+integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-2: SUITE_BUILD :=
+integration-test-shard-3: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-3: SUITE_BUILD :=
+integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-4: SUITE_BUILD :=
+integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-5: SUITE_BUILD :=
+.PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
+$(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
+	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
+
 # run-image-refs sets the shell variable refs to this run's images: each
 # image of a repository on XKMS_IMAGE_REPOS that carries XKMS_IMAGE_TAG. Its
 # argument runs when docker cannot list them: clean-run-images passes `r=`
