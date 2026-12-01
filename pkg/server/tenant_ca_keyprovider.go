@@ -1095,7 +1095,7 @@ func newTenantLoginCAClaimOwner() (string, error) {
 		return "", fmt.Errorf("tenant login CA key factory: claim owner token: %w", err)
 	}
 	host, _ := os.Hostname()
-	return tenantLoginCAClaimOwner(fmt.Sprintf("%x", token), tenantLoginCAProcess, os.Getpid(), host), nil
+	return tenantLoginCAClaimOwner(fmt.Sprintf("%x", token), tenantLoginCAProcess, os.Getpid(), tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace)), nil
 }
 
 // tenantLoginCAClaimOwner is a claim owner: the pass's token, then the
@@ -1113,10 +1113,12 @@ func tenantLoginCAClaimHost(host string) string {
 // tenantLoginCAHolderStopped reports whether the pass that wrote a generating
 // claim as owner provably stopped, so its generate can make no key any more.
 // Only the holder's own host can prove it: a pass of this process is stopped
-// once it returned; a pass of another process on this host is stopped once
-// that process's PID no longer runs, or is this process's own (a restart
-// that reused it). Anything else, a holder on another host included, is not
-// proof, and its claim stays held.
+// once it returned; a pass of another process is stopped once that process's
+// PID no longer runs, or is this process's own (a restart that reused it),
+// but only when it recorded this hostname, this kernel's boot ID and this PID
+// namespace (tenantLoginCAProcessSpace). Anything else, a holder on another
+// host or in another container that shares the hostname included, is not
+// proof, and its claim stays held until fenced.
 func tenantLoginCAHolderStopped(owner string) bool {
 	parts := strings.SplitN(owner, "/", 4)
 	if len(parts) != 4 {
@@ -1128,12 +1130,26 @@ func tenantLoginCAHolderStopped(owner string) bool {
 		return false
 	}
 	thisHost, err := os.Hostname()
-	if err != nil || thisHost == "" || tenantLoginCAClaimHost(thisHost) != host {
+	if err != nil || thisHost == "" {
 		return false
 	}
 	if process == tenantLoginCAProcess {
+		// This process's own pass: its random nonce names it alone.
+		if tenantLoginCAClaimHost(tenantLoginCAClaimPlace(thisHost, tenantLoginCAProcessSpace)) != host &&
+			tenantLoginCAClaimHost(thisHost) != host {
+			return false
+		}
 		_, live := tenantLoginCALiveOwners.Load(owner)
 		return !live
+	}
+	// Another process: a hostname is configuration, and a PID is only
+	// meaningful inside one PID namespace of one running kernel. Two
+	// containers can share a hostname and each run xkms as the same PID, so
+	// the PID is probed only when the holder recorded this kernel's boot ID
+	// and this PID namespace; otherwise the claim is kept until fenced.
+	if tenantLoginCAProcessSpace == "" ||
+		tenantLoginCAClaimHost(tenantLoginCAClaimPlace(thisHost, tenantLoginCAProcessSpace)) != host {
+		return false
 	}
 	if pid == os.Getpid() {
 		return true
@@ -1144,6 +1160,37 @@ func tenantLoginCAHolderStopped(owner string) bool {
 	}
 	return errors.Is(proc.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }
+
+// tenantLoginCAClaimPlace joins a hostname and a process space
+// (tenantLoginCAProcessSpace) into the host field of a claim owner. An empty
+// space leaves the bare hostname, which never proves another process stopped.
+func tenantLoginCAClaimPlace(hostname, space string) string {
+	if space == "" {
+		return hostname
+	}
+	return hostname + "@" + space
+}
+
+// tenantLoginCAProcessSpace names the PID space this process runs in: the
+// running kernel's boot ID and this process's PID namespace. Two processes
+// with the same value see the same PIDs, so one can probe the other's PID.
+// It is empty when either cannot be read (no procfs), and then no other
+// process's claim is ever judged stopped by PID.
+var tenantLoginCAProcessSpace = func() string {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	ns, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		return ""
+	}
+	bootID, nsID := strings.TrimSpace(string(boot)), strings.TrimSpace(ns)
+	if bootID == "" || nsID == "" {
+		return ""
+	}
+	return bootID + "~" + nsID
+}()
 
 // tenantLoginCAClaim is a claim value: the time it was taken or last
 // renewed, then its owner's token.

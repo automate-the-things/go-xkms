@@ -898,7 +898,11 @@ func TestTenantCAKeyFactory_NoTakeoverWhileRenewalsFailDuringGenerate(t *testing
 func TestTenantLoginCAHolderStopped(t *testing.T) {
 	host, err := os.Hostname()
 	require.NoError(t, err)
-	assert.True(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), host)), "an earlier process under this PID is gone")
+	if tenantLoginCAProcessSpace != "" {
+		place := tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace)
+		assert.True(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), place)), "an earlier process under this PID in this PID namespace is gone")
+	}
+	assert.False(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), host)), "a bare hostname does not prove a shared PID namespace")
 	assert.False(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), host+"-other")), "a holder on another host is never proven stopped")
 	assert.False(t, tenantLoginCAHolderStopped("bare-token"), "an owner without process and host proves nothing")
 	live := tenantLoginCAClaimOwner("t", tenantLoginCAProcess, os.Getpid(), host)
@@ -922,7 +926,10 @@ func TestTenantCAKeyFactory_ReconcilesGeneratingClaimOfGoneHolder(t *testing.T) 
 	// replaced under its PID (a restarted container): it provably stopped.
 	host, err := os.Hostname()
 	require.NoError(t, err)
-	goneHolder := tenantLoginCAClaimOwner("gone-holder", "earlier-process", os.Getpid(), host)
+	if tenantLoginCAProcessSpace == "" {
+		t.Skip("no procfs: a gone holder's PID cannot be probed")
+	}
+	goneHolder := tenantLoginCAClaimOwner("gone-holder", "earlier-process", os.Getpid(), tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace))
 	gone := tenantLoginCAGeneratingClaim(goneHolder, time.Now().Add(-2*tenantLoginCAClaimLease))
 	stored, err := claims.PutIfAbsent(ctx, key, gone)
 	require.NoError(t, err)
