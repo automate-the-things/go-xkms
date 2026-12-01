@@ -2,8 +2,8 @@
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
-  import { can, hasCapability } from "$stores/session.svelte.ts";
-  import type { HealthResponse } from "@go-xkms/sdk";
+  import { can, hasCapability, sessionStore } from "$stores/session.svelte.ts";
+  import type { HealthResponse, ListBackendsResponse } from "@go-xkms/sdk";
 
   type TileId = "keys" | "certs" | "backends";
   type TileState = { status: "loading" | "ready" | "error"; count: number; error: string };
@@ -13,7 +13,21 @@
     label: string;
     noun: string;
     href: string;
+    // Key and certificate lists are per backend, so their counts need the backend list.
+    perBackend: boolean;
     fetch: () => Promise<number>;
+  }
+
+  let backendsCall: Promise<ListBackendsResponse> | null = null;
+  function listBackends(): Promise<ListBackendsResponse> {
+    backendsCall ??= getSDKClient().backends.list();
+    return backendsCall;
+  }
+
+  async function sumAcrossBackends(count: (backend: string) => Promise<number>): Promise<number> {
+    const { backends } = await listBackends();
+    const totals = await Promise.all(backends.map((b) => count(b.id)));
+    return totals.reduce((a, b) => a + b, 0);
   }
 
   const TILES: TileDef[] = [
@@ -22,28 +36,33 @@
       label: "Keys",
       noun: "keys",
       href: "#/keys",
-      fetch: async () => {
-        const r = await getSDKClient().keys.list();
-        return r.pagination?.total ?? r.keys.length;
-      },
+      perBackend: true,
+      fetch: () =>
+        sumAcrossBackends(async (backend) => {
+          const r = await getSDKClient().keys.list(backend);
+          return r.pagination?.total ?? r.keys.length;
+        }),
     },
     {
       id: "certs",
       label: "Certificates",
       noun: "certificates",
       href: "#/certs",
-      fetch: async () => {
-        const r = await getSDKClient().certs.list();
-        return r.pagination?.total ?? r.certificates.length;
-      },
+      perBackend: true,
+      fetch: () =>
+        sumAcrossBackends(async (backend) => {
+          const r = await getSDKClient().certs.list(backend);
+          return r.pagination?.total ?? r.certificates.length;
+        }),
     },
     {
       id: "backends",
       label: "Backends",
       noun: "backends",
       href: "#/backends",
+      perBackend: false,
       fetch: async () => {
-        const r = await getSDKClient().backends.list();
+        const r = await listBackends();
         return r.pagination?.total ?? r.backends.length;
       },
     },
@@ -51,20 +70,25 @@
 
   const CREATE_KEY_REASON = "Your role cannot generate keys. Ask an administrator for the keys:create permission.";
 
-  // Tiles the signed-in role may list; the rest are left out and never fetched.
-  const visible = TILES.filter((t) => can(t.id, "list"));
-  const canCreateKey = can("keys", "create");
-  const clustered = hasCapability("cluster");
+  // Permissions come from /auth/me, which may resolve after the dashboard mounts.
+  const sessionReady = $derived(sessionStore.me !== null);
+  const visible = $derived(TILES.filter((t) => can(t.id, "list")));
+  const canListBackends = $derived(can("backends", "list"));
+  const canCreateKey = $derived(can("keys", "create"));
+  const clustered = $derived(hasCapability("cluster"));
 
   let health = $state<HealthResponse | null>(null);
   let healthError = $state<string | null>(null);
   let healthLoading = $state(true);
-  let tiles = $state<Record<string, TileState>>(
-    Object.fromEntries(visible.map((t) => [t.id, { status: "loading", count: 0, error: "" }])),
-  );
+  let tiles = $state<Record<string, TileState>>({});
+  const started = new Set<TileId>();
 
   const healthy = $derived(health !== null && ["ok", "healthy", "pass"].includes(health.status.toLowerCase()));
   const emptySystem = $derived(tiles.keys?.status === "ready" && tiles.keys.count === 0);
+
+  function blocked(t: TileDef): boolean {
+    return t.perBackend && !canListBackends;
+  }
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
@@ -91,9 +115,17 @@
     }
   }
 
+  // Fetch each tile once, as soon as the session grants it.
+  $effect(() => {
+    for (const t of visible) {
+      if (started.has(t.id) || blocked(t)) continue;
+      started.add(t.id);
+      void loadTile(t);
+    }
+  });
+
   onMount(() => {
     void loadHealth();
-    for (const t of visible) void loadTile(t);
   });
 </script>
 
@@ -133,7 +165,9 @@
   </div>
 </section>
 
-{#if visible.length === 0}
+{#if !sessionReady}
+  <p role="status" class="text-base-content">Loading your permissions…</p>
+{:else if visible.length === 0}
   <p class="text-base-content">
     Your role has no keys, certificates or backends to show. Ask an administrator if you need access.
   </p>
@@ -144,7 +178,11 @@
       <section class="card bg-base-200" aria-labelledby={`overview-tile-${t.id}`}>
         <div class="card-body gap-2">
           <h2 id={`overview-tile-${t.id}`} class="text-sm font-medium text-base-content">{t.label}</h2>
-          {#if s.status === "loading"}
+          {#if blocked(t)}
+            <p class="text-sm text-base-content">
+              Counting {t.noun} needs the backends:list permission. Ask an administrator if you need it.
+            </p>
+          {:else if s.status === "loading"}
             <p role="status" class="text-sm text-base-content">Loading {t.noun}…</p>
           {:else if s.status === "error"}
             <p class="text-sm text-error">Could not load {t.noun}: {s.error}. Reload the page to try again.</p>
