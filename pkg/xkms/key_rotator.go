@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // KeyRotator rotates the keys whose rotation policy asks for automatic
@@ -64,11 +65,11 @@ func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick,
 	if err != nil {
 		return nil, err
 	}
-	tenants, err := r.tenants(ctx)
-	if err != nil {
-		return nil, err
-	}
+	tenants, unavailable := r.tenants(ctx)
 	tick := &KeyRotationTick{Results: []KeyRotatorResult{}}
+	for _, result := range unavailable {
+		tick.add(result)
+	}
 	for _, tenant := range tenants {
 		records, err := store.List(ctx, tenant)
 		if err != nil {
@@ -89,17 +90,22 @@ func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick,
 }
 
 // tenants returns the system tenant and every tenant holding a key in a
-// registered backend, sorted.
-func (r *KeyRotator) tenants(ctx context.Context) ([]string, error) {
+// registered backend, sorted, and a failed result for each backend that
+// could not be listed; the other backends' tenants are still returned.
+func (r *KeyRotator) tenants(ctx context.Context) ([]string, []KeyRotatorResult) {
 	seen := map[string]struct{}{"": {}}
+	var failed []KeyRotatorResult
 	for _, name := range r.svc.sortedBackendNames() {
 		b, err := r.svc.LookupBackend(name)
-		if err != nil {
-			return nil, err
+		var keys []*types.KeyAttributes
+		if err == nil {
+			keys, err = b.ListKeys(ctx)
 		}
-		keys, err := b.ListKeys(ctx)
 		if err != nil {
-			return nil, err
+			failed = append(failed, KeyRotatorResult{KeyRotationResult: transport.KeyRotationResult{
+				Backend: name, State: transport.KeyRotationFailed, Error: err.Error(),
+			}})
+			continue
 		}
 		for _, attrs := range keys {
 			if attrs != nil {
@@ -112,7 +118,7 @@ func (r *KeyRotator) tenants(ctx context.Context) ([]string, error) {
 		tenants = append(tenants, t)
 	}
 	sort.Strings(tenants)
-	return tenants, nil
+	return tenants, failed
 }
 
 // rotationDue reports whether rot asks for an automatic rotation by now.
