@@ -22,9 +22,10 @@ const add = vi.fn();
 const del = vi.fn();
 const lock = vi.fn();
 const vaultStatus = vi.fn();
+const unlock = vi.fn();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ passwords: { status, list, get, add, delete: del, lock, vaultStatus } }),
+  getSDKClient: () => ({ passwords: { status, list, get, add, delete: del, lock, unlock, vaultStatus } }),
   resetSDKClient: () => {},
 }));
 
@@ -65,6 +66,19 @@ afterEach(() => {
 
 function consoleText(): string {
   return consoleSpies.flatMap((s) => s.mock.calls.flat()).map(String).join(" ");
+}
+
+const locked: PasswordStoreStatusResponse = { ...unlocked, is_locked: true };
+
+async function lockThenUnlock(): Promise<void> {
+  status.mockResolvedValue(locked);
+  lock.mockResolvedValue({});
+  await fireEvent.click(screen.getByRole("button", { name: "Lock" }));
+  await fireEvent.input(await screen.findByLabelText("Passphrase"), { target: { value: "correct horse" } });
+  status.mockResolvedValue(unlocked);
+  unlock.mockResolvedValue({});
+  await fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+  await screen.findByText("github");
 }
 
 describe("PasswordsView states", () => {
@@ -144,6 +158,25 @@ describe("PasswordsView typed delete", () => {
     await waitFor(() => expect(del).toHaveBeenCalledWith("pw-1"));
   });
 
+  it("finishes a delete whose dialog was closed while it ran", async () => {
+    let answer!: (v: unknown) => void;
+    del.mockReturnValue(new Promise((r) => (answer = r)));
+    render(PasswordsView);
+    await screen.findByText("github");
+    await fireEvent.click(screen.getByRole("button", { name: "Delete github" }));
+    const dialog = await screen.findByRole("dialog", { hidden: true });
+    await fireEvent.input(screen.getByLabelText("Type github to confirm"), { target: { value: "github" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete entry", hidden: true }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("pw-1"));
+    await fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
+
+    list.mockResolvedValue({ passwords: [], total: 0 });
+    answer({ message: "" });
+    expect(await screen.findByText("No entries yet")).toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it("cancelling the delete makes no SDK call", async () => {
     render(PasswordsView);
     await screen.findByText("github");
@@ -174,6 +207,40 @@ describe("PasswordsView secrets", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Hide password for github" }));
     await waitFor(() => expect(screen.queryByText(SECRET)).not.toBeInTheDocument());
+  });
+
+  it("forgets revealed passwords when the vault is locked", async () => {
+    render(PasswordsView);
+    await screen.findByText("github");
+    await fireEvent.click(screen.getByRole("button", { name: "Show password for github" }));
+    expect(await screen.findByText(SECRET)).toBeInTheDocument();
+
+    await lockThenUnlock();
+    expect(screen.queryByText(SECRET)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show password for github" })).toBeInTheDocument();
+  });
+
+  it("drops a reveal that answers after the vault was locked", async () => {
+    let answer!: (v: unknown) => void;
+    get.mockReturnValue(new Promise((r) => (answer = r)));
+    render(PasswordsView);
+    await screen.findByText("github");
+    await fireEvent.click(screen.getByRole("button", { name: "Show password for github" }));
+
+    status.mockResolvedValue(locked);
+    lock.mockResolvedValue({});
+    await fireEvent.click(screen.getByRole("button", { name: "Lock" }));
+    await screen.findByRole("button", { name: "Unlock" });
+    answer({ ...entry(), password: SECRET });
+    await Promise.resolve();
+
+    status.mockResolvedValue(unlocked);
+    unlock.mockResolvedValue({});
+    await fireEvent.input(screen.getByLabelText("Passphrase"), { target: { value: "correct horse" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    await screen.findByText("github");
+    expect(screen.queryByText(SECRET)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show password for github" })).toBeInTheDocument();
   });
 
   it("says why a reveal failed", async () => {

@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 
 const status = vi.fn();
 const getSecret = vi.fn();
@@ -137,10 +137,45 @@ describe("PlatformView secrets", () => {
     await waitFor(() => expect(screen.queryByText(SECRET)).not.toBeInTheDocument());
   });
 
-  it("masks the value typed into the store form", async () => {
+  it("masks the value typed into the store form until shown", async () => {
     render(PlatformView);
     await screen.findByText("db-cred");
     await fireEvent.click(screen.getByRole("button", { name: "Store secret" }));
-    expect(screen.getByLabelText("Secret value")).toHaveAttribute("type", "password");
+    const field = screen.getByLabelText("Secret value");
+    expect(field).toHaveAttribute("data-masked", "true");
+    expect(field.className).toContain("[-webkit-text-security:disc]");
+    expect(field).toHaveAttribute("autocomplete", "off");
+    await fireEvent.click(screen.getByRole("button", { name: "Show value", hidden: true }));
+    expect(field).toHaveAttribute("data-masked", "false");
+    expect(field.className).not.toContain("[-webkit-text-security:disc]");
+  });
+
+  it("stores a multiline value unchanged", async () => {
+    const value = "first line\nsecond line\r\nthird line\n";
+    putSecret.mockResolvedValue({});
+    render(PlatformView);
+    await screen.findByText("db-cred");
+    await fireEvent.click(screen.getByRole("button", { name: "Store secret" }));
+    await fireEvent.input(screen.getByLabelText("Name"), { target: { value: "multi" } });
+    await fireEvent.input(screen.getByLabelText("Secret value"), { target: { value } });
+    const dialog = screen.getByRole("dialog", { hidden: true });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Store secret", hidden: true }));
+    await waitFor(() => expect(putSecret).toHaveBeenCalledOnce());
+    const [, body] = putSecret.mock.calls[0];
+    expect(atob(body.secret)).toContain("first line\nsecond line");
+    expect(atob(body.secret)).toContain("third line\n");
+  });
+
+  it.each(["constructor", "toString", "__proto__"])("reveals a secret named %s", async (name) => {
+    status.mockResolvedValue({ available: true, names: [name], total: 1 });
+    getSecret.mockResolvedValue({ name, secret: btoa(SECRET) });
+    render(PlatformView);
+    await screen.findByText(name);
+    expect(screen.queryByRole("button", { name: `Hide secret ${name}` })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: `Show secret ${name}` }));
+    expect(await screen.findByText(SECRET)).toBeInTheDocument();
+    expect(getSecret).toHaveBeenCalledWith(name);
+    await fireEvent.click(screen.getByRole("button", { name: `Hide secret ${name}` }));
+    await waitFor(() => expect(screen.queryByText(SECRET)).not.toBeInTheDocument());
   });
 });
