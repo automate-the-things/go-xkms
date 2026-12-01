@@ -62,7 +62,11 @@ test.describe('System screens — one action each against the mock API', () => {
 
   test('PIV: delete certificate needs the slot id typed', async ({ page }) => {
     await signIn(page);
-    await mockOnce(page, 'GET', '/api/v1/piv/slots', {
+    await mockOnce(page, 'GET', '/api/v1/backends', {
+      backends: [{ id: 'yk-0', type: 'yubikey', hardware_backed: true, capabilities: {} }],
+      pagination: { total: 1 },
+    });
+    await mockOnce(page, 'GET', '/api/v1/piv/slots?backend=yk-0', {
       slots: [{ slot: '9a', name: 'PIV Authentication', description: 'Authenticates the card holder', has_key: true, has_cert: true }],
     });
     let deleted = false;
@@ -71,7 +75,7 @@ test.describe('System screens — one action each against the mock API', () => {
         await route.fallback();
         return;
       }
-      deleted = true;
+      deleted = new URL(route.request().url()).searchParams.get('backend') === 'yk-0';
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
     });
 

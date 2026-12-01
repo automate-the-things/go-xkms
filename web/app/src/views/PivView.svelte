@@ -7,11 +7,13 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
-  import type { PIVSlotStatus } from "@go-xkms/sdk";
+  import type { BackendInfo, PIVSlotStatus } from "@go-xkms/sdk";
 
   let slots = $state<PIVSlotStatus[]>([]);
   let error = $state<string | null>(null);
   let loading = $state(true);
+  let backends = $state<BackendInfo[] | null>(null);
+  let backend = $state("");
 
   let pending = $state<string | null>(null);
   let typed = $state("");
@@ -29,7 +31,15 @@
     loading = true;
     error = null;
     try {
-      const resp = await getSDKClient().piv.listSlots();
+      if (backends === null) {
+        backends = (await getSDKClient().backends.list()).backends;
+        backend = backends[0]?.id ?? "";
+      }
+      if (backend === "") {
+        slots = [];
+        return;
+      }
+      const resp = await getSDKClient().piv.listSlots(backend);
       slots = resp.slots;
     } catch (e) {
       error = message(e);
@@ -51,10 +61,10 @@
 
   async function confirmDelete(): Promise<void> {
     const slot = pending;
-    if (!canDelete || slot === null || typed !== slot) return;
+    if (!canDelete || slot === null || typed !== slot || backend === "") return;
     busy = true;
     try {
-      await getSDKClient().piv.deleteCertificate(slot);
+      await getSDKClient().piv.deleteCertificate(slot, backend);
       showToast("success", `Certificate deleted from slot ${slot}.`);
       closeDelete();
       await load();
@@ -76,6 +86,17 @@
 
 <PageHeader title="PIV" subtitle="Smart-card PIV slots" />
 
+{#if backends && backends.length > 0}
+  <label class="form-control mb-4 max-w-xs">
+    <span class="label-text">PIV backend</span>
+    <select class="select select-bordered select-sm {focus}" bind:value={backend} onchange={() => void load()}>
+      {#each backends as b (b.id)}
+        <option value={b.id}>{b.id} ({b.type})</option>
+      {/each}
+    </select>
+  </label>
+{/if}
+
 {#if loading}
   <div class="flex items-center justify-center gap-3 py-12" role="status" aria-label="Loading PIV slots">
     <span class="loading loading-spinner loading-lg motion-reduce:hidden" aria-hidden="true"></span>
@@ -86,6 +107,11 @@
     <span>Could not load PIV slots: {error}. Check the card reader and the card, then try again.</span>
     <button class="btn btn-sm {focus}" onclick={() => void load()}>Try again</button>
   </Alert>
+{:else if backend === ""}
+  <EmptyState
+    title="No backend is configured."
+    message="Configure a backend on the server, then reload this page."
+  />
 {:else if slots.length === 0}
   <EmptyState
     title="No PIV slots reported."
