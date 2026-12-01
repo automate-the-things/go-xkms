@@ -18,9 +18,25 @@ import type { AuthMeResponse, PIVSlotStatus } from "@go-xkms/sdk";
 const listSlots = vi.fn<() => Promise<{ slots: PIVSlotStatus[] }>>();
 const deleteCertificate = vi.fn();
 const authMe = vi.fn<() => Promise<AuthMeResponse>>();
+const listBackends = vi.fn();
+
+// The REST handlers answer 400 when the backend query parameter is missing.
+function needsBackend<A extends unknown[]>(fn: (...args: A) => unknown, at: number) {
+  return (...args: A) =>
+    typeof args[at] === "string" && args[at] !== ""
+      ? fn(...args)
+      : Promise.reject(new Error("backend query parameter is required"));
+}
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ auth: { me: authMe }, piv: { listSlots, deleteCertificate } }),
+  getSDKClient: () => ({
+    auth: { me: authMe },
+    backends: { list: listBackends },
+    piv: {
+      listSlots: needsBackend(listSlots as (...a: unknown[]) => unknown, 0),
+      deleteCertificate: needsBackend(deleteCertificate as (...a: unknown[]) => unknown, 1),
+    },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -52,6 +68,35 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearSession();
   toasts.length = 0;
+  listBackends.mockResolvedValue({
+    backends: [
+      { id: "tpm-0", type: "tpm2", hardware_backed: true, capabilities: {} },
+      { id: "yk-0", type: "yubikey", hardware_backed: true, capabilities: {} },
+    ],
+  });
+});
+
+describe("PivView backend selection", () => {
+  it("lists the slots of the first configured backend and reloads on a change", async () => {
+    await session({ "piv:read": true });
+    listSlots.mockResolvedValue({ slots: [slot9a] });
+    render(PivView);
+
+    await screen.findByRole("button", { name: "Delete certificate in slot 9a" });
+    expect(listSlots).toHaveBeenCalledWith("tpm-0");
+
+    await fireEvent.change(screen.getByLabelText("PIV backend"), { target: { value: "yk-0" } });
+    await waitFor(() => expect(listSlots).toHaveBeenLastCalledWith("yk-0"));
+  });
+
+  it("says so when no backend is configured and lists no slots", async () => {
+    await session({ "piv:read": true });
+    listBackends.mockResolvedValue({ backends: [] });
+    render(PivView);
+
+    expect(await screen.findByText("No backend is configured.")).toBeInTheDocument();
+    expect(listSlots).not.toHaveBeenCalled();
+  });
 });
 
 describe("PivView states", () => {
@@ -103,7 +148,7 @@ describe("PivView delete certificate", () => {
     expect(confirm).toBeEnabled();
     await fireEvent.click(confirm);
 
-    await waitFor(() => expect(deleteCertificate).toHaveBeenCalledWith("9a"));
+    await waitFor(() => expect(deleteCertificate).toHaveBeenCalledWith("9a", "tpm-0"));
     await waitFor(() => expect(listSlots).toHaveBeenCalledTimes(2));
     expect(toasts).toContainEqual({ kind: "success", message: "Certificate deleted from slot 9a." });
   });
