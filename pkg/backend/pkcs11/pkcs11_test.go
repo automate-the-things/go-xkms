@@ -247,6 +247,18 @@ func TestBackend_FixedKeySlot(t *testing.T) {
 	}
 }
 
+// An application key an earlier release created under the login CA prefix
+// keeps the token ID its object carries while no tenant login CA key factory
+// runs in this process: the prefix alone does not re-address it.
+func TestCreateKeyID_LoginCAPrefixUnscopedWithoutFactory(t *testing.T) {
+	for _, cn := range []string{"qrdb-login-ca", "qrdb-login-ca-app"} {
+		attrs := &types.KeyAttributes{CN: cn, KeyAlgorithm: x509.ECDSA, TenantID: "tenant-a"}
+		if got, want := createKeyID(attrs), cn+".ecdsa"; got != want {
+			t.Errorf("createKeyID(tenant-a, %q) = %q, want the existing unscoped ID %q", cn, got, want)
+		}
+	}
+}
+
 func TestCreateKeyID_TenantScoped(t *testing.T) {
 	attrs := func(tenant string) *types.KeyAttributes {
 		return &types.KeyAttributes{CN: "qrdb-login-ca", KeyAlgorithm: x509.ECDSA, TenantID: tenant}
