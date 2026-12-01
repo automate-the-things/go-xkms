@@ -85,19 +85,19 @@ RUN . /tmp/tool-pins.sh && \
     esac && \
     cd /tmp && \
     trivy_tgz="trivy_${TRIVY_VERSION#v}_Linux-${trivy_arch}.tar.gz" && \
-    curl -fsSLo "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
     echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
     tar -xzf "${trivy_tgz}" -C /out trivy && \
     grpcurl_tgz="grpcurl_${GRPCURL_VERSION}_${grpcurl_arch}.tar.gz" && \
-    curl -fsSLo "${grpcurl_tgz}" "https://github.com/fullstorydev/grpcurl/releases/download/v${GRPCURL_VERSION}/${grpcurl_tgz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${grpcurl_tgz}" "https://github.com/fullstorydev/grpcurl/releases/download/v${GRPCURL_VERSION}/${grpcurl_tgz}" && \
     echo "${grpcurl_sum}  ${grpcurl_tgz}" | sha256sum -c - && \
     tar -xzf "${grpcurl_tgz}" -C /out grpcurl && \
     node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
-    curl -fsSLo "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
-    curl -fsSLo "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
     rm -f "${trivy_tgz}" "${grpcurl_tgz}" "${node_txz}" "${shellcheck_txz}"
@@ -172,7 +172,7 @@ RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
 # virtual-device product name (HID_NAME fallback) softfido relies on.
 RUN . /tmp/tool-pins.sh && \
     tgz="libfido2-${LIBFIDO2_VERSION}.tar.gz" && \
-    curl -fsSLo "${tgz}" "https://developers.yubico.com/libfido2/Releases/${tgz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${tgz}" "https://developers.yubico.com/libfido2/Releases/${tgz}" && \
     echo "${LIBFIDO2_SHA256}  ${tgz}" | sha256sum -c - && \
     tar -xzf "${tgz}" && cd "libfido2-${LIBFIDO2_VERSION}" && \
     mkdir build && cd build && \
@@ -184,7 +184,7 @@ RUN . /tmp/tool-pins.sh && \
 # (https://github.com/stefanberger/libtpms/commit/37779b49).
 RUN . /tmp/tool-pins.sh && \
     tgz="libtpms-${LIBTPMS_VERSION}.tar.gz" && \
-    curl -fsSLo "${tgz}" "https://github.com/stefanberger/libtpms/archive/refs/tags/v${LIBTPMS_VERSION}.tar.gz" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${tgz}" "https://github.com/stefanberger/libtpms/archive/refs/tags/v${LIBTPMS_VERSION}.tar.gz" && \
     echo "${LIBTPMS_SHA256}  ${tgz}" | sha256sum -c - && \
     tar -xzf "${tgz}" && cd "libtpms-${LIBTPMS_VERSION}" && \
     ./autogen.sh --prefix=/usr --with-openssl --with-tpm2 && \
@@ -199,7 +199,7 @@ RUN . /tmp/tool-pins.sh && \
 # tests coverage of the interface real OpenSSL 3 callers actually use.
 RUN . /tmp/tool-pins.sh && \
     v=${PKCS11_PROVIDER_OSSL3_VERSION} && txz="pkcs11-provider-${v}.tar.xz" && \
-    curl -fsSLo "${txz}" "https://github.com/latchset/pkcs11-provider/releases/download/v${v}/${txz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${txz}" "https://github.com/latchset/pkcs11-provider/releases/download/v${v}/${txz}" && \
     echo "${PKCS11_PROVIDER_OSSL3_SHA256}  ${txz}" | sha256sum -c - && \
     tar -xJf "${txz}" && cd "pkcs11-provider-${v}" && \
     meson setup builddir --prefix=/usr --libdir="/usr/lib/$(gcc -dumpmachine)" && \
@@ -222,7 +222,7 @@ RUN . /tmp/tool-pins.sh && \
     esac && \
     prefix="/usr/local/openssl-${OPENSSL_VERSION}" && \
     tgz="openssl-${OPENSSL_VERSION}.tar.gz" && \
-    curl -fsSLo "${tgz}" "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/${tgz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${tgz}" "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/${tgz}" && \
     echo "${OPENSSL_SHA256}  ${tgz}" | sha256sum -c - && \
     tar -xzf "${tgz}" && cd "openssl-${OPENSSL_VERSION}" && \
     LDFLAGS="-Wl,-rpath,${prefix}/lib" \
@@ -244,7 +244,7 @@ RUN . /tmp/tool-pins.sh && \
 # that OpenSSL's own ossl-modules directory.
 RUN . /tmp/tool-pins.sh && \
     v=${PKCS11_PROVIDER_OSSL4_VERSION} && txz="pkcs11-provider-${v}.tar.xz" && \
-    curl -fsSLo "${txz}" "https://github.com/latchset/pkcs11-provider/releases/download/v${v}/${txz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${txz}" "https://github.com/latchset/pkcs11-provider/releases/download/v${v}/${txz}" && \
     echo "${PKCS11_PROVIDER_OSSL4_SHA256}  ${txz}" | sha256sum -c - && \
     mkdir pkcs11-provider-ossl4 && tar -xJf "${txz}" -C pkcs11-provider-ossl4 --strip-components=1 && \
     cd pkcs11-provider-ossl4 && \
@@ -269,7 +269,7 @@ RUN . /tmp/tool-pins.sh && \
     prefix="/usr/local/openssh-${OPENSSH_VERSION}" && \
     cp -a /build/libfido2-install/usr/. /usr/ && ldconfig && \
     tgz="openssh-${OPENSSH_VERSION}.tar.gz" && \
-    curl -fsSLo "${tgz}" "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/${tgz}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${tgz}" "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/${tgz}" && \
     echo "${OPENSSH_SHA256}  ${tgz}" | sha256sum -c - && \
     tar -xzf "${tgz}" && cd "openssh-${OPENSSH_VERSION}" && \
     ./configure \
