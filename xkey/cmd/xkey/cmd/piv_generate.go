@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -326,7 +327,13 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 	}
 
 	// Generate key via xkms package-level function.
+	// A command run without Execute (a direct RunE call) has no context;
+	// the PIV manager reads the caller's tenant from it, so default it as
+	// cobra's Execute does.
 	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:      string(pivCfg.Backend),
 		Slot:         string(slot),
