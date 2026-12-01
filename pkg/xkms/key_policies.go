@@ -196,7 +196,8 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 		return nil, err
 	}
 	now := time.Now()
-	if !found {
+	// A record admission created to count uses is initialized here too.
+	if !found || rec.CreatedAt == 0 {
 		rec.CreatedAt = now.Unix()
 		rec.Owner = callerSubject(ctx)
 	}

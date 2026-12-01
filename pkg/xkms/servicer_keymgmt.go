@@ -801,7 +801,7 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 		return nil
 	}
 	rec, err := s.loadPolicyRecord(ctx, k)
-	if err != nil || (rec.Safety == nil && rec.Rotation == nil) {
+	if err != nil || (rec.Safety == nil && rec.Rotation == nil && rec.Usage.Uses == 0) {
 		return err
 	}
 	_, err = s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
