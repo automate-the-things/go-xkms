@@ -78,6 +78,9 @@ type XKMSService struct {
 	// keyQuota limits the number of keys per tenant; nil means no limit.
 	keyQuota KeyQuota
 
+	// keyQuotaPending holds releases the quota refused, for retry.
+	keyQuotaPending keyQuotaPending
+
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
 	// tenant lifecycle: entitlement-gated isolation modes, system-managed

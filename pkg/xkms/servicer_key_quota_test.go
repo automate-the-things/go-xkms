@@ -218,11 +218,10 @@ func TestKeyQuota_UnwrapKeyByIDFailureReleasesReservation(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := unwrapQuotaRequest(wrapped.WrappedKey, kek, "quota-unwrapped-bad")
-	req.TargetKeySize = 128
-	_, err = svc.UnwrapKeyByID(ctx, req)
-	require.Error(t, err)
-	assert.Equal(t, q.reserves, q.releases, "a failed unwrap must release what it reserved")
+	_, err = svc.UnwrapKeyByID(ctx, unwrapQuotaRequest(wrapped.WrappedKey, kek, target))
+	require.Error(t, err, "unwrapping onto an existing key ID must fail in the import")
+	assert.Equal(t, 1, q.reserves, "the unwrap must reserve before the import fails")
+	assert.Equal(t, 1, q.releases, "a failed unwrap must release what it reserved")
 }
 
 func TestKeyQuota_DeleteKeyReleaseFailureIsSurfacedAndRetried(t *testing.T) {
