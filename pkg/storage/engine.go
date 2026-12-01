@@ -247,7 +247,7 @@ func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []BatchGu
 	}
 
 	batch := b.eng.Batch()
-	defer batch.Close()
+	defer func() { _ = batch.Close() }()
 	staged := make(map[string]bool, len(writes))
 	for _, w := range writes {
 		if !w.Delete {
