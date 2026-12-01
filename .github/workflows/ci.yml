@@ -1313,6 +1313,12 @@ jobs:
       # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
       - name: Code review code-only tests
         run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
+      # A same-repository head is reviewed, scoped and gated in the one codex job (code-review v5.13.0).
+      - name: Code review folded job tests
+        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # Attempt readers know the folded job and the queue job reads re-reviews (code-review v5.14.2).
+      - name: Code review attempt reader tests
+        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
 
       - name: Is every changed file docs or markdown?
         id: diff
