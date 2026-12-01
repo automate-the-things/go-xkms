@@ -16,7 +16,9 @@
 package fido2
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -67,6 +69,11 @@ func (e *LinuxHIDDeviceEnumerator) Enumerate(vendorID, productID uint16) ([]HIDD
 	// Look for hidraw devices
 	hidrawPath := hidrawClassDir
 	entries, err := os.ReadDir(hidrawPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		// No hidraw class (driver not loaded, or a container without it):
+		// the host has no HID devices, so it has no FIDO devices.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to read hidraw devices", Err: err}
 	}
