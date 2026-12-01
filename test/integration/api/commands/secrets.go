@@ -16,6 +16,7 @@ package commands
 import (
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // The vault passphrases, the entry password and the PINs below are test
@@ -395,6 +396,14 @@ func SecretsWorkflowSkip(category CommandCategory, protocol ProtocolType) (strin
 				return cmd.TransportSkip, true
 			}
 		}
+	}
+	return "", false
+}
+
+// PIVSkipReason reports a skip when a PIV cell's output shows the server or embedded service runs without a PIV manager.
+func PIVSkipReason(output string) (string, bool) {
+	if strings.Contains(strings.ToLower(output), "piv manager not initialized") {
+		return "the PIV manager is not provisioned: neither xkmsd nor the embedded service initializes PIV", true
 	}
 	return "", false
 }

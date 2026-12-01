@@ -186,6 +186,9 @@ func (w *secretsWorkflow) skipKnown(t *testing.T, cmd commands.CommandDefinition
 		strings.Contains(output, "locked") {
 		t.Skip(skipEmbeddedSession)
 	}
+	if reason, skip := commands.PIVSkipReason(output); cmd.Category == commands.CategoryPIV && skip {
+		t.Skipf("%s: %s", reason, strings.TrimSpace(result.Stderr))
+	}
 	if cmd.Category == commands.CategoryPIV &&
 		(strings.Contains(output, "physical") || strings.Contains(output, "smart card")) {
 		t.Skipf("%s: %s", skipPIVToken, strings.TrimSpace(result.Stderr))
