@@ -160,6 +160,57 @@ func TestKeyRotatorTick_RetiresVersionsBeyondRetainVersions(t *testing.T) {
 	}, states)
 }
 
+// TestKeyRotatorTick_RetentionSkipsPinnedAndCertifiedKeys checks that retention never retires versions of a pinned or certified key.
+func TestKeyRotatorTick_RetentionSkipsPinnedAndCertifiedKeys(t *testing.T) {
+	svc := rotatorService(t)
+	now := time.Unix(1_900_000_000, 0)
+	genKey(t, svc, "", seal.SealKeyCN, "ecdsa", 0)
+	rotate(t, svc, "", seal.SealKeyCN)
+	genKey(t, svc, "", "tls", "ecdsa", 0)
+	rotate(t, svc, "", "tls")
+	saveCert(t, svc, "tls")
+	for _, keyID := range []string{seal.SealKeyCN, "tls"} {
+		rot := autoRotate(now.Unix() + 3600)
+		rot.RetainVersions = 1
+		putRotation(t, svc, "", keyID, rot)
+	}
+
+	tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+	require.NoError(t, err)
+	byKey := map[string]KeyRotatorResult{}
+	for _, r := range tick.Results {
+		byKey[r.KeyID] = r
+	}
+	assert.Equal(t, transport.KeyRotationSkipped, byKey[seal.SealKeyCN].State)
+	assert.Equal(t, SkipReasonBarrierSealKey, byKey[seal.SealKeyCN].Reason)
+	assert.Equal(t, transport.KeyRotationSkipped, byKey["tls"].State)
+	assert.Equal(t, SkipReasonCertificate, byKey["tls"].Reason)
+	enabled := map[uint32]string{1: string(transport.KeyVersionEnabled), 2: string(transport.KeyVersionEnabled)}
+	assert.Equal(t, enabled, versionStates(t, svc, seal.SealKeyCN))
+	assert.Equal(t, enabled, versionStates(t, svc, "tls"))
+}
+
+// TestKeyRotatorTick_RetainsVersionsWithoutAutoRotate checks that RetainVersions is enforced for a manually rotated key.
+func TestKeyRotatorTick_RetainsVersionsWithoutAutoRotate(t *testing.T) {
+	svc := rotatorService(t)
+	now := time.Unix(1_900_000_000, 0)
+	genKey(t, svc, "", "k", "ecdsa", 0)
+	rotate(t, svc, "", "k")
+	rotate(t, svc, "", "k")
+	putRotation(t, svc, "", "k", keypolicy.Rotation{Enabled: true, IntervalSeconds: 3600, NextRotation: now.Unix() - 60, RetainVersions: 1})
+
+	tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+	require.NoError(t, err)
+	assert.Zero(t, tick.Rotated, "a manual policy is never rotated by the tick")
+	require.Len(t, tick.Results, 1)
+	assert.Equal(t, []uint32{1, 2}, tick.Results[0].Retired)
+	assert.Equal(t, map[uint32]string{
+		1: string(transport.KeyVersionRetired),
+		2: string(transport.KeyVersionRetired),
+		3: string(transport.KeyVersionEnabled),
+	}, versionStates(t, svc, "k"))
+}
+
 // failingDeleteBackend fails DeleteKey for the backend key named failCN
 // while fail is set.
 type failingDeleteBackend struct {
@@ -394,7 +445,7 @@ func TestKeyRotatorTick_ClaimHeldByAnotherNode(t *testing.T) {
 	rec.Rotation = &rot
 	rec.Policy = &keypolicy.Policy{RotationRequired: true}
 	require.NoError(t, local.Put(ctx, "", rec))
-	held, err := other.ClaimRotation(ctx, "", "software", "k", deadline, rotationEpoch(now))
+	held, err := other.ClaimRotation(ctx, "", "software", "k", "other-node", now.Add(-time.Second), KeyRotationLease)
 	require.NoError(t, err)
 	require.True(t, held)
 
@@ -409,10 +460,14 @@ func TestKeyRotatorTick_ClaimHeldByAnotherNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Error(t, loaded.Check("", keypolicy.OpSign, 0, now), "the overdue key stays refused while the rotation is claimed")
 
+	tick, err = NewKeyRotator(svc).Tick(ctx, now.Add(KeyRotationLease-time.Minute))
+	require.NoError(t, err)
+	assert.Zero(t, tick.Rotated, "the lease holds past any clock boundary until it expires")
+
 	later := now.Add(KeyRotationLease)
 	tick, err = NewKeyRotator(svc).Tick(ctx, later)
 	require.NoError(t, err)
-	assert.Equal(t, 1, tick.Rotated, "an unfinished claim expires with its lease epoch")
+	assert.Equal(t, 1, tick.Rotated, "an unfinished claim expires with its lease")
 	assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
 	assert.Equal(t, later.Unix()+3600, rotationOf(t, svc, "", "k").NextRotation)
 	loaded, _, err = local.Load(ctx, "", "software", "k")
