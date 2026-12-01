@@ -1,0 +1,1 @@
+- **Red main after CI template v1.66.** The build gates now pin the v1.66 runner selection, where a merge queue run reads the preflight pool and keeps Integration on the large-disk pool, and the v1.66 header line. The xkey PIV test command now has a context, as cobra gives one at run time, so key generation no longer panics on its tenant stamp.
