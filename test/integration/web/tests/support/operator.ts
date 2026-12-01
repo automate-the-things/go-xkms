@@ -12,8 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
- * registerOperator drives the REAL RegisterView UI (RegisterPanel from
- * @go-xkms/svelte-auth) through a real passkey attestation ceremony against
+ * registerOperator drives the REAL RegisterView UI through a real passkey attestation ceremony against
  * the virtual authenticator installed on `page`, and waits for the resulting
  * authenticated dashboard.
  *
@@ -54,7 +53,7 @@ export async function registerOperator(page: Page, op: Operator): Promise<void> 
   await page.goto('/ui/#/register');
   await page.getByLabel('Email').fill(op.email);
   await page.getByLabel('Display name').fill(op.displayName);
-  await page.getByRole('button', { name: 'Create account with passkey' }).click();
+  await page.getByRole('button', { name: 'Create an account', exact: true }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('aside')).toBeVisible();
@@ -67,9 +66,8 @@ export async function registerOperator(page: Page, op: Operator): Promise<void> 
  */
 export async function loginOperator(page: Page, op: Operator): Promise<void> {
   await page.goto('/ui/#/login');
-  await page.getByRole('button', { name: 'Sign in with passkey' }).click();
   await page.getByLabel('Email').fill(op.email);
-  await page.getByRole('button', { name: 'Authenticate with passkey' }).click();
+  await page.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('aside')).toBeVisible();
