@@ -27,10 +27,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// barrierCredStore holds every armed GetByUserID until `parties` callers
+// firstCredBarrierStore holds every armed GetByUserID until `parties` callers
 // have read the account's credentials, so concurrent invite finishes all see
 // the same (empty) credential list before any of them saves.
-type barrierCredStore struct {
+type firstCredBarrierStore struct {
 	CredentialStore
 
 	parties int32
@@ -40,7 +40,7 @@ type barrierCredStore struct {
 	release chan struct{}
 }
 
-func (s *barrierCredStore) GetByUserID(ctx context.Context, userID []byte) ([]*Credential, error) {
+func (s *firstCredBarrierStore) GetByUserID(ctx context.Context, userID []byte) ([]*Credential, error) {
 	creds, err := s.CredentialStore.GetByUserID(ctx, userID)
 	if s.armed.Load() {
 		if s.arrived.Add(1) >= s.parties {
@@ -62,7 +62,7 @@ func (s *barrierCredStore) GetByUserID(ctx context.Context, userID []byte) ([]*C
 func TestFinishInviteRegistration_ConcurrentFinishesEnrolOneCredential(t *testing.T) {
 	ctx := context.Background()
 	f := newEnrollFixture(t, false)
-	barrier := &barrierCredStore{CredentialStore: f.creds, parties: 2, release: make(chan struct{})}
+	barrier := &firstCredBarrierStore{CredentialStore: f.creds, parties: 2, release: make(chan struct{})}
 	svc, err := NewService(ServiceParams{
 		Config:          validTestConfig(),
 		UserStore:       f.users,

@@ -1078,6 +1078,9 @@ func (s *Service) recordAssertion(ctx context.Context, user User, credential *we
 	cred.LastUsedAt = time.Now().UTC()
 
 	if err := s.creds.Update(ctx, cred); err != nil {
+		if errors.Is(err, ErrCredentialUpdateConflict) {
+			return NewVerificationError("update credential", err)
+		}
 		return WrapError("update credential", err)
 	}
 
@@ -1132,6 +1135,15 @@ func (s *Service) GetUserByEmail(ctx context.Context, email string) (User, error
 	}
 
 	return s.users.GetByEmail(ctx, email)
+}
+
+// GetUserByUsername retrieves a user by their username.
+func (s *Service) GetUserByUsername(ctx context.Context, username string) (User, error) {
+	if !s.configured {
+		return nil, ErrNotConfigured
+	}
+
+	return s.users.GetByUsername(ctx, username)
 }
 
 // GetCredentials retrieves all credentials for a user.
