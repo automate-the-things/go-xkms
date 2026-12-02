@@ -309,6 +309,18 @@ func TestKMSClient_ContractHasNoDeleteAlias(t *testing.T) {
 	}
 }
 
+// TestMockKMSClient_ExportsNoAliasDeletion keeps the alias-deletion fake in
+// test files: the exported mock carries only KMSClient's operations.
+func TestMockKMSClient_ExportsNoAliasDeletion(t *testing.T) {
+	mock := reflect.TypeOf(&MockKMSClient{})
+	if _, ok := mock.MethodByName("DeleteAlias"); ok {
+		t.Error("MockKMSClient exports DeleteAlias; alias deletion fakes belong in _test.go wrappers")
+	}
+	if _, ok := mock.Elem().FieldByName("DeleteAliasFunc"); ok {
+		t.Error("MockKMSClient exports DeleteAliasFunc; alias deletion fakes belong in _test.go wrappers")
+	}
+}
+
 // TestBackend_DeleteWithoutAliasDeleterIsUnsupported covers a custom client
 // without DeleteAlias: Delete of a key whose alias it would have to release
 // fails with an unsupported error before it schedules anything, so the key
