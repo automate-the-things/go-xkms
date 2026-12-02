@@ -223,8 +223,22 @@ func TestInitCeremonyPinFromServerHost(t *testing.T) {
 	if !strings.Contains(step, "on the server host") {
 		t.Errorf("user.md pin step must say it runs on the server host, got:\n%s", step)
 	}
-	if !strings.Contains(step, "tls.cert_file") {
-		t.Errorf("user.md pin step must name tls.cert_file as the alternative certificate source, got:\n%s", step)
+	// With a CA configured (the shipped config; xkmsd refuses to start
+	// without one) buildTLSConfig serves the CA-issued certificate and
+	// ignores tls.cert_file, so a pin read from that file names a key the
+	// server never presents. Every pinned file must be the certificate the
+	// daemon served on the loopback listener in this same step.
+	fetched := map[string]bool{}
+	for _, m := range regexp.MustCompile(`openssl s_client[^\n]*\|\s*openssl x509[^\n]*>\s*(\S+)`).FindAllStringSubmatch(step, -1) {
+		fetched[m[1]] = true
+	}
+	pins := regexp.MustCompile(`show-pin --cert-file\s+(\S+)`).FindAllStringSubmatch(step, -1)
+	for _, m := range pins {
+		if !fetched[m[1]] {
+			t.Errorf("user.md pin step pins %q, which is not the certificate the daemon served on its "+
+				"loopback listener in this step; with a CA configured the server presents its CA-issued "+
+				"certificate, not tls.cert_file", m[1])
+		}
 	}
 }
 
