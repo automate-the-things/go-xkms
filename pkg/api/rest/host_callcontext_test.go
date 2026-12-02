@@ -295,12 +295,15 @@ func TestNewHostServer_PublicRegistrationBeginOverEnforcingNode(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, req)
 
-	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	require.NotEmpty(t, w.Header().Get(webauthnhttp.HeaderSessionID), "the begin opens a ceremony")
+	// Anonymous sign-up over an enforcing node is refused (CA ruling 602):
+	// the WebAuthn principal holds no users:create, so the begin answers the
+	// documented registration refusal and persists no account.
+	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), webauthnhttp.ErrorCodeRegistrationRefused)
+	require.Empty(t, w.Header().Get(webauthnhttp.HeaderSessionID), "a refused begin opens no ceremony")
 
-	u, err := auth.NewNodeUserClient(node).GetUserByEmail(context.Background(), DefaultWebAuthnTenant, email)
-	require.NoError(t, err, "the begin creates the account")
-	require.Equal(t, email, u.Email)
+	_, err = auth.NewNodeUserClient(node).GetUserByEmail(context.Background(), DefaultWebAuthnTenant, email)
+	require.Error(t, err, "a refused begin creates no account")
 }
 
 // keysProbeModule mounts GET /api/v1/keys under keys:read on the unified
