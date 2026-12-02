@@ -85,37 +85,70 @@ func serveJSON(t *testing.T, h http.Handler, method, path string, payload any) *
 // through the node client with the anonymous request context and answered
 // 500 "qrdb/auth: unauthenticated".
 func TestModuleHost_NodeUsers_WebAuthnBeginOverAuthNode(t *testing.T) {
-	_, _, h := nodeHostedModule(t)
+	m, _, h := nodeHostedModule(t)
 
+	// Registration is invite-only by default: the anonymous begin is the
+	// documented refusal, never an unauthenticated node error.
 	w := serveJSON(t, h, http.MethodPost, "/api/v1/webauthn/registration/begin", map[string]string{
 		"email":        "passkey-user@example.com",
 		"display_name": "Passkey User",
 	})
-	// The lookup runs on the node's user service, and the principal's users grant answers the create.
-	require.Equal(t, http.StatusOK, w.Code, "registration/begin: %s", w.Body.String())
+	require.Equal(t, http.StatusForbidden, w.Code, "anonymous registration/begin: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "registration_refused")
 	require.NotContains(t, w.Body.String(), "unauthenticated")
+
+	// The invite's begin looks the user up on the node's user service.
+	invite := pendingUserInvite(t, m, h, "passkey-user")
+	w = serveJSON(t, h, http.MethodPost, invite+"/fido2/begin", nil)
+	require.Equal(t, http.StatusOK, w.Code, "invite fido2/begin: %s", w.Body.String())
+	require.NotContains(t, w.Body.String(), "unauthenticated")
+}
+
+// pendingUserInvite builds the module host, creates a pending user through
+// the node's user service and returns the path of a fresh invite for it.
+func pendingUserInvite(t *testing.T, m *Module, h http.Handler, username string) string {
+	t.Helper()
+	// The first request builds the host (and composes its stores).
+	w := serveJSON(t, h, http.MethodGet, "/api/v1/invites/"+qrdbsdk.SystemTenantID+"/not-a-token", nil)
+	require.NotEqual(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	stores := m.HostStores()
+	require.NotNil(t, stores, "the module host composes its stores on first use")
+	require.NotNil(t, stores.Invite, "invite store: %v", stores.Disabled)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user, err := auth.NewNodeUserClient(m.nodeUsers).CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+		Username: username,
+		Email:    username + "@example.com",
+		Name:     username,
+		Pending:  true,
+	})
+	require.NoError(t, err)
+	token, _, err := stores.Invite.Create(ctx, strconv.FormatUint(user.ID, 10), qrdbsdk.SystemTenantID, time.Hour)
+	require.NoError(t, err)
+	return "/api/v1/invites/" + qrdbsdk.SystemTenantID + "/" + token
 }
 
 // TestModuleHost_WebAuthnPrincipalHoldsTheUsersGrant checks a self-built module host leaves the service principal main's users grant and no delete.
 func TestModuleHost_WebAuthnPrincipalHoldsTheUsersGrant(t *testing.T) {
-	_, _, h := nodeHostedModule(t)
-	// The first request builds the module's host.
-	w := serveJSON(t, h, http.MethodPost, "/api/v1/webauthn/registration/begin", map[string]string{
-		"email":        "principal-check@example.com",
-		"display_name": "Principal Check",
-	})
-	require.Equal(t, http.StatusOK, w.Code, "registration/begin: %s", w.Body.String())
+	m, _, h := nodeHostedModule(t)
+	// Registration still works through the invite path: the ceremony reaches
+	// users through the node's user service, not the principal's grant.
+	invite := pendingUserInvite(t, m, h, "principal-check")
+	w := serveJSON(t, h, http.MethodPost, invite+"/fido2/begin", nil)
+	require.Equal(t, http.StatusOK, w.Code, "invite fido2/begin: %s", w.Body.String())
 
+	// The daemon principal holds no users permission: its service context is
+	// denied a raw users read.
 	node := barriertest.NewPrincipalNode(t)
 	ctx, err := node.ServiceContext(context.Background())
 	require.NoError(t, err)
 	var denied *qrdbsdk.PermissionDeniedError
 	_, err = node.Client().Users().GetUserByEmail(ctx, "system", "nobody@example.com")
-	require.NotErrorAs(t, err, &denied, "the service principal reads users")
-	for _, p := range []qrdbsdk.Permission{"users:create", "users:read", "users:update"} {
-		require.True(t, qrdbsdk.HasPermissionRoleGrant(serviceprincipal.Name, p), "the service principal holds %s", p)
+	require.ErrorAs(t, err, &denied, "the service principal reads no users")
+	for _, p := range []qrdbsdk.Permission{"users:create", "users:read", "users:update", "users:delete"} {
+		require.False(t, qrdbsdk.HasPermissionRoleGrant(serviceprincipal.Name, p), "the service principal holds no %s", p)
 	}
-	require.False(t, qrdbsdk.HasPermissionRoleGrant(serviceprincipal.Name, "users:delete"), "the service principal deletes no user")
 }
 
 // TestModuleHost_NodeUsers_FreshInviteRedeemsOverAuthNode is ruling 973 on
