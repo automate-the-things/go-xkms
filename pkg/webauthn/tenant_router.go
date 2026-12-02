@@ -89,12 +89,9 @@ func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, erro
 	if tenantID == "" || tenantID == r.systemTenant {
 		return r.system, nil
 	}
-	r.mu.Lock()
-	svc, ok := r.tenants[tenantID]
-	r.mu.Unlock()
-	if ok {
-		return svc, nil
-	}
+	// Admission is checked on every call, cached or not: a tenant deleted
+	// after its first access gets the unknown-tenant decoy, and a failing
+	// lookup fails closed. Only the service construction is cached.
 	known, err := r.exists(ctx, tenantID)
 	if err != nil {
 		return nil, WrapError("look up tenant", err)
@@ -107,7 +104,7 @@ func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, erro
 	if svc, ok := r.tenants[tenantID]; ok {
 		return svc, nil
 	}
-	svc, err = r.build(tenantID)
+	svc, err := r.build(tenantID)
 	if err != nil {
 		return nil, WrapError("build tenant relying party", err)
 	}

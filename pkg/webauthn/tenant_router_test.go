@@ -16,6 +16,7 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -32,6 +33,9 @@ type routerFixture struct {
 	router *TenantRouter
 	system *Service
 	builds atomic.Int32
+	// deleted removes tenant-b from the lookup; lookupFails makes it error.
+	deleted     atomic.Bool
+	lookupFails atomic.Bool
 }
 
 func newRouterFixture(t *testing.T) *routerFixture {
@@ -52,7 +56,10 @@ func newRouterFixture(t *testing.T) *routerFixture {
 		SystemTenant: routerTestSystem,
 		System:       system,
 		TenantExists: func(_ context.Context, tenantID string) (bool, error) {
-			return tenantID == routerTestTenantB, nil
+			if f.lookupFails.Load() {
+				return false, errors.New("tenant lookup unavailable")
+			}
+			return tenantID == routerTestTenantB && !f.deleted.Load(), nil
 		},
 		Build: func(tenantID string) (*Service, error) {
 			f.builds.Add(1)
@@ -90,6 +97,63 @@ func TestTenantRouter_BuildsKnownTenantOnce(t *testing.T) {
 	require.NotSame(t, f.system, first)
 	require.Equal(t, int32(1), f.builds.Load())
 	require.Equal(t, 1, f.router.CachedTenants())
+}
+
+// A tenant deleted after its first access is answered as an unknown tenant:
+// the cached relying party is not served without a fresh admission check.
+func TestTenantRouter_DeletedTenantGetsDecoyAfterCaching(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	real, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+
+	f.deleted.Store(true)
+	after, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+	require.NotSame(t, real, after, "deleted tenant still served its cached relying party")
+	require.Equal(t, int32(1), f.builds.Load())
+
+	f.deleted.Store(false)
+	again, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+	require.Same(t, real, again, "construction stays cached")
+	require.Equal(t, int32(1), f.builds.Load())
+}
+
+// A tenant deleted between begin and finish cannot finish its ceremony: the
+// finish resolves the decoy, which holds no session of the real relying party.
+func TestTenantRouter_DeletedDuringCeremonyCannotFinish(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	real, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+	const email = "bob@example.com"
+	_, _, err = real.BeginRegistration(ctx, email, "Bob")
+	require.NoError(t, err)
+	_, sessionID, err := real.BeginLoginForEmail(ctx, email)
+	require.NoError(t, err)
+
+	f.deleted.Store(true)
+	finish, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+	require.NotSame(t, real, finish)
+	_, err = finish.GetUserByEmail(ctx, email)
+	require.True(t, IsUserNotFound(err), "deleted tenant resolved an account: %v", err)
+	_, err = finish.sessions.Get(ctx, sessionID)
+	require.Error(t, err, "decoy holds the deleted tenant's ceremony session")
+}
+
+// A failing tenant lookup fails closed even for a tenant already cached.
+func TestTenantRouter_LookupFailureFailsClosedAfterCaching(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	_, err := f.router.For(ctx, routerTestTenantB)
+	require.NoError(t, err)
+
+	f.lookupFails.Store(true)
+	svc, err := f.router.For(ctx, routerTestTenantB)
+	require.Error(t, err)
+	require.Nil(t, svc)
 }
 
 func TestTenantRouter_UnknownTenantIsNeverBuiltOrCached(t *testing.T) {
