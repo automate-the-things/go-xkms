@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
@@ -326,6 +327,17 @@ func WithCA(cfg *ca.MultiIdentityCAConfig) Option {
 	}
 }
 
+// WithCATransparencyLog gives the CA a self-built module composes (WithCA)
+// the transparency log its cert-issued and revoked entries are appended to
+// (docs/SPEC.md transparency-log). The host binds the appender to its log
+// and head signer, for example with tlog.NewNodeAppender. Without it the
+// CA appends nothing.
+func WithCATransparencyLog(log tlog.Appender) Option {
+	return func(m *Module) {
+		m.caTransparencyLog = log
+	}
+}
+
 // WithVTPM makes vtpm mode available to the TPM policy service a self-built
 // module composes when its XKMSService has a TPM2 backend: each vtpm-mode
 // tenant's objects live in a virtual TPM (swtpm) the module's process
@@ -378,6 +390,7 @@ type Module struct {
 	platformSealer         *compose.PlatformSealer
 	credentialStrategy     string
 	caConfig               *ca.MultiIdentityCAConfig
+	caTransparencyLog      tlog.Appender
 	vtpm                   *vtpm.Config
 
 	uiPrefix       string

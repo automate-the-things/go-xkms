@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -171,6 +173,68 @@ func TestTlogHook_HierarchyInitDefersAppendsUntilTheLogAccepts(t *testing.T) {
 	_, err = c.SignCSR(context.Background(), tlogCSR(t, "second.example.com"), &SignOptions{TenantID: "acme"})
 	require.NoError(t, err)
 	require.Len(t, fl.rec.logs, 4, "deferred entries are appended once")
+}
+
+// deferredPutFailStore refuses every write of a deferred issuance entry and
+// passes all other writes to the wrapped store.
+type deferredPutFailStore struct {
+	storage.Backend
+	fail bool
+}
+
+func (s *deferredPutFailStore) Put(ctx context.Context, key string, value []byte) error {
+	if s.fail && strings.HasPrefix(key, deferredIssuanceKeyPrefix) {
+		return errors.New("deferred store down")
+	}
+	return s.Backend.Put(ctx, key, value)
+}
+
+// TestTlogHook_RootInitStoresNoRootWithoutItsLogEntry pins the root order:
+// when the log append and the deferred-entry write both fail, Init fails
+// and no root certificate is stored, so a restart re-runs Init and the root
+// that is finally stored has its issuance entry in the log.
+func TestTlogHook_RootInitStoresNoRootWithoutItsLogEntry(t *testing.T) {
+	sw, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	cs, err := certstore.New(&certstore.Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	revStore := &deferredPutFailStore{Backend: storage.NewMemory(), fail: true}
+	build := func(log tlog.Appender) *CA {
+		config := DefaultMultiIdentityCAConfig()
+		config.Identity[0].Subject.CommonName = "Tlog Order Root CA"
+		config.Identity[0].Subject.Organization = "Test Organization"
+		config.Identity[0].Keys[0].KeyType = "CA"
+		iface, err := NewHierarchicalCA(&MultiIdentityParams{
+			Config:          config,
+			KeyStore:        backend,
+			BackendForStore: singleBackendFactory(backend),
+			RevocationStore: revStore,
+			CertStore:       cs,
+			TransparencyLog: log,
+		})
+		require.NoError(t, err)
+		return iface.(*CA)
+	}
+
+	down := &flakyTlog{down: true}
+	first := build(down)
+	require.Error(t, first.Init(context.Background()), "a root with no log entry and no deferred entry must fail Init")
+	_, err = cs.GetCertificate("Tlog Order Root CA")
+	require.Error(t, err, "the root must not be stored without its issuance entry")
+
+	// Restart: the store has no root, so Load reports not-found and Init
+	// runs again, this time with a log that accepts the entry.
+	revStore.fail = false
+	up := &flakyTlog{}
+	second := build(up)
+	require.ErrorIs(t, second.Load(context.Background()), ErrCertificateNotFound)
+	require.NoError(t, second.Init(context.Background()))
+	stored, err := cs.GetCertificate("Tlog Order Root CA")
+	require.NoError(t, err)
+	require.NotEmpty(t, up.rec.entries)
+	require.Equal(t, stored.SerialNumber.Text(16), up.rec.entries[0]["serial"])
 }
 
 func TestTlogHook_PrecertificateAppendsNothing(t *testing.T) {

@@ -153,6 +153,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		PlatformSealer:      m.platformSealer,
 		CredentialStrategy:  m.credentialStrategy,
 		CA:                  m.caConfig,
+		TransparencyLog:     m.caTransparencyLog,
 		TPMBackend:          compose.TPM2Backend(x),
 		VTPM:                m.vtpm,
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),

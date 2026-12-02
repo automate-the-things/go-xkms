@@ -24,6 +24,7 @@ import (
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -82,6 +83,12 @@ type Deps struct {
 	// CA enables the Certificate Authority, keyed in the Service's
 	// backends by each CA key's store type. It needs DAOs and Storage.
 	CA *ca.MultiIdentityCAConfig
+
+	// TransparencyLog receives the CA's cert-issued and revoked entries
+	// (docs/SPEC.md transparency-log); the host binds it to its log and
+	// head signer, as xkmsd does with tlog.NewNodeAppender. Nil appends
+	// nothing.
+	TransparencyLog tlog.Appender
 
 	// DAOs serves the go-qrdb database of each feature that persists through
 	// DAOs; Databases names them, for the composition root to open first.
@@ -247,6 +254,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 				DAOs:            d.DAOs,
 				Storage:         d.Storage,
 				BackendForStore: backendForStore(d.Service),
+				TransparencyLog: d.TransparencyLog,
 				Logger:          b.logger,
 			})
 		})
