@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+)
+
+// beforeWriteKV is a memory store that runs hook once, before the first
+// write following arm, so a test can place a write by another store between
+// a record's read and the write that follows it.
+type beforeWriteKV struct {
+	*qrdbsdk.MemoryKVStore
+	armed atomic.Bool
+	hook  func()
+}
+
+func (s *beforeWriteKV) fire() {
+	if s.armed.CompareAndSwap(true, false) {
+		s.hook()
+	}
+}
+
+func (s *beforeWriteKV) Put(ctx context.Context, key string, value []byte) error {
+	s.fire()
+	return s.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (s *beforeWriteKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.fire()
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestKeyUse_DoesNotOverwriteAConcurrentRevocation proves a use counted from
+// a policy record read before another store revoked the key does not write
+// the stale record back over the revocation: the use is refused as revoked
+// and the stored record stays revoked. The two stores share one datastore
+// but not a process lock, as two service instances do.
+func TestKeyUse_DoesNotOverwriteAConcurrentRevocation(t *testing.T) {
+	ctx := context.Background()
+	shared := qrdbsdk.NewMemoryKVStore()
+	kv := &beforeWriteKV{MemoryKVStore: shared}
+	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	storeB, err := keypolicy.NewStore(dao.NewStoreFactory(shared))
+	require.NoError(t, err)
+
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(storeA)
+	storeSymmetricKey(t, svc, "kdf-base")
+	call := func() error {
+		_, err := svc.DeriveKey(ctx, &transport.DeriveKeyRequest{
+			Backend: "software", KeyID: "kdf-base", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"),
+		})
+		return err
+	}
+	require.NoError(t, call())
+
+	kv.hook = func() {
+		rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+		require.NoError(t, err)
+		require.True(t, found)
+		rec.Status = keypolicy.StatusRevoked
+		rec.RevokeReason = "compromised"
+		require.NoError(t, storeB.Put(ctx, "", rec))
+	}
+	kv.armed.Store(true)
+
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, call(), &unavailable)
+	assert.Equal(t, keypolicy.StatusRevoked, unavailable.Status)
+
+	rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, keypolicy.StatusRevoked, rec.Status)
+	assert.Equal(t, "compromised", rec.RevokeReason)
+}
