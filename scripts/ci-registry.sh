@@ -634,8 +634,10 @@ pool_registry() {
 }
 
 # pool toolchain|it: on a same-repo pull request whose content main has not
-# published, ci-images builds the image once on the pool, pushes
-# <CI_IMAGE_REGISTRY>/go-xkms-ci-<family>:<hash>, and prints
+# published, ci-images builds the image once on the pool, always (an image
+# already under the tag is never reused), pushes
+# <CI_IMAGE_REGISTRY>/go-xkms-ci-<family>:<hash>, and prints the digest of
+# the image this run pushed as
 # go-xkms-ci-<family>@<digest> with no registry in it: a job output that
 # holds a secret is dropped, so each consumer's `use` adds the registry back.
 pool() {
@@ -651,14 +653,14 @@ pool() {
   # The pool registry is read and written anonymously: a private client
   # config keeps the runner's stored credentials and helpers out of it.
   private_config || die "cannot create a private Docker config for the pool registry"
-  if docker pull --quiet "$target" >/dev/null 2>&1; then
-    echo "==> $label is in the pool registry already; nothing to build" >&2
-  else
-    echo "==> $label is not in the pool registry; building it once and pushing it" >&2
-    build_local "$family" "$tag"
-    docker tag "$tag" "$target" || die "cannot tag $tag as the pool image $label"
-    docker push "$target" >&2 || die "the pool registry refused the push of $label"
-  fi
+  # #2302 Codex round 5: the content tag is predictable and anyone who can
+  # write the pool registry can pre-populate it, so a tag already there is
+  # never trusted: this run always builds and pushes, and the digest printed
+  # is the one of the image it pushed.
+  echo "==> building $label on the pool and pushing it" >&2
+  build_local "$family" "$tag"
+  docker tag "$tag" "$target" || die "cannot tag $tag as the pool image $label"
+  docker push "$target" >&2 || die "the pool registry refused the push of $label"
   while IFS= read -r d; do
     case $d in "$reg/$name@"*) digest=${d#"$reg/$name@"} ;; esac
   done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
