@@ -27,7 +27,8 @@ import (
 // the KMS ListKeys API were removed (go-xkms#705) because no Backend method
 // ever called them. Delete now releases a key's alias through DeleteAlias,
 // but that stays behind the unexported aliasDeleter interface so custom
-// clients written against this contract keep satisfying it -- an unused
+// clients written against this contract and MockKMSClient keep satisfying it
+// without it -- an unused
 // interface method can only be
 // covered by a test that calls it directly with no Backend behavior to
 // assert, which is coverage padding, not a real test.
@@ -56,7 +57,6 @@ type MockKMSClient struct {
 	ScheduleKeyDeletionFunc    func(ctx context.Context, params *kms.ScheduleKeyDeletionInput, optFns ...func(*kms.Options)) (*kms.ScheduleKeyDeletionOutput, error)
 	DescribeKeyFunc            func(ctx context.Context, params *kms.DescribeKeyInput, optFns ...func(*kms.Options)) (*kms.DescribeKeyOutput, error)
 	CreateAliasFunc            func(ctx context.Context, params *kms.CreateAliasInput, optFns ...func(*kms.Options)) (*kms.CreateAliasOutput, error)
-	DeleteAliasFunc            func(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error)
 	DecryptFunc                func(ctx context.Context, params *kms.DecryptInput, optFns ...func(*kms.Options)) (*kms.DecryptOutput, error)
 	EncryptFunc                func(ctx context.Context, params *kms.EncryptInput, optFns ...func(*kms.Options)) (*kms.EncryptOutput, error)
 	RotateKeyOnDemandFunc      func(ctx context.Context, params *kms.RotateKeyOnDemandInput, optFns ...func(*kms.Options)) (*kms.RotateKeyOnDemandOutput, error)
@@ -116,14 +116,6 @@ func (m *MockKMSClient) DescribeKey(ctx context.Context, params *kms.DescribeKey
 func (m *MockKMSClient) CreateAlias(ctx context.Context, params *kms.CreateAliasInput, optFns ...func(*kms.Options)) (*kms.CreateAliasOutput, error) {
 	if m.CreateAliasFunc != nil {
 		return m.CreateAliasFunc(ctx, params, optFns...)
-	}
-	return nil, nil
-}
-
-// DeleteAlias mocks the DeleteAlias operation.
-func (m *MockKMSClient) DeleteAlias(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error) {
-	if m.DeleteAliasFunc != nil {
-		return m.DeleteAliasFunc(ctx, params, optFns...)
 	}
 	return nil, nil
 }
