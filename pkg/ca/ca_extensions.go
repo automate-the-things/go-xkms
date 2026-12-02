@@ -633,13 +633,15 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return ErrNotInitialized
 	}
 
-	// A revocation recorded without its transparency log entry still
-	// stands, so its cleanup below still runs and the missing entry is
-	// reported with the cleanup's errors.
-	logErr := ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys)
-	if logErr != nil && !errors.Is(logErr, ErrTransparencyLogEntryMissing) {
+	// A recorded revocation stands whatever error follows it (a missing log
+	// entry, pending-append bookkeeping, or an earlier revocation of this
+	// serial), so its cleanup below still runs and that error is reported
+	// with the cleanup's errors.
+	committed, logErr := ca.recordRevocationCommitted(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys)
+	if !committed {
 		return logErr
 	}
+	alreadyRevoked := errors.Is(logErr, ErrAlreadyRevoked)
 
 	if !opts.DeleteKeys {
 		return logErr
@@ -689,7 +691,13 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// for issued certificates -- only ImportCertificate/ImportCertificatePEM
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
-	if ca.certStore != nil {
+	deleteCert := ca.certStore != nil
+	if deleteCert && alreadyRevoked {
+		// A repeated request deletes only a stored certificate of this serial.
+		stored, err := ca.certStore.GetCertificate(cert.Subject.CommonName)
+		deleteCert = err == nil && stored != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0
+	}
+	if deleteCert {
 		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
@@ -756,8 +764,16 @@ func revocationKey(serial *big.Int) string {
 // is what makes the second one refuse when the first already landed
 // elsewhere.
 func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) error {
+	_, err := ca.recordRevocationCommitted(ctx, serial, reason, deletedKeys)
+	return err
+}
+
+// recordRevocationCommitted is recordRevocation that also reports whether
+// serial is durably revoked, including when the returned error comes after
+// the revocation was recorded or names an existing revocation.
+func (ca *CA) recordRevocationCommitted(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) (bool, error) {
 	if serial == nil {
-		return ErrInvalidCertificate
+		return false, ErrInvalidCertificate
 	}
 
 	key := serial.Text(10)
@@ -766,13 +782,13 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	// revocation attempt, never be treated as "not yet revoked".
 	existing, err := ca.lookupRevocation(ctx, serial)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if existing != nil {
 		if err := ca.reconcileRevocationAppend(ctx, serial, existing.Reason); err != nil {
-			return err
+			return true, err
 		}
-		return alreadyRevokedError(existing)
+		return true, alreadyRevokedError(existing)
 	}
 
 	// The pending append is durable before the revocation, so a failed
@@ -780,7 +796,7 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	logged := ca.currentTransparencyLog() != nil
 	if logged {
 		if _, err := ca.revocationStore.PutIfAbsent(ctx, revocationPendingAppendKey(serial), []byte(key)); err != nil {
-			return &errs.Joined{Lead: ErrStorageError, Detail: "persist pending revocation append", Cause: err}
+			return false, &errs.Joined{Lead: ErrStorageError, Detail: "persist pending revocation append", Cause: err}
 		}
 	}
 
@@ -793,12 +809,12 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
-		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
 	}
 
 	stored, err := ca.putRevocationBlobIfAbsent(ctx, serial, buf)
 	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation", Cause: err}
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation", Cause: err}
 	}
 	if !stored {
 		// Another writer's record for this serial landed between our
@@ -808,9 +824,9 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		// already proves a record exists.
 		winner, lookupErr := ca.lookupRevocation(ctx, serial)
 		if lookupErr == nil && winner != nil {
-			return alreadyRevokedError(winner)
+			return true, alreadyRevokedError(winner)
 		}
-		return ErrAlreadyRevoked
+		return true, ErrAlreadyRevoked
 	}
 
 	ca.cacheRevocation(&RevocationInfo{
@@ -833,9 +849,9 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	// never undone: a failed append returns ErrTransparencyLogEntryMissing
 	// with the revocation and its pending append in place.
 	if !logged {
-		return nil
+		return true, nil
 	}
-	return ca.reconcileRevocationAppend(ctx, serial, reason)
+	return true, ca.reconcileRevocationAppend(ctx, serial, reason)
 }
 
 // revocationPendingAppendPrefix keys the revocations whose transparency
