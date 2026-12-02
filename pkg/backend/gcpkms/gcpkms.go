@@ -1266,6 +1266,20 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return &errs.Wrapped{Msg: "failed to create new key version", Err: err}
 	}
 
+	if !attrs.IsSymmetric() {
+		// Asymmetric keys have no primary version in Cloud KMS:
+		// UpdateCryptoKeyPrimaryVersion is rejected for them. The new
+		// version is generated asynchronously, so wait until it is enabled
+		// and then select it for later sign, decrypt and public-key calls.
+		if newVersion.State != kmspb.CryptoKeyVersion_ENABLED {
+			if err := b.waitForKeyEnabled(ctx, newVersion.Name, 30*time.Second); err != nil {
+				return &errs.Wrapped{Msg: "new key version did not become enabled", Err: err}
+			}
+		}
+		b.versionCache.Store(attrs.CN, newVersion.Name)
+		return nil
+	}
+
 	// Set the new version as primary
 	updateReq := &kmspb.UpdateCryptoKeyPrimaryVersionRequest{
 		Name:               keyName,
@@ -1277,11 +1291,9 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return &errs.Wrapped{Msg: "failed to set new version as primary", Err: err}
 	}
 
-	// Advance the cached primary version immediately so subsequent sign,
-	// decrypt, and public-key operations use the newly promoted version
-	// instead of the one resolved before rotation. Signers/Decrypters
-	// already constructed keep the version name they captured at
-	// construction and are unaffected by this update.
+	// Advance the cached primary version immediately so subsequent
+	// encrypt and decrypt operations use the newly promoted version
+	// instead of the one resolved before rotation.
 	if updatedKey.Primary != nil && updatedKey.Primary.Name != "" {
 		b.versionCache.Store(attrs.CN, updatedKey.Primary.Name)
 	} else {
