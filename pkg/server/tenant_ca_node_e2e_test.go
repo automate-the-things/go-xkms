@@ -13,10 +13,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/permission"
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -41,7 +38,7 @@ func tenantLoginCADER(t *testing.T, s *Server, tenantID string) []byte {
 
 // authenticateCert runs the node's own authentication of an HTTP request
 // whose TLS peer presented cert.
-func authenticateCert(t *testing.T, s *Server, cert, ca *x509.Certificate) (*qrdbauth.Identity, error) {
+func authenticateCert(t *testing.T, s *Server, cert, ca *x509.Certificate) (*qrdbsdk.Identity, error) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
 	// As a TLS listener that verified the client certificate leaves it.
@@ -50,9 +47,28 @@ func authenticateCert(t *testing.T, s *Server, cert, ca *x509.Certificate) (*qrd
 		PeerCertificates:  []*x509.Certificate{cert},
 		VerifiedChains:    [][]*x509.Certificate{{cert, ca}},
 	}
-	ctx := qrdbauth.WithTLSState(r.Context(), r.TLS)
+	ctx := qrdbsdk.WithTLSState(r.Context(), r.TLS)
 	_, id, err := s.qrdbNode.AuthMiddleware().AuthenticateHTTP(ctx, httptest.NewRecorder(), r.WithContext(ctx))
 	return id, err
+}
+
+// permCertsIssue is go-qrdb's "certs:issue" permission; sdk/go exports the
+// Permission type but no constant for it.
+const permCertsIssue qrdbsdk.Permission = "certs:issue"
+
+// e2eServicePrincipal builds the identity go-qrdb's auth.NewServicePrincipal
+// returns (sdk/go does not export the constructor): the service principal
+// name in tenantID, holding exactly perms.
+func e2eServicePrincipal(t *testing.T, name, tenantID string, perms []string) *qrdbsdk.Identity {
+	t.Helper()
+	id := &qrdbsdk.Identity{
+		Subject:          qrdbsdk.ServicePrincipalSubjectPrefix + name,
+		TenantID:         tenantID,
+		ScopePermissions: append([]string(nil), perms...),
+		Metadata:         map[string]string{"qrdb_service_principal": name},
+	}
+	require.True(t, qrdbsdk.IsServicePrincipal(id), "identity must be a go-qrdb service principal")
+	return id
 }
 
 // The tenant login CA seam end to end through a real embedded go-qrdb node:
@@ -85,10 +101,10 @@ func TestServer_TenantLoginCANodeE2E_OnboardLoginRestart(t *testing.T) {
 
 	// A tenant administrator of the new tenant: go-qrdb scopes account and
 	// certificate administration to the caller's own tenant.
-	adminCtx := qrdbauth.WithIdentity(qrdbtenant.WithTenantID(ctx, tenantID), qrdbauth.NewServicePrincipal("xkms-e2e-tenant-admin", tenantID, []string{
-		string(permission.UsersCreate), string(permission.UsersRead), string(permission.UsersUpdate), string(permission.CertsIssue),
+	adminCtx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, tenantID), e2eServicePrincipal(t, "xkms-e2e-tenant-admin", tenantID, []string{
+		string(qrdbsdk.PermissionUsersCreate), string(qrdbsdk.PermissionUsersRead), string(qrdbsdk.PermissionUsersUpdate), string(permCertsIssue),
 	}))
-	account, err := s.qrdbNode.UserService().CreateUser(adminCtx, &qrdbuser.CreateUserRequest{
+	account, err := s.qrdbNode.UserService().CreateUser(adminCtx, &qrdbsdk.CreateUserRequest{
 		Username: "alice",
 		Email:    "alice@e2e-tenant.example",
 		TenantID: tenantID,
