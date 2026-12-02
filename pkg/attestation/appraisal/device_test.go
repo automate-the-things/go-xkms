@@ -167,3 +167,68 @@ func TestEvidenceRefusedError(t *testing.T) {
 	assert.ErrorIs(t, err, cause)
 	assert.Equal(t, "attestation: ek-certificate refused: chain does not anchor", err.Error())
 }
+
+// ekAppraiser returns an Appraiser whose tenant "acme" endorses one ek-root
+// and whose tenant "globex" endorses another, with both authorities.
+func ekAppraiser(t *testing.T, opts ...Option) (app *Appraiser, acmeRoot, globexRoot *appraisaltest.Authority) {
+	t.Helper()
+	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(newFaultKV())})
+	require.NoError(t, err)
+	app, err = NewAppraiser(store, opts...)
+	require.NoError(t, err)
+	endorse := func(tenant, name string) *appraisaltest.Authority {
+		root, err := appraisaltest.NewAuthority(name)
+		require.NoError(t, err)
+		_, err = app.PutEndorsement(context.Background(), tenant, &PutEndorsementRequest{
+			Name: name, Kind: EndorsementEKRoot, CertificatePEM: root.CertificatePEM(),
+		})
+		require.NoError(t, err)
+		return root
+	}
+	return app, endorse("acme", "acme-ek-root"), endorse("globex", "globex-ek-root")
+}
+
+func TestAppraiseEKCertificate(t *testing.T) {
+	ctx := context.Background()
+	app, acmeRoot, globexRoot := ekAppraiser(t)
+
+	requireRefused := func(t *testing.T, result *AttestationResult, err error) {
+		t.Helper()
+		assert.Nil(t, result)
+		var refusal *EvidenceRefusedError
+		require.True(t, errors.As(err, &refusal), "want EvidenceRefusedError, got %v", err)
+		assert.Equal(t, AppraisalCheckEKCertificate, refusal.Check)
+		assert.ErrorIs(t, err, ErrEvidenceRefused)
+	}
+
+	t.Run("an EK certificate under a supplied intermediate anchors in the tenant ek-root", func(t *testing.T) {
+		intermediate, err := appraisaltest.NewIntermediateAuthority(acmeRoot, "acme-ek-intermediate")
+		require.NoError(t, err)
+		ekDER, err := appraisaltest.EKCertificate(intermediate, true)
+		require.NoError(t, err)
+		result, err := app.AppraiseEKCertificate(ctx, "acme", &AppraiseEKCertificateRequest{
+			CertificateDER:   ekDER,
+			IntermediatesDER: [][]byte{intermediate.Certificate.Raw},
+		})
+		require.NoError(t, err)
+		assert.True(t, result.Verified)
+		assert.Equal(t, "acme-ek-root", result.TrustAnchor)
+		require.Len(t, result.Checks, 1)
+		assert.Equal(t, AppraisalCheckEKCertificate, result.Checks[0].Name)
+		assert.Equal(t, AppraisalPass, result.Checks[0].Outcome)
+	})
+
+	t.Run("an EK certificate under another tenant's ek-root is refused", func(t *testing.T) {
+		ekDER, err := appraisaltest.EKCertificate(globexRoot, true)
+		require.NoError(t, err)
+		result, err := app.AppraiseEKCertificate(ctx, "acme", &AppraiseEKCertificateRequest{CertificateDER: ekDER})
+		requireRefused(t, result, err)
+	})
+
+	t.Run("a certificate without the EK usage is refused", func(t *testing.T) {
+		ekDER, err := appraisaltest.EKCertificate(acmeRoot, false)
+		require.NoError(t, err)
+		result, err := app.AppraiseEKCertificate(ctx, "acme", &AppraiseEKCertificateRequest{CertificateDER: ekDER})
+		requireRefused(t, result, err)
+	})
+}
