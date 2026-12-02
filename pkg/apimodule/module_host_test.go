@@ -301,23 +301,17 @@ func TestModule_SelfBuiltSurfaceRegistersOnAnEnforcingNode(t *testing.T) {
 	require.NotNil(t, begin, "webauthn registration/begin must be registered")
 	require.NotNil(t, addBegin, "webauthn credentials/begin must be registered")
 
-	// Public registration begins over an enforcing node: the principal's users grant answers it, never a 500.
+	// Registration is invite-only by default: an anonymous begin over an
+	// enforcing node is the documented refusal, never a 500.
 	body, _ := json.Marshal(map[string]string{"email": "alice@example.com", "display_name": "Alice"})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/registration/begin", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	begin(w, req)
 
-	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	var registration struct {
-		PublicKey struct {
-			User struct {
-				Name string `json:"name"`
-			} `json:"user"`
-		} `json:"publicKey"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &registration))
-	require.Equal(t, "alice@example.com", registration.PublicKey.User.Name)
+	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), webauthnhttp.ErrorCodeRegistrationRefused)
+	require.Empty(t, w.Header().Get(webauthnhttp.HeaderSessionID), "a refused begin opens no ceremony")
 
 	// Looked up through the node's user service, as the ceremonies do.
 	_, err = auth.NewNodeUserClient(node).GetUserByEmail(context.Background(), rest.DefaultWebAuthnTenant, "alice@example.com")
