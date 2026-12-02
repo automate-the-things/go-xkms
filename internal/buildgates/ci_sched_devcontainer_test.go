@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -57,6 +58,27 @@ func TestCIDevcontainerReadsRunnerDocker(t *testing.T) {
 	}
 }
 
+// integrationRunsOn is the integration job's runs-on (Tenant order
+// 2026-11-27 17:18Z): the preflight runner_integration output, which is
+// bigdisk-docker on a push to main or a same-repository pull request
+// whatever the balance picks, so the integration image build never lands on
+// a hosted runner's small disk; 'bigdisk' off github.com.
+const integrationRunsOn = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}`
+
+func TestCIIntegrationKeepsBigdiskDocker(t *testing.T) {
+	wf := readDigestWorkflow(t)
+	j, ok := wf.Jobs["integration"]
+	if !ok {
+		t.Fatal("ci.yml has no integration job")
+	}
+	if j.RunsOn != integrationRunsOn {
+		t.Errorf("integration runs-on = %q, want %q", j.RunsOn, integrationRunsOn)
+	}
+	if !slices.Contains(j.Needs, preflightJob) {
+		t.Errorf("integration reads needs.preflight.outputs.runner_integration but does not need %s", preflightJob)
+	}
+}
+
 func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	j := wf.Jobs[devcontainerJob]
@@ -95,6 +117,7 @@ const runnerSelectStep = "runner"
 var forkEnv = map[string]string{
 	"EVENT":     "${{ github.event_name }}",
 	"HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
+	"REF":       "${{ github.ref }}",
 	"REPO":      "${{ github.repository }}",
 }
 
@@ -137,15 +160,10 @@ printf 200
 // runRunnerSelect runs the selector script with the stub curl, as a pull
 // request with FORK_PR=fork, and returns its GITHUB_OUTPUT and the API
 // URLs it asked for.
-// preflightRunsOn is the preflight runs-on (Codex #2323 P1, ruling 999):
-// hosted unless CI_PREFLIGHT_RUNS_ON is set, and never the variable on a
-// pull request from a fork, so a fork never reaches a self-hosted pool.
-// v1.52: the template's fork clause comes before the variable, so a fork's
-// pull request (under pull_request or pull_request_target, a deleted fork
-// included) takes ubuntu-latest whatever CI_PREFLIGHT_RUNS_ON holds.
-const preflightRunsOn = "${{ github.server_url == 'https://github.com' && " +
-	"(!startsWith(github.event_name, 'pull_request') || github.event.pull_request.head.repo.full_name == github.repository)" +
-	" && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest' }}"
+// preflightRunsOn is the v1.66 preflight runs-on: CI_PREFLIGHT_RUNS_ON only on
+// the balanced pool for a push to main, a same-repository pull request or a
+// merge_group run (owner item 393 a, DS-11028: a queue entry is never a fork head).
+const preflightRunsOn = "${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}"
 
 func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	wf := readDigestWorkflow(t)
@@ -156,15 +174,58 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	if j.RunsOn != preflightRunsOn {
 		t.Errorf("%s runs-on = %q, want %q", preflightJob, j.RunsOn, preflightRunsOn)
 	}
-	// No self-hosted label is written into the job: with the variable
-	// unset, or on a fork, the only value it can resolve to is ubuntu-latest.
+	// No self-hosted label is written into the job.
 	for _, label := range []string{"self-hosted", "bigdisk"} {
 		if strings.Contains(j.RunsOn, label) {
-			t.Errorf("%s runs-on names %q: unset or on a fork it must stay hosted", preflightJob, label)
+			t.Errorf("%s runs-on names %q: it must stay hosted", preflightJob, label)
 		}
 	}
-	if !strings.HasSuffix(strings.TrimSuffix(j.RunsOn, " }}"), "|| 'ubuntu-latest'") {
-		t.Errorf("%s runs-on does not fall back to ubuntu-latest: %q", preflightJob, j.RunsOn)
+	// Pool unset: the whole selection sits behind the balanced guard, so every
+	// event falls through to the trailing ubuntu-latest.
+	const guard, tail = "${{ vars.CI_RUNNER_POOL == 'balanced' && (", ") || 'ubuntu-latest' }}"
+	if !strings.HasPrefix(j.RunsOn, guard) || !strings.HasSuffix(j.RunsOn, tail) {
+		t.Fatalf("%s runs-on is not guarded by the balanced pool with a hosted fallback: %q", preflightJob, j.RunsOn)
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(j.RunsOn, guard), tail)
+	depth := 0
+	for i, r := range inner {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth < 0 {
+			t.Fatalf("%s runs-on guard closes early at %d: %q", preflightJob, i, inner)
+		}
+	}
+	if depth != 0 {
+		t.Fatalf("%s runs-on guarded selection is unbalanced: %q", preflightJob, inner)
+	}
+	// Balanced pool: only a push to main, a same-repository pull request or a
+	// merge_group run on github.com reads CI_PREFLIGHT_RUNS_ON (v1.66); a fork
+	// stays hosted.
+	for _, want := range []string{
+		"github.server_url == 'https://github.com' && (",
+		"(github.event_name == 'push' && github.ref == 'refs/heads/main')",
+		"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)",
+		"|| github.event_name == 'merge_group')",
+		"&& vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest'",
+	} {
+		if !strings.Contains(inner, want) {
+			t.Errorf("%s runs-on guarded selection lacks %q: %q", preflightJob, want, inner)
+		}
+	}
+	if n := strings.Count(inner, "github.event_name =="); n != 3 {
+		t.Errorf("%s runs-on tests github.event_name %d times, want 3 (push to main, same-repository pull request, merge_group)", preflightJob, n)
+	}
+	for _, bad := range []string{"pull_request_target", "github.event_name !=", "head.repo.fork"} {
+		if strings.Contains(inner, bad) {
+			t.Errorf("%s runs-on guarded selection names %q: only a push to main, a same-repository pull request or a merge_group run may leave the hosted pool", preflightJob, bad)
+		}
+	}
+	if strings.Count(inner, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_RUNNER_POOL") != 1 {
+		t.Errorf("%s runs-on reads CI_PREFLIGHT_RUNS_ON outside the balanced guard: %q", preflightJob, j.RunsOn)
 	}
 }
 
@@ -182,6 +243,25 @@ func runRunnerSelect(t *testing.T, script, fork string) (output, calls string) {
 // the hosted pool, and 10 units of each self-hosted label, none in use.
 func runRunnerSelectListing(t *testing.T, script, fork string, listed, total int) (output, calls, log string) {
 	t.Helper()
+	return runRunnerSelectEvent(t, script, fork, "pull_request", "refs/pull/1/merge", listed, total)
+}
+
+// runRunnerSelectEvent runs the selector for one event on one ref (v1.60
+// reads "$EVENT:$REF" under set -u, so REF is always set).
+func runRunnerSelectEvent(t *testing.T, script, fork, event, ref string, listed, total int) (output, calls, log string) {
+	t.Helper()
+	jobs := make([]string, listed)
+	for i := range jobs {
+		jobs[i] = `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
+	}
+	return runRunnerSelectJobs(t, script, fork, event, ref, jobs, total)
+}
+
+// runRunnerSelectJobs runs the selector with run 7's jobs listed as given;
+// env entries override the defaults (the balanced pool on a private repository).
+func runRunnerSelectJobs(t *testing.T, script, fork, event, ref string, jobs []string, total int, env ...string) (output, calls, log string) {
+	t.Helper()
+	listed := len(jobs)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
@@ -192,10 +272,6 @@ func runRunnerSelectListing(t *testing.T, script, fork string, listed, total int
 	}
 	if err := os.WriteFile(filepath.Join(dir, "runs.json"), []byte(`{"total_count":1,"workflow_runs":[{"id":7}]}`), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	jobs := make([]string, listed)
-	for i := range jobs {
-		jobs[i] = `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
 	}
 	jobsJSON := fmt.Sprintf(`{"total_count":%d,"jobs":[%s]}`, total, strings.Join(jobs, ","))
 	if err := os.WriteFile(filepath.Join(dir, "jobs.json"), []byte(jobsJSON), 0o644); err != nil {
@@ -224,14 +300,21 @@ func runRunnerSelectListing(t *testing.T, script, fork string, listed, total int
 		"HS=12",
 		"C1=10",
 		"C2=10",
-		"EVENT=pull_request",
+		"EVENT="+event,
+		"REF="+ref,
 		"REPO=o/r",
 		"HEAD_REPO="+headRepo(fork),
 		"GITHUB_OUTPUT="+out,
 		"RUNNER_TEMP="+dir,
 		"STUB_DIR="+dir,
 		"STUB_LOG="+callLog,
+		"POOL=balanced",
+		"PRIVATE=true",
+		"WAIT_LIMIT=600",
+		"ML=",
+		"MLD=",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("selector (fork=%s): %v\n%s", fork, err, b)
@@ -271,8 +354,8 @@ func TestCIRunnerSelectionKeepsForkPullRequestsHosted(t *testing.T) {
 			t.Skipf("%s not installed: the selector script needs it", tool)
 		}
 	}
-	const hosted = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\n"
-	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	const hosted = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
+	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 
 	// A same-repository run on a full hosted pool goes self-hosted: the stub
 	// reaches the self-hosted branch, so the fork case below tests the fork
@@ -288,6 +371,128 @@ func TestCIRunnerSelectionKeepsForkPullRequestsHosted(t *testing.T) {
 		if calls != "" {
 			t.Errorf("fork=%q: the selector called the Actions API:\n%s", fork, calls)
 		}
+	}
+}
+
+// TestCIRunnerSelectionRefusedEventsStayHosted pins v1.60 (handbook
+// 1bea157): the self-hosted runners accept only a push to main or a pull
+// request, so every other event takes the hosted default with a notice and
+// no Actions API call, while a push to main on a full hosted pool still
+// goes self-hosted.
+func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
+	wf := readDigestWorkflow(t)
+	var script string
+	for _, s := range wf.Jobs[preflightJob].Steps {
+		if s.ID == runnerSelectStep {
+			script = s.Run
+		}
+	}
+	if script == "" {
+		t.Fatalf("%s has no step with id: %s", preflightJob, runnerSelectStep)
+	}
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: the selector script needs it", tool)
+		}
+	}
+	const hosted = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
+	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	for _, tc := range []struct {
+		event, ref string
+		want       string
+		apiCall    bool
+	}{
+		{"push", "refs/heads/main", overflow, true},
+		{"pull_request", "refs/pull/1/merge", overflow, true},
+		{"workflow_dispatch", "refs/heads/main", hosted, false},
+		{"workflow_dispatch", "refs/heads/feature", hosted, false},
+		{"schedule", "refs/heads/main", hosted, false},
+		{"push", "refs/heads/feature", hosted, false},
+	} {
+		t.Run(tc.event+" "+tc.ref, func(t *testing.T) {
+			out, calls, log := runRunnerSelectEvent(t, script, "false", tc.event, tc.ref, 12, 12)
+			if out != tc.want {
+				t.Errorf("output %q, want %q\n%s", out, tc.want, log)
+			}
+			if got := calls != ""; got != tc.apiCall {
+				t.Errorf("Actions API called = %v, want %v:\n%s", got, tc.apiCall, calls)
+			}
+			if !tc.apiCall {
+				note := "::notice::runner selection: event " + tc.event + " on " + tc.ref + " is not a push to main, a pull request or a merge queue run"
+				if !strings.Contains(log, note) {
+					t.Errorf("log lacks %q:\n%s", note, log)
+				}
+			}
+		})
+	}
+}
+
+// TestCIRunnerSelectionV164Pool pins the v1.64 hosted default (CI_RUNNER_POOL
+// not balanced), the v1.63 main-only labels and the v1.62 overflow.
+func TestCIRunnerSelectionV164Pool(t *testing.T) {
+	wf := readDigestWorkflow(t)
+	var script string
+	for _, s := range wf.Jobs[preflightJob].Steps {
+		if s.ID == runnerSelectStep {
+			script = s.Run
+		}
+	}
+	if script == "" {
+		t.Fatalf("%s has no step with id: %s", preflightJob, runnerSelectStep)
+	}
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: the selector script needs it", tool)
+		}
+	}
+	const (
+		hosted   = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
+		integSH  = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+		mainOnly = "runner=[\"self-hosted\",\"linux\",\"x64\",\"m1\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\n"
+	)
+	hostedJob := `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
+	twelve := make([]string, 12)
+	for i := range twelve {
+		twelve[i] = hostedJob
+	}
+	old := time.Now().Add(-900 * time.Second).UTC().Format("2006-01-02T15:04:05Z")
+	waiting := []string{hostedJob, hostedJob, hostedJob, hostedJob, hostedJob,
+		`{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker"],"run_id":7,"created_at":"` + old + `"}`}
+	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
+	for _, tc := range []struct {
+		name, fork, event, ref string
+		jobs                   []string
+		env                    []string
+		want, note             string
+		apiCall                bool
+	}{
+		{"pool unset, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL="}, integSH, "ci-template v1.64", false},
+		{"pool unset, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL="}, hosted, "", false},
+		// v1.66 (DS-11028): a queue run is no longer a refused event, so with
+		// the pool unset its Integration keeps bigdisk-docker like a
+		// same-repository pull request's (a hosted disk is too small for the
+		// integration image).
+		{"pool unset, merge_group", "false", "merge_group", queue, twelve,
+			[]string{"POOL="}, integSH, "ci-template v1.64", false},
+		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
+			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
+		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
+			[]string{"PRIVATE=false"}, integSH, "overflow:", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, calls, log := runRunnerSelectJobs(t, script, tc.fork, tc.event, tc.ref, tc.jobs, len(tc.jobs), tc.env...)
+			if out != tc.want {
+				t.Errorf("output %q, want %q\n%s", out, tc.want, log)
+			}
+			if got := calls != ""; got != tc.apiCall {
+				t.Errorf("Actions API called = %v, want %v:\n%s", got, tc.apiCall, calls)
+			}
+			if !strings.Contains(log, tc.note) {
+				t.Errorf("log lacks %q:\n%s", tc.note, log)
+			}
+		})
 	}
 }
 
@@ -311,7 +516,7 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 			t.Skipf("%s not installed: the selector script needs it", tool)
 		}
 	}
-	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 	for _, tc := range []struct {
 		name   string
 		listed int
