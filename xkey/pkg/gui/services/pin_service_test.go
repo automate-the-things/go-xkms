@@ -801,6 +801,51 @@ func TestPINService_ChangeUserPIN_BarrierAuditFailureKeepsCredentialsInSync(t *t
 	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds")
 }
 
+func TestPINService_ChangeUserPIN_ConcurrentChangesKeepCredentialsInSync(t *testing.T) {
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "pin-aaaa",
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("pin-aaaa", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	firstEntered := make(chan struct{})
+	secondWaiting := make(chan struct{})
+	secondDone := make(chan struct{})
+	var waitOnce sync.Once
+	// The first change pauses before its PIN update until the second change
+	// has either finished or is waiting for the first one.
+	backend.beforeChange = func(_, next string) {
+		if next == "pin-bbbb" {
+			close(firstEntered)
+			select {
+			case <-secondDone:
+			case <-secondWaiting:
+			}
+		}
+	}
+	svc.changeWait = func() { waitOnce.Do(func() { close(secondWaiting) }) }
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		_ = svc.ChangeUserPIN("pin-aaaa", "pin-bbbb")
+	}()
+	<-firstEntered
+	go func() {
+		defer close(secondDone)
+		_ = svc.ChangeUserPIN("pin-aaaa", "pin-cccc")
+	}()
+	<-firstDone
+	<-secondDone
+
+	pin := backend.currentPIN()
+	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds (%s)", pin)
+}
+
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
 	backend := &mockPINBackend{
 		strategy:   qrdbsdk.PINStrategySoftware,
