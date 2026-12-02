@@ -485,6 +485,7 @@ func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error
 // UpdateSignCount writes cred only if the stored record still carries the
 // sign counter checked, swapping against that exact record.
 func (s *daoCredentialStore) UpdateSignCount(ctx context.Context, cred *Credential, checked uint32) error {
+	ctx = credentialScope(ctx)
 	if cred == nil || len(cred.ID) == 0 {
 		return ErrInvalidCredential
 	}
