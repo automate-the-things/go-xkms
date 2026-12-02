@@ -289,6 +289,31 @@ func TestInviteRegistration_NonSystemTenant(t *testing.T) {
 	assert.Equal(t, string(qrdbsdk.LifecycleActive), invitee.Lifecycle)
 }
 
+// The follow-up login after a non-system tenant redemption, addressed by the
+// handle of the redeemed user ID, offers the credential the invitee enrolled.
+func TestInviteRegistration_NonSystemTenantFollowUpLoginByHandle(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	const tenant = "acme"
+	invitee, err := f.users.GetUser(ctx, inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	invitee.TenantID = tenant
+	info, err := f.svc.createInvite(ctx, tenant, inviteFixtureQRDBUserID, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(tenant, info.Token)
+	require.NoError(t, err)
+	credential := newInviteEC2Credential(t)
+	attestation := f.attestInvite(t, begin.OptionsJSON, credential)
+	result, err := f.finishRegistration(tenant, info.Token, begin.SessionID, attestation)
+	require.NoError(t, err)
+
+	options, _, err := f.svc.webauthnService.BeginLoginForHandle(ctx, webauthn.HandleFromUserID(result.UserID))
+	require.NoError(t, err)
+	require.Len(t, options.Response.AllowedCredentials, 1)
+	assert.Equal(t, credential.ID, []byte(options.Response.AllowedCredentials[0].CredentialID))
+}
+
 // A ceremony begun with one invite cannot be finished with another invite's
 // token: nothing is activated, no credential is saved, no token is spent.
 func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
