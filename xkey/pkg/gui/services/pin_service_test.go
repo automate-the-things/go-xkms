@@ -749,6 +749,8 @@ type trackingPINBackend struct {
 	pin string
 	// beforeChange, when set, runs before a change is applied.
 	beforeChange func(current, next string)
+	// fail, when set, is returned by every change.
+	fail error
 }
 
 func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
@@ -757,6 +759,9 @@ func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.fail != nil {
+		return m.fail
+	}
 	if current != m.pin {
 		return errors.New("current PIN mismatch")
 	}
@@ -844,6 +849,53 @@ func TestPINService_ChangeUserPIN_ConcurrentChangesKeepCredentialsInSync(t *test
 
 	pin := backend.currentPIN()
 	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds (%s)", pin)
+}
+
+func TestPINService_ChangeUserPIN_SealDuringRejectedChangeKeepsBarrierOnOldPIN(t *testing.T) {
+	rejected := errors.New("PIN backend refuses the change")
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "old-pin",
+		fail:           rejected,
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	backendEntered := make(chan struct{})
+	sealWaiting := make(chan struct{})
+	sealDone := make(chan struct{})
+	var waitOnce sync.Once
+	// The PIN backend pauses before it refuses the change until the app lock
+	// has either sealed the barrier or is waiting for the change.
+	backend.beforeChange = func(_, _ string) {
+		close(backendEntered)
+		select {
+		case <-sealDone:
+		case <-sealWaiting:
+		}
+	}
+	barrierSvc.sealWait = func() { waitOnce.Do(func() { close(sealWaiting) }) }
+
+	changeDone := make(chan error, 1)
+	go func() { changeDone <- svc.ChangeUserPIN("old-pin", "new-pin") }()
+	<-backendEntered
+	var sealErr error
+	go func() {
+		defer close(sealDone)
+		sealErr = barrierSvc.Seal()
+	}()
+	changeErr := <-changeDone
+	<-sealDone
+
+	require.ErrorIs(t, changeErr, rejected)
+	assert.NotErrorIs(t, changeErr, ErrBarrierResealFailed, "the rollback must run on an unsealed barrier")
+	require.NoError(t, sealErr)
+	assert.Equal(t, "old-pin", backend.currentPIN())
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("old-pin", "passphrase"), "barrier must still accept the PIN the backend kept")
 }
 
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
