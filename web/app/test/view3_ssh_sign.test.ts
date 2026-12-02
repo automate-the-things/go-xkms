@@ -132,4 +132,21 @@ describe("SshSignView", () => {
     await fireEvent.click(signButton());
     expect(await screen.findByText("key not found")).toBeInTheDocument();
   });
+
+  it("signs with a typed key when listing is forbidden (ssh:write without ssh:read)", async () => {
+    listKeys.mockRejectedValue(Object.assign(new Error("forbidden: ssh:read"), { status: 403 }));
+    sign.mockResolvedValue({ format: "ssh-ed25519", blob: "c2ln" });
+    render(SshSignView);
+    await screen.findByText("forbidden: ssh:read");
+
+    expect(signButton()).toBeDisabled();
+    await fireEvent.input(screen.getByLabelText("Key scope"), { target: { value: "user" } });
+    await fireEvent.input(screen.getByLabelText("Key owner"), { target: { value: "alice" } });
+    await fireEvent.input(screen.getByLabelText("Key name"), { target: { value: "deploy" } });
+    await fireEvent.input(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    await fireEvent.click(signButton());
+
+    await waitFor(() => expect(sign).toHaveBeenCalledWith("user", "alice", "deploy", { digest: "aGVsbG8=" }));
+    expect(await screen.findByText("c2ln")).toBeInTheDocument();
+  });
 });

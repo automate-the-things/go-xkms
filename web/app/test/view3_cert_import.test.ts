@@ -203,4 +203,43 @@ describe("CertImportView", () => {
     expect(save).toHaveBeenCalledWith("k-a", "tpm2", { backend: "tpm2", certificate_pem: LEAF });
     expect(exists).toHaveBeenCalledOnce();
   });
+
+  it("asks an explicit overwrite confirmation when existence cannot be read (certs:enroll without certs:read)", async () => {
+    exists.mockRejectedValue(Object.assign(new Error("forbidden: certs:read"), { status: 403 }));
+    save.mockResolvedValue({ success: true } as SuccessResponse);
+    await mountReady();
+    await fill("k1", "pkcs8", LEAF);
+    await fireEvent.click(importButton());
+
+    expect(await screen.findByText(/could not check whether key "k1" on pkcs8 already has a certificate/i)).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("k1", "pkcs8", { backend: "pkcs8", certificate_pem: LEAF }));
+  });
+
+  it("sends nothing when the unknown-existence overwrite is cancelled", async () => {
+    exists.mockRejectedValue(Object.assign(new Error("forbidden: certs:read"), { status: 403 }));
+    await mountReady();
+    await fill("k1", "pkcs8", LEAF);
+    await fireEvent.click(importButton());
+    await screen.findByText(/could not check/i);
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(save).not.toHaveBeenCalled();
+    expect(saveChain).not.toHaveBeenCalled();
+  });
+
+  it("takes a typed backend when the backend list cannot be read", async () => {
+    list.mockRejectedValue(new Error("forbidden: backends:list"));
+    exists.mockResolvedValue(false);
+    save.mockResolvedValue({ success: true } as SuccessResponse);
+    render(CertImportView);
+    await screen.findByText("forbidden: backends:list");
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "k1" } });
+    await fireEvent.input(screen.getByLabelText("Backend"), { target: { value: "tpm2" } });
+    await fireEvent.input(screen.getByLabelText("Certificate PEM"), { target: { value: LEAF } });
+    await fireEvent.click(importButton());
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith("k1", "tpm2", { backend: "tpm2", certificate_pem: LEAF }));
+  });
 });
