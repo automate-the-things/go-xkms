@@ -191,6 +191,70 @@ func TestBackend_RotateKey_AsymmetricNoPrimaryUpdate(t *testing.T) {
 	}
 }
 
+// TestBackend_Delete_RetainedKeyClassification proves a repeated delete of a
+// retained asymmetric CryptoKey reports backend.ErrKeyDestroyed only when
+// every version is confirmed destroyed or scheduled for destruction; a
+// disabled (restorable) version keeps ErrNoUsableVersion.
+func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		states []kmspb.CryptoKeyVersion_CryptoKeyVersionState
+		want   error
+	}{
+		{name: "all destroyed", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED}, want: backend.ErrKeyDestroyed},
+		{name: "disabled version", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROY_SCHEDULED, kmspb.CryptoKeyVersion_DISABLED}, want: ErrNoUsableVersion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			client := &MockKMSClient{
+				GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+				},
+				ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+					calls++
+					out := make([]*kmspb.CryptoKeyVersion, 0, len(tc.states))
+					for i, state := range tc.states {
+						out = append(out, &kmspb.CryptoKeyVersion{Name: req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(i+1), State: state})
+					}
+					return out, nil
+				},
+				DestroyCryptoKeyVersionFunc: func(ctx context.Context, req *kmspb.DestroyCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+					t.Fatalf("DestroyCryptoKeyVersion(%s) called on a key without an enabled version", req.Name)
+					return nil, nil
+				},
+			}
+			b, err := NewBackendWithClient(&Config{ProjectID: "p", LocationID: "l", KeyRingID: "r", KeyStorage: storage.New(), CertStorage: storage.New()}, client)
+			if err != nil {
+				t.Fatalf("NewBackendWithClient() unexpected error: %v", err)
+			}
+			err = b.Delete(&types.KeyAttributes{CN: "retained"})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Delete() error = %v, want %v", err, tc.want)
+			}
+			if calls < 2 {
+				t.Errorf("versions listed %d times, want the resolve and the destroyed check", calls)
+			}
+		})
+	}
+}
+
+// TestBackend_Delete_DropsCachedVersion proves a destroyed version is not
+// served from the cache to a later delete.
+func TestBackend_Delete_DropsCachedVersion(t *testing.T) {
+	b, _ := newRotationBackend(t, "drop-key")
+	attrs := &types.KeyAttributes{CN: "drop-key", KeyAlgorithm: x509.RSA}
+	if _, err := b.Sign(attrs, make([]byte, 32), crypto.SHA256); err != nil {
+		t.Fatalf("Sign() unexpected error: %v", err)
+	}
+	if err := b.Delete(attrs); err != nil {
+		t.Fatalf("Delete() unexpected error: %v", err)
+	}
+	if _, ok := b.versionCache.Load("drop-key"); ok {
+		t.Error("Delete() left the destroyed version in the cache")
+	}
+}
+
 // TestBackend_RotateKey_OperationsUseNewVersion verifies that Sign, Get, and
 // Signer all resolve to the new primary key version once RotateKey has
 // promoted it, instead of remaining pinned to version 1 forever (H11).

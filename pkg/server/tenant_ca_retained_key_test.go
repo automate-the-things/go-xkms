@@ -27,6 +27,24 @@ type retainingKeyProvider struct {
 	types.KeyProvider
 	mu        sync.Mutex
 	destroyed map[string]bool
+	// failListAfterDelete makes the first ListKeys after a delete fail,
+	// standing in for a crash between the destruction and the retired
+	// marker.
+	failListAfterDelete bool
+	listArmed           bool
+}
+
+var errRetainedListOutage = errors.New("retained key fake: list outage")
+
+func (p *retainingKeyProvider) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	p.mu.Lock()
+	armed := p.listArmed
+	p.listArmed = false
+	p.mu.Unlock()
+	if armed {
+		return nil, errRetainedListOutage
+	}
+	return p.KeyProvider.ListKeys(ctx)
 }
 
 var errRetainedNoUsableVersion = errors.New("crypto key has no enabled version")
@@ -40,10 +58,15 @@ func (p *retainingKeyProvider) isDestroyed(cn string) bool {
 func (p *retainingKeyProvider) DeleteKey(_ context.Context, attrs *types.KeyAttributes) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.destroyed[attrs.CN] {
+		// Cloud KMS keeps the resource but has no version left to destroy.
+		return backend.ErrKeyDestroyed
+	}
 	if p.destroyed == nil {
 		p.destroyed = map[string]bool{}
 	}
 	p.destroyed[attrs.CN] = true
+	p.listArmed = p.failListAfterDelete
 	return nil
 }
 
@@ -82,12 +105,19 @@ func (p *retainingKeyProvider) Signer(ctx context.Context, attrs *types.KeyAttri
 // a retainingKeyProvider.
 func newRetainingCompositeBackend(t *testing.T) xkms.Backend {
 	t.Helper()
+	base, _ := newRetainingCompositeBackendWith(t)
+	return base
+}
+
+func newRetainingCompositeBackendWith(t *testing.T) (xkms.Backend, *retainingKeyProvider) {
+	t.Helper()
 	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
 	require.NoError(t, err)
-	base, err := xkms.New(&xkms.BackendConfig{Backend: &retainingKeyProvider{KeyProvider: provider}, CertStorage: storage.New()})
+	retaining := &retainingKeyProvider{KeyProvider: provider}
+	base, err := xkms.New(&xkms.BackendConfig{Backend: retaining, CertStorage: storage.New()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = base.Close() })
-	return base
+	return base, retaining
 }
 
 // failAfterKeyTenantCAKeys provisions the login CA key, then reports the
@@ -173,6 +203,86 @@ func TestTenantLoginCA_ReclaimWithRetainedKeyDoesNotBlockBoot(t *testing.T) {
 	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-w", "W2", "")
 	require.NoError(t, err)
 	requireUsableLoginCA(t, f, "tenant-w")
+}
+
+// A rollback whose key destruction succeeds but whose retired marker is not
+// saved (a crash or listing error between the two) must resume on the next
+// boot: the repeated delete finds the key already destroyed, and the
+// recorded deletion lets cleanup finish instead of blocking every boot.
+func TestTenantLoginCA_RestartBetweenDestroyAndRetiredMarker(t *testing.T) {
+	ctx := context.Background()
+	base, retaining := newRetainingCompositeBackendWith(t)
+	f := newTenantCAKeyFactory()
+	native := &fakeTenantService{}
+	s := &Server{
+		config:       &config.Config{},
+		tenantCAKeys: f,
+		backends:     map[string]xkms.Backend{"software": base},
+	}
+	s.adoptTenantService(native)
+	useTenantCAClaimStorage(s)
+	require.NoError(t, s.provisionTenantCAKeys(ctx))
+
+	retaining.mu.Lock()
+	retaining.failListAfterDelete = true
+	retaining.mu.Unlock()
+	_, err := newProvisioningTenantService(native, failAfterKeyTenantCAKeys{f}).CreateTenant(ctx, "tenant-r", "R", "")
+	require.Error(t, err)
+	retaining.mu.Lock()
+	retaining.failListAfterDelete = false
+	retaining.mu.Unlock()
+
+	claims := f.boundClaims()
+	retired, err := tenantLoginCAKeyRetired(ctx, claims, "tenant-r")
+	require.NoError(t, err)
+	require.False(t, retired, "the cut-short deletion saved no retired marker")
+	_, err = claims.Get(ctx, tenantLoginCADeletingKey("tenant-r"))
+	require.NoError(t, err, "the deletion must be recorded before the key is destroyed")
+
+	// Restart: cleanup resumes and finishes the deletion.
+	require.NoError(t, provisionTenantCAKeysWith(ctx, native, f))
+	require.NoError(t, f.ReclaimWithdrawnTenants(ctx))
+	retired, err = tenantLoginCAKeyRetired(ctx, claims, "tenant-r")
+	require.NoError(t, err)
+	require.True(t, retired, "the resumed deletion must save the retired marker")
+	_, err = claims.Get(ctx, tenantLoginCADeletingKey("tenant-r"))
+	require.ErrorIs(t, err, storage.ErrNotFound, "a finished deletion clears its record")
+	require.NoError(t, provisionTenantCAKeysWith(ctx, native, f))
+
+	_, err = newProvisioningTenantService(native, f).CreateTenant(ctx, "tenant-r", "R2", "")
+	require.NoError(t, err)
+	requireUsableLoginCA(t, f, "tenant-r")
+}
+
+// Without a recorded deletion, a backend's "already destroyed" answer is not
+// taken as a finished deletion of the tenant's login CA key.
+func TestDeleteTenantLoginCAKey_DestroyedWithoutRecordFails(t *testing.T) {
+	ctx := context.Background()
+	base, _ := newRetainingCompositeBackendWith(t)
+	claims := storage.New()
+	attrs := &types.KeyAttributes{CN: "unrecorded-key"}
+	stub := &destroyedKeyBackend{Backend: base}
+
+	err := deleteTenantLoginCAKey(ctx, claims, stub, "tenant-u", attrs)
+	require.ErrorIs(t, err, backend.ErrKeyDestroyed)
+	retired, err := tenantLoginCAKeyRetired(ctx, claims, "tenant-u")
+	require.NoError(t, err)
+	require.False(t, retired)
+
+	// The same answer finishes a recorded deletion of that key.
+	require.NoError(t, claims.Put(ctx, tenantLoginCADeletingKey("tenant-u"), []byte(attrs.CN)))
+	require.NoError(t, deleteTenantLoginCAKey(ctx, claims, stub, "tenant-u", attrs))
+	_, err = claims.Get(ctx, tenantLoginCADeletingKey("tenant-u"))
+	require.ErrorIs(t, err, storage.ErrNotFound)
+}
+
+// destroyedKeyBackend answers every delete with backend.ErrKeyDestroyed.
+type destroyedKeyBackend struct {
+	xkms.Backend
+}
+
+func (b *destroyedKeyBackend) DeleteKey(context.Context, *types.KeyAttributes) error {
+	return backend.ErrKeyDestroyed
 }
 
 // outageKeyBackend fails every Signer call while down is set.
