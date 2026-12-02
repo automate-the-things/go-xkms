@@ -2125,11 +2125,25 @@ jobs:
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
+          set -euo pipefail
           images=$(make -s integration-images-list IT_PROJECT="$IT_PROJECT")
           [ -n "$images" ] || { echo "::error::integration-images built no image of this run's tag"; exit 1; }
+          # A failed or partial publish fails the step: the shards never get
+          # empty or partial refs.
           # shellcheck disable=SC2086 # one image per word
-          refs=$(scripts/ci-registry.sh handoff publish $images | tr '\n' ' ')
+          published=$(scripts/ci-registry.sh handoff publish $images)
+          refs=$(printf '%s\n' "$published" | tr '\n' ' ')
+          # shellcheck disable=SC2086 # count words
+          set -- $images
+          want=$#
+          # shellcheck disable=SC2086 # count words
+          set -- $refs
+          if [ "$#" -lt "$want" ]; then
+            echo "::error::handoff published $# refs for $want images"
+            exit 1
+          fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
 
       - name: Tear down
