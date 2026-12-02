@@ -70,6 +70,9 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
+	if attrs != nil {
+		defer lockCN(attrs.CN)()
+	}
 
 	if err := attrs.Validate(); err != nil {
 		return nil, &errs.Joined{Lead: backend.ErrInvalidAttributes, Cause: err}

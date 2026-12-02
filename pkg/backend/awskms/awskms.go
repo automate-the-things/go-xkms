@@ -225,6 +225,7 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	if err := b.initClient(ctx); err != nil {
 		return err
 	}
+	defer lockCN(attrs.CN)()
 
 	// Check if metadata already exists
 	if !overwrite {
@@ -256,6 +257,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err := b.initClient(ctx); err != nil {
 		return err
 	}
+	defer lockCN(attrs.CN)()
 
 	keyID, err := b.getKeyID(ctx, attrs.CN)
 	if err != nil {
@@ -390,6 +392,40 @@ func deleteAlias(ctx context.Context, client aliasDeleter, cn string) error {
 	return nil
 }
 
+// cnLocks serializes alias and metadata changes per CN across every Backend in the process.
+var cnLocks = struct {
+	mu sync.Mutex
+	m  map[string]*cnLock
+}{m: map[string]*cnLock{}}
+
+type cnLock struct {
+	sync.Mutex
+	refs int
+}
+
+// lockCN takes the process-wide lock for cn and returns its release.
+func lockCN(cn string) func() {
+	cnLocks.mu.Lock()
+	l, ok := cnLocks.m[cn]
+	if !ok {
+		l = &cnLock{}
+		cnLocks.m[cn] = l
+	}
+	l.refs++
+	cnLocks.mu.Unlock()
+
+	l.Lock()
+	return func() {
+		l.Unlock()
+		cnLocks.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(cnLocks.m, cn)
+		}
+		cnLocks.mu.Unlock()
+	}
+}
+
 // Close releases any resources held by the backend. Config.KeyStorage's
 // lifecycle belongs to the caller that constructed it (it may be shared, or
 // outlive this backend across a restart), so Close never closes it -- only
@@ -414,6 +450,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if err := b.initClient(ctx); err != nil {
 		return "", err
 	}
+	defer lockCN(attrs.CN)()
 
 	keySpec, err := b.getKeySpec(attrs)
 	if err != nil {
