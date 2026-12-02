@@ -187,18 +187,22 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if err != nil {
 			return nil, err
 		}
-		if err := s.admitKey(signCtx, use, keypolicy.OpSign); err != nil {
-			return nil, err
-		}
-		if use.record.Current != version {
-			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
-		}
+		// The key material is checked against the pinned public key before
+		// the use is charged: a key deleted and recreated under the same ID
+		// and version is another key, and a stale signer must not spend its
+		// uses. The charged material is the material that signs.
 		backendSigner, err := use.backend.Signer(signCtx, v.attrs)
 		if err != nil {
 			return nil, &ErrKeyOperation{Operation: "sign with repository signing key", KeyID: key.KeyID, Err: err}
 		}
 		pub, ok := backendSigner.Public().(interface{ Equal(crypto.PublicKey) bool })
 		if !ok || !pub.Equal(signer.Public()) {
+			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
+		}
+		if err := s.admitKey(signCtx, use, keypolicy.OpSign); err != nil {
+			return nil, err
+		}
+		if use.record.Current != version {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
 		return backendSigner.Sign(rand, digest, opts)
