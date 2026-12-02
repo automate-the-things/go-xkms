@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
 )
@@ -272,6 +273,15 @@ func TestTlogHook_SubordinateAppendFailureFailsIssuance(t *testing.T) {
 	})
 	var appendErr *tlog.AppendError
 	require.ErrorAs(t, err, &appendErr)
+
+	// A failed append leaves nothing published: the subordinate is neither
+	// in the certificate store nor served by Certificate/CertificatePEM.
+	_, err = c.certStore.GetCertificate("Tlog Intermediate")
+	require.Error(t, err, "the subordinate must not be stored when its log append fails")
+	_, err = c.Certificate(context.Background(), &types.KeyAttributes{CN: "Tlog Intermediate"})
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+	_, err = c.CertificatePEM(context.Background(), "Tlog Intermediate")
+	require.Error(t, err)
 }
 
 // flakyTlog fails every append while down is set and records otherwise.
