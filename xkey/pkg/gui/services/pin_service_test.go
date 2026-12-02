@@ -704,6 +704,21 @@ func TestPINService_ChangeUserPIN_SeparateBarrierPassword(t *testing.T) {
 	assert.True(t, reopened.IsUnsealed())
 }
 
+func TestIsBarrierCredentialMismatch(t *testing.T) {
+	mismatch := errors.New(barrierCredentialMismatchMsg)
+	assert.True(t, isBarrierCredentialMismatch(mismatch))
+	assert.True(t, isBarrierCredentialMismatch(&wrappedTestErr{err: mismatch}))
+	assert.True(t, isBarrierCredentialMismatch(errors.Join(errors.New("other"), mismatch)))
+	assert.True(t, isBarrierCredentialMismatch(qrdbsdk.ErrInvalidCredentials))
+	assert.False(t, isBarrierCredentialMismatch(nil))
+	assert.False(t, isBarrierCredentialMismatch(errors.New("disk full")))
+}
+
+type wrappedTestErr struct{ err error }
+
+func (e *wrappedTestErr) Error() string { return "audit: " + e.err.Error() }
+func (e *wrappedTestErr) Unwrap() error { return e.err }
+
 // TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier: a barrier sealed
 // under the PIN is re-sealed before the PIN changes; when the PIN change then
 // fails, the barrier goes back to the current PIN.

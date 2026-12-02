@@ -426,7 +426,7 @@ func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (bo
 	case err == nil:
 		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
 		return true, nil
-	case errors.Is(err, qrdbsdk.ErrInvalidCredentials):
+	case isBarrierCredentialMismatch(err):
 		s.log.Info("ChangeUserPIN: barrier keeps its own password")
 		return false, nil
 	}
@@ -438,6 +438,30 @@ func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (bo
 		return false, auditErr
 	}
 	return false, ErrBarrierResealFailed
+}
+
+// barrierCredentialMismatchMsg is go-qrdb's seal.ErrCredentialMismatch text, which sdk/go does not export.
+const barrierCredentialMismatchMsg = "qrdb/seal: supplied credentials do not match the barrier's current key"
+
+// isBarrierCredentialMismatch reports whether err says the presented credential does not open the barrier.
+func isBarrierCredentialMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, qrdbsdk.ErrInvalidCredentials) || err.Error() == barrierCredentialMismatchMsg {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return isBarrierCredentialMismatch(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if isBarrierCredentialMismatch(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // VerifyUserPIN verifies the provided user PIN.
