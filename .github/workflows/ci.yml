@@ -1473,10 +1473,13 @@ jobs:
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
     # v1.48: publishes to the registry, so it never overflows to a pool runner
     # (as the template's publish-images); ubuntu-latest on github.com.
-    # #2299: a same-repo pull request runs on the self-hosted docker pool,
-    # where it builds the images main has not published, once, for every
-    # consumer job.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || (github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk') }}
+    # #2299 (ruling 999 reason): a same-repo pull request runs on the
+    # self-hosted docker pool, where it builds the images main has not
+    # published, once, for every consumer job. #2302 Codex round 5: only when
+    # the pool step below runs (CI_POOL, restated since env is not available
+    # here, and off github.com or with preflight on self-hosted runners for
+    # both the plain and the docker jobs); otherwise the fallback below.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && (github.server_url != 'https://github.com' || (contains(needs.preflight.outputs.runner, 'self-hosted') && contains(needs.preflight.outputs.runner_docker, 'self-hosted')))) && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || (github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk') }}
     timeout-minutes: 120
     permissions:
       contents: read
