@@ -135,6 +135,11 @@ the CA key, installed with `WithHeadSignerProvider`. It is built with
 - `Verifier` (`:106`) returns the CA key's checkpoint verifier.
 - Only Ed25519 (signed-note type `0x01`) and ECDSA P-256 (type `0x02`) CA
   keys are supported. Any other key fails with `ErrUnsupportedCAKey`.
+- xkmsd (`transparencyLogKeySupported`, `pkg/server/transparency_log.go`)
+  turns that refusal into a start-up failure only when the operator set
+  `transparency_log.enabled`. Under the build's default (the setting unset)
+  an RSA, P-384, P-521 or PQC CA starts without its log and logs a warning,
+  so upgrading never stops a CA whose configuration ran before.
 
 ## CA wiring
 
