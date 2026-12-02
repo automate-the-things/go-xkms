@@ -98,6 +98,17 @@ func TestTlogHook_IssuanceAppendsCertIssued(t *testing.T) {
 	}, rec.entries[0])
 }
 
+func TestTlogHook_DefaultProfileIssuanceRecordsTLSLeaf(t *testing.T) {
+	rec := &tlogRecorder{}
+	c := newTlogHookCA(t, rec)
+	rec.logs, rec.entries = nil, nil
+	_, err := c.SignCSR(context.Background(), tlogCSR(t, "default.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+
+	require.Equal(t, []string{tlog.LogIssuance}, rec.logs)
+	require.Equal(t, "tls-leaf", rec.entries[0]["profile"], "the resolved default profile is recorded")
+}
+
 func TestTlogHook_PrecertificateAppendsNothing(t *testing.T) {
 	rec := &tlogRecorder{}
 	c := newTlogHookCA(t, rec)
