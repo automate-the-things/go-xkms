@@ -79,6 +79,11 @@ type firstCredentialClaimEntity struct {
 	Pending   bool   `json:"pending,omitempty"`
 	Token     string `json:"token,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
+	// PIVFence marks a committed claim that a PIV activation took: it
+	// fences no credential (Commit with a nil credential), so a later PIV
+	// activation of the same invitation may adopt it (ClaimPIVFirstCredential)
+	// when the one that committed it crashed or lost its activation's answer.
+	PIVFence bool `json:"piv_fence,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -195,6 +200,61 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 	return &daoFirstCredentialClaim{store: s, claim: claim}, nil
 }
 
+// ClaimPIVFirstCredential takes the account's first-credential claim for a
+// PIV activation, which stores no credential. Beyond ClaimFirstCredential it
+// adopts a committed PIV fence (PIVFence) under which no credential is
+// stored: the PIV activation that committed it crashed, or lost its
+// activation's answer, before the account left pending, and without
+// adoption the invitation could never be activated again. Adoption swaps in
+// a fresh token, so the earlier holder's Release can no longer drop it.
+// Between two PIV activations the account's conditional activation decides
+// which certificate binds; a claim a WebAuthn finish committed (its passkey
+// saved) is never adopted.
+func (s *daoCredentialStore) ClaimPIVFirstCredential(ctx context.Context, userID []byte) (FirstCredentialClaim, error) {
+	claim, err := s.ClaimFirstCredential(ctx, userID)
+	if !errors.Is(err, ErrFirstCredentialClaimed) {
+		return claim, err
+	}
+	ctx = credentialScope(ctx)
+	held, err := s.claims.GetByNaturalKey(ctx, encodeID(userID))
+	if err != nil {
+		if qrdbsdk.IsDAONotFound(err) {
+			return nil, ErrFirstCredentialClaimed
+		}
+		return nil, WrapError("read first-credential claim", err)
+	}
+	if held.Pending || !held.PIVFence {
+		return nil, ErrFirstCredentialClaimed
+	}
+	saved, err := s.creds.Find(ctx).Where("UserID = ?", held.UserID).Execute()
+	if err != nil {
+		return nil, WrapError("claim first credential", err)
+	}
+	for _, e := range saved {
+		if e.ClaimToken == "" || e.ClaimToken == held.Token {
+			return nil, ErrFirstCredentialClaimed
+		}
+	}
+	token := make([]byte, 16)
+	if _, err := rand.Read(token); err != nil {
+		return nil, WrapError("claim first credential", err)
+	}
+	adopted := &firstCredentialClaimEntity{
+		ID:       held.ID,
+		UserID:   held.UserID,
+		Token:    base64.RawURLEncoding.EncodeToString(token),
+		PIVFence: true,
+	}
+	swapped, err := s.claims.CompareAndSwap(ctx, held, adopted)
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, WrapError("adopt first-credential claim", err)
+	}
+	if !swapped {
+		return nil, ErrFirstCredentialClaimed
+	}
+	return &daoFirstCredentialClaim{store: s, claim: adopted}, nil
+}
+
 // daoFirstCredentialClaim is a pending claim this store won.
 type daoFirstCredentialClaim struct {
 	store *daoCredentialStore
@@ -209,7 +269,8 @@ func (c *daoFirstCredentialClaim) Commit(ctx context.Context, cred *Credential) 
 	ctx = credentialScope(ctx)
 	// The committed claim keeps the token: it is what makes the credential
 	// saved under this claim readable.
-	committed := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	// A nil credential is a PIV activation's fence.
+	committed := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token, PIVFence: cred == nil}
 	swapped, err := c.store.claims.CompareAndSwap(ctx, c.claim, committed)
 	if err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return WrapError("commit first-credential claim", err)

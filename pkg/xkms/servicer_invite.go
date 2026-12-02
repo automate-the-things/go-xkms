@@ -467,7 +467,10 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// outlived its lease makes the commit lose, and this request then binds
 	// and activates nothing; once committed, no recoverer can take the
 	// claim, so only this request's certificate may activate the account
-	// (Codex round-7 P1).
+	// (Codex round-7 P1). The committed claim is a PIV fence: should this
+	// process exit, or lose an answer, before the activation commits, the
+	// next PIV activation of the invitation adopts it rather than finding
+	// the account claimed forever (Codex round-8 P1).
 	if claim != nil {
 		if err := claim.Commit(context.WithoutCancel(ctx), nil); err != nil {
 			if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
@@ -476,14 +479,6 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 			return nil, &ErrUserOperation{Operation: "commit invited user's first-credential claim", Err: err}
 		}
 	}
-	// releaseClaim frees the committed claim when nothing was bound: a
-	// later activation, by either method, may claim afresh.
-	releaseClaim := func() {
-		if claim != nil {
-			_ = claim.Release(context.WithoutCancel(ctx))
-		}
-	}
-
 	// The binding and the activation are one conditional commit: an
 	// account that left pending after the check above (an administrator's
 	// disable, or a concurrent activation of the same invitation) is refused
@@ -492,10 +487,21 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// leaves it redeemable.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
-		releaseClaim()
 		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
+			// A definite refusal: nothing was bound, so the claim is
+			// freed and a later activation, by either method, may claim
+			// afresh.
+			if claim != nil {
+				_ = claim.Release(context.WithoutCancel(ctx))
+			}
 			return nil, ErrInviteUnusable
 		}
+		// Any other error is ambiguous: the binding may have committed
+		// with its answer lost. The fence is kept, so no WebAuthn finish
+		// can enrol a passkey beside a certificate that may be bound
+		// (Codex round-8 P1); a retried PIV activation adopts the fence
+		// (ClaimInviteFirstCredential), and the account's conditional
+		// activation then tells a lost commit (not pending) from none.
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
 	}
 	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {

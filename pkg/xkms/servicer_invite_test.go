@@ -1055,6 +1055,97 @@ func TestActivateInvitePIV_RecoveredClaimActivatesNothing(t *testing.T) {
 	f.requirePendingUnredeemed(t, token, inviteFixtureQRDBUserID)
 }
 
+// claimHookStore runs onClaim before every first-credential claim: a test
+// uses it to interleave a PIV activation between a WebAuthn finish's
+// pending check and its claim.
+type claimHookStore struct {
+	webauthn.CredentialStore
+	onClaim func()
+}
+
+func (s claimHookStore) ClaimFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
+	s.onClaim()
+	return s.CredentialStore.ClaimFirstCredential(ctx, userID)
+}
+
+// A PIV activation whose binding commits but whose answer is lost keeps its
+// fence: a WebAuthn finish that already passed its pending check cannot then
+// claim the account and enrol a passkey beside the bound certificate
+// (Codex round-8 P1).
+func TestActivateInvitePIV_AmbiguousActivationKeepsFenceFromWebAuthnFinish(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	activate := f.users.activateWithCertBinding
+	f.users.activateWithCertBinding = func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+		if _, err := activate(ctx, userID, thumbprint, notAfterUnix); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("injected: activation committed, answer lost")
+	}
+
+	stores := webauthntest.NewStoresFor(t, f.users)
+	hooked := false
+	var pivErr error
+	cfg := &webauthn.Config{RPID: "example.com", RPDisplayName: "xkms test", RPOrigins: []string{"https://example.com"}}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config:       cfg,
+		UserStore:    stores.Users,
+		SessionStore: webauthn.NewMemorySessionStore(),
+		CredentialStore: claimHookStore{CredentialStore: stores.Credentials, onClaim: func() {
+			if hooked {
+				return
+			}
+			hooked = true
+			_, pivErr = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+		}},
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+	_, finishErr := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+
+	require.True(t, hooked, "the PIV activation must run between the finish's pending check and its claim")
+	require.Error(t, pivErr, "the lost answer must surface")
+	require.Error(t, finishErr, "the WebAuthn finish must not enrol beside a bound certificate")
+	creds, err := stores.Credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Empty(t, creds, "no passkey may be stored")
+	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1, "only the certificate is bound")
+}
+
+// A PIV activation that crashed after committing its claim, before its
+// activation committed, leaves a fence the next PIV activation adopts: the
+// invitation is not blocked forever (Codex round-8 P1).
+func TestActivateInvitePIV_CrashAfterClaimCommitIsResumable(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	ctx := context.Background()
+	crashed, err := f.svc.webAuthn().ClaimInviteFirstCredential(ctx, webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	require.NoError(t, crashed.Commit(ctx, nil))
+	// crash: the activation never runs.
+	f.requirePendingUnredeemed(t, token, inviteFixtureQRDBUserID)
+
+	result, err := f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.NoError(t, err, "a PIV retry must adopt the crashed activation's fence")
+	assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), f.lifecycle(t, inviteFixtureQRDBUserID))
+	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1)
+}
+
 // A request whose chain fails verification does not claim the invitation:
 // a following valid request still activates.
 func TestActivateInvitePIV_RejectedChainLeavesInvitationRedeemable(t *testing.T) {

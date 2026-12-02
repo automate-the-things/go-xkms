@@ -637,14 +637,22 @@ func (s *Service) FinishInviteResume(ctx context.Context, sessionID string, invi
 // claim for an activation method that stores no passkey (PIV): the same
 // claim an invite registration finish stores its passkey under, so of the
 // two anonymous activation methods only one ever enrols the account. A claim
-// already held, pending or committed, is refused with ErrRegistrationRefused.
+// already held, pending or committed, is refused with ErrRegistrationRefused,
+// except a committed PIV fence with no credential under it, which a PIV
+// activation adopts (a crashed or answerless earlier PIV activation left it).
 // The caller commits the claim (with a nil credential) once its activation
 // commits, or releases it if the activation fails.
 func (s *Service) ClaimInviteFirstCredential(ctx context.Context, invitedHandle []byte) (FirstCredentialClaim, error) {
 	if !s.configured {
 		return nil, ErrNotConfigured
 	}
-	claim, err := s.creds.ClaimFirstCredential(ctx, invitedHandle)
+	claimFn := s.creds.ClaimFirstCredential
+	if piv, ok := s.creds.(pivFenceClaimer); ok {
+		// A committed PIV fence left by a crashed or answerless PIV
+		// activation is adopted, so the invitation stays activatable.
+		claimFn = piv.ClaimPIVFirstCredential
+	}
+	claim, err := claimFn(ctx, invitedHandle)
 	if errors.Is(err, ErrFirstCredentialClaimed) {
 		return nil, ErrRegistrationRefused
 	}
@@ -652,6 +660,12 @@ func (s *Service) ClaimInviteFirstCredential(ctx context.Context, invitedHandle 
 		return nil, WrapError("claim first credential", err)
 	}
 	return claim, nil
+}
+
+// pivFenceClaimer is a CredentialStore that can adopt a committed PIV fence
+// on behalf of a later PIV activation (daoCredentialStore).
+type pivFenceClaimer interface {
+	ClaimPIVFirstCredential(ctx context.Context, userID []byte) (FirstCredentialClaim, error)
 }
 
 // runFinishRegistration claims the ceremony session, resolves the account it
