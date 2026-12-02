@@ -2289,6 +2289,20 @@ func (ca *CA) issueSignedSpec(
 		return cert, nil
 	}
 
+	// Every issued certificate is appended to the issuance transparency
+	// log (docs/SPEC.md, transparency-log); a failed append fails the
+	// issuance with an *tlog.AppendError. The append comes before the
+	// certificate is stored, so a failed append commits nothing and a retry
+	// of the same common name issues afresh instead of finding a stored
+	// certificate that was never logged.
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
+		return nil, err
+	}
+
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
@@ -2305,17 +2319,6 @@ func (ca *CA) issueSignedSpec(
 	// recording site for both direct CSR signing and keypair issuance --
 	// IssueCertificateWithProfile routes through this method.
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
-		return nil, err
-	}
-
-	// Every issued certificate is appended to the issuance transparency
-	// log (docs/SPEC.md, transparency-log); a failed append fails the
-	// issuance with an *tlog.AppendError.
-	profileName := ""
-	if spec.Profile != nil {
-		profileName = spec.Profile.Name()
-	}
-	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
 	}
 
