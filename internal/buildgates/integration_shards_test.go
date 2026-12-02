@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,6 +83,7 @@ type shardWorkflow struct {
 		Outputs map[string]string `yaml:"outputs"`
 		Steps   []struct {
 			ID    string            `yaml:"id"`
+			If    string            `yaml:"if"`
 			Shell string            `yaml:"shell"`
 			Env   map[string]string `yaml:"env"`
 			Run   string            `yaml:"run"`
@@ -368,6 +370,393 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"publish not bash":    {good, strings.Replace(ci, "        shell: bash\n", "", 1), "want bash"},
 	} {
 		p := integrationShardProblems(tc.mk, []byte(tc.ci))
+		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
+			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
+		}
+	}
+}
+
+// pushContext is the expression context of a push to main: no pull request,
+// so every github.event.pull_request.* reference is null.
+var pushContext = map[string]any{
+	"github.event_name":               "push",
+	"github.server_url":               "https://github.com",
+	"github.repository":               "owner/repo",
+	"github.ref":                      "refs/heads/main",
+	"needs.preflight.outputs.verdict": "run",
+}
+
+// withContext returns ctx plus the extra entries.
+func withContext(ctx map[string]any, extra map[string]any) map[string]any {
+	out := make(map[string]any, len(ctx)+len(extra))
+	for k, v := range ctx {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+var exprToken = regexp.MustCompile(`\s*(&&|\|\||==|!=|!|\(|\)|,|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.*-]*)`)
+
+// condParser evaluates the subset of the Actions expression language the
+// workflow's if: conditions use: || && ! == != (), string literals, context
+// references (null when absent from the context) and a few functions.
+type condParser struct {
+	toks []string
+	pos  int
+	ctx  map[string]any
+}
+
+// evalCondition reports whether an if: condition holds in ctx. An empty
+// condition holds (the implicit success()).
+func evalCondition(cond string, ctx map[string]any) (bool, error) {
+	s := strings.TrimSpace(cond)
+	if s == "" {
+		return true, nil
+	}
+	if strings.HasPrefix(s, "${{") && strings.HasSuffix(s, "}}") {
+		s = strings.TrimSpace(s[3 : len(s)-2])
+	}
+	var toks []string
+	for rest := s; strings.TrimSpace(rest) != ""; {
+		m := exprToken.FindStringSubmatchIndex(rest)
+		if m == nil || m[0] != 0 {
+			return false, fmt.Errorf("cannot tokenize %q at %q", s, rest)
+		}
+		toks = append(toks, rest[m[2]:m[3]])
+		rest = rest[m[1]:]
+	}
+	p := &condParser{toks: toks, ctx: ctx}
+	v, err := p.or()
+	if err != nil {
+		return false, err
+	}
+	if p.pos != len(p.toks) {
+		return false, fmt.Errorf("trailing tokens in %q: %q", s, p.toks[p.pos:])
+	}
+	return truthy(v), nil
+}
+
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	default:
+		return true
+	}
+}
+
+func (p *condParser) peek() string {
+	if p.pos < len(p.toks) {
+		return p.toks[p.pos]
+	}
+	return ""
+}
+
+func (p *condParser) expect(tok string) error {
+	if p.peek() != tok {
+		return fmt.Errorf("want %q at token %d, got %q", tok, p.pos, p.peek())
+	}
+	p.pos++
+	return nil
+}
+
+func (p *condParser) or() (any, error) {
+	v, err := p.and()
+	for err == nil && p.peek() == "||" {
+		p.pos++
+		var r any
+		if r, err = p.and(); err == nil && !truthy(v) {
+			v = r
+		}
+	}
+	return v, err
+}
+
+func (p *condParser) and() (any, error) {
+	v, err := p.unary()
+	for err == nil && p.peek() == "&&" {
+		p.pos++
+		var r any
+		if r, err = p.unary(); err == nil && truthy(v) {
+			v = r
+		}
+	}
+	return v, err
+}
+
+func (p *condParser) unary() (any, error) {
+	if p.peek() == "!" {
+		p.pos++
+		v, err := p.unary()
+		return !truthy(v), err
+	}
+	l, err := p.primary()
+	if err != nil {
+		return nil, err
+	}
+	if op := p.peek(); op == "==" || op == "!=" {
+		p.pos++
+		r, err := p.primary()
+		if err != nil {
+			return nil, err
+		}
+		eq := exprEqual(l, r)
+		return eq == (op == "=="), nil
+	}
+	return l, nil
+}
+
+func exprEqual(a, b any) bool {
+	as, aok := a.(string)
+	bs, bok := b.(string)
+	if aok && bok {
+		return strings.EqualFold(as, bs)
+	}
+	return a == nil && b == nil || a == b
+}
+
+func (p *condParser) primary() (any, error) {
+	tok := p.peek()
+	p.pos++
+	switch {
+	case tok == "(":
+		v, err := p.or()
+		if err != nil {
+			return nil, err
+		}
+		return v, p.expect(")")
+	case strings.HasPrefix(tok, "'"):
+		return strings.ReplaceAll(tok[1:len(tok)-1], "''", "'"), nil
+	case tok == "true", tok == "false":
+		return tok == "true", nil
+	case tok == "null":
+		return nil, nil
+	case tok == "" || !regexp.MustCompile(`^[A-Za-z_]`).MatchString(tok):
+		return nil, fmt.Errorf("unexpected token %q", tok)
+	case p.peek() == "(":
+		p.pos++
+		var args []any
+		for p.peek() != ")" {
+			a, err := p.or()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, a)
+			if p.peek() == "," {
+				p.pos++
+			}
+		}
+		p.pos++
+		return callExprFunc(tok, args)
+	default:
+		return p.ctx[tok], nil
+	}
+}
+
+func callExprFunc(name string, args []any) (any, error) {
+	switch name {
+	case "success", "always":
+		return true, nil
+	case "failure", "cancelled":
+		return false, nil
+	case "fromJSON":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("fromJSON takes one argument")
+		}
+		return args[0], nil
+	case "contains":
+		if len(args) != 2 {
+			return nil, fmt.Errorf("contains takes two arguments")
+		}
+		want, _ := args[1].(string)
+		switch hay := args[0].(type) {
+		case string:
+			return strings.Contains(strings.ToLower(hay), strings.ToLower(want)), nil
+		case []string:
+			return slices.ContainsFunc(hay, func(s string) bool { return strings.EqualFold(s, want) }), nil
+		default:
+			return false, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown function %s", name)
+}
+
+// pushEventProblems lists why a push to main would not build the
+// integration images once and hand them to every shard.
+func pushEventProblems(wf shardWorkflow) []string {
+	var problems []string
+	holds := func(what, cond string, ctx map[string]any) {
+		ok, err := evalCondition(cond, ctx)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("ci.yml: %s if %q: %v", what, cond, err))
+		case !ok:
+			problems = append(problems, fmt.Sprintf("ci.yml: %s if %q is false on a push to main", what, cond))
+		}
+	}
+	img, ok := wf.Jobs[imagesJob]
+	if !ok {
+		return []string{"ci.yml: no " + imagesJob + " job"}
+	}
+	holds(imagesJob, img.If, pushContext)
+	publishes := false
+	for _, s := range img.Steps {
+		if strings.Contains(s.Run, "scripts/ci-registry.sh handoff ") {
+			publishes = true
+			holds(imagesJob+" publish step", s.If, pushContext)
+		}
+	}
+	if !publishes {
+		problems = append(problems, "ci.yml: "+imagesJob+" job hands nothing over on a push")
+	}
+	refsRef := "needs." + imagesJob + ".outputs.refs"
+	shardCtx := withContext(pushContext, map[string]any{refsRef: "img@sha256:0"})
+	shards := 0
+	names := make([]string, 0, len(wf.Jobs))
+	for name := range wf.Jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		j := wf.Jobs[name]
+		var pull = -1
+		for i, s := range j.Steps {
+			if strings.Contains(s.Run, "make integration-test-shard-") {
+				pull = i
+			}
+		}
+		if pull < 0 {
+			continue
+		}
+		shards++
+		if !slices.Contains([]string(j.Needs), imagesJob) {
+			problems = append(problems, fmt.Sprintf("ci.yml: shard job %s does not need %s", name, imagesJob))
+		}
+		holds("shard job "+name, j.If, pushContext)
+		s := j.Steps[pull]
+		if !strings.Contains(s.Env["INTEGRATION_IMAGE_REFS"], refsRef) {
+			problems = append(problems, fmt.Sprintf("ci.yml: shard job %s does not read %s", name, refsRef))
+		}
+		holds("shard job "+name+" pull step", s.If, shardCtx)
+	}
+	if shards == 0 {
+		problems = append(problems, "ci.yml: no shard job runs make integration-test-shard-")
+	}
+	return problems
+}
+
+func readShardWorkflow(t *testing.T) shardWorkflow {
+	t.Helper()
+	ci, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf shardWorkflow
+	if err := yaml.Unmarshal(ci, &wf); err != nil {
+		t.Fatal(err)
+	}
+	return wf
+}
+
+// TestIntegrationImagesHandoffHoldsOnPush evaluates the job and step
+// conditions for a push to main: the images are built once, published, and
+// every shard waits for them and pulls the handed refs.
+func TestIntegrationImagesHandoffHoldsOnPush(t *testing.T) {
+	if p := pushEventProblems(readShardWorkflow(t)); len(p) != 0 {
+		t.Fatalf("push to main: %q", p)
+	}
+}
+
+func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
+	wf := readShardWorkflow(t)
+	img := wf.Jobs[imagesJob]
+	// The evaluator is not trivially true: a draft PR does not build images.
+	draft := map[string]any{
+		"github.event_name":                       "pull_request",
+		"github.event.pull_request.draft":         true,
+		"github.event.pull_request.labels.*.name": []string{"ci:full"},
+		"needs.preflight.outputs.verdict":         "run",
+	}
+	if ok, err := evalCondition(img.If, draft); err != nil || ok {
+		t.Errorf("%s if on a draft ci:full PR = %v, %v; want false", imagesJob, ok, err)
+	}
+	if ok, err := evalCondition(img.If, withContext(draft, map[string]any{"github.event.pull_request.draft": false})); err != nil || !ok {
+		t.Errorf("%s if on a ready ci:full PR = %v, %v; want true", imagesJob, ok, err)
+	}
+	shardName := ""
+	for name, j := range wf.Jobs {
+		for _, s := range j.Steps {
+			if strings.Contains(s.Run, "make integration-test-shard-") {
+				shardName = name
+			}
+		}
+	}
+	if shardName == "" {
+		t.Fatal("no job runs make integration-test-shard-")
+	}
+	clone := func() shardWorkflow {
+		c := shardWorkflow{Jobs: maps.Clone(wf.Jobs)}
+		for name, j := range c.Jobs {
+			j.Steps = slices.Clone(j.Steps)
+			c.Jobs[name] = j
+		}
+		return c
+	}
+	prOnly := "${{ github.event_name == 'pull_request' && needs.preflight.outputs.verdict == 'run' }}"
+	for name, tc := range map[string]struct {
+		mutate func(shardWorkflow)
+		want   string
+	}{
+		"images job pull_request only": {func(c shardWorkflow) {
+			j := c.Jobs[imagesJob]
+			j.If = prOnly
+			c.Jobs[imagesJob] = j
+		}, imagesJob + " if"},
+		"publish step pull_request only": {func(c shardWorkflow) {
+			j := c.Jobs[imagesJob]
+			for i := range j.Steps {
+				if strings.Contains(j.Steps[i].Run, "scripts/ci-registry.sh handoff ") {
+					j.Steps[i].If = "${{ github.event_name == 'pull_request' }}"
+				}
+			}
+		}, "publish step"},
+		"shard job pull_request only": {func(c shardWorkflow) {
+			j := c.Jobs[shardName]
+			j.If = prOnly
+			c.Jobs[shardName] = j
+		}, "shard job " + shardName + " if"},
+		"shard does not wait": {func(c shardWorkflow) {
+			j := c.Jobs[shardName]
+			j.Needs = needsList{"preflight"}
+			c.Jobs[shardName] = j
+		}, "does not need"},
+		"pull step skips on refs": {func(c shardWorkflow) {
+			j := c.Jobs[shardName]
+			for i := range j.Steps {
+				if strings.Contains(j.Steps[i].Run, "make integration-test-shard-") {
+					j.Steps[i].If = "${{ needs.integration-images.outputs.refs == '' }}"
+				}
+			}
+		}, "pull step"},
+		"refs not read": {func(c shardWorkflow) {
+			j := c.Jobs[shardName]
+			for i := range j.Steps {
+				if strings.Contains(j.Steps[i].Run, "make integration-test-shard-") {
+					j.Steps[i].Env = map[string]string{}
+				}
+			}
+		}, "does not read"},
+	} {
+		c := clone()
+		tc.mutate(c)
+		p := pushEventProblems(c)
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
 			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
 		}
