@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,6 +141,51 @@ func TestAppraiseAndroidKeyAttestation_KeymasterSecurityLevel(t *testing.T) {
 			assert.True(t, result.Verified)
 		})
 	}
+}
+
+// TestAppraiseAndroidKeyAttestation_AppraiserClock proves the Android chain
+// is validated at the appraiser's injected time, not at wall-clock time, and
+// that the result is stamped with that same time.
+func TestAppraiseAndroidKeyAttestation_AppraiserClock(t *testing.T) {
+	ctx := context.Background()
+	policies := AndroidApplicationPolicies{"acme": {
+		appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest},
+	}}
+	wall := time.Now()
+
+	t.Run("a leaf expired at the injected time is refused", func(t *testing.T) {
+		injected := wall.Add(72 * time.Hour)
+		app, root := androidAppraiser(t, WithAndroidApplications(policies), WithClock(func() time.Time { return injected }))
+		chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
+		require.NoError(t, err)
+		result, err := app.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
+		assert.Nil(t, result)
+		var refusal *EvidenceRefusedError
+		require.True(t, errors.As(err, &refusal), "want EvidenceRefusedError, got %v", err)
+		assert.Equal(t, AppraisalCheckAndroidKey, refusal.Check)
+	})
+
+	t.Run("a chain valid at the injected time but not now is accepted", func(t *testing.T) {
+		notBefore, notAfter := wall.Add(-72*time.Hour), wall.Add(-48*time.Hour)
+		injected := wall.Add(-60 * time.Hour)
+		store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(newFaultKV())})
+		require.NoError(t, err)
+		app, err := NewAppraiser(store, WithAndroidApplications(policies), WithClock(func() time.Time { return injected }))
+		require.NoError(t, err)
+		root, err := appraisaltest.NewAuthorityValid("past-handset-root", notBefore, notAfter)
+		require.NoError(t, err)
+		_, err = app.PutEndorsement(ctx, "acme", &PutEndorsementRequest{
+			Name: "past-handset-root", Kind: EndorsementAndroidRoot, CertificatePEM: root.CertificatePEM(),
+		})
+		require.NoError(t, err)
+		chain, err := appraisaltest.AndroidKeyAttestationValid(root, appraisaltest.LockedVerifiedBoot(), notBefore, notAfter)
+		require.NoError(t, err)
+		result, err := app.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
+		require.NoError(t, err)
+		assert.True(t, result.Verified)
+		assert.Equal(t, "past-handset-root", result.TrustAnchor)
+		assert.True(t, injected.UTC().Equal(result.AppraisedAt), "AppraisedAt %v, want %v", result.AppraisedAt, injected.UTC())
+	})
 }
 
 // android-root and ek-root anchor certificate chains, so each is stored as

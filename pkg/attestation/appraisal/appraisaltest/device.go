@@ -61,6 +61,17 @@ func AndroidKeyAttestationFor(root *Authority, rot *android.RootOfTrust, appID *
 
 // AndroidKeyAttestationAt is AndroidKeyAttestationFor with the attestation and keymaster security levels chosen.
 func AndroidKeyAttestationAt(root *Authority, rot *android.RootOfTrust, appID *android.AttestationApplicationID, attestLevel, keymasterLevel android.SecurityLevel) ([][]byte, error) {
+	return androidKeyAttestation(root, rot, appID, attestLevel, keymasterLevel, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+// AndroidKeyAttestationValid is AndroidKeyAttestation with a leaf valid only
+// from notBefore to notAfter, for appraisals made at an injected time.
+func AndroidKeyAttestationValid(root *Authority, rot *android.RootOfTrust, notBefore, notAfter time.Time) ([][]byte, error) {
+	return androidKeyAttestation(root, rot, FixtureApplication(),
+		android.SecurityLevelTrustedEnvironment, android.SecurityLevelTrustedEnvironment, notBefore, notAfter)
+}
+
+func androidKeyAttestation(root *Authority, rot *android.RootOfTrust, appID *android.AttestationApplicationID, attestLevel, keymasterLevel android.SecurityLevel, notBefore, notAfter time.Time) ([][]byte, error) {
 	ext, err := android.BuildAttestationExtensionWithOptions(4, attestLevel,
 		4, keymasterLevel, []byte("appraisal-challenge"), nil,
 		&android.AttestationExtensionOptions{
@@ -81,8 +92,8 @@ func AndroidKeyAttestationAt(root *Authority, rot *android.RootOfTrust, appID *a
 	tmpl := &x509.Certificate{
 		SerialNumber:    big.NewInt(serial.Add(1)),
 		Subject:         pkix.Name{CommonName: "Android Keystore Key"},
-		NotBefore:       time.Now().Add(-time.Hour),
-		NotAfter:        time.Now().Add(24 * time.Hour),
+		NotBefore:       notBefore,
+		NotAfter:        notAfter,
 		KeyUsage:        x509.KeyUsageDigitalSignature,
 		ExtraExtensions: []pkix.Extension{{Id: android.AndroidKeyAttestationOID, Value: ext}},
 	}
