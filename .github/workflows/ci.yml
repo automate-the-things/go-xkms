@@ -1,4 +1,16 @@
-# ci-template: v1.65 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# ci-template: v1.66 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# v1.66 (2026-12-01, handbook 32e4d41, issue 172, DS-11032; owner item 393 a,
+# DS-11028): under CI_RUNNER_POOL=balanced a merge_group run is placed like
+# a trusted same-repository pull request, in preflight's runs-on
+# (CI_PREFLIGHT_RUNS_ON in go-xkms, else ubuntu-latest) and in `Balanced
+# runner pool (ruling 1137)` (on its refs/heads/gh-readonly-queue/* ref): a
+# queue entry is never a fork head. The selection step no longer treats
+# merge_group as a refused event, so a queue run's Integration takes
+# bigdisk-docker like a pull request's (a hosted runner's disk is too small
+# for the integration image). The template's preflight change for the
+# main-only label is not taken: go-xkms has no main-only preflight label.
+# A fork's pull request and every other non-PR event stay hosted.
+# testdata/runner-select-tests.py V6, V8 and V9 hold the cases.
 # v1.65 (2026-12-01, the Tenant Agent's order at 04:54Z, handbook issue #159,
 # the v1.64 defect: a balanced repository's preflight waited in the hosted
 # queue): when the repository variable CI_RUNNER_POOL is `balanced`,
@@ -66,7 +78,8 @@
 #   - CI_RUNNER_POOL unset: the hosted default is emitted after the fork and
 #     refused-event cases, not before them, so Integration keeps bigdisk-docker
 #     on a push to main or a same-repository pull request (Tenant order
-#     2026-11-27 17:18Z); a fork, merge_group and every other event stay hosted;
+#     2026-11-27 17:18Z) and, since v1.66, on a merge_group run; a fork and
+#     every other event stay hosted;
 #   - the main-only labels give Integration the CI_MAIN_RUNNER_LABEL_DOCKER list;
 #   - the v1.63 `Runner labels (ruling 633)` hunks are not taken (the step is not
 #     in this file, above).
@@ -891,7 +904,10 @@ jobs:
     # push to main and a same-repository pull request only), so a balanced
     # run no longer waits in the hosted queue for its preflight. Without
     # `balanced`, ubuntu-latest on every event, as in v1.64.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
+    # v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group
+    # run is placed like a trusted same-repository pull request: a queue
+    # entry is always a ref of this repository, never a fork head.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -1095,6 +1111,10 @@ jobs:
       # outputs [self-hosted, linux, x64, <each label>] with a ::notice.
       # Unset or empty is v1.62; an invalid value is v1.62 with a ::warning.
       # Every other event is unchanged. Tests: runner-select-tests.py part F.
+      # v1.66 (owner item 393 a, DS-11028): a merge_group run on
+      # refs/heads/gh-readonly-queue/* is balanced like a same-repository
+      # pull request; any other non-PR event stays hosted.
+      # Tests: runner-select-tests.py part V (V6, V8, V9).
       # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
       # `balanced`. go-xkms tests it after the fork and refused-event cases, so
       # Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z).
@@ -1148,11 +1168,15 @@ jobs:
                 exit 0
               fi ;;
           esac
-          # The self-hosted runners refuse every event but a push to main and a pull request.
+          # The self-hosted runners take a push to main, a pull request and
+          # (v1.66, owner item 393 a) a merge_group run on its queue ref,
+          # balanced below like a same-repository pull request: a queue ref
+          # is this repository's, never a fork head. Every other event stays
+          # hosted.
           case "$EVENT:$REF" in
-            push:refs/heads/main | pull_request:*) ;;
+            push:refs/heads/main | pull_request:* | merge_group:refs/heads/gh-readonly-queue/*) ;;
             *)
-              echo "::notice::runner selection: event $EVENT on $REF is not a push to main or a pull request, which the self-hosted runners refuse; every job of this run takes the GitHub-hosted default, ubuntu-latest"
+              echo "::notice::runner selection: event $EVENT on $REF is not a push to main, a pull request or a merge queue run, which the self-hosted runners refuse; every job of this run takes the GitHub-hosted default, ubuntu-latest"
               emit "$HOSTED" "$HOSTED" "$HOSTED"
               exit 0 ;;
           esac
@@ -1319,6 +1343,9 @@ jobs:
       # Attempt readers know the folded job and the queue job reads re-reviews (code-review v5.14.2).
       - name: Code review attempt reader tests
         run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      # A folded job cancelled before its guard started is a failed attempt (code-review v5.14.3).
+      - name: Code review cancelled attempt tests
+        run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
 
       - name: Is every changed file docs or markdown?
         id: diff
