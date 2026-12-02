@@ -596,7 +596,7 @@ func (s *Service) FinishLogin(ctx context.Context, sessionID string, userID []by
 		return "", nil, ErrNotConfigured
 	}
 
-	user, err := s.finishLoginUser(ctx, sessionID, response)
+	user, _, err := s.finishLoginUser(ctx, sessionID, response, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -614,7 +614,7 @@ func (s *Service) FinishLogin(ctx context.Context, sessionID string, userID []by
 // token pair. The refresh token is empty when the configured generator does
 // not implement TokenPairGenerator. userID is advisory only; see FinishLogin.
 func (s *Service) FinishLoginPair(ctx context.Context, sessionID string, userID []byte, response *protocol.ParsedCredentialAssertionData) (*TokenPair, User, error) {
-	user, err := s.finishLoginUser(ctx, sessionID, response)
+	user, _, err := s.finishLoginUser(ctx, sessionID, response, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -627,11 +627,25 @@ func (s *Service) FinishLoginPair(ctx context.Context, sessionID string, userID 
 	return pair, user, nil
 }
 
+// FinishAssertion completes the login ceremony without minting a token and
+// returns the authenticated user with the ID of the credential go-webauthn
+// verified. Callers that bind the assertion to an enrolled factor compare
+// against these values, never against caller-supplied identifiers.
+func (s *Service) FinishAssertion(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData, bind AssertionBindingCheck) (User, []byte, error) {
+	return s.finishLoginUser(ctx, sessionID, response, bind)
+}
+
+// AssertionBindingCheck decides whether a verified assertion's user and
+// credential id satisfy the caller; a non-nil error refuses the login before
+// the stored credential is updated.
+type AssertionBindingCheck func(user User, credentialID []byte) error
+
 // finishLoginUser runs the login ceremony through credential-counter update,
-// returning the authenticated user. Token minting is the caller's choice.
-func (s *Service) finishLoginUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData) (User, error) {
+// returning the authenticated user and the verified credential ID. Token
+// minting is the caller's choice.
+func (s *Service) finishLoginUser(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData, bind AssertionBindingCheck) (User, []byte, error) {
 	if !s.configured {
-		return nil, ErrNotConfigured
+		return nil, nil, ErrNotConfigured
 	}
 
 	// Claim the session BEFORE validating the assertion. Take is get-and-delete
@@ -642,7 +656,7 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	// CloneWarning, and passkeys frequently report a counter of 0.
 	session, err := s.sessions.Take(ctx, sessionID)
 	if err != nil {
-		return nil, sessionClaimError("take login session", err)
+		return nil, nil, sessionClaimError("take login session", err)
 	}
 
 	var user User
@@ -670,17 +684,17 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 			response,
 		)
 		if err != nil {
-			return nil, verificationError("validate discoverable login", err)
+			return nil, nil, verificationError("validate discoverable login", err)
 		}
 
 		// Get user from credential
 		cred, credErr := s.creds.GetByCredentialID(ctx, credential.ID)
 		if credErr != nil {
-			return nil, WrapError("get credential", credErr)
+			return nil, nil, WrapError("get credential", credErr)
 		}
 		user, err = s.users.GetByID(ctx, cred.UserID)
 		if err != nil {
-			return nil, WrapError("get user", err)
+			return nil, nil, WrapError("get user", err)
 		}
 	} else {
 		// User-identified flow. A session whose handle names no account
@@ -690,14 +704,14 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 		user, err = s.users.GetByID(ctx, userID)
 		if err != nil {
 			if IsUserNotFound(err) {
-				return nil, NewVerificationError("get user", err)
+				return nil, nil, NewVerificationError("get user", err)
 			}
-			return nil, WrapError("get user", err)
+			return nil, nil, WrapError("get user", err)
 		}
 
 		credential, err = s.webauthn.ValidateLogin(user, *session, response)
 		if err != nil {
-			return nil, verificationError("validate login", err)
+			return nil, nil, verificationError("validate login", err)
 		}
 	}
 
@@ -710,17 +724,22 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	// account's state (go-xkms#1298).
 	if standingErr := CheckAccountStanding(user); standingErr != nil {
 		s.logStandingRefusal("finish login", standingErr)
-		return nil, NewVerificationError("validate login", nil)
+		return nil, nil, NewVerificationError("validate login", nil)
+	}
+	if bind != nil {
+		if err := bind(user, credential.ID); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Update credential sign counter
 	cred, err := s.creds.GetByCredentialID(ctx, credential.ID)
 	if err != nil {
-		return nil, WrapError("get credential for update", err)
+		return nil, nil, WrapError("get credential for update", err)
 	}
 	if credential.Authenticator.CloneWarning {
 		if err := s.reportCloneWarning(ctx, user, cred, response.Response.AuthenticatorData.Counter); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	cred.Authenticator.SignCount = credential.Authenticator.SignCount
@@ -728,16 +747,19 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	cred.LastUsedAt = time.Now().UTC()
 
 	if err := s.creds.Update(ctx, cred); err != nil {
-		return nil, WrapError("update credential", err)
+		if errors.Is(err, ErrCredentialUpdateConflict) {
+			return nil, nil, NewVerificationError("update credential", err)
+		}
+		return nil, nil, WrapError("update credential", err)
 	}
 
 	// Update user's credential
 	user.UpdateCredential(cred)
 	if err := s.users.Save(ctx, user); err != nil {
-		return nil, WrapError("save user", err)
+		return nil, nil, WrapError("save user", err)
 	}
 
-	return user, nil
+	return user, credential.ID, nil
 }
 
 // logStandingRefusal records, for the operator, why a ceremony was refused
@@ -785,6 +807,15 @@ func (s *Service) GetUserByEmail(ctx context.Context, email string) (User, error
 	return s.users.GetByEmail(ctx, email)
 }
 
+// GetUserByUsername retrieves a user by their username.
+func (s *Service) GetUserByUsername(ctx context.Context, username string) (User, error) {
+	if !s.configured {
+		return nil, ErrNotConfigured
+	}
+
+	return s.users.GetByUsername(ctx, username)
+}
+
 // GetCredentials retrieves all credentials for a user.
 func (s *Service) GetCredentials(ctx context.Context, userID []byte) ([]*Credential, error) {
 	if !s.configured {
@@ -821,6 +852,15 @@ func (s *Service) DeleteUser(ctx context.Context, userID []byte) error {
 // Config returns the service configuration.
 func (s *Service) Config() *Config {
 	return s.config
+}
+
+// TenantID returns the tenant of the service's user store, or "" when the
+// store is not tenant-scoped.
+func (s *Service) TenantID() string {
+	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
+		return scoped.TenantID()
+	}
+	return ""
 }
 
 // generateToken creates a token for the authenticated user.
