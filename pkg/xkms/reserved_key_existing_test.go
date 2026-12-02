@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -45,4 +46,16 @@ func TestLoginCAPrefix_ExistingApplicationKeyUsableWithoutFactory(t *testing.T) 
 		Backend: "software", KeyID: "qrdb-login-ca-other", KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
 	})
 	assert.NoError(t, err, "a caller may create a prefixed name while no factory owns the namespace")
+}
+
+// While a tenant login CA key factory runs in this process the prefix is the
+// factory's: a caller may not create a name under it.
+func TestLoginCAPrefix_ReservedWhileFactoryRuns(t *testing.T) {
+	svc := setupDeriveService(t)
+	t.Cleanup(loginca.Own())
+
+	_, err := svc.GenerateKey(identityCtx("globex", "operator"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "qrdb-login-ca-globex", KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
+	})
+	assert.ErrorContains(t, err, "reserved for internal use")
 }

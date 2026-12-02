@@ -2018,6 +2018,8 @@ func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
 	// its background trust refresh would read s.backends while New writes
 	// it. provisionTenantCAKeys binds the factory once they are ready.
 	s.tenantCAKeys = f
+	// The login CA key names are the factory's, reserved and tenant-scoped, while it runs.
+	s.releaseLoginCAKeyNames = loginca.Own()
 	return []qrdbnode.NodeOption{qrdbnode.WithCertKeyProviderFactory(f)}
 }
 

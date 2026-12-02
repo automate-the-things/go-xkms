@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 
+	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -260,6 +261,7 @@ func TestCreateKeyID_LoginCAPrefixUnscopedWithoutFactory(t *testing.T) {
 }
 
 func TestCreateKeyID_TenantScoped(t *testing.T) {
+	t.Cleanup(loginca.Own())
 	attrs := func(tenant string) *types.KeyAttributes {
 		return &types.KeyAttributes{CN: "qrdb-login-ca", KeyAlgorithm: x509.ECDSA, TenantID: tenant}
 	}

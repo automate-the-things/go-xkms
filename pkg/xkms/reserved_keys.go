@@ -31,7 +31,8 @@ func refuseReservedKey(ref string) error {
 	if base, _, ok := keyversion.Parse(name); ok {
 		name = base
 	}
-	if name == loginCAKeyCN || strings.HasPrefix(name, loginCAKeyCN+"-") {
+	// The bare name was never an application's; the prefix is the factory's only while one runs.
+	if name == loginCAKeyCN || loginca.FactoryOwned(name) {
 		return fmt.Errorf("%w: %q", errReservedKey, ref)
 	}
 	return nil

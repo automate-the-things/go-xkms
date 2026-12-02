@@ -2032,10 +2032,9 @@ func createKeyID(attrs *types.KeyAttributes) string {
 // login CA key: "tenant=<tenant>/<CN>.<algorithm>".
 const tenantKeyIDPrefix = "tenant="
 
-// isLoginCAKeyCN reports whether cn names a tenant login CA key: the shared
-// name, alone or followed by "-" and the tenant.
+// isLoginCAKeyCN reports whether cn names a login CA key while a tenant login CA key factory runs in this process.
 func isLoginCAKeyCN(cn string) bool {
-	return cn == loginca.KeyCN || strings.HasPrefix(cn, loginca.KeyCN+"-")
+	return loginca.FactoryOwned(cn)
 }
 
 // decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,

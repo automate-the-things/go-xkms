@@ -479,6 +479,8 @@ type Server struct {
 	// no config setting for either.
 	tenantLoginCAKeys          bool
 	tenantLoginCAFencedHolders []string
+	// releaseLoginCAKeyNames ends this server's hold on the login CA key names.
+	releaseLoginCAKeyNames func()
 
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
@@ -3662,6 +3664,9 @@ func (s *Server) shutdown() error {
 
 	// Close all key providers
 	s.closeBackends()
+	if s.releaseLoginCAKeyNames != nil {
+		s.releaseLoginCAKeyNames()
+	}
 
 	// A key retained by startNoiseBootstrap's own teardown happens in a
 	// goroutine that cannot reach this function's incomplete list, so read
