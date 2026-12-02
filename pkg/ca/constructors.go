@@ -25,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // =============================================================================
@@ -80,7 +80,7 @@ type CertStoreFactoryFunc func(cn string) (certstore.CertStore, error)
 // ObjectStoreFactoryFunc resolves an object store for a given CA common name.
 // See KeyStoreFactoryFunc for semantics. Object store is optional; a factory
 // that returns (nil, nil) is permitted and yields no object store for that CA.
-type ObjectStoreFactoryFunc func(cn string) (qrdbsdk.Storage, error)
+type ObjectStoreFactoryFunc func(cn string) (qrdbstorage.Storage, error)
 
 // =============================================================================
 // ResolveStores
@@ -93,11 +93,11 @@ type ObjectStoreFactoryFunc func(cn string) (qrdbsdk.Storage, error)
 //
 // ResolveStores returns typed errors when a factory yields nil or fails, and
 // when a required shared store is missing.
-func (p *Params) ResolveStores(cn string) (xkms.Backend, certstore.CertStore, qrdbsdk.Storage, error) {
+func (p *Params) ResolveStores(cn string) (xkms.Backend, certstore.CertStore, qrdbstorage.Storage, error) {
 	var (
 		ks  xkms.Backend
 		cs  certstore.CertStore
-		os  qrdbsdk.Storage
+		os  qrdbstorage.Storage
 		err error
 	)
 
@@ -241,6 +241,7 @@ func NewParentCA(params *Params) (TrustedCA, error) {
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
 		AuditLogger:        params.AuditLogger,
+		TransparencyLog:    params.TransparencyLog,
 		// Pass the root Identity as index 0 so New() builds the keystoreMap
 		// from its full multi-key slice (the flat CAConfig keeps only Keys[0]).
 		Identity: []Identity{root},
@@ -327,6 +328,7 @@ func NewIntermediateCA(ctx context.Context, params *Params, parent TrustedCA) (T
 		BackendForStore:    params.BackendForStore,
 		RequireKeyPassword: params.RequireKeyPassword,
 		AuditLogger:        params.AuditLogger,
+		TransparencyLog:    params.TransparencyLog,
 		// Pass the intermediate Identity as index 0 so New() builds the
 		// keystoreMap from its full multi-key slice.
 		Identity: []Identity{intermediateID},

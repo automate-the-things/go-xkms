@@ -12,12 +12,12 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package apimodule registers go-xkms's hardware crypto + identity plane into
-// go-qrdb's unified multi-protocol server as a qrdbsdk.ServiceModule (the
+// go-qrdb's unified multi-protocol server as a qrdbserver.ServiceModule (the
 // Phase 3 seam of plans/unified-api-server-2026-08-14.md). The stack-wide
 // convention is one module per provider project, named after the project:
 // go-xkms exports this Module ("xkms"); go-quicbaas and go-trusted-platform
 // export their own, and any daemon hosting an embedded qrdb node composes the
-// modules it needs via qrdbsdk.WithModule.
+// modules it needs via qrdbserver.WithModule.
 //
 // Module carries the WHOLESALE KeystoreService gRPC surface — the same
 // pb.KeystoreServiceServer implementation every legacy transport drives — so
@@ -47,6 +47,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -57,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
+	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -244,12 +246,25 @@ func WithCORS(opts *rest.CORSOptions) Option {
 type BarrierRegistryResolver func() *qrdbsdk.BarrierRegistry
 
 // WithBarrierRegistry wires the host's tenant barrier registry into the
-// module's host composition (pkg/compose). It enables the "barrier"
-// credential strategy and the barrier-backed features. Only consulted when
-// the module self-builds (no WithRESTServer).
+// module's host composition (pkg/compose). It enables the barrier-backed
+// features. Only consulted when the module self-builds (no WithRESTServer).
 func WithBarrierRegistry(resolve BarrierRegistryResolver) Option {
 	return func(m *Module) {
 		m.resolveBarrierRegistry = resolve
+	}
+}
+
+// NodeCredentialsResolver returns the host qrdb node's credential service
+// (an embedded node's lifecycle.Node.Credential), or nil when the host has none.
+type NodeCredentialsResolver func() credentialspkg.NodeCredentials
+
+// WithNodeCredentials wires the host qrdb node's credential service into the
+// module's host composition (pkg/compose). The "barrier" credential strategy
+// reads and writes credentials through it. Only consulted when the module
+// self-builds its stores.
+func WithNodeCredentials(resolve NodeCredentialsResolver) Option {
+	return func(m *Module) {
+		m.resolveNodeCredentials = resolve
 	}
 }
 
@@ -270,7 +285,7 @@ func WithTenantStores(resolve TenantStoresResolver) Option {
 }
 
 // WithPINBackend supplies the host's PIN backend (the one its qrdb node was
-// built with, qrdbsdk.WithPINBackend). Its user PIN opens a tenant's
+// built with, qrdbserver.WithPINBackend). Its user PIN opens a tenant's
 // Password Manager session (/api/v1/password-vault/unlock), so without it tenant
 // password stores stay locked; it also backs the /api/v1/pin/* routes.
 func WithPINBackend(pin qrdbsdk.PINBackend) Option {
@@ -292,7 +307,7 @@ func WithPlatformSealer(strategy string, sealer types.Sealer) Option {
 // WithCredentialStrategy selects how the backend credential service
 // (/api/v1/credentials/*) seals credentials: "manual" (the default:
 // operator-submitted, held in memory), "barrier" (requires
-// WithBarrierRegistry), or a platform strategy (requires
+// WithNodeCredentials), or a platform strategy (requires
 // WithPlatformSealer).
 func WithCredentialStrategy(strategy string) Option {
 	return func(m *Module) {
@@ -332,7 +347,7 @@ func WithVTPM(cfg *vtpm.Config) Option {
 // WithWebAuthnConfig, WithSessionOptions, WithPIVLogin) — see module_host.go.
 // A self-built module also composes xkms's store-backed features (Password
 // Manager, platform store, credentials, SSH, CA, TPM policies) from the
-// host's dependencies (WithBarrierRegistry, WithTenantStores, WithPINBackend,
+// host's dependencies (WithBarrierRegistry, WithNodeCredentials, WithTenantStores, WithPINBackend,
 // WithPlatformSealer, WithCredentialStrategy, WithCA, WithVTPM, and the
 // XKMSService's TPM2 backend) through pkg/compose, the path xkmsd builds them
 // through.
@@ -342,7 +357,7 @@ func WithVTPM(cfg *vtpm.Config) Option {
 // pkg/server, which composes the service and tears it down — the module only
 // exposes it and must not double-manage those resources.
 type Module struct {
-	qrdbsdk.BaseModule
+	qrdbserver.BaseModule
 
 	resolve           ServiceResolver
 	resolveSSH        SSHClientResolver
@@ -358,6 +373,7 @@ type Module struct {
 	// builds its store-backed features from when it self-builds.
 	resolveBarrierRegistry BarrierRegistryResolver
 	resolveTenantStores    TenantStoresResolver
+	resolveNodeCredentials NodeCredentialsResolver
 	pinBackend             qrdbsdk.PINBackend
 	platformSealer         *compose.PlatformSealer
 	credentialStrategy     string
@@ -416,7 +432,7 @@ type Module struct {
 }
 
 // Compile-time interface check.
-var _ qrdbsdk.ServiceModule = (*Module)(nil)
+var _ qrdbserver.ServiceModule = (*Module)(nil)
 
 // NewModule builds go-xkms's ServiceModule around the XKMSService resolver.
 // A nil resolver is a composition error and fails construction.

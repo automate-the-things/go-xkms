@@ -962,8 +962,9 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 // testJWTAuthConfig configures accepts: RS256 over the package test key, with
 // the configured issuer and audience, holding the system tenant's built-in
 // Admin role as a login-minted administrator session does.
-func mintTestSessionJWT(t *testing.T) string {
+func mintTestSessionJWT(t *testing.T, server *Server) string {
 	t.Helper()
+	bindTestSessionSubject(t, server)
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
@@ -979,6 +980,28 @@ func mintTestSessionJWT(t *testing.T) string {
 	signed, err := token.SignedString(key)
 	require.NoError(t, err)
 	return signed
+}
+
+// bindTestSessionSubject gives the session subject a go-qrdb user record in
+// the running node whose RoleIDs hold the system Admin role.
+func bindTestSessionSubject(t *testing.T, server *Server) {
+	t.Helper()
+	require.NotNil(t, server.qrdbNode, "the session subject binds to the embedded node's user store")
+	users := server.qrdbNode.UserService()
+	require.NotNil(t, users)
+	ctx := context.Background()
+	if _, err := users.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, "e2e-operator"); err == nil {
+		return
+	}
+	_, err := users.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username:  "e2e-operator",
+		TenantID:  qrdbsdk.SystemTenantID,
+		RoleIDs:   []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+		Lifecycle: qrdbsdk.LifecycleActive,
+
+		WithoutEmailLoginKey: true,
+	})
+	require.NoError(t, err)
 }
 
 // testFirstBootCAConfig is a minimal root CA. Authentication is always on, so

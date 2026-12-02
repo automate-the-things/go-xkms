@@ -44,6 +44,24 @@ type atomicKVStoreAdapter struct {
 	deleter storage.CompareAndDeleter
 }
 
+// batchingKVStoreAdapter adds the guarded multi-key batch of a backend that
+// implements storage.GuardedBatcher.
+type batchingKVStoreAdapter struct {
+	*atomicKVStoreAdapter
+
+	batcher storage.GuardedBatcher
+}
+
+// PutAllIfUnchanged applies writes atomically while guardKey holds guardValue.
+func (a *batchingKVStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []qrdbsdk.KVWrite) (bool, error) {
+	return a.batcher.PutAllIfAllUnchanged(ctx, []qrdbsdk.KVGuard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+// PutAllIfAllUnchanged implements qrdbsdk.MultiGuardedBatchKVStore.
+func (a *batchingKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	return a.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
 // Compile-time interface compliance check: this is the claim New makes on the
 // caller's behalf when the backend supports all three.
 var _ qrdbsdk.AtomicKVStore = (*atomicKVStoreAdapter)(nil)
