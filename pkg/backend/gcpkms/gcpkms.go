@@ -337,6 +337,9 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	ctx := context.Background()
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		if errors.Is(err, ErrNoUsableVersion) {
+			return b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return err
 	}
 
@@ -348,8 +351,34 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to destroy key %s", attrs.CN), Err: err}
 	}
+	// The destroyed version must not serve later calls: a retry resolves
+	// the key's versions afresh.
+	b.versionCache.Delete(attrs.CN)
 
 	return nil
+}
+
+// destroyedKeyError classifies a crypto key that has no enabled version.
+// Cloud KMS retains the CryptoKey resource after its versions are
+// destroyed, so a repeated delete finds the name but no version to destroy.
+// Only when every listed version is confirmed destroyed or scheduled for
+// destruction is backend.ErrKeyDestroyed returned; a key holding a disabled
+// (restorable) version, or a failed listing, keeps the original error.
+func (b *Backend) destroyedKeyError(ctx context.Context, keyID string, cause error) error {
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{
+		Parent: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		return cause
+	}
+	for _, version := range versions {
+		switch version.State {
+		case kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED:
+		default:
+			return cause
+		}
+	}
+	return &errs.Detail{Err: backend.ErrKeyDestroyed, Detail: keyID}
 }
 
 // Close releases resources held by the backend.

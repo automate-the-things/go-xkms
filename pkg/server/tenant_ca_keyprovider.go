@@ -1672,10 +1672,8 @@ func deleteTenantLoginCAMaterial(ctx context.Context, claims storage.Backend, ba
 		}
 	}
 	if attrs, lookupErr := liveTenantLoginCAKeyAttrs(ctx, claims, base, tenantID); lookupErr == nil {
-		if delErr := base.DeleteKey(ctx, attrs); delErr != nil {
+		if delErr := deleteTenantLoginCAKey(ctx, claims, base, tenantID, attrs); delErr != nil {
 			errs = append(errs, delErr)
-		} else if retireErr := retireListedTenantLoginCAKey(ctx, claims, base, tenantID); retireErr != nil {
-			errs = append(errs, retireErr)
 		}
 	} else if !errors.Is(lookupErr, errTenantLoginCAKeyNotFound) {
 		errs = append(errs, lookupErr)
@@ -1886,6 +1884,62 @@ func tenantLoginCARetiredKey(tenantID string) string {
 // tenant name.
 func tenantLoginCARetiredKeyByName(name string) string {
 	return "tenant-login-ca/retired/" + tenantLoginCAKeyCN + "-" + name
+}
+
+// tenantLoginCADeletingKey is the claim-store key recording that the
+// tenant's login CA key (its CN is the value) is being deleted. It is
+// written before the backend delete and removed once the retired marker is
+// saved, so a deletion cut short between the two resumes on the next
+// cleanup.
+func tenantLoginCADeletingKey(tenantID string) string {
+	return "tenant-login-ca/deleting/" + tenantLoginCAKeyName(tenantID)
+}
+
+// tenantLoginCADeleting reports whether a deletion of the key named cn was
+// recorded for the tenant and not yet finished.
+func tenantLoginCADeleting(ctx context.Context, claims storage.Backend, tenantID, cn string) (bool, error) {
+	if claims == nil {
+		return false, nil
+	}
+	value, err := claims.Get(ctx, tenantLoginCADeletingKey(tenantID))
+	switch {
+	case err == nil:
+		return string(value) == cn, nil
+	case errors.Is(err, storage.ErrNotFound):
+		return false, nil
+	default:
+		return false, fmt.Errorf("tenant login CA key factory: read deletion marker of tenant %q: %w", tenantID, err)
+	}
+}
+
+// deleteTenantLoginCAKey deletes the tenant's login CA key and saves the
+// retired marker, recording the deletion first so a crash or error between
+// the backend delete and the marker is resumable. A resumed deletion whose
+// key the backend reports already destroyed (backend.ErrKeyDestroyed) is
+// finished, not failed; any other delete error is returned as is.
+func deleteTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xkms.Backend, tenantID string, attrs *types.KeyAttributes) error {
+	resumed, err := tenantLoginCADeleting(ctx, claims, tenantID, attrs.CN)
+	if err != nil {
+		return err
+	}
+	if claims != nil && !resumed {
+		if err := claims.Put(ctx, tenantLoginCADeletingKey(tenantID), []byte(attrs.CN)); err != nil {
+			return fmt.Errorf("tenant login CA key factory: record deletion of tenant %q: %w", tenantID, err)
+		}
+	}
+	if err := base.DeleteKey(ctx, attrs); err != nil && !(resumed && errors.Is(err, backend.ErrKeyDestroyed)) {
+		return err
+	}
+	if err := retireListedTenantLoginCAKey(ctx, claims, base, tenantID); err != nil {
+		return err
+	}
+	if claims == nil {
+		return nil
+	}
+	if err := claims.Delete(ctx, tenantLoginCADeletingKey(tenantID)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("tenant login CA key factory: clear deletion marker of tenant %q: %w", tenantID, err)
+	}
+	return nil
 }
 
 // tenantLoginCAKeyRetired reports whether claim storage marks the tenant's
