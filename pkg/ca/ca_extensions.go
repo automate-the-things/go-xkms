@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
@@ -641,8 +642,6 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	if !committed {
 		return logErr
 	}
-	alreadyRevoked := errors.Is(logErr, ErrAlreadyRevoked)
-
 	if !opts.DeleteKeys {
 		return logErr
 	}
@@ -691,11 +690,21 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// for issued certificates -- only ImportCertificate/ImportCertificatePEM
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
-	deleteCert := ca.certStore != nil
-	if deleteCert && alreadyRevoked {
-		// A repeated request deletes only a stored certificate of this serial.
+	//
+	// The store is keyed by CN, so a replacement certificate issued under the
+	// same CN after this one was revoked sits at the same key. Every request
+	// -- first, retried after a fault, or repeated -- deletes only a stored
+	// certificate of this serial, whatever error the revocation record
+	// returned.
+	deleteCert := false
+	if ca.certStore != nil {
 		stored, err := ca.certStore.GetCertificate(cert.Subject.CommonName)
-		deleteCert = err == nil && stored != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0
+		switch {
+		case err != nil && !errors.Is(err, certstore.ErrCertNotFound):
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore read certificate failed", Err: err})
+		case err == nil && stored != nil:
+			deleteCert = stored.SerialNumber != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0
+		}
 	}
 	if deleteCert {
 		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {

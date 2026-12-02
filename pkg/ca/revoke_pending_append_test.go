@@ -106,6 +106,55 @@ func TestRevokeCert_DeleteKeysAfterPendingAppendFault(t *testing.T) {
 	}
 }
 
+// TestRevokeCert_FaultedRetryKeepsReplacementCertificate covers Codex round 8
+// P1 1: with the pending-marker deletion fault still active, a retried
+// RevokeCert of certificate A reports the fault without ErrAlreadyRevoked.
+// Certificate B, issued afterwards under the same CN, must survive that
+// retry: the certificate is deleted only when the stored serial is A's.
+func TestRevokeCert_FaultedRetryKeepsReplacementCertificate(t *testing.T) {
+	f := newTLogFixture(t)
+	cn := "pending-fault-replacement.example.com"
+	attrs := &types.KeyAttributes{
+		CN:            cn,
+		StoreType:     types.StoreSoftware,
+		KeyType:       types.KeyTypeTLS,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	issue := func() *x509.Certificate {
+		issued, err := f.ca.IssueCertificate(f.ctx, &CertificateRequest{
+			TenantID: testTenant, Subject: Subject{CommonName: cn}, Valid: 30, KeyAttributes: attrs,
+		})
+		require.NoError(t, err)
+		return issued.Certificate
+	}
+	certA := issue()
+
+	faults := &pendingAppendFaultStore{Backend: f.ca.revocationStore}
+	f.ca.revocationStore = faults
+	faults.failDelete.Store(true)
+
+	err := f.ca.RevokeCert(f.ctx, certA, RevokeOptions{Reason: 1, DeleteKeys: true})
+	require.ErrorIs(t, err, ErrStorageError)
+	_, err = f.ca.certStore.GetCertificate(cn)
+	require.ErrorIs(t, err, certstore.ErrCertNotFound, "certificate A is deleted")
+
+	certB := issue()
+	require.NotZero(t, certB.SerialNumber.Cmp(certA.SerialNumber))
+
+	// The fault stays active: the retry's error does not carry ErrAlreadyRevoked.
+	err = f.ca.RevokeCert(f.ctx, certA, RevokeOptions{Reason: 1, DeleteKeys: true})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAlreadyRevoked)
+
+	stored, err := f.ca.certStore.GetCertificate(cn)
+	require.NoError(t, err, "certificate B survives the retry of A")
+	require.Zero(t, stored.SerialNumber.Cmp(certB.SerialNumber))
+	revoked, err := f.ca.IsRevoked(certB.SerialNumber)
+	require.NoError(t, err)
+	require.False(t, revoked)
+}
+
 // A retry of an already-revoked certificate with DeleteKeys runs the cleanup
 // a failed earlier attempt skipped.
 func TestRevokeCert_AlreadyRevokedRetryRunsCleanup(t *testing.T) {
