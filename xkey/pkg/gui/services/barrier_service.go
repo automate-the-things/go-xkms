@@ -152,8 +152,8 @@ func (s *BarrierService) SetBaseBackendFactory(fn BaseBackendFactory) {
 // Unseal(). The hook is invoked outside the service mutex so the callback
 // may safely call BarrierService methods (e.g. GetBackend, IsUnsealed).
 // A hook error after Unseal seals and drops the barrier and fails the
-// unseal with ErrBarrierPostUnsealFailed, so a retry runs the hook again;
-// after Initialize it is only logged.
+// unseal or Initialize with ErrBarrierPostUnsealFailed, so a retry (an
+// Unseal of the stored root key) runs the hook again.
 func (s *BarrierService) SetPostUnsealHook(fn func() error) {
 	s.mu.Lock()
 	s.postUnsealHook = fn

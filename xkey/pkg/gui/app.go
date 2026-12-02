@@ -1758,6 +1758,11 @@ func (a *App) PostBarrierUnseal() error {
 	}
 
 	if err := a.initializeDataDir(); err != nil {
+		if errors.Is(err, ErrDataDirAlreadyInit) {
+			// The data directory is ready (as for the setup wizard's
+			// hook); its services already started.
+			return nil
+		}
 		return err
 	}
 
