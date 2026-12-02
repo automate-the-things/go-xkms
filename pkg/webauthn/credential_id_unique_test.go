@@ -49,6 +49,11 @@ func (s *overwritingCredentialStore) Save(ctx context.Context, cred *Credential)
 	return s.CredentialStore.Save(ctx, cred)
 }
 
+func (s *overwritingCredentialStore) Create(ctx context.Context, cred *Credential) error {
+	s.saves.Add(1)
+	return s.CredentialStore.Create(ctx, cred)
+}
+
 func (s *overwritingCredentialStore) GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error) {
 	if s.lookupErr != nil {
 		return nil, s.lookupErr

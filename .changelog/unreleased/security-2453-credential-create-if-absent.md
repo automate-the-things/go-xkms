@@ -1,0 +1,1 @@
+- **WebAuthn credential stores must create a credential only if its ID is absent, in one atomic step.** `CredentialStore` gains `Create`, and registration stores new credentials through it, so service instances sharing one store cannot both register the same credential ID; custom stores must implement it (go-xkms#2453).

@@ -98,6 +98,12 @@ type CredentialStore interface {
 	// Returns ErrCredentialAlreadyExists if a credential with the same ID exists.
 	Save(ctx context.Context, cred *Credential) error
 
+	// Create stores cred only if no credential with its ID exists, with the
+	// check and the write as one atomic step in the backing store, so that
+	// services sharing the store cannot both register one ID.
+	// Returns ErrCredentialAlreadyExists if a credential with the same ID exists.
+	Create(ctx context.Context, cred *Credential) error
+
 	// GetByUserID retrieves all credentials for a user.
 	// Returns an empty slice if the user has no credentials.
 	GetByUserID(ctx context.Context, userID []byte) ([]*Credential, error)

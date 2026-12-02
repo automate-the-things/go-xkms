@@ -70,6 +70,11 @@ func newCredentialStore(factory *qrdbsdk.DAOFactory) (*daoCredentialStore, error
 // — to this account or any other — is refused with
 // ErrCredentialAlreadyExists and the stored record is left untouched.
 func (s *daoCredentialStore) Save(ctx context.Context, cred *Credential) error {
+	return s.Create(ctx, cred)
+}
+
+// Create stores cred with one SaveIfAbsent call, so the ID check and the write are one step.
+func (s *daoCredentialStore) Create(ctx context.Context, cred *Credential) error {
 	if cred == nil || len(cred.ID) == 0 {
 		return ErrInvalidCredential
 	}
