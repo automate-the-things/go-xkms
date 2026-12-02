@@ -47,6 +47,23 @@ func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	assert.Same(t, release, signer.signer, "the repository's resolved key signs")
 }
 
+// A repository signer signs and pushes only images of its own repository.
+func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	other, _ := f.registry.seedImage(t, "acme/other", "v1")
+	release := newECDSAKey(t)
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": release}}
+
+	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, release.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+	_, err = signer.SignImage(t.Context(), other, nil)
+	require.ErrorIs(t, err, ErrRepositoryMismatch)
+}
+
 func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
 	own := newECDSAKey(t)
