@@ -16,6 +16,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // runAttestWithPhone pairs a device, answers local.attestKey through the
@@ -147,4 +149,60 @@ func TestRunDeviceAttest_UntrustedChainFailsVerification(t *testing.T) {
 	require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
 	assert.Contains(t, out, "Chain Status:        FAILED")
 	assert.NotContains(t, out, "VERIFIED")
+}
+
+// echoAttestTransport answers local.attestKey with chain, echoing the request's nonce when echo is set.
+type echoAttestTransport struct {
+	*fakeDeviceTransport
+	chain [][]byte
+	echo  bool
+}
+
+func (e *echoAttestTransport) SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+	if params, ok := req.Params.(*pairingproto.LocalAttestKeyParams); ok {
+		result := &pairingproto.LocalAttestKeyResult{Format: "android-keystore", CertificateChain: e.chain}
+		if e.echo {
+			result.Nonce = append([]byte(nil), params.Nonce...)
+		}
+		e.results = map[string]any{pairingproto.MethodLocalAttestKey: result}
+	}
+	return e.fakeDeviceTransport.SendRequest(ctx, req)
+}
+
+func TestRunDeviceAttest_ServerAppraisesALocallyUntrustedChain(t *testing.T) {
+	run := func(t *testing.T, echo bool) (string, *fakeAttestationAppraisal, error) {
+		t.Helper()
+		isolatedBackupHome(t)
+		pairTestDevice(t, "Test Phone")
+		transport := &echoAttestTransport{
+			fakeDeviceTransport: &fakeDeviceTransport{},
+			chain:               [][]byte{generateTestCertDER(t, x509.ECDSA)},
+			echo:                echo,
+		}
+		previous := dialPairedDevice
+		dialPairedDevice = func(*phone.PhoneKeyBackendConfig) (pairedDeviceTransport, error) { return transport, nil }
+		t.Cleanup(func() { dialPairedDevice = previous })
+		appraiser := &fakeAttestationAppraisal{result: affirmedResult()}
+		withDeviceAppraisalServer(t, newAppraisalClient(appraiser), nil)
+
+		var err error
+		out := captureDeviceInfoStdout(t, func() {
+			err = runDeviceAttest(deviceAttestTestCmd(), []string{"signing-key"})
+		})
+		return out, appraiser, err
+	}
+
+	t.Run("server appraisal decides trust", func(t *testing.T) {
+		out, appraiser, err := run(t, true)
+		require.NoError(t, err)
+		require.Len(t, appraiser.androidRequests, 1)
+		assert.Contains(t, out, "Server Appraisal")
+		assert.NotContains(t, out, "Chain Status:        FAILED")
+	})
+
+	t.Run("a reply without this request's nonce is refused before the server call", func(t *testing.T) {
+		_, appraiser, err := run(t, false)
+		require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
+		assert.Empty(t, appraiser.androidRequests)
+	})
 }
