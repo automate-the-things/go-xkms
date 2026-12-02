@@ -75,12 +75,16 @@ type shardWorkflow struct {
 				Shard []any `yaml:"shard"`
 			} `yaml:"matrix"`
 		} `yaml:"strategy"`
-		Needs  needsList         `yaml:"needs"`
-		If     string            `yaml:"if"`
-		RunsOn any               `yaml:"runs-on"`
-		Env    map[string]string `yaml:"env"`
-		Steps  []struct {
-			Run string `yaml:"run"`
+		Needs   needsList         `yaml:"needs"`
+		If      string            `yaml:"if"`
+		RunsOn  any               `yaml:"runs-on"`
+		Env     map[string]string `yaml:"env"`
+		Outputs map[string]string `yaml:"outputs"`
+		Steps   []struct {
+			ID    string            `yaml:"id"`
+			Shell string            `yaml:"shell"`
+			Env   map[string]string `yaml:"env"`
+			Run   string            `yaml:"run"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
 }
@@ -171,11 +175,20 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	if !strings.Contains(job.Env["IT_PROJECT"], "${{ matrix.shard }}") {
 		problems = append(problems, "ci.yml: integration IT_PROJECT must carry ${{ matrix.shard }}")
 	}
+	imgProblems, refsOutput := imagesJobProblems(wf, job.If, job.RunsOn, []string(job.Needs))
+	wantBinding := "${{ needs." + imagesJob + ".outputs." + refsOutput + " }}"
 	runs, handed := false, false
 	for _, s := range job.Steps {
 		if strings.Contains(s.Run, "make integration-test-shard-${{ matrix.shard }} ") {
 			runs = true
 			handed = strings.Contains(s.Run, "INTEGRATION_IMAGE_REFS=")
+			got, bound := s.Env["INTEGRATION_IMAGE_REFS"]
+			switch {
+			case !bound:
+				problems = append(problems, "ci.yml: the shard step env does not bind INTEGRATION_IMAGE_REFS to the "+imagesJob+" job's refs output")
+			case refsOutput != "" && strings.TrimSpace(got) != wantBinding:
+				problems = append(problems, fmt.Sprintf("ci.yml: the shard step binds INTEGRATION_IMAGE_REFS to %q, want %q", got, wantBinding))
+			}
 		}
 		if strings.Contains(s.Run, "make integration-test ") {
 			problems = append(problems, "ci.yml: integration job runs the full make integration-test")
@@ -189,16 +202,20 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	} else if !handed {
 		problems = append(problems, "ci.yml: the shard step does not pass INTEGRATION_IMAGE_REFS, the images the "+imagesJob+" job handed over")
 	}
-	return append(problems, imagesJobProblems(wf, job.If, job.RunsOn, []string(job.Needs))...)
+	return append(problems, imgProblems...)
 }
 
 // imagesJobProblems reports how the integration-images job fails to build the
 // images once for the run, on the integration job's runners and condition,
 // ahead of every shard.
-func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []string) []string {
+// imagesJobProblems checks the job that builds the integration images once
+// per run and hands them to the shards. It returns the problems and the
+// name of the job output that carries the published refs ("" when there is
+// none): the shards must bind INTEGRATION_IMAGE_REFS to that output.
+func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []string) ([]string, string) {
 	img, ok := wf.Jobs[imagesJob]
 	if !ok {
-		return []string{"ci.yml: no " + imagesJob + " job"}
+		return []string{"ci.yml: no " + imagesJob + " job"}, ""
 	}
 	var problems []string
 	if !slices.Contains(itNeeds, imagesJob) {
@@ -213,13 +230,23 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	if fmt.Sprint(img.RunsOn) != fmt.Sprint(itRunsOn) {
 		problems = append(problems, fmt.Sprintf("ci.yml: %s runs-on %v, integration has %v", imagesJob, img.RunsOn, itRunsOn))
 	}
-	builds, publishes := false, false
+	builds, publishID, publishes := false, "", false
 	for _, s := range img.Steps {
 		if strings.Contains(s.Run, "make integration-images ") {
 			builds = true
 		}
-		if strings.Contains(s.Run, "scripts/ci-registry.sh handoff ") {
-			publishes = true
+		if !strings.Contains(s.Run, "scripts/ci-registry.sh handoff ") {
+			continue
+		}
+		publishes, publishID = true, s.ID
+		// A pipe into tr hides a failed or partial publish unless the
+		// step runs bash with pipefail: with no shell set the runner uses
+		// bash -e without pipefail.
+		if s.Shell != "bash" {
+			problems = append(problems, fmt.Sprintf("ci.yml: %s publish step shell %q, want bash", imagesJob, s.Shell))
+		}
+		if !strings.Contains(s.Run, "set -euo pipefail") {
+			problems = append(problems, "ci.yml: "+imagesJob+" publish step does not set -euo pipefail; a failed publish would hand over no refs")
 		}
 	}
 	if !builds {
@@ -227,8 +254,23 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	}
 	if !publishes {
 		problems = append(problems, "ci.yml: "+imagesJob+" job hands nothing over (scripts/ci-registry.sh handoff)")
+		return problems, ""
 	}
-	return problems
+	if publishID == "" {
+		return append(problems, "ci.yml: "+imagesJob+" publish step has no id, so no job output can carry its refs"), ""
+	}
+	var refsOutput string
+	prefix := "${{ steps." + publishID + ".outputs."
+	for name, v := range img.Outputs {
+		if strings.HasPrefix(strings.TrimSpace(v), prefix) {
+			refsOutput = name
+			break
+		}
+	}
+	if refsOutput == "" {
+		problems = append(problems, fmt.Sprintf("ci.yml: %s declares no output from its publish step %q (the refs the shards pull)", imagesJob, publishID))
+	}
+	return problems, refsOutput
 }
 
 func TestIntegrationShardsCoverIntegrationTest(t *testing.T) {
@@ -289,11 +331,14 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	}
 	const ci = "jobs:\n" +
 		"  integration-images:\n    needs: preflight\n    if: ${{ c }}\n    runs-on: r\n" +
-		"    steps:\n      - run: make integration-images IT_PROJECT=x\n      - run: scripts/ci-registry.sh handoff publish a\n" +
+		"    outputs:\n      refs: ${{ steps.handoff.outputs.refs }}\n" +
+		"    steps:\n      - run: make integration-images IT_PROJECT=x\n" +
+		"      - id: handoff\n        shell: bash\n        run: |\n          set -euo pipefail\n          scripts/ci-registry.sh handoff publish a\n" +
 		"  integration:\n    needs: [preflight, integration-images]\n    if: ${{ c }}\n    runs-on: r\n" +
 		"    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2]\n" +
 		"    env:\n      IT_PROJECT: p-${{ matrix.shard }}\n" +
-		"    steps:\n      - run: make integration-test-shard-${{ matrix.shard }} IT_PROJECT=x INTEGRATION_IMAGE_REFS=y\n"
+		"    steps:\n      - env:\n          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n" +
+		"        run: make integration-test-shard-${{ matrix.shard }} IT_PROJECT=x INTEGRATION_IMAGE_REFS=\"$INTEGRATION_IMAGE_REFS\"\n"
 	good := full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
 	if p := integrationShardProblems(good, []byte(ci)); len(p) != 0 {
 		t.Fatalf("good layout: %q", p)
@@ -309,13 +354,18 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"shard lacks vars":      {full + "integration-test-shard-1: clean-test-containers integration-images-pull integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
 		"shard builds images": {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), "integration-images-pull", "integration-images", 1) +
 			shard("2", "integration-test-challenges"), ci, "builds integration-images itself"},
-		"shard skips pull":   {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), " integration-images-pull", "", 1) + shard("2", "integration-test-challenges"), ci, "integration-images-pull"},
-		"no images job":      {good, strings.Replace(ci, "  integration-images:\n", "  other:\n", 1), "no integration-images job"},
-		"shards do not wait": {good, strings.Replace(ci, "[preflight, integration-images]", "preflight", 1), "integration needs"},
-		"images job differs": {good, strings.Replace(ci, "runs-on: r\n", "runs-on: q\n", 1), "runs-on"},
-		"images not handed":  {good, strings.Replace(ci, "      - run: scripts/ci-registry.sh handoff publish a\n", "", 1), "hands nothing over"},
-		"refs not passed":    {good, strings.Replace(ci, " INTEGRATION_IMAGE_REFS=y", "", 1), "INTEGRATION_IMAGE_REFS"},
-		"shard builds in ci": {good, ci + "      - run: make integration-images IT_PROJECT=x\n", "builds the images"},
+		"shard skips pull":    {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), " integration-images-pull", "", 1) + shard("2", "integration-test-challenges"), ci, "integration-images-pull"},
+		"no images job":       {good, strings.Replace(ci, "  integration-images:\n", "  other:\n", 1), "no integration-images job"},
+		"shards do not wait":  {good, strings.Replace(ci, "[preflight, integration-images]", "preflight", 1), "integration needs"},
+		"images job differs":  {good, strings.Replace(ci, "runs-on: r\n", "runs-on: q\n", 1), "runs-on"},
+		"images not handed":   {good, strings.Replace(ci, "          scripts/ci-registry.sh handoff publish a\n", "          true\n", 1), "hands nothing over"},
+		"refs not passed":     {good, strings.Replace(ci, ` INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"`, "", 1), "INTEGRATION_IMAGE_REFS"},
+		"shard builds in ci":  {good, ci + "      - run: make integration-images IT_PROJECT=x\n", "builds the images"},
+		"no refs output":      {good, strings.Replace(ci, "    outputs:\n      refs: ${{ steps.handoff.outputs.refs }}\n", "", 1), "declares no output"},
+		"shard binding gone":  {good, strings.Replace(ci, "      - env:\n          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n        run:", "      - run:", 1), "does not bind"},
+		"literal binding":     {good, strings.Replace(ci, "INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}", "INTEGRATION_IMAGE_REFS: a@sha256:0", 1), "binds INTEGRATION_IMAGE_REFS to"},
+		"publish no pipefail": {good, strings.Replace(ci, "          set -euo pipefail\n", "", 1), "pipefail"},
+		"publish not bash":    {good, strings.Replace(ci, "        shell: bash\n", "", 1), "want bash"},
 	} {
 		p := integrationShardProblems(tc.mk, []byte(tc.ci))
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
