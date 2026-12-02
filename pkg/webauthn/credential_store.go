@@ -470,6 +470,7 @@ func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error
 		return ErrCredentialUpdateConflict
 	}
 	next := newCredentialEntity(cred)
+	next.ClaimToken = existing.ClaimToken
 	next.SetEntityID(existing.EntityID())
 	swapped, err := s.creds.CompareAndSwap(ctx, existing, next)
 	if err != nil {
