@@ -20,6 +20,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -128,6 +129,23 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
 	}
 	return store, nil
+}
+
+// BuildAttestationAppraiser opens the appraisal store on daos and returns an
+// Appraiser whose repository signatures verify against keys.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, keys appraisal.SigningKeySource) (*appraisal.Appraiser, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureAttestation, Dependency: "DAO factory"}
+	}
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestation, Err: err}
+	}
+	appraiser, err := appraisal.NewAppraiser(store, appraisal.WithSigningKeySource(keys))
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestation, Err: err}
+	}
+	return appraiser, nil
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:
