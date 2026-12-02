@@ -479,7 +479,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		releaseClaim()
-		if notPending := (*qrdbuser.AccountNotPendingError)(nil); errors.As(err, &notPending) {
+		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
 			return nil, ErrInviteUnusable
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
@@ -518,7 +518,7 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, tenantID string, u
 		if u, gErr := s.inviteUserClient().GetUser(ctx, tenantID, userID); gErr == nil && u != nil && u.Lifecycle == active {
 			return nil
 		}
-		if notPending := (*qrdbuser.AccountNotPendingError)(nil); errors.Is(err, ErrInviteUnusable) || errors.As(err, &notPending) {
+		if notPending := (*accountNotPendingError)(nil); errors.Is(err, ErrInviteUnusable) || errors.As(err, &notPending) {
 			return ErrInviteUnusable
 		}
 		return &ErrUserOperation{Operation: "activate invited user", Err: err}
@@ -603,6 +603,9 @@ func (s *XKMSService) inviteUserClient() InviteUserClient {
 	}
 	return nil
 }
+
+// accountNotPendingError is go-qrdb's refusal to activate an account that is not pending.
+type accountNotPendingError = qrdbuser.AccountNotPendingError
 
 // bindInviteTenant binds the tenant an invite record was found in on ctx,
 // once inviteStore.Lookup has validated it there. The invite routes are

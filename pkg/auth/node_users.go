@@ -32,7 +32,13 @@ var ErrNodeUsersNotServing = errors.New("auth: qrdb node user service not servin
 // the node's user service lacks qrdb's conditional first-credential
 // activation (qrdbuser.CertActivator). It wraps
 // qrdbuser.ErrActivationUnsupported.
-var ErrNodeUsersNoCertActivator = fmt.Errorf("auth: qrdb node user service cannot activate with a certificate binding: %w", qrdbuser.ErrActivationUnsupported)
+var ErrNodeUsersNoCertActivator = fmt.Errorf("auth: qrdb node user service cannot activate with a certificate binding: %w", errActivationUnsupported)
+
+// errActivationUnsupported is go-qrdb's refusal of an activation its user service cannot perform.
+var errActivationUnsupported = qrdbuser.ErrActivationUnsupported
+
+// accountNotPendingError is go-qrdb's refusal to activate an account that is not pending.
+type accountNotPendingError = qrdbuser.AccountNotPendingError
 
 // NodeUserClient looks users up through the embedded node's user service,
 // the path pkg/server's nodeCertUsers already resolves mTLS certificates
@@ -299,7 +305,7 @@ func requirePending(prior, _ *qrdbsdk.User) error {
 		return errors.New("auth: activation guard saw no committed account")
 	}
 	if prior.Lifecycle != qrdbsdk.LifecyclePending {
-		return &qrdbuser.AccountNotPendingError{ID: prior.ID, Lifecycle: prior.Lifecycle}
+		return &accountNotPendingError{ID: prior.ID, Lifecycle: prior.Lifecycle}
 	}
 	return nil
 }
