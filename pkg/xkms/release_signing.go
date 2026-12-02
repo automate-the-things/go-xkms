@@ -248,6 +248,14 @@ func (o opaqueSigner) SignsPKCS1v15() bool {
 	if _, isRSA := o.signer.Public().(*rsa.PublicKey); !isRSA {
 		return true
 	}
+	// A TPM key's listed scheme is fixed in its public area: a PSS key
+	// cannot sign PKCS#1 v1.5 whatever its caller asks for.
+	if o.store == types.StoreTPM2 {
+		switch o.sigAlg {
+		case x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+			return false
+		}
+	}
 	if honoursPSSOptions(o.store) {
 		return true
 	}
@@ -328,7 +336,7 @@ func releaseAlgorithm(signer crypto.Signer) (cose.Algorithm, error) {
 // records.
 func honoursPSSOptions(store types.StoreType) bool {
 	switch store {
-	case types.StoreSoftware, types.StorePKCS11, types.StoreAWSKMS, types.StoreAzureKV:
+	case types.StoreSoftware, types.StorePKCS11, types.StoreAWSKMS, types.StoreAzureKV, types.StoreTPM2:
 		return true
 	}
 	return false
