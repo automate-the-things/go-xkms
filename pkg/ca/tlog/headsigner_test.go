@@ -125,3 +125,64 @@ func TestHeadSignerProvider_Refusals(t *testing.T) {
 		assert.True(t, errors.As(err, &ref))
 	})
 }
+
+// TestHeadSignerProvider_CAKeyAlgorithms signs and verifies a checkpoint with
+// every CA key algorithm the head-signature set accepts, and refuses the rest
+// with a typed error.
+func TestHeadSignerProvider_CAKeyAlgorithms(t *testing.T) {
+	ctx := context.Background()
+	body := []byte("t1/system/issuance\n1\nroot\n")
+	verifyECDSA := func(pub crypto.PublicKey, sig []byte) bool {
+		digest := sha256.Sum256(body)
+		return ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), digest[:], sig)
+	}
+	verifyEd25519 := func(pub crypto.PublicKey, sig []byte) bool {
+		return ed25519.Verify(pub.(ed25519.PublicKey), body, sig)
+	}
+	newKey := map[string]func() (crypto.Signer, error){
+		"ECDSA P-256": func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) },
+		"Ed25519": func() (crypto.Signer, error) {
+			_, k, err := ed25519.GenerateKey(rand.Reader)
+			return k, err
+		},
+		"ECDSA P-384": func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P384(), rand.Reader) },
+		"ECDSA P-521": func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P521(), rand.Reader) },
+		"RSA 2048":    func() (crypto.Signer, error) { return rsa.GenerateKey(rand.Reader, 2048) },
+	}
+	supported := map[string]struct {
+		typ    qrdbsdk.HeadSignatureType
+		verify func(crypto.PublicKey, []byte) bool
+	}{
+		"ECDSA P-256": {qrdbsdk.HeadSignatureECDSAP256SHA256, verifyECDSA},
+		"Ed25519":     {qrdbsdk.HeadSignatureEd25519, verifyEd25519},
+	}
+	for name, gen := range newKey {
+		t.Run(name, func(t *testing.T) {
+			key, err := gen()
+			require.NoError(t, err)
+			p := NewHeadSignerProvider()
+			require.NoError(t, p.Bind(fakeCA{signer: key}))
+			want, ok := supported[name]
+			if !ok {
+				var err error
+				require.NotPanics(t, func() {
+					_, err = p.CreateKey(ctx, createReq(qrdbsdk.HeadSignatureECDSAP256SHA256))
+				})
+				var unsupported *UnsupportedKeyError
+				assert.True(t, errors.As(err, &unsupported), "head signatures carry Ed25519 or ECDSA P-256 only")
+				return
+			}
+			req := createReq(want.typ)
+			created, err := p.CreateKey(ctx, req)
+			require.NoError(t, err)
+			hs, err := p.HeadSigner(ctx, qrdbsdk.HeadSignerRequest{
+				TenantID: "t1", Database: "system", Log: "issuance", KeyRef: created.Ref, KeyVersion: 1,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, want.typ, hs.SignatureType())
+			sig, err := hs.Sign(ctx, body)
+			require.NoError(t, err)
+			assert.True(t, want.verify(key.Public(), sig), "checkpoint verifies under the CA key")
+		})
+	}
+}
