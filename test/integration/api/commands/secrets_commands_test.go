@@ -14,10 +14,58 @@
 package commands
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestPIVExportCertificate: the certificate "piv export" prints must decode
+// as PEM and parse as X.509; malformed output is an error, so the matrix
+// fails instead of skipping the cells that need the certificate.
+func TestPIVExportCertificate(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "piv"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+	got, err := PIVExportCertificate("slot 9a:\n" + valid)
+	if err != nil {
+		t.Fatalf("valid export: %v", err)
+	}
+	if block, _ := pem.Decode(got); block == nil || string(block.Bytes) != string(der) {
+		t.Fatalf("valid export: got %q, want the exported certificate", got)
+	}
+
+	for name, out := range map[string]string{
+		"no PEM":         "exported\n",
+		"truncated PEM":  "-----BEGIN CERTIFICATE-----\nMIIB\n",
+		"not X.509":      string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("junk")})),
+		"wrong PEM type": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
+	} {
+		if _, err := PIVExportCertificate(out); err == nil {
+			t.Errorf("%s: PIVExportCertificate accepted %q", name, out)
+		}
+	}
+}
 
 // secretsFamilyVerbs lists every password, pin and piv verb that row #2321
 // slice (d) puts in the CLI family x transport matrix.
