@@ -38,7 +38,6 @@ type bootFailureStatus struct {
 	Sealed     bool   `json:"sealed"`
 	BootFailed bool   `json:"boot_failed"`
 	Stage      string `json:"stage"`
-	Error      string `json:"error"`
 }
 
 // ServeBootFailure keeps the daemon reachable after a boot-completion
@@ -47,8 +46,10 @@ type bootFailureStatus struct {
 // It serves HTTPS on Server.Host:RESTPort under the sealed window's bind
 // rule with the unified listener's TLS policy (TLS 1.3, tls.client_auth and
 // the configured client CAs, from buildUnifiedTLSConfig), and answers every
-// request, GET /v1/barrier/status included, with 503 and the failed stage
-// and cause. It blocks until ctx is done and returns
+// request, GET /v1/barrier/status included, with 503 and the failed stage.
+// The cause stays out of the body: the listener has no application
+// authentication (tls.client_auth "verify" admits callers without a
+// certificate), so the cause goes only to the local log (cmd/xkmsd). It blocks until ctx is done and returns
 // nil, or an error when the listener cannot be set up.
 func ServeBootFailure(ctx context.Context, cfg *config.Config, bootErr *QRDBNodeError, logger *slog.Logger) (retErr error) {
 	if bootErr != nil {
@@ -70,18 +71,14 @@ func ServeBootFailure(ctx context.Context, cfg *config.Config, bootErr *QRDBNode
 	}
 
 	// The same policy the unified listener serves: TLS 1.3, tls.client_auth
-	// and the configured client CAs, so a boot failure exposes its cause to
+	// and the configured client CAs, so the failed-boot status reaches
 	// no caller that policy would reject.
 	tlsConfig, err := (&Server{config: cfg, logger: logger}).buildUnifiedTLSConfig()
 	if err != nil {
 		return fmt.Errorf("server: failed-boot listener TLS: %w", err)
 	}
 
-	cause := ""
-	if bootErr.Err != nil {
-		cause = bootErr.Err.Error()
-	}
-	body, err := json.Marshal(bootFailureStatus{Sealed: bootErr.Resealed, BootFailed: true, Stage: bootErr.Stage, Error: cause})
+	body, err := json.Marshal(bootFailureStatus{Sealed: bootErr.Resealed, BootFailed: true, Stage: bootErr.Stage})
 	if err != nil {
 		return fmt.Errorf("server: failed-boot status body: %w", err)
 	}
