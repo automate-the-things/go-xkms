@@ -35,6 +35,7 @@ package gui
 
 import (
 	"context"
+	"fmt"
 	"errors"
 	"log/slog"
 	"os"
@@ -226,6 +227,41 @@ func TestInitializeDataDir_AuditMovesBehindTheBarrier(t *testing.T) {
 	}
 	assert.Contains(t, actions, string(audit.OpServiceStarted), "pre-init event replayed")
 	assert.Contains(t, actions, string(audit.OpKeyCreated), "post-init event persisted")
+}
+
+// TestInitializeDataDir_AuditKeepsStartupEventsBeyondTheRing records more
+// events before the barrier opens than the startup ring holds: every accepted
+// event must reach the persisted chain, not only the ring's survivors.
+func TestInitializeDataDir_AuditKeepsStartupEventsBeyondTheRing(t *testing.T) {
+	app := newMinimalApp(t) // startup ring of 100 events
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+
+	const accepted = 250
+	for i := range accepted {
+		require.NoError(t, app.auditStore.LogKeyOperation(audit.OpKeyCreated, "software",
+			fmt.Sprintf("k%03d", i), true, nil, 1))
+	}
+	require.NoError(t, app.initializeDataDir())
+	require.True(t, app.auditStore.SealedAtRest())
+	require.NoError(t, app.auditStore.Close())
+
+	be, err := xkmssdk.NewStoragePrefixBackend(app.barrierService.GetBackend(), auditBarrierPrefix)
+	require.NoError(t, err)
+	sink, err := audit.OpenBarrierSink(context.Background(), be, auditRingCapacity)
+	require.NoError(t, err, "reopen the barrier audit sink")
+	persisted, err := audit.NewQRDBStore(sink)
+	require.NoError(t, err)
+	defer func() { _ = persisted.Close() }()
+	require.NoError(t, persisted.VerifyChain(context.Background()))
+	entries, err := persisted.Query(audit.QueryFilter{})
+	require.NoError(t, err)
+	keys := map[string]bool{}
+	for _, e := range entries {
+		if e.Operation == audit.OpKeyCreated {
+			keys[e.KeyID] = true
+		}
+	}
+	assert.Len(t, keys, accepted, "every accepted startup event is persisted")
 }
 
 // An installation upgraded from the removed BackendStore (Entry JSON at
