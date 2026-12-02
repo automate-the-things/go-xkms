@@ -379,7 +379,10 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	// re-seal leaves both credentials as they were. A barrier that holds a
 	// password of its own (setup's separate barrier password) refuses the
 	// current PIN as its credential and keeps that password.
-	resealed, err := s.resealBarrierWithPIN(currentUserPIN, newUserPIN)
+	// An error after the barrier committed the new PIN (an audit write) does
+	// not undo the re-seal: the PIN update still runs, then the error is
+	// reported.
+	resealed, resealPostErr, err := s.resealBarrierWithPIN(currentUserPIN, newUserPIN)
 	if err != nil {
 		return err
 	}
@@ -387,9 +390,13 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
 		if resealed {
-			if rbErr := s.barrierSvc.Load().ChangePassword(newUserPIN, currentUserPIN); rbErr != nil {
+			committed, rbErr := s.barrierSvc.Load().changePassword(newUserPIN, currentUserPIN)
+			switch {
+			case !committed:
 				s.log.Error("ChangeUserPIN: barrier rollback failed", "error", rbErr)
 				err = errors.Join(err, ErrBarrierResealFailed, rbErr)
+			case rbErr != nil:
+				err = errors.Join(err, rbErr)
 			}
 		}
 		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
@@ -406,9 +413,9 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		"operation": "change",
 		"type":      "user_pin",
 	}); auditErr != nil {
-		return auditErr
+		return errors.Join(resealPostErr, auditErr)
 	}
-	return nil
+	return resealPostErr
 }
 
 // resealBarrierWithPIN re-seals the barrier root key from currentUserPIN to
@@ -416,28 +423,28 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 // whether it re-sealed: a barrier that rejects currentUserPIN as its
 // credential is sealed under a password of its own, which it keeps. Any
 // other failure is ErrBarrierResealFailed.
-func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (bool, error) {
+func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (resealed bool, postCommitErr, err error) {
 	bsvc := s.barrierSvc.Load()
 	if bsvc == nil {
-		return false, nil
+		return false, nil, nil
 	}
-	err := bsvc.ChangePassword(currentUserPIN, newUserPIN)
+	committed, err := bsvc.changePassword(currentUserPIN, newUserPIN)
 	switch {
-	case err == nil:
+	case committed:
 		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
-		return true, nil
+		return true, err, nil
 	case isBarrierCredentialMismatch(err):
 		s.log.Info("ChangeUserPIN: barrier keeps its own password")
-		return false, nil
+		return false, nil, nil
 	}
 	s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
 	if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
 		"operation": "barrier_reseal",
 		"type":      "user_pin",
 	}); auditErr != nil {
-		return false, auditErr
+		return false, nil, auditErr
 	}
-	return false, ErrBarrierResealFailed
+	return false, nil, ErrBarrierResealFailed
 }
 
 // barrierCredentialMismatchMsg is go-qrdb's seal.ErrCredentialMismatch text, which sdk/go does not export.

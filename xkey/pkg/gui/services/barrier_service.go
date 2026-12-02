@@ -575,12 +575,20 @@ func (s *BarrierService) Seal() error {
 // go-qrdb checks currentPassword. The barrier must be initialized and unsealed. For hardware-backed
 // strategies this is a no-op because those strategies do not use
 // password-derived wrapping keys.
-func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (err error) {
+func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
+	_, err := s.changePassword(currentPassword, newPassword)
+	return err
+}
+
+// changePassword is ChangePassword that also reports whether the new
+// password was committed, so a caller can tell a failed re-wrap from an
+// audit or cleanup error that follows a committed one.
+func (s *BarrierService) changePassword(currentPassword, newPassword string) (committed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.barrier == nil {
-		return ErrBarrierNotInitialized
+		return false, ErrBarrierNotInitialized
 	}
 
 	ctx := s.context()
@@ -590,7 +598,7 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	// go-qrdb checks the current credentials before it re-wraps the root key.
 	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
 	}
 	defer func() {
 		if current.Secret != nil {
@@ -599,7 +607,7 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	}()
 	creds, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
 	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
 	}
 	defer func() {
 		if creds.Secret != nil {
@@ -608,14 +616,14 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	}()
 
 	if err := s.barrier.ChangePassword(ctx, current, creds); err != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
 	}
 
 	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
-		return auditErr
+		return true, auditErr
 	}
 	s.log.Info("barrier password changed")
-	return nil
+	return true, nil
 }
 
 // Status returns the current barrier status. If the barrier has not been
