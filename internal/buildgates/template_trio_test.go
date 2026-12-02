@@ -6,11 +6,12 @@ import (
 	"testing"
 )
 
-// TestTemplateTrioV167 pins the DS-11081 rollout: ci.yml v1.67 ships with
-// automerge.yml v13.4 (handbook 9272cac, its restart-held job and
-// update_branch under CI_MERGE_QUEUE) and code-review.yml v5.14.4 (handbook
-// 673f49f, #176), and preflight runs both new testdata files.
-func TestTemplateTrioV167(t *testing.T) {
+// TestTemplateTrioV170 pins the template trio: ci.yml v1.70 ships with
+// automerge.yml v13.6 (handbook 02f7a05, its restart-held job, which reads
+// CI Gate's `Report a held run (v1.70)` step, and update_branch under
+// CI_MERGE_QUEUE) and code-review.yml v5.14.5 (handbook a2d7cf9), and
+// preflight runs every testdata file they ship with.
+func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
 		t.Helper()
@@ -25,15 +26,17 @@ func TestTemplateTrioV167(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.67 ", []string{
+		{"ci.yml", "# ci-template: v1.70 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 			"run: python3 -I .github/workflows/testdata/automerge-approvers-tests.py\n",
 		}},
-		{"automerge.yml", "# automerge v13.4 ", []string{
+		{"automerge.yml", "# automerge v13.6 ", []string{
 			"\n  restart-held:\n",
 			"CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}",
 		}},
-		{"code-review.yml", "# code-review-template: v5.14.4 ", nil},
+		{"code-review.yml", "# code-review-template: v5.14.5 ", nil},
 	}
 	for _, c := range cases {
 		src := read(c.file)
@@ -46,7 +49,7 @@ func TestTemplateTrioV167(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"automerge-approvers-tests.py", "code-review-v5144-tests.py"} {
+	for _, name := range []string{"automerge-approvers-tests.py", "code-review-v5144-tests.py", "code-review-v5145-tests.py", "hold-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)

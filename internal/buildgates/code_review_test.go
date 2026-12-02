@@ -41,7 +41,7 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.67 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.70 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
 		regexp.MustCompile(`(?m)^  merge_group:\n    types: \[checks_requested\]\n`),
 		regexp.MustCompile(`(?m)^# v1\.60 \(handbook 1bea157, #123\): `),
 		regexp.MustCompile(`(?m)^# v1\.59 \(handbook b18e6499, #113\): `),
@@ -57,20 +57,23 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 			t.Errorf("%s does not match %s", ciWorkflow, want)
 		}
 	}
-	// v1.67 held runs (DS-11073): preflight's hold step, the guard's `held`
-	// verdict and CI Gate's HELD pass, which needs preflight's success.
+	// v1.67 held runs: preflight's hold step and the guard's `held` verdict;
+	// v1.69: needs-owner is the only hold label; v1.70: CI Gate's held run
+	// is its own step, which passes only under CI_MERGE_QUEUE `true`, and
+	// the fail-closed step skips on it.
 	for _, want := range []string{
 		"      - name: Hold a pull request run (v1.67)\n        id: hold\n        if: ${{ github.event_name == 'pull_request' }}\n",
-		"HOLD_LABELS: 'needs-coordinator do-not-finish needs-owner'",
+		"HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only\n",
 		"          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67\n",
 		"          elif [ \"$EVENT\" = pull_request ] && [ -n \"$HOLD\" ]; then\n",
 		"      hold: ${{ steps.hold.outputs.reason }}",
 		"      pull-requests: read     # v1.67",
-		"          HOLD_REASON: ${{ needs.preflight.outputs.hold }}\n",
-		"if [ \"${SCHEDULE_GUARD}\" = held ] && [ \"${PULL}\" = true ] && [ \"${{ needs.preflight.result }}\" = success ]; then",
+		"      - name: Report a held run (v1.70)\n        id: held\n        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}\n",
+		"          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}\n",
+		"      - name: Fail closed on any non-success\n        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70\n",
 	} {
 		if !strings.Contains(string(ci), want) {
-			t.Errorf("%s lacks the v1.67 held-run text %q", ciWorkflow, want)
+			t.Errorf("%s lacks the held-run text %q", ciWorkflow, want)
 		}
 	}
 	if n := len(regexp.MustCompile(`github\.sha`).FindAll(regexp.MustCompile(`(?m)^  group: [^\n]*`).Find(ci), -1)); n != 1 {
