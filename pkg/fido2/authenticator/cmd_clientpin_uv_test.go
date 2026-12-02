@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
@@ -619,4 +620,37 @@ func TestGetInfo_UnavailableUserVerifierAdvertisesNoUv(t *testing.T) {
 			require.Equal(t, 3, auth.state.UVRetries(), "no uvRetries count is spent")
 		})
 	}
+}
+
+// delayedVerifyingKeyBackend verifies the user after a delay and runs onVerify
+// first; it ignores the context, as a verifier blocked on a network fetch does.
+type delayedVerifyingKeyBackend struct {
+	verifyingKeyBackend
+	delay    time.Duration
+	onVerify func()
+}
+
+func (b *delayedVerifyingKeyBackend) VerifyUser(ctx context.Context, rpID string) error {
+	if b.onVerify != nil {
+		b.onVerify()
+	}
+	time.Sleep(b.delay)
+	return b.verifyingKeyBackend.VerifyUser(ctx, rpID)
+}
+
+func newDelayedVerifyingAuthenticator(t *testing.T, backend *delayedVerifyingKeyBackend) *Authenticator {
+	t.Helper()
+	auth, err := NewAuthenticator(&Config{
+		UserPresenceHandler: NewAutoGrantHandler(),
+		Storage:             NewMemoryStorage(),
+		EnablePIN:           true,
+		PINMinLength:        4,
+		PINMaxRetries:       8,
+		SupportedAlgorithms: []int{COSEAlgES256},
+		KeyBackend:          backend,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, auth.Close()) })
+	require.NoError(t, initKeyAgreement(t, auth))
+	return auth
 }
