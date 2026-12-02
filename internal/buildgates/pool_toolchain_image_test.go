@@ -881,7 +881,10 @@ func TestCIRegistryPoolBuildsOnceAndPushes(t *testing.T) {
 // TestCIRegistryPoolReusesAPublishedImage pins pool()'s cache hit: when the
 // content-hash tag already pulls from the pool registry, pool returns that
 // image's digest and neither builds, tags nor pushes (#2302 Codex P1).
-func TestCIRegistryPoolReusesAPublishedImage(t *testing.T) {
+func TestCIRegistryPoolNeverTrustsAnExistingTag(t *testing.T) {
+	// #2302 Codex round 5: the content tag is predictable, so an image
+	// already under it in the pool registry may have been planted. pool never
+	// looks it up: it builds, pushes and prints the digest of what it pushed.
 	for family, hex := range map[string]string{"toolchain": "a", "it": "c"} {
 		t.Run(family, func(t *testing.T) {
 			stdout, stderr, calls, err := runPoolRegistry(t,
@@ -890,17 +893,18 @@ func TestCIRegistryPoolReusesAPublishedImage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pool %s failed: %v\n%s", family, err, stderr)
 			}
-			if !strings.Contains(calls, "docker pull --quiet reg.example:5000/ci/go-xkms-ci-"+family+":0123456789abcdef") {
-				t.Errorf("pool did not look up the hash tag in the pool registry:\n%s", calls)
+			if strings.Contains(calls, "docker pull") {
+				t.Errorf("pool pulled the tag from the pool registry instead of building it:\n%s", calls)
 			}
-			for _, forbidden := range []string{"docker-build-", "docker build", "docker tag", "docker push"} {
-				if strings.Contains(calls, forbidden) {
-					t.Errorf("pool ran %q although the image is in the pool registry:\n%s", forbidden, calls)
-				}
+			if strings.Count(calls, "docker-build-"+family) != 1 {
+				t.Errorf("pool did not build the %s image exactly once although the tag exists:\n%s", family, calls)
+			}
+			if !strings.Contains(calls, "docker push reg.example:5000/ci/go-xkms-ci-"+family+":0123456789abcdef") {
+				t.Errorf("pool did not push the image it built:\n%s", calls)
 			}
 			want := "go-xkms-ci-" + family + "@sha256:" + strings.Repeat(hex, 64)
 			if strings.TrimSpace(stdout) != want {
-				t.Errorf("pool printed %q, want the existing digest reference %q", stdout, want)
+				t.Errorf("pool printed %q, want the digest of the pushed image %q", stdout, want)
 			}
 		})
 	}
