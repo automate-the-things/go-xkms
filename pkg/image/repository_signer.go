@@ -48,5 +48,11 @@ func NewRepositorySigner(ctx context.Context, signers RepositorySigners, reposit
 	}
 	resolved := *cfg
 	resolved.Signer = signer
-	return NewSigner(&resolved)
+	s, err := NewSigner(&resolved)
+	if err != nil {
+		return nil, err
+	}
+	// The repository's key signs only that repository's images.
+	s.repository = repository
+	return s, nil
 }
