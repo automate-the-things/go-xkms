@@ -14,6 +14,9 @@
 package xkms
 
 import (
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -35,6 +38,12 @@ type EmbeddedServiceConfig struct {
 	// storage.Backend here (e.g. from pkg/pkcs11/localseal), so the embedded
 	// service consumes go-qrdb's barrier rather than any bespoke sealer.
 	KeyStorage StorageBackend
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to. When nil, an in-memory go-qrdb audit ring buffer is used,
+	// the same default an embedded node takes without file audit; a key use
+	// never runs unaudited.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -86,7 +95,16 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		return nil, err
 	}
 
-	return pkgxkms.Get()
+	svc, err := pkgxkms.Get()
+	if err != nil {
+		return nil, err
+	}
+	sink := cfg.KeyUseAudit
+	if sink == nil {
+		sink = qrdbsdk.NewAuditRingBuffer(embeddednode.DefaultEmbeddedAuditRingCapacity)
+	}
+	svc.SetKeyUseAuditLogger(sink)
+	return svc, nil
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service

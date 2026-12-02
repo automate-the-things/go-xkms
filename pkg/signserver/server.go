@@ -44,6 +44,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -103,6 +104,11 @@ type Config struct {
 
 	// Logger receives server logs. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to. When nil, an in-memory go-qrdb audit ring buffer is used;
+	// a key use never runs unaudited.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // Server is the node-local sign-only server.
@@ -141,6 +147,11 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, &Error{Op: "open token store", Err: err}
 	}
 	service.SetPKCS11StateStore(state)
+	keyUseAudit := cfg.KeyUseAudit
+	if keyUseAudit == nil {
+		keyUseAudit = qrdbsdk.NewAuditRingBuffer(embeddednode.DefaultEmbeddedAuditRingCapacity)
+	}
+	service.SetKeyUseAuditLogger(keyUseAudit)
 
 	client, err := embedded.New(service)
 	if err != nil {
