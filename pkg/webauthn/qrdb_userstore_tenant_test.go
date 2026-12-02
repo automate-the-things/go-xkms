@@ -153,6 +153,11 @@ func TestQRDBAdapter_NonSystemTenant_CredentialCallsUnbound(t *testing.T) {
 			if _, err := cs.GetByCredentialID(bound, cred.ID); err != nil {
 				t.Fatalf("credential GetByCredentialID: %v", err)
 			}
+			used := &Credential{ID: cred.ID, UserID: cred.UserID}
+			used.Authenticator.SignCount = 1
+			if err := cs.UpdateSignCount(bound, used, 0); err != nil {
+				t.Fatalf("credential UpdateSignCount: %v", err)
+			}
 			if _, err := us.GetByID(ctx, u.WebAuthnID()); err != nil {
 				t.Fatalf("GetByID: %v", err)
 			}
