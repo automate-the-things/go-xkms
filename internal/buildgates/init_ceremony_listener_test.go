@@ -24,6 +24,27 @@ type initListenerConfig struct {
 	TLS struct {
 		ServerCN string `yaml:"server_cn"`
 	} `yaml:"tls"`
+	// Barrier mirrors the config.BarrierConfig fields serveSealedWindow
+	// (pkg/server/sealed_window.go) reads before the daemon boots.
+	Barrier struct {
+		Enabled                 bool   `yaml:"enabled"`
+		Strategy                string `yaml:"strategy"`
+		SealedWindowAllowRemote bool   `yaml:"sealed_window_allow_remote"`
+	} `yaml:"barrier"`
+}
+
+// sealsAtStart reports whether a barrier strategy leaves the node sealed when
+// the daemon starts: passphrase (the empty default) and shamir never
+// auto-unseal from configuration, so the daemon opens its sealed window.
+func sealsAtStart(enabled bool, strategy string) bool {
+	if !enabled {
+		return false
+	}
+	switch strategy {
+	case "", "passphrase", "shamir":
+		return true
+	}
+	return false
 }
 
 var (
@@ -82,6 +103,15 @@ func TestInitCeremonyEnablesReachableRESTListener(t *testing.T) {
 	if isLoopbackHost(cfg.Server.Host) {
 		t.Errorf("user.md leaves server.host %q (loopback) before the daemon starts; remote clients cannot reach it",
 			cfg.Server.Host)
+	}
+	// A sealed node refuses a non-loopback server.host (SealedWindowBindError)
+	// unless barrier.sealed_window_allow_remote is set, so the daemon start
+	// in the guide would fail.
+	if sealsAtStart(cfg.Barrier.Enabled, cfg.Barrier.Strategy) && !isLoopbackHost(cfg.Server.Host) &&
+		!cfg.Barrier.SealedWindowAllowRemote {
+		t.Errorf("user.md starts the daemon sealed (barrier.strategy %q) on non-loopback server.host %q "+
+			"without barrier.sealed_window_allow_remote; the server refuses to start (SealedWindowBindError)",
+			cfg.Barrier.Strategy, cfg.Server.Host)
 	}
 	port := strconv.Itoa(cfg.Server.RestPort)
 
