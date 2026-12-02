@@ -2304,8 +2304,8 @@ func (ca *CA) issueSignedSpec(
 	// log (docs/SPEC.md, transparency-log); a failed append fails the
 	// issuance with an *tlog.AppendError.
 	profileName := ""
-	if opts != nil {
-		profileName = opts.Profile
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
 	}
 	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
