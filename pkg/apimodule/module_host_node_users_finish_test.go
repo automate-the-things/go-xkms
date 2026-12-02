@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 )
 
 // TestModuleHost_NodeUsers_WebAuthnFinishOverAuthNode is the open
@@ -38,7 +39,11 @@ func TestModuleHost_NodeUsers_WebAuthnFinishOverAuthNode(t *testing.T) {
 		Email:       "anonymous-user@example.com",
 		DisplayName: "Anonymous User",
 	})
-	require.Equal(t, http.StatusOK, w.Code, "anonymous sdk registration/begin: %s", w.Body.String())
+	// Registration is invite-only by default: an anonymous begin is the
+	// documented refusal, and the ceremony below reaches the node through an
+	// invite instead.
+	require.Equal(t, http.StatusForbidden, w.Code, "anonymous sdk registration/begin: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), webauthnhttp.ErrorCodeRegistrationRefused)
 
 	// The first request builds the host (and composes its stores).
 	w = serveJSON(t, h, http.MethodGet, "/api/v1/invites/"+qrdbsdk.SystemTenantID+"/not-a-token", nil)
