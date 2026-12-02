@@ -626,8 +626,8 @@ func newPIVGenerateTestCmd(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	addBarrierPasswordFlags(cmd) // the software PIV backend's key store
-	// cobra's Execute gives every command a context; a test that calls
-	// runPivGenerate directly gives it the test's, as production would.
+	// cobra's Execute sets a context; a direct run call needs one, since
+	// xkms reads the caller's tenant from it.
 	cmd.SetContext(t.Context())
 	return cmd, &buf
 }
@@ -779,6 +779,9 @@ func newPIVCSRTestCmd(t *testing.T, cn string) (*cobra.Command, *bytes.Buffer) {
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	addBarrierPasswordFlags(cmd) // the software PIV backend's key store
+	// cobra's Execute sets a context; a direct run call needs one, since
+	// xkms reads the caller's tenant from it.
+	cmd.SetContext(t.Context())
 	return cmd, &buf
 }
 
