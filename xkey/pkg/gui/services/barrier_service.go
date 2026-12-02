@@ -151,7 +151,9 @@ func (s *BarrierService) SetBaseBackendFactory(fn BaseBackendFactory) {
 // SetPostUnsealHook registers a callback that runs after every successful
 // Unseal(). The hook is invoked outside the service mutex so the callback
 // may safely call BarrierService methods (e.g. GetBackend, IsUnsealed).
-// Errors from the hook are logged but do not affect the unseal result.
+// A hook error after Unseal seals and drops the barrier and fails the
+// unseal with ErrBarrierPostUnsealFailed, so a retry runs the hook again;
+// after Initialize it is only logged.
 func (s *BarrierService) SetPostUnsealHook(fn func() error) {
 	s.mu.Lock()
 	s.postUnsealHook = fn
@@ -530,8 +532,19 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 	// Run the post-unseal hook outside the mutex to allow re-entrant
 	// calls to BarrierService methods (e.g. GetBackend, IsUnsealed).
 	if hook != nil {
-		if err := hook(); err != nil {
-			s.log.Warn("post-unseal hook failed", "error", err)
+		if hookErr := hook(); hookErr != nil {
+			s.log.Error("post-unseal hook failed - sealing the barrier again", "error", hookErr)
+			s.mu.Lock()
+			var sealErr error
+			if s.barrier == barrier {
+				sealErr = barrier.Seal()
+				s.barrier = nil
+				s.barrierBackend = nil
+			}
+			closeErr := base.Close()
+			s.mu.Unlock()
+			s.notifySealState()
+			return &SentinelCauseError{Sentinel: ErrBarrierPostUnsealFailed, Cause: errors.Join(hookErr, sealErr, closeErr)}
 		}
 	}
 	s.notifySealState()

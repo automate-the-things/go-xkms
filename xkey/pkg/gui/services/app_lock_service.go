@@ -577,6 +577,10 @@ func (s *AppLockService) unsealBarrier(pin string) error {
 				s.log.Error("app unlock: barrier root key is corrupt - the PIN was not checked",
 					"strategy", s.barrierStrategy, "error", err)
 				return ErrAppLockStorageCorrupt
+			case errors.Is(err, ErrBarrierPostUnsealFailed):
+				s.log.Error("app unlock: barrier unsealed but its services failed to start - staying locked",
+					"strategy", s.barrierStrategy, "error", err)
+				return &SentinelCauseError{Sentinel: ErrAppLockPostUnsealFailed, Cause: err}
 			case unsealFailedBeforeTheCredential(err):
 				s.log.Error("app unlock: barrier seal strategy unavailable - the PIN was not checked",
 					"strategy", s.barrierStrategy, "error", err)
@@ -586,7 +590,8 @@ func (s *AppLockService) unsealBarrier(pin string) error {
 			return ErrAppLockPINInvalid
 		},
 		func(err error) bool {
-			return errors.Is(err, ErrAppLockStorageCorrupt) || errors.Is(err, ErrAppLockUnsealUnavailable)
+			return errors.Is(err, ErrAppLockStorageCorrupt) || errors.Is(err, ErrAppLockUnsealUnavailable) ||
+				errors.Is(err, ErrAppLockPostUnsealFailed)
 		},
 	)
 }
