@@ -17,6 +17,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // The attestation Verifier service layer. Each method appraises or manages
@@ -51,6 +52,9 @@ func (s *XKMSService) attestationAppraiser(ctx context.Context) (*appraisal.Appr
 func (s *XKMSService) PutAttestationEndorsement(ctx context.Context, req *appraisal.PutEndorsementRequest) (*appraisal.Endorsement, error) {
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationEndorsements, auth.ActionCreate); err != nil {
 		return nil, err
 	}
 	return appraiser.PutEndorsement(ctx, tenant, req)
