@@ -203,6 +203,39 @@ func TestRepositorySigner_AdmitsEverySign(t *testing.T) {
 	})
 }
 
+// A signer retained across a delete and recreate under the same key ID (both
+// at version 1) is refused without charging the replacement key a use.
+func TestRepositorySigner_StaleSignerDoesNotChargeTheReplacement(t *testing.T) {
+	digest := make([]byte, 32)
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+	oneUse := &transport.SetKeyPolicyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, Policy: &transport.KeyPolicy{MaxUsageCount: 1}}
+
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	_, err = svc.SetKeyPolicy(ctx, oneUse)
+	require.NoError(t, err)
+	stale, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.DeleteKey(ctx, "software", appraisal.ReleaseSigningKeyID))
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	_, err = svc.SetKeyPolicy(ctx, oneUse)
+	require.NoError(t, err)
+
+	_, err = stale.Sign(rand.Reader, digest, crypto.SHA256)
+	require.Error(t, err, "a signer for the deleted key signed")
+
+	fresh, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	sig, err := fresh.Sign(rand.Reader, digest, crypto.SHA256)
+	require.NoError(t, err, "the stale signer spent the replacement key's only use")
+	pub, ok := fresh.Public().(*ecdsa.PublicKey)
+	require.True(t, ok)
+	require.True(t, ecdsa.VerifyASN1(pub, digest, sig))
+}
+
 // TestRepositorySigner_KeepsItsKeyAcrossRotation checks that a retained
 // signer whose key gets a newer version either refuses or keeps signing with
 // the key its Public returns; it never signs under a different key.
