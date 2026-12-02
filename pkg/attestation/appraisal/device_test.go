@@ -110,6 +110,38 @@ func TestAppraiseAndroidKeyAttestation_ApplicationAllowList(t *testing.T) {
 	})
 }
 
+func TestAppraiseAndroidKeyAttestation_KeymasterSecurityLevel(t *testing.T) {
+	ctx := context.Background()
+	policies := AndroidApplicationPolicies{"acme": {
+		appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest},
+	}}
+	app, root := androidAppraiser(t, WithAndroidApplications(policies))
+	appraise := func(t *testing.T, attestLevel, keymasterLevel android.SecurityLevel) (*AttestationResult, error) {
+		t.Helper()
+		chain, err := appraisaltest.AndroidKeyAttestationAt(root, appraisaltest.LockedVerifiedBoot(),
+			appraisaltest.FixtureApplication(), attestLevel, keymasterLevel)
+		require.NoError(t, err)
+		return app.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
+	}
+
+	t.Run("TEE attestation with a software keymaster is refused", func(t *testing.T) {
+		result, err := appraise(t, android.SecurityLevelTrustedEnvironment, android.SecurityLevelSoftware)
+		assert.Nil(t, result)
+		var refusal *EvidenceRefusedError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, AppraisalCheckAndroidKey, refusal.Check)
+		assert.ErrorIs(t, err, android.ErrInsufficientSecurityLevel)
+	})
+
+	for _, level := range []android.SecurityLevel{android.SecurityLevelTrustedEnvironment, android.SecurityLevelStrongBox} {
+		t.Run(level.String()+" attestation and keymaster verify", func(t *testing.T) {
+			result, err := appraise(t, level, level)
+			require.NoError(t, err)
+			assert.True(t, result.Verified)
+		})
+	}
+}
+
 // android-root and ek-root anchor certificate chains, so each is stored as
 // a CA certificate and never as a pinned public key.
 func TestValidateEndorsement_DeviceRoots(t *testing.T) {

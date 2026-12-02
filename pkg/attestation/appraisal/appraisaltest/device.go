@@ -56,8 +56,13 @@ func FixtureApplication() *android.AttestationApplicationID {
 // AndroidKeyAttestationFor is AndroidKeyAttestation naming appID as the
 // attested application; a nil appID omits the application identity.
 func AndroidKeyAttestationFor(root *Authority, rot *android.RootOfTrust, appID *android.AttestationApplicationID) ([][]byte, error) {
-	ext, err := android.BuildAttestationExtensionWithOptions(4, android.SecurityLevelTrustedEnvironment,
-		4, android.SecurityLevelTrustedEnvironment, []byte("appraisal-challenge"), nil,
+	return AndroidKeyAttestationAt(root, rot, appID, android.SecurityLevelTrustedEnvironment, android.SecurityLevelTrustedEnvironment)
+}
+
+// AndroidKeyAttestationAt is AndroidKeyAttestationFor with the attestation and keymaster security levels chosen.
+func AndroidKeyAttestationAt(root *Authority, rot *android.RootOfTrust, appID *android.AttestationApplicationID, attestLevel, keymasterLevel android.SecurityLevel) ([][]byte, error) {
+	ext, err := android.BuildAttestationExtensionWithOptions(4, attestLevel,
+		4, keymasterLevel, []byte("appraisal-challenge"), nil,
 		&android.AttestationExtensionOptions{
 			RootOfTrust:   rot,
 			Origin:        android.OriginGenerated,
