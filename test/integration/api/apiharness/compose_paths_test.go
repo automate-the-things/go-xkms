@@ -67,6 +67,9 @@ func TestComposePathsFollowTheDatastore(t *testing.T) {
 		Datastore struct {
 			Path string `yaml:"path"`
 		} `yaml:"datastore"`
+		TLS struct {
+			ClientCAs []string `yaml:"client_cas"`
+		} `yaml:"tls"`
 	}
 	raw, err := os.ReadFile("../config.test.yaml")
 	if err != nil {
@@ -93,13 +96,32 @@ func TestComposePathsFollowTheDatastore(t *testing.T) {
 	}
 	mounted := path.Join(volumeMount(t, tests, "xkms-data"), rel)
 
-	if got, want := envValue(t, server, "XKMS_TLS_CLIENT_CAS"), path.Join(storage, "ca-bundle.pem"); got != want {
-		t.Errorf("XKMS_TLS_CLIENT_CAS = %s, want %s", got, want)
+	if got, want := cfg.TLS.ClientCAs, path.Join(storage, "ca-bundle.pem"); len(got) != 1 || got[0] != want {
+		t.Errorf("tls.client_cas = %v, want [%s]", got, want)
 	}
-	script := strings.Join(server.Entrypoint, "\n")
+	// The server's entrypoint is the start script; it derives its storage
+	// directory from XKMS_STATE_DIR and tests the init credential there.
+	if len(server.Entrypoint) != 1 {
+		t.Fatalf("xkms-server entrypoint = %v, want the start script", server.Entrypoint)
+	}
+	scriptPath, ok := strings.CutPrefix(server.Entrypoint[0], "/workspace/test/integration/api/")
+	if !ok {
+		t.Fatalf("xkms-server entrypoint %s is outside the api suite", server.Entrypoint[0])
+	}
+	raw, err = os.ReadFile(path.Join("..", scriptPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	if got := path.Join(envValue(t, server, "XKMS_STATE_DIR"), "storage"); got != storage {
+		t.Errorf("XKMS_STATE_DIR/storage = %s, want %s", got, storage)
+	}
+	if !strings.Contains(script, `STORAGE="${STATE_DIR}/storage"`) {
+		t.Errorf("%s does not place its storage under XKMS_STATE_DIR/storage", scriptPath)
+	}
 	for _, f := range []string{"admin-cert.pem", "admin-key.pem"} {
-		if want := path.Join(storage, f); !strings.Contains(script, "[ -f "+want+" ]") {
-			t.Errorf("the init check does not test %s", want)
+		if want := `[ -f "${STORAGE}/` + f + `" ]`; !strings.Contains(script, want) {
+			t.Errorf("the init check does not test %s", path.Join(storage, f))
 		}
 	}
 
