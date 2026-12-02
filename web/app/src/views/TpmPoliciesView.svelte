@@ -7,6 +7,7 @@
   import IndexPicker from "$components/IndexPicker.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
+  import { can } from "$stores/session.svelte.ts";
   import {
     BANKS,
     LOCALITIES,
@@ -19,6 +20,33 @@
     type BranchDraft,
   } from "$lib/tpmPolicy.ts";
   import { pcrBranch, type TPMPolicy, type TPMPolicyVerifyResponse } from "@go-xkms/sdk";
+
+  type GatedAction = "get" | "create" | "delete" | "update" | "revoke" | "verify" | "rotate";
+  const GATED_ACTIONS: GatedAction[] = ["get", "create", "delete", "update", "revoke", "verify", "rotate"];
+  const ACTION_PHRASE: Record<GatedAction, string> = {
+    get: "open TPM policies",
+    create: "create TPM policies",
+    delete: "delete TPM policies",
+    update: "change TPM policies",
+    revoke: "revoke TPM policies",
+    verify: "verify TPM policies",
+    rotate: "rotate the policy authority",
+  };
+
+  /** allowed reports whether the signed-in role holds tpm_policy:<action>. */
+  function allowed(action: GatedAction): boolean {
+    return can("tpm_policy", action);
+  }
+
+  function denyReason(action: GatedAction): string {
+    return `Your role cannot ${ACTION_PHRASE[action]}. Ask an administrator for the tpm_policy:${action} permission.`;
+  }
+
+  /** gate returns the attributes that disable a control the role lacks and name the reason. */
+  function gate(action: GatedAction): Record<string, string | boolean> {
+    if (allowed(action)) return {};
+    return { disabled: true, title: denyReason(action), "aria-describedby": `tpm-deny-${action}` };
+  }
 
   let policies = $state<TPMPolicy[]>([]);
   let objectCounts = $state<Record<string, number>>({});
@@ -50,36 +78,59 @@
   let describeBusy = $state(false);
   let describeErr = $state<string | null>(null);
 
-  let showObjects = $state(false);
-  let objectsName = $state("");
-  let objectsList = $state<string[]>([]);
-  let objectsLoading = $state(false);
-  let objectsErr = $state<string | null>(null);
+  let detailName = $state<string | null>(null);
+  let detailPolicy = $state<TPMPolicy | null>(null);
+  let detailObjects = $state<string[]>([]);
+  let detailLoading = $state(false);
+  let detailErr = $state<string | null>(null);
+  let detailGen = 0;
+
+  let deleteName = $state<string | null>(null);
+  let deleteTyped = $state("");
+  let deleteBusy = $state(false);
+  let deleteErr = $state<string | null>(null);
 
   let showRotateConfirm = $state(false);
   let rotateBusy = $state(false);
 
-  /** load fetches the policy list, then each policy's bound-object count. */
+  // The policy list whose bound-object counts were last requested.
+  let countedList: TPMPolicy[] | null = null;
+
+  /** loadCounts fetches each listed policy's bound-object count. */
+  async function loadCounts(list: TPMPolicy[]): Promise<void> {
+    const counts: Record<string, number> = {};
+    await Promise.all(
+      list.map(async (p) => {
+        try {
+          const objs = await getSDKClient().tpmPolicies.objects(p.name);
+          counts[p.name] = objs.objects.length;
+        } catch {
+          // Object counting is advisory; a failed lookup leaves it unknown
+          // rather than blocking the whole list from rendering.
+          counts[p.name] = 0;
+        }
+      }),
+    );
+    if (countedList === list) objectCounts = counts;
+  }
+
+  // Counts follow the list and the session: a session that grants
+  // tpm_policy:get after the list loaded still fetches them.
+  $effect(() => {
+    const list = policies;
+    if (loading || !allowed("get") || list === countedList) return;
+    countedList = list;
+    void loadCounts(list);
+  });
+
+  /** load fetches the policy list; the effect above fetches its bound-object counts. */
   async function load(): Promise<void> {
     loading = true;
     error = null;
     try {
       const resp = await getSDKClient().tpmPolicies.list();
+      objectCounts = {};
       policies = resp.policies;
-      const counts: Record<string, number> = {};
-      await Promise.all(
-        policies.map(async (p) => {
-          try {
-            const objs = await getSDKClient().tpmPolicies.objects(p.name);
-            counts[p.name] = objs.objects.length;
-          } catch {
-            // Object counting is advisory; a failed lookup leaves it unknown
-            // rather than blocking the whole list from rendering.
-            counts[p.name] = 0;
-          }
-        }),
-      );
-      objectCounts = counts;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -102,7 +153,18 @@
     cBranches = cBranches.map((b, j) => (j === i ? { ...b, ...change } : b));
   }
 
+  function openCreate(): void {
+    if (!allowed("create")) return;
+    showCreate = true;
+  }
+
+  function openRotate(): void {
+    if (!allowed("rotate")) return;
+    showRotateConfirm = true;
+  }
+
   async function create(): Promise<void> {
+    if (!allowed("create")) return;
     busy = true;
     cErr = null;
     try {
@@ -112,7 +174,7 @@
         branches: cAdvanced ? cBranches.map(draftToBranch) : [pcrBranch(cBank, cPCRs)],
         auto_unseal: cAutoUnseal,
       });
-      showToast("success", `TPM policy "${cName}" created.`);
+      showToast("success", `Policy "${cName}" created.`);
       showCreate = false;
       resetCreate();
       await load();
@@ -124,12 +186,14 @@
   }
 
   function openDescribe(p: TPMPolicy): void {
+    if (!allowed("update")) return;
     describeName = p.name;
     describeText = p.description ?? "";
     describeErr = null;
   }
 
   async function saveDescription(): Promise<void> {
+    if (!allowed("update")) return;
     if (describeName === null) return;
     describeBusy = true;
     describeErr = null;
@@ -146,6 +210,7 @@
   }
 
   async function verify(name: string): Promise<void> {
+    if (!allowed("verify")) return;
     try {
       verifyResult = await getSDKClient().tpmPolicies.verify(name);
     } catch (e) {
@@ -154,6 +219,7 @@
   }
 
   async function update(name: string): Promise<void> {
+    if (!allowed("update")) return;
     try {
       await getSDKClient().tpmPolicies.update(name);
       showToast("success", `TPM policy "${name}" re-captured and re-approved.`);
@@ -164,6 +230,7 @@
   }
 
   async function revoke(name: string): Promise<void> {
+    if (!allowed("revoke")) return;
     try {
       await getSDKClient().tpmPolicies.revoke(name);
       showToast("success", `TPM policy "${name}" revoked.`);
@@ -174,6 +241,7 @@
   }
 
   async function toggleAutoUnseal(p: TPMPolicy): Promise<void> {
+    if (!allowed("update")) return;
     try {
       await getSDKClient().tpmPolicies.setAutoUnseal(p.name, !p.auto_unseal);
       showToast("success", `Auto-unseal ${p.auto_unseal ? "disabled" : "enabled"} for "${p.name}".`);
@@ -183,36 +251,64 @@
     }
   }
 
-  async function openObjects(name: string): Promise<void> {
-    showObjects = true;
-    objectsName = name;
-    objectsLoading = true;
-    objectsErr = null;
-    objectsList = [];
+  /** openDetail loads one policy and the objects bound to it. */
+  async function openDetail(name: string): Promise<void> {
+    if (!allowed("get")) return;
+    const gen = ++detailGen;
+    detailName = name;
+    detailPolicy = null;
+    detailObjects = [];
+    detailErr = null;
+    detailLoading = true;
     try {
-      const resp = await getSDKClient().tpmPolicies.objects(name);
-      objectsList = resp.objects;
+      const [p, objs] = await Promise.all([
+        getSDKClient().tpmPolicies.get(name),
+        getSDKClient().tpmPolicies.objects(name),
+      ]);
+      if (gen !== detailGen) return;
+      detailPolicy = p;
+      detailObjects = objs.objects;
     } catch (e) {
-      objectsErr = e instanceof Error ? e.message : String(e);
+      if (gen !== detailGen) return;
+      detailErr = e instanceof Error ? e.message : String(e);
     } finally {
-      objectsLoading = false;
+      if (gen === detailGen) detailLoading = false;
     }
   }
 
-  async function del(name: string): Promise<void> {
+  /** closeDetail closes the policy dialog and discards its in-flight request. */
+  function closeDetail(): void {
+    detailGen++;
+    detailName = null;
+  }
+
+  function openDelete(name: string): void {
+    if (!allowed("delete")) return;
+    deleteName = name;
+    deleteTyped = "";
+    deleteErr = null;
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (!allowed("delete") || deleteName === null || deleteTyped !== deleteName) return;
+    const name = deleteName;
+    deleteBusy = true;
+    deleteErr = null;
     try {
       await getSDKClient().tpmPolicies.delete(name);
-      showToast("success", `TPM policy "${name}" deleted.`);
+      showToast("success", `Policy "${name}" deleted.`);
+      deleteName = null;
       await load();
     } catch (e) {
-      // A policy still assigned to objects is refused with 409; the
-      // server's message lists them, so surfacing it verbatim tells the
-      // operator exactly what to unassign first.
-      showToast("error", e instanceof Error ? e.message : String(e));
+      // A policy still bound to objects is refused with 409 and the message lists them.
+      deleteErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      deleteBusy = false;
     }
   }
 
   async function confirmRotate(): Promise<void> {
+    if (!allowed("rotate")) return;
     rotateBusy = true;
     try {
       const resp = await getSDKClient().tpmPolicies.rotateAuthority();
@@ -236,17 +332,41 @@
   });
 </script>
 
-<PageHeader title="TPM Policies" subtitle="Named policies of PCR, password and locality conditions bound to keys and sealed objects">
+<PageHeader title="TPM policies" subtitle="Policies of PCR, password and locality conditions that keys and sealed objects are bound to">
   {#snippet actions()}
-    <button class="btn btn-sm" onclick={() => (showRotateConfirm = true)}>Rotate authority</button>
-    <button class="btn btn-primary btn-sm" onclick={() => (showCreate = true)}>+ Create</button>
+    <button class="btn btn-sm" {...gate("rotate")} onclick={openRotate}>Rotate authority</button>
+    <button class="btn btn-primary btn-sm" {...gate("create")} onclick={openCreate}>Create policy</button>
   {/snippet}
 </PageHeader>
 
+<div class="sr-only">
+  {#each GATED_ACTIONS as a (a)}
+    {#if !allowed(a)}<span id={`tpm-deny-${a}`}>{denyReason(a)}</span>{/if}
+  {/each}
+</div>
+
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div role="status" aria-label="Loading TPM policies" class="flex flex-col items-center gap-2 py-12">
+    <span class="loading loading-spinner loading-lg motion-reduce:animate-none" aria-hidden="true"></span>
+    <span class="text-sm text-base-content/80">Loading TPM policies…</span>
+  </div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <div class="flex-1">
+      <p class="font-semibold">Could not load TPM policies.</p>
+      <p class="text-sm"><span>{error}</span></p>
+      <p class="text-sm">Check that the server has a TPM and that you are still signed in, then try again.</p>
+    </div>
+    <button class="btn btn-sm" onclick={load}>Try again</button>
+  </Alert>
+{:else if policies.length === 0}
+  <div class="rounded-box border border-base-300 p-8 text-center">
+    <p class="font-semibold">No TPM policies yet.</p>
+    <p class="text-sm text-base-content/80 mt-1">
+      Create a policy to bind keys and sealed objects to PCR, password or locality conditions.
+    </p>
+    <button class="btn btn-primary btn-sm mt-4" {...gate("create")} onclick={openCreate}>Create policy</button>
+  </div>
 {:else}
   <div class="overflow-x-auto">
     <table class="table table-sm">
@@ -254,38 +374,49 @@
       <thead>
         <tr>
           <th scope="col">Name</th>
+          <th scope="col">State</th>
+          <th scope="col">Conditions</th>
           <th scope="col">Description</th>
-          <th scope="col">Branches</th>
-          <th scope="col">Status</th>
           <th scope="col">Auto-unseal</th>
-          <th scope="col">Objects</th>
+          <th scope="col">Bound objects</th>
           <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>
         {#each policies as p (p.name)}
           <tr>
-            <td>{p.name}</td>
+            <td>
+              <button
+                class="link link-hover font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                aria-label={`Open ${p.name}`}
+                {...gate("get")}
+                onclick={() => openDetail(p.name)}
+              >
+                {p.name}
+              </button>
+            </td>
+            <td><StatusBadge label={p.approved ? "Approved" : "Revoked"} ok={p.approved} /></td>
+            <td class="text-sm">
+              {#each p.branches as b, i (i)}
+                <div>{#if i > 0}<span class="text-base-content/80">or </span>{/if}{describeBranch(b)}</div>
+              {/each}
+            </td>
             <td>
               <span class="text-sm">{p.description ?? ""}</span>
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Edit description of ${p.name}`}
+                {...gate("update")}
                 onclick={() => openDescribe(p)}
               >
                 Edit
               </button>
             </td>
-            <td class="text-sm">
-              {#each p.branches as b, i (i)}
-                <div>{#if i > 0}<span class="text-base-content/60">or </span>{/if}{describeBranch(b)}</div>
-              {/each}
-            </td>
-            <td><StatusBadge label={p.approved ? "approved" : "revoked"} ok={p.approved} /></td>
             <td>
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Toggle auto-unseal for ${p.name}`}
+                {...gate("update")}
                 onclick={() => toggleAutoUnseal(p)}
               >
                 {p.auto_unseal ? "On" : "Off"}
@@ -295,22 +426,20 @@
               <button
                 class="btn btn-ghost btn-xs"
                 aria-label={`Objects bound to ${p.name}`}
-                onclick={() => openObjects(p.name)}
+                {...gate("get")}
+                onclick={() => openDetail(p.name)}
               >
-                {objectCounts[p.name] ?? 0}
+                {allowed("get") ? (objectCounts[p.name] ?? 0) : "–"}
               </button>
             </td>
             <td class="text-right whitespace-nowrap">
-              <button class="btn btn-ghost btn-xs" onclick={() => verify(p.name)}>Verify</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => update(p.name)}>Update</button>
-              <button class="btn btn-ghost btn-xs" onclick={() => revoke(p.name)}>Revoke</button>
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(p.name)}>Delete</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
+              <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
             </td>
           </tr>
         {/each}
-        {#if policies.length === 0}
-          <tr><td colspan="7" class="text-center text-base-content/60 py-6">No TPM policies.</td></tr>
-        {/if}
       </tbody>
     </table>
   </div>
@@ -318,8 +447,16 @@
 
 {#if showCreate}
   <Modal open={showCreate} onClose={() => (showCreate = false)} labelledby="create-tpm-policy-title">
-      <h3 id="create-tpm-policy-title" class="text-lg font-semibold mb-4">Create TPM policy</h3>
-      {#if cErr}<Alert kind="error" class="mb-3"><span>{cErr}</span></Alert>{/if}
+      <h3 id="create-tpm-policy-title" class="text-lg font-semibold mb-4">Create policy</h3>
+      {#if cErr}
+        <Alert kind="error" class="mb-3">
+          <div>
+            <p class="font-semibold">Could not create the policy.</p>
+            <p class="text-sm"><span>{cErr}</span></p>
+            <p class="text-sm">Check the name and conditions, then select Create policy again.</p>
+          </div>
+        </Alert>
+      {/if}
       <div class="space-y-3">
         <input class="input input-bordered w-full" aria-label="Name" placeholder="Name" bind:value={cName} />
         <input
@@ -418,7 +555,7 @@
               {/if}
             </fieldset>
           {/each}
-          <button class="btn btn-sm" onclick={() => (cBranches = [...cBranches, newBranchDraft()])}>+ Add branch</button>
+          <button class="btn btn-sm" onclick={() => (cBranches = [...cBranches, newBranchDraft()])}>Add branch</button>
         {/if}
         <label class="label cursor-pointer justify-start gap-2">
           <input type="checkbox" class="checkbox" bind:checked={cAutoUnseal} />
@@ -427,9 +564,10 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showCreate = false)} disabled={busy}>Cancel</button>
-        <button class="btn btn-primary" onclick={create} disabled={busy || cInvalid}>
-          {#if busy}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Create
+        {#if busy}<span role="status" class="self-center text-sm text-base-content/80">Creating…</span>{/if}
+        <button class="btn btn-primary" aria-label="Create policy" onclick={create} disabled={busy || cInvalid}>
+          {#if busy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
+          Create policy
         </button>
       </div>
   </Modal>
@@ -477,22 +615,90 @@
   </Modal>
 {/if}
 
-{#if showObjects}
-  <Modal open={showObjects} onClose={() => (showObjects = false)} labelledby="policy-objects-title">
-      <h3 id="policy-objects-title" class="text-lg font-semibold mb-4">Objects bound to "{objectsName}"</h3>
-      {#if objectsLoading}
-        <div class="flex justify-center py-6"><span class="loading loading-spinner"></span></div>
-      {:else if objectsErr}
-        <Alert kind="error"><span>{objectsErr}</span></Alert>
-      {:else if objectsList.length === 0}
-        <p class="text-base-content/60">No objects are bound to this policy.</p>
-      {:else}
-        <ul class="list-disc list-inside space-y-1">
-          {#each objectsList as o (o)}<li class="font-mono text-sm">{o}</li>{/each}
-        </ul>
+{#if detailName !== null}
+  <Modal open={detailName !== null} onClose={closeDetail} labelledby="policy-detail-title">
+      <h3 id="policy-detail-title" class="text-lg font-semibold mb-4">TPM policy "{detailName}"</h3>
+      {#if detailLoading}
+        <div role="status" aria-label={`Loading policy ${detailName}`} class="flex justify-center py-6">
+          <span class="loading loading-spinner motion-reduce:animate-none" aria-hidden="true"></span>
+        </div>
+      {:else if detailErr}
+        <Alert kind="error">
+          <div>
+            <p class="font-semibold">Could not load policy "{detailName}".</p>
+            <p class="text-sm"><span>{detailErr}</span></p>
+            <p class="text-sm">Refresh the list; the policy may have been deleted.</p>
+          </div>
+        </Alert>
+      {:else if detailPolicy}
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt class="font-medium">State</dt>
+          <dd><StatusBadge label={detailPolicy.approved ? "Approved" : "Revoked"} ok={detailPolicy.approved} /></dd>
+          <dt class="font-medium">Description</dt>
+          <dd>{detailPolicy.description || "No description"}</dd>
+          <dt class="font-medium">Binds to</dt>
+          <dd>
+            {#each detailPolicy.branches as b, i (i)}
+              <div>{#if i > 0}<span class="text-base-content/80">or </span>{/if}{describeBranch(b)}</div>
+            {/each}
+          </dd>
+          <dt class="font-medium">Auto-unseal</dt>
+          <dd>{detailPolicy.auto_unseal ? "Auto-unseal on" : "Auto-unseal off"}</dd>
+        </dl>
+        <h4 class="font-semibold mt-4 mb-2">Used by</h4>
+        {#if detailObjects.length === 0}
+          <p class="text-sm text-base-content/80">
+            No keys or sealed objects use this policy yet.
+          </p>
+        {:else}
+          <ul class="list-disc list-inside space-y-1">
+            {#each detailObjects as o (o)}<li class="font-mono text-sm">{o}</li>{/each}
+          </ul>
+        {/if}
       {/if}
       <div class="modal-action">
-        <button class="btn btn-ghost" onclick={() => (showObjects = false)}>Close</button>
+        <button class="btn btn-ghost" onclick={closeDetail}>Close</button>
+      </div>
+  </Modal>
+{/if}
+
+{#if deleteName !== null}
+  <Modal open={deleteName !== null} onClose={() => (deleteName = null)} labelledby="delete-policy-title">
+      <h3 id="delete-policy-title" class="text-lg font-semibold mb-4">Delete policy "{deleteName}"?</h3>
+      {#if deleteErr}
+        <Alert kind="error" class="mb-3">
+          <div>
+            <p class="font-semibold">Could not delete policy "{deleteName}".</p>
+            <p class="text-sm"><span>{deleteErr}</span></p>
+            <p class="text-sm">Unbind the keys and sealed objects that use it, then delete it again.</p>
+          </div>
+        </Alert>
+      {/if}
+      <p class="text-sm text-base-content/80 mb-3">
+        Deleting a policy cannot be undone. Keys and sealed objects bound to it must be unbound first.
+      </p>
+      <label class="form-control w-full">
+        <span class="label-text mb-1">Type {deleteName} to confirm</span>
+        <input
+          class="input input-bordered w-full"
+          aria-label={`Type ${deleteName} to confirm`}
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={deleteTyped}
+        />
+      </label>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => (deleteName = null)} disabled={deleteBusy}>Cancel</button>
+        {#if deleteBusy}<span role="status" class="self-center text-sm text-base-content/80">Deleting…</span>{/if}
+        <button
+          class="btn btn-error"
+          aria-label="Delete policy"
+          onclick={confirmDelete}
+          disabled={deleteBusy || deleteTyped !== deleteName}
+        >
+          {#if deleteBusy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
+          Delete policy
+        </button>
       </div>
   </Modal>
 {/if}
