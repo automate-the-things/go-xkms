@@ -59,6 +59,23 @@ const slot9a = {
   subject: "CN=alice",
 } as PIVSlotStatus;
 
+const slot9c = {
+  slot: "9c",
+  name: "Digital Signature",
+  description: "Signs documents",
+  has_key: true,
+  has_cert: true,
+  subject: "CN=bob",
+} as PIVSlotStatus;
+
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 async function session(permissions: Record<string, boolean>): Promise<void> {
   authMe.mockResolvedValue({ subject: "u", username: "u", roles: [], permissions, capabilities: {} });
   await loadSession();
@@ -96,6 +113,49 @@ describe("PivView backend selection", () => {
 
     expect(await screen.findByText("No backend is configured.")).toBeInTheDocument();
     expect(listSlots).not.toHaveBeenCalled();
+  });
+
+  it("drops a late slot response of a previous backend and deletes on the shown backend", async () => {
+    await session({ "piv:read": true, "piv:delete": true });
+    const first = deferred<{ slots: PIVSlotStatus[] }>();
+    const second = deferred<{ slots: PIVSlotStatus[] }>();
+    listSlots.mockReturnValueOnce(first.promise);
+    listSlots.mockReturnValueOnce(second.promise);
+    listSlots.mockResolvedValue({ slots: [slot9c] });
+    deleteCertificate.mockResolvedValue({ success: true });
+    render(PivView);
+
+    await waitFor(() => expect(listSlots).toHaveBeenCalledWith("tpm-0"));
+    await fireEvent.change(screen.getByLabelText("PIV backend"), { target: { value: "yk-0" } });
+    await waitFor(() => expect(listSlots).toHaveBeenLastCalledWith("yk-0"));
+
+    second.resolve({ slots: [slot9c] });
+    expect(await screen.findByText("Subject: CN=bob")).toBeInTheDocument();
+    first.resolve({ slots: [slot9a] });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("Subject: CN=alice")).toBeNull();
+    expect(screen.getByText("Subject: CN=bob")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate in slot 9c" }));
+    await fireEvent.input(screen.getByLabelText("Type 9c to confirm"), { target: { value: "9c" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate" }));
+    await waitFor(() => expect(deleteCertificate).toHaveBeenCalledWith("9c", "yk-0"));
+  });
+
+  it("deletes on the backend the slot was inspected on, even after the picker changes", async () => {
+    await session({ "piv:read": true, "piv:delete": true });
+    listSlots.mockResolvedValueOnce({ slots: [slot9a] });
+    listSlots.mockReturnValueOnce(new Promise(() => {}));
+    deleteCertificate.mockResolvedValue({ success: true });
+    render(PivView);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete certificate in slot 9a" }));
+    await fireEvent.change(screen.getByLabelText("PIV backend"), { target: { value: "yk-0" } });
+    await fireEvent.input(screen.getByLabelText("Type 9a to confirm"), { target: { value: "9a" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate" }));
+    await waitFor(() => expect(deleteCertificate).toHaveBeenCalled());
+    expect(deleteCertificate).toHaveBeenCalledWith("9a", "tpm-0");
+    expect(deleteCertificate).not.toHaveBeenCalledWith("9a", "yk-0");
   });
 });
 
