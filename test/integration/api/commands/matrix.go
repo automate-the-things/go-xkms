@@ -29,7 +29,7 @@ func CommandFamilies() []CommandCategory {
 		CategoryPolicy, CategoryTenant, CategoryAuth, CategoryCredential,
 		CategoryOIDC, CategoryPassword, CategoryPIN, CategoryPIV,
 		CategoryPlatform, CategoryServer, CategoryAlgorithms,
-		CategoryCluster, CategoryRebalance, CategoryBootstrap,
+		CategoryCluster, CategoryRebalance, CategoryBootstrap, CategoryACME,
 	}
 }
 

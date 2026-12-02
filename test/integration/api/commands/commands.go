@@ -129,6 +129,11 @@ type CommandDefinition struct {
 	// SkipWhenReason is the skip reason logged for SkipWhenOutputContains.
 	SkipWhenReason string
 
+	// VerifyOutput, when set, checks the files a passing command wrote into
+	// the run's work dir (e.g. unwrapped material equals the seeded
+	// material); an error fails the cell.
+	VerifyOutput func(workDir string) error
+
 	// ExpectedOutputContains are strings that should be in successful output
 	ExpectedOutputContains []string
 
@@ -394,11 +399,11 @@ func KeyCommands() []CommandDefinition {
 			fileArg(MatrixWorkDir+"/"+MatrixKeyMaterialFile, "Key material file"),
 			fileArg(MatrixWorkDir+"/import-params.json", "Params file"),
 			fileArg(MatrixWorkDir+"/wrapped.json", "Wrapped output file")),
-		keyServerCommand("key-unwrap", "Unwrap the wrapped key material", []string{"key", "unwrap"},
+		withVerifyOutput(keyServerCommand("key-unwrap", "Unwrap the wrapped key material", []string{"key", "unwrap"},
 			[]string{"key-wrap"},
 			fileArg(MatrixWorkDir+"/wrapped.json", "Wrapped input file"),
 			fileArg(MatrixWorkDir+"/import-params.json", "Params file"),
-			fileArg(MatrixWorkDir+"/unwrapped.bin", "Unwrapped output file")),
+			fileArg(MatrixWorkDir+"/"+matrixUnwrappedFile, "Unwrapped output file")), VerifyUnwrappedMaterial),
 		// The backend consumes an import token once: UnwrapKey above took the
 		// first ceremony's token, so the import runs its own ceremony with
 		// separate files.
@@ -417,9 +422,9 @@ func KeyCommands() []CommandDefinition {
 			fileArg(MatrixWorkDir+"/import-wrapped.json", "Wrapped input file"),
 			ArgDefinition{Flag: "key-type", Value: "aes", Description: "Key type"},
 			ArgDefinition{Flag: "aes-key-size", Value: "256", Description: "AES key size"}),
-		keyServerCommand("key-export", "Export an exportable key wrapped for transport", []string{"key", "export"},
+		withVerifyOutput(keyServerCommand("key-export", "Export an exportable key wrapped for transport", []string{"key", "export"},
 			[]string{"key-generate-symmetric-exportable"}, keyIDArg("test-symmetric-exportable"),
-			fileArg(MatrixWorkDir+"/exported.json", "Export output file")),
+			fileArg(MatrixWorkDir+"/"+matrixExportedFile, "Export output file")), VerifyExportedWrappedKey),
 		func() CommandDefinition {
 			def := keyServerCommand("key-attest", "Attest a key", []string{"key", "attest"},
 				[]string{"key-generate-rsa"}, keyIDArg("test-key"))

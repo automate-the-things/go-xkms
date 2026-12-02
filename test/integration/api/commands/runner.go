@@ -452,6 +452,13 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			if reason, skip := unsupportedOnBackend(cmd, result); skip {
 				t.Skipf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, reason)
 			}
+			if result.Passed && cmd.VerifyOutput != nil {
+				if err := cmd.VerifyOutput(workDir); err != nil {
+					result.Passed = false
+					result.Message = fmt.Sprintf("output check: %v", err)
+					t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, result.Message)
+				}
+			}
 			results = append(results, result)
 			passed[cmd.Name] = result.Passed
 
