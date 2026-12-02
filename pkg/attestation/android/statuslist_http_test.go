@@ -462,6 +462,32 @@ func TestFreshUntil_ExplicitExpiryIsStale(t *testing.T) {
 	}
 }
 
+// RFC 9111 §4.2.1: a response with a duplicate max-age directive is stale.
+func TestFreshUntil_DuplicateMaxAgeIsStale(t *testing.T) {
+	received := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name   string
+		fields []string
+	}{
+		{"one field", []string{"max-age=0, max-age=86400"}},
+		{"one field, both positive", []string{"max-age=60, max-age=86400"}},
+		{"separate fields", []string{"max-age=0", "max-age=86400"}},
+		{"separate fields, both positive", []string{"max-age=60", "public, max-age=86400"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			header := http.Header{}
+			for _, field := range tc.fields {
+				header.Add("Cache-Control", field)
+			}
+			got, stale := freshUntil(header, received, received)
+			assert.True(t, stale, "a duplicate max-age must not extend freshness")
+			assert.False(t, got.After(received))
+		})
+	}
+}
+
 // TestHTTPStatusList_ExplicitlyExpiredResponseIsRefused drives an origin
 // whose every answer is already expired through the source: the stale
 // answer is revalidated once, then refused, and never cached.
