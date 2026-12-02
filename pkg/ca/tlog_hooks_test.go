@@ -109,6 +109,67 @@ func TestTlogHook_DefaultProfileIssuanceRecordsTLSLeaf(t *testing.T) {
 	require.Equal(t, "tls-leaf", rec.entries[0]["profile"], "the resolved default profile is recorded")
 }
 
+// newTlogHierarchyCA builds a root and one intermediate over rec without initializing them.
+func newTlogHierarchyCA(t *testing.T, rec tlog.Appender) *CA {
+	t.Helper()
+	sw, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	cs, err := certstore.New(&certstore.Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	config := DefaultMultiIdentityCAConfig()
+	config.Identity[0].Subject.CommonName = "Tlog Root CA"
+	config.Identity[0].Subject.Organization = "Test Organization"
+	config.Identity[0].Keys[0].KeyType = "CA"
+	inter := config.Identity[0]
+	inter.Keys = append(inter.Keys[:0:0], inter.Keys...)
+	inter.Subject.CommonName = "Tlog Intermediate CA"
+	config.Identity = append(config.Identity, inter)
+	iface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
+		Config:          config,
+		KeyStore:        backend,
+		BackendForStore: singleBackendFactory(backend),
+		RevocationStore: storage.NewMemory(),
+		CertStore:       cs,
+		TransparencyLog: rec,
+	})
+	require.NoError(t, err)
+	return iface.(*CA)
+}
+
+func TestTlogHook_HierarchyInitAppendsRootAndIntermediate(t *testing.T) {
+	rec := &tlogRecorder{}
+	c := newTlogHierarchyCA(t, rec)
+	require.NoError(t, c.Init(context.Background()))
+
+	require.Equal(t, []string{tlog.LogIssuance, tlog.LogIssuance}, rec.logs)
+	require.Equal(t, c.rootCert.SerialNumber.Text(16), rec.entries[0]["serial"])
+	for _, e := range rec.entries {
+		require.Equal(t, tlog.KindCertIssued, e["kind"])
+		require.Equal(t, ProfileNameCA, e["profile"])
+	}
+	require.NotEqual(t, rec.entries[0]["serial"], rec.entries[1]["serial"])
+}
+
+func TestTlogHook_HierarchyInitDefersAppendsUntilTheLogAccepts(t *testing.T) {
+	fl := &flakyTlog{down: true}
+	c := newTlogHierarchyCA(t, fl)
+	require.NoError(t, c.Init(context.Background()), "a log that cannot append yet does not fail CA init")
+	require.Empty(t, fl.rec.logs)
+
+	fl.down = false
+	_, err := c.SignCSR(context.Background(), tlogCSR(t, "first.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	require.Len(t, fl.rec.logs, 3, "the deferred root and intermediate entries are appended before the first leaf")
+	require.Equal(t, c.rootCert.SerialNumber.Text(16), fl.rec.entries[0]["serial"])
+	require.Equal(t, ProfileNameCA, fl.rec.entries[1]["profile"])
+
+	_, err = c.SignCSR(context.Background(), tlogCSR(t, "second.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	require.Len(t, fl.rec.logs, 4, "deferred entries are appended once")
+}
+
 func TestTlogHook_PrecertificateAppendsNothing(t *testing.T) {
 	rec := &tlogRecorder{}
 	c := newTlogHookCA(t, rec)
