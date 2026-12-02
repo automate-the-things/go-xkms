@@ -35,6 +35,7 @@ import (
 var (
 	ekExportOutput string
 	ekUseEC        bool
+	ekIssuerChain  string
 	ekBackupOutput string
 	ekRestoreInput string
 	ekRestoreForce bool
@@ -159,6 +160,8 @@ func init() {
 	// Show flags
 	tpmEKShowCmd.Flags().BoolVar(&ekUseEC, "ec", false,
 		"Show EC EK certificate instead of RSA (default)")
+	tpmEKShowCmd.Flags().StringVar(&ekIssuerChain, "issuer-chain", "",
+		"PEM file of the EK certificate's intermediate CA certificates, sent with the server appraisal")
 
 	// Export flags
 	tpmEKExportCmd.Flags().BoolVar(&ekUseEC, "ec", false,
@@ -224,7 +227,7 @@ func runEKShow(cmd *cobra.Command, args []string) (err error) {
 	if err != nil || ekCert == nil {
 		return err
 	}
-	return appraiseEKCertificateRemote(cmd, verdictOut, ekCert.Raw)
+	return appraiseEKCertificateRemote(cmd, verdictOut, ekCert.Raw, ekIssuerChain)
 }
 
 // readRSAEK reads the persistent RSA EK and its certificate.

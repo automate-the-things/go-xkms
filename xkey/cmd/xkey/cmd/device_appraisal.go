@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -44,10 +47,50 @@ func appraiseAndroidChainRemote(cmd *cobra.Command, out io.Writer, chainDER [][]
 // appraiseEKCertificateRemote asks the configured xkmsd server to appraise
 // the TPM EK certificate (DER) the command verified locally, and prints the
 // server's verdict to out. Without a configured server it does nothing.
-func appraiseEKCertificateRemote(cmd *cobra.Command, out io.Writer, certDER []byte) error {
+func appraiseEKCertificateRemote(cmd *cobra.Command, out io.Writer, certDER []byte, intermediatesPath string) error {
+	if resolveXKMSdURL() == "" {
+		return nil
+	}
+	intermediates, err := loadEKIntermediates(intermediatesPath)
+	if err != nil {
+		return err
+	}
 	return appraiseDeviceEvidenceRemote(cmd, out, func(ctx context.Context, client transport.Client) (*transport.AttestationResult, error) {
-		return client.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: certDER})
+		return client.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{
+			CertificateDER:   certDER,
+			IntermediatesDER: intermediates,
+		})
 	})
+}
+
+// loadEKIntermediates reads the DER issuer certificates from a PEM bundle; an empty path yields none.
+func loadEKIntermediates(path string) ([][]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-supplied certificate bundle path
+	if err != nil {
+		return nil, fmt.Errorf("read EK issuer chain %s: %w", path, err)
+	}
+	var intermediates [][]byte
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return nil, fmt.Errorf("parse EK issuer chain %s: %w", path, err)
+		}
+		intermediates = append(intermediates, block.Bytes)
+	}
+	if len(intermediates) == 0 {
+		return nil, fmt.Errorf("EK issuer chain %s holds no PEM certificate", path)
+	}
+	return intermediates, nil
 }
 
 // appraiseDeviceEvidenceRemote runs appraise against the configured xkmsd
