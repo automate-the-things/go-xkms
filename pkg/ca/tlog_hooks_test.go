@@ -83,6 +83,7 @@ func tlogCSR(t *testing.T, cn string) []byte {
 func TestTlogHook_IssuanceAppendsCertIssued(t *testing.T) {
 	rec := &tlogRecorder{}
 	c := newTlogHookCA(t, rec)
+	rec.logs, rec.entries = nil, nil
 	cert, err := c.SignCSR(context.Background(), tlogCSR(t, "leaf.example.com"),
 		&SignOptions{Profile: "server", TenantID: "acme"})
 	require.NoError(t, err)
@@ -174,6 +175,7 @@ func TestTlogHook_HierarchyInitDefersAppendsUntilTheLogAccepts(t *testing.T) {
 func TestTlogHook_PrecertificateAppendsNothing(t *testing.T) {
 	rec := &tlogRecorder{}
 	c := newTlogHookCA(t, rec)
+	rec.logs, rec.entries = nil, nil
 	_, err := c.SignCSR(context.Background(), tlogCSR(t, "pre.example.com"),
 		&SignOptions{Precertificate: true, TenantID: "acme"})
 	require.NoError(t, err)

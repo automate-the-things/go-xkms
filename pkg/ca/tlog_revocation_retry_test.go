@@ -175,6 +175,7 @@ func TestTlogHook_CrashedClaimerIsRecoveredAfterItsLease(t *testing.T) {
 	store.fail.Store(false)
 
 	other := newTlogHookCAStore(t, ct, store)
+	ct.rec.logs, ct.rec.entries = nil, nil
 	other.clock = func() time.Time { return base }
 	require.NoError(t, other.Revoke(ctx, serial, 1), "a live claim is left to its owner")
 	require.Empty(t, ct.rec.logs)

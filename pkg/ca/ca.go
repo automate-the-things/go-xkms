@@ -76,6 +76,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -84,6 +85,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -293,6 +295,10 @@ type CA struct {
 	revocationLogMu sync.Mutex
 	// revocationLogAppended holds the claims this CA appended but has not cleared yet.
 	revocationLogAppended map[string]struct{}
+	// deferredIssuanceMu serialises writing and flushing deferred issuance entries.
+	deferredIssuanceMu sync.Mutex
+	// deferredIssuanceFlushed is set once this process found the deferred issuance backlog empty.
+	deferredIssuanceFlushed atomic.Bool
 
 	// Serial number generator
 	serialGen SerialGenerator
@@ -1590,7 +1596,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	}
 
 	ca.rootCert = cert
-	return nil
+	return ca.recordCAIssued(ctx, cert)
 }
 
 // createIntermediateCertificates generates intermediate CA certificates.
@@ -1772,7 +1778,9 @@ func (ca *CA) createSingleIntermediateCertificate(
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create intermediate certificate", Err: err}
 	}
-
+	if err := ca.recordCAIssued(ctx, cert); err != nil {
+		return nil, err
+	}
 	return cert, nil
 }
 
@@ -2317,13 +2325,91 @@ func (ca *CA) issueSignedSpec(
 // recordIssued appends a cert-issued entry for cert to the issuance
 // transparency log; every issuance path calls it with its final certificate.
 func (ca *CA) recordIssued(ctx context.Context, cert *x509.Certificate, profile, tenantID string) error {
+	if err := ca.flushDeferredIssuance(ctx); err != nil {
+		return err
+	}
+	return tlog.AppendEntry(ctx, ca.transparencyLog, issuedEntry(cert, profile, tenantID))
+}
+
+// issuedEntry is the cert-issued log entry for cert.
+func issuedEntry(cert *x509.Certificate, profile, tenantID string) tlog.CertIssued {
 	sum := sha256.Sum256(cert.Raw)
-	return tlog.AppendEntry(ctx, ca.transparencyLog, tlog.CertIssued{
+	return tlog.CertIssued{
 		SHA256:  hex.EncodeToString(sum[:]),
 		Serial:  cert.SerialNumber.Text(16),
 		Profile: profile,
 		Tenant:  tenantID,
-	})
+	}
+}
+
+// deferredIssuanceKeyPrefix keys the CA-certificate issuance entries waiting for the log.
+const deferredIssuanceKeyPrefix = "tlog-deferred/issuance/"
+
+// recordCAIssued appends the issuance of a CA certificate made while the CA
+// initializes; when the log cannot append yet, the entry is stored and appended
+// before the next issuance.
+func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error {
+	if ca.transparencyLog == nil {
+		return nil
+	}
+	entry := issuedEntry(cert, ProfileNameCA, "")
+	if err := ca.flushDeferredIssuance(ctx); err == nil {
+		if err = tlog.AppendEntry(ctx, ca.transparencyLog, entry); err == nil {
+			return nil
+		}
+	}
+	buf, err := json.Marshal(entry)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: marshal deferred issuance entry", Err: err}
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	seq := ca.now().UTC().Format("20060102T150405.000000000Z")
+	if err := ca.revocationStore.Put(ctx, deferredIssuanceKeyPrefix+seq+"-"+entry.Serial, buf); err != nil {
+		return &errs.Wrapped{Msg: "ca: persist deferred issuance entry", Err: err}
+	}
+	ca.deferredIssuanceFlushed.Store(false)
+	return nil
+}
+
+// flushDeferredIssuance appends the stored deferred issuance entries in order,
+// deleting each once appended; it scans the store once per process after the
+// backlog is empty.
+func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
+	if ca.transparencyLog == nil || ca.revocationStore == nil || ca.deferredIssuanceFlushed.Load() {
+		return nil
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	if ca.deferredIssuanceFlushed.Load() {
+		return nil
+	}
+	type pending struct {
+		key   string
+		entry tlog.CertIssued
+	}
+	var backlog []pending
+	if err := ca.revocationStore.Scan(ctx, deferredIssuanceKeyPrefix, func(key string, value []byte) error {
+		var e tlog.CertIssued
+		if err := json.Unmarshal(value, &e); err != nil {
+			return &errs.Wrapped{Msg: "ca: decode deferred issuance entry " + key, Err: err}
+		}
+		backlog = append(backlog, pending{key: key, entry: e})
+		return nil
+	}); err != nil {
+		return &errs.Wrapped{Msg: "ca: scan deferred issuance entries", Err: err}
+	}
+	sort.Slice(backlog, func(i, j int) bool { return backlog[i].key < backlog[j].key })
+	for _, p := range backlog {
+		if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
+			return err
+		}
+		if err := ca.revocationStore.Delete(ctx, p.key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Wrapped{Msg: "ca: delete deferred issuance entry", Err: err}
+		}
+	}
+	ca.deferredIssuanceFlushed.Store(true)
+	return nil
 }
 
 // =============================================================================
