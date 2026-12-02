@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
@@ -296,6 +297,37 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 // run() must not return, and the daemon must still answer on its listener
 // and report the boot error precisely (stage and encfs cause).
 func TestDaemon_WALRebootBootFailureKeepsDaemonUp(t *testing.T) {
+	walDaemonBootFailureStaysUp(t, `"sealed":false`)
+}
+
+// TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp covers the clustered
+// path (errors.go: completeClusteredBoot re-seals the barrier on a
+// boot-completion failure): the daemon stays up and reports sealed=true
+// instead of exiting into a restart loop that needs an unseal per boot. The
+// standalone node never re-seals, so the test marks the real boot failure
+// re-sealed at the server.New seam.
+func TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp(t *testing.T) {
+	orig := newServer
+	newServer = func(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
+		srv, err := orig(cfg, opts...)
+		var nodeErr *server.QRDBNodeError
+		for e := err; errors.As(e, &nodeErr); e = nodeErr.Err {
+			if nodeErr.Stage == server.StageBootAfterSealedWindow {
+				nodeErr.Resealed = true
+				break
+			}
+		}
+		return srv, err
+	}
+	t.Cleanup(func() { newServer = orig })
+	walDaemonBootFailureStaysUp(t, `"sealed":true`)
+}
+
+// walDaemonBootFailureStaysUp provisions a daemon, corrupts an interior WAL
+// block, unseals, and checks run() survives the boot-completion failure and
+// reports it precisely on the barrier status, with the sealed flag wantSealed.
+func walDaemonBootFailureStaysUp(t *testing.T, wantSealed string) {
+	t.Helper()
 	restoreFlags := swapFlagCommandLine(t)
 	defer restoreFlags()
 
@@ -334,7 +366,7 @@ func TestDaemon_WALRebootBootFailureKeepsDaemonUp(t *testing.T) {
 		t.Fatalf("read barrier status: %v", err)
 	}
 	status := string(raw)
-	for _, want := range []string{walDaemonBootStage, "block authentication failed"} {
+	for _, want := range []string{walDaemonBootStage, "block authentication failed", wantSealed} {
 		if !strings.Contains(status, want) {
 			t.Errorf("barrier status must report the boot failure precisely: missing %q in %d %s",
 				want, resp.StatusCode, status)

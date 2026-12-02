@@ -54,12 +54,12 @@ func TestBootCompletionFailure_OnlyTheBootStage(t *testing.T) {
 			err:  &QRDBNodeError{Stage: "sealed window", Err: errors.New("window canceled")},
 		},
 		{
-			// A re-sealed node has nothing for the failed-boot listener to
-			// hold: exiting lets the supervisor restart reopen the sealed
-			// window, where unseal works, so no unseal is lost.
+			// #2290: a re-sealed node is held too: exiting would put the
+			// daemon in a restart loop that needs an unseal per boot.
 			name: "boot completion that re-sealed the node",
 			err: &QRDBNodeError{Stage: "sealed window", Err: &QRDBNodeError{
 				Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF, Resealed: true}},
+			want: true,
 		},
 		{name: "bind refusal", err: &SealedWindowBindError{}},
 		{name: "nil error", err: nil},
@@ -255,31 +255,32 @@ func TestServeBootFailure_ClosesTheNodeOnRefusal(t *testing.T) {
 // for the failed-boot listener and any other failure closes it at once.
 func TestReleaseOnBootFailure(t *testing.T) {
 	t.Run("boot completion keeps the node for the listener", func(t *testing.T) {
-		var closes atomic.Int32
-		inner := &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF}
-		err := releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: inner},
-			func() error { closes.Add(1); return nil })
-		nodeErr, ok := BootCompletionFailure(err)
-		require.True(t, ok)
-		assert.Equal(t, int32(0), closes.Load())
-		require.NoError(t, nodeErr.Close())
-		assert.Equal(t, int32(1), closes.Load())
-	})
-	t.Run("other failures close the node and keep the error", func(t *testing.T) {
-		for name, cause := range map[string]error{
-			"resealed": &QRDBNodeError{Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF, Resealed: true},
-			"other":    &QRDBNodeError{Stage: "open", Err: io.ErrUnexpectedEOF},
+		for name, inner := range map[string]*QRDBNodeError{
+			"unsealed": {Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF},
+			"resealed": {Stage: StageBootAfterSealedWindow, Err: io.ErrUnexpectedEOF, Resealed: true},
 		} {
 			t.Run(name, func(t *testing.T) {
-				closeErr := errors.New("node close failed")
 				var closes atomic.Int32
-				err := releaseOnBootFailure(cause, func() error { closes.Add(1); return closeErr })
+				err := releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: inner},
+					func() error { closes.Add(1); return nil })
+				nodeErr, ok := BootCompletionFailure(err)
+				require.True(t, ok)
+				assert.Equal(t, inner.Resealed, nodeErr.Resealed)
+				assert.Equal(t, int32(0), closes.Load())
+				require.NoError(t, nodeErr.Close())
 				assert.Equal(t, int32(1), closes.Load())
-				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-				require.ErrorIs(t, err, closeErr)
-				_, ok := BootCompletionFailure(err)
-				assert.False(t, ok)
 			})
 		}
+	})
+	t.Run("other failures close the node and keep the error", func(t *testing.T) {
+		closeErr := errors.New("node close failed")
+		var closes atomic.Int32
+		err := releaseOnBootFailure(&QRDBNodeError{Stage: "open", Err: io.ErrUnexpectedEOF},
+			func() error { closes.Add(1); return closeErr })
+		assert.Equal(t, int32(1), closes.Load())
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.ErrorIs(t, err, closeErr)
+		_, ok := BootCompletionFailure(err)
+		assert.False(t, ok)
 	})
 }
