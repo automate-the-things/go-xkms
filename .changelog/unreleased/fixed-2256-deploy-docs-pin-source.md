@@ -1,1 +1,1 @@
-- docs(init-ceremony): the distributed server pin is computed from the `tls.cert_file` certificate read on the server host (loopback only as fallback), never from a certificate fetched over the network.
+- docs(init-ceremony): the distributed server pin is computed on the server host from the certificate the daemon serves on its loopback listener (the CA-issued certificate, served in preference to `tls.cert_file`), never from a certificate fetched over the network.

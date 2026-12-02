@@ -27,28 +27,21 @@
 4. Keep `admin-key.pem` private; it is the administrator's mTLS credential.
 5. Start the daemon: `xkmsd --config xkmsd.yaml`.
 6. Give clients the running server's trust material. In a shell on the
-   server host (the trusted administrative channel), take the server's TLS
-   certificate, compute its pin and distribute the pin out of band. Read the
-   certificate file the daemon serves, the `tls.cert_file` path in
-   `xkmsd.yaml`, or the operator's local copy of that file. Never take the pin
-   from a certificate fetched over the network: whoever intercepts that
-   connection would choose the pin every client trusts. A network-fetched
-   certificate is a pin source only after it has been checked against the
-   file above.
-
-   ```bash
-   # on the server host; the tls.cert_file path from xkmsd.yaml
-   xkmsctl bootstrap spki show-pin --cert-file /etc/xkms/tls/server.crt   # PIN = the printed pin
-   ```
-
-   When no `tls.cert_file` is configured, take the certificate on the server
-   host from the daemon's loopback listener (the default config binds
-   `127.0.0.1`), never from another machine:
+   server host (the trusted administrative channel), take the TLS
+   certificate the daemon serves, compute its pin and distribute the pin out
+   of band. Take it from the daemon's own listener over loopback, not from a
+   file: with a CA configured (the shipped config; xkmsd refuses to start
+   without one) the daemon serves the certificate its CA issued for
+   `tls.server_cn` in preference to `tls.cert_file` (the file is only a
+   fallback when that certificate cannot be loaded), so a pin read from the
+   file names a key the server does not present. Never take the pin from a
+   certificate fetched from another machine: whoever intercepts that
+   connection would choose the pin every client trusts.
 
    ```bash
    # on the server host
    openssl s_client -connect 127.0.0.1:8443 -servername kms.example.com </dev/null | openssl x509 > kms.crt
-   xkmsctl bootstrap spki show-pin --cert-file kms.crt
+   xkmsctl bootstrap spki show-pin --cert-file kms.crt   # PIN = the printed pin
    ```
 
    Each client then fetches the server's bundle from `/v1/ca/bootstrap`,
