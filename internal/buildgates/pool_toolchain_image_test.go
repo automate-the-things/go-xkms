@@ -701,6 +701,33 @@ func TestPoolToolchainBuildRunsOnTheSelfHostedForge(t *testing.T) {
 	}
 }
 
+// TestPoolRegistrySecretRequiredOnlyOnTheHandoff: the step that requires
+// the CI_IMAGE_REGISTRY secret runs only when the pool build does. A
+// same-repo GitHub PR whose preflight picks ubuntu-latest has CI_POOL true
+// but no pool handoff; without the optional LAN-registry secret it must
+// reach the hosted fallback, not fail ci-images (Codex round 4, P1).
+func TestPoolRegistrySecretRequiredOnlyOnTheHandoff(t *testing.T) {
+	job := jobBlock(readWorkflow(t), "ci-images")
+	pool := stepBlocks(job, "- name: Build the CI images on the pool")
+	mask := stepBlocks(job, "- name: Mask the pool registry")
+	if len(pool) != 1 || len(mask) != 1 {
+		t.Fatalf("ci-images has %d pool build and %d mask steps, want 1 and 1", len(pool), len(mask))
+	}
+	poolIf, maskIf := stepExpr(pool[0], "if:"), stepExpr(mask[0], "if:")
+	if maskIf != poolIf {
+		t.Errorf("the mask step's if: differs from the pool build's:\n mask: %s\n pool: %s", maskIf, poolIf)
+	}
+	ctx := map[string]string{
+		"github.server_url":                     "https://github.com",
+		"env.CI_POOL":                           "true",
+		"needs.preflight.outputs.runner":        `"ubuntu-latest"`,
+		"needs.preflight.outputs.runner_docker": `"ubuntu-latest"`,
+	}
+	if evalActionsExpr(t, maskIf, ctx) {
+		t.Errorf("a hosted same-repo GitHub PR runs the secret-requiring mask step (if: %s)", maskIf)
+	}
+}
+
 // poolStubDocker records every call; `pull` of a pool tag fails (not pushed
 // yet), image inspect answers an ID or a RepoDigest.
 const poolStubDocker = `#!/bin/sh
