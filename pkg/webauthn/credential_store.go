@@ -204,6 +204,8 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 type daoFirstCredentialClaim struct {
 	store *daoCredentialStore
 	claim *firstCredentialClaimEntity
+	// displaced is the claim Fence replaced, restored by Release.
+	displaced *firstCredentialClaimEntity
 }
 
 // Commit swaps this pending claim for the committed one. The swap compares
@@ -270,6 +272,53 @@ func (c *daoFirstCredentialClaim) Finalize(ctx context.Context) error {
 // Reclaim swaps whatever claim the account holds for this claimer's final
 // one, compared against the record read, so the credential bound to a
 // recovered claim is no longer readable.
+// Fence makes this claim the account's committed claim with a fresh lease,
+// displacing one another ceremony recovered after this claim's lease ran
+// out: the credential saved under that claim is unreadable from here on, so
+// the activation this claim guards never publishes an active account a
+// competing credential can log in to. Finalize then drops the lease; Release
+// restores the displaced claim when the activation does not commit.
+func (c *daoFirstCredentialClaim) Fence(ctx context.Context) error {
+	ctx = credentialScope(ctx)
+	fenced := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	for attempt := 0; attempt < 3; attempt++ {
+		fenced.ExpiresAt = c.store.now().Add(firstCredentialClaimLease).UnixNano()
+		held, err := c.store.claims.GetByNaturalKey(ctx, c.claim.UserID)
+		if err != nil {
+			if !qrdbsdk.IsDAONotFound(err) {
+				return WrapError("read first-credential claim", err)
+			}
+			stored, err := c.store.claims.SaveIfAbsent(ctx, fenced)
+			if err != nil {
+				return WrapError("fence first-credential claim", err)
+			}
+			if stored {
+				c.claim, c.displaced = fenced, nil
+				return nil
+			}
+			continue
+		}
+		if !held.Pending && held.ExpiresAt == 0 && held.Token == fenced.Token {
+			c.claim = held
+			return nil
+		}
+		fenced.ID = held.ID
+		swapped, err := c.store.claims.CompareAndSwap(ctx, held, fenced)
+		if err != nil && !qrdbsdk.IsDAONotFound(err) {
+			return WrapError("fence first-credential claim", err)
+		}
+		if swapped {
+			c.displaced = nil
+			if held.Token != fenced.Token {
+				c.displaced = held
+			}
+			c.claim = fenced
+			return nil
+		}
+	}
+	return ErrFirstCredentialClaimed
+}
+
 func (c *daoFirstCredentialClaim) Reclaim(ctx context.Context) error {
 	ctx = credentialScope(ctx)
 	final := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
@@ -316,6 +365,18 @@ func (c *daoFirstCredentialClaim) Save(ctx context.Context, cred *Credential) er
 // or as Commit left it: a claim another ceremony recovered is left in place.
 func (c *daoFirstCredentialClaim) Release(ctx context.Context) error {
 	ctx = credentialScope(ctx)
+	if d := c.displaced; d != nil {
+		// The guarded activation never committed: give the fenced claim back.
+		restored := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: d.UserID, Pending: d.Pending, Token: d.Token, ExpiresAt: d.ExpiresAt}
+		swapped, err := c.store.claims.CompareAndSwap(ctx, c.claim, restored)
+		if err != nil && !qrdbsdk.IsDAONotFound(err) {
+			return WrapError("restore fenced first-credential claim", err)
+		}
+		if swapped {
+			c.claim, c.displaced = restored, nil
+		}
+		return nil
+	}
 	if _, err := c.store.claims.DeleteIfMatch(ctx, c.claim); err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return WrapError("drop first-credential claim", err)
 	}

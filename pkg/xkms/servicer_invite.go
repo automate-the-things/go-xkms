@@ -501,6 +501,21 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, ErrInviteUnusable
 	}
 
+	// This request won the invitation: fence the first-credential claim
+	// BEFORE the account goes active. A WebAuthn finish that recovered the
+	// claim after its lease ran out may have committed a passkey under it;
+	// fencing makes that passkey unreadable first, so no moment exists where
+	// the account is active and the competing passkey can log in (Codex
+	// round-5 P1). Release gives the claim back if the activation fails.
+	if claim != nil {
+		if err := claim.Fence(context.WithoutCancel(ctx)); err != nil {
+			if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
+				return nil, ErrInviteUnusable
+			}
+			return nil, &ErrUserOperation{Operation: "fence invited user's first-credential claim", Err: err}
+		}
+	}
+
 	// The binding and the activation are one conditional commit: an
 	// account that left pending after the check above (an administrator's
 	// disable, for one) is refused with nothing bound, and stays as the
@@ -516,7 +531,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	if claim != nil {
 		err := claim.Finalize(context.WithoutCancel(ctx))
 		if errors.Is(err, xkmswebauthn.ErrFirstCredentialClaimed) {
-			// This activation committed: take back the claim a WebAuthn finish recovered, fencing its passkey.
+			// The fence's lease ran out before this activation committed: take back the claim a WebAuthn finish recovered, fencing its passkey.
 			err = claim.Reclaim(context.WithoutCancel(ctx))
 		}
 		if err != nil {

@@ -180,12 +180,19 @@ type FirstCredentialClaim interface {
 	// recoverable after its lease. It returns ErrFirstCredentialClaimed when
 	// another ceremony recovered the claim meanwhile.
 	Finalize(ctx context.Context) error
+	// Fence makes this claim the account's committed claim again, with a
+	// fresh lease, before the activation it guards commits: a credential
+	// another ceremony committed after recovering the claim stops being
+	// readable before that activation publishes the account as active.
+	// Release after Fence gives a displaced claim back.
+	Fence(ctx context.Context) error
 	// Reclaim makes this claim the account's final claim again after its
 	// activation committed but Finalize found it recovered by another
 	// ceremony: a credential that ceremony saved stops being readable.
 	Reclaim(ctx context.Context) error
 	// Release drops the claim after a failed save. It drops only this
-	// claim, never one another ceremony recovered from it.
+	// claim, never one another ceremony recovered from it; a claim Fence
+	// displaced is restored.
 	Release(ctx context.Context) error
 }
 
