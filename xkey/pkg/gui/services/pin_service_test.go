@@ -751,7 +751,18 @@ type trackingPINBackend struct {
 	beforeChange func(current, next string)
 	// fail, when set, is returned by every change.
 	fail error
+	// failAfterChange, when set, is returned after a change was applied,
+	// as a backend does when a step after its commit fails.
+	failAfterChange error
 }
+
+// committedPINChangeError is what a backend returns when its PIN change
+// committed and a later step failed: the new PIN is in force.
+type committedPINChangeError struct{ err error }
+
+func (e *committedPINChangeError) Error() string            { return "PIN changed, then: " + e.err.Error() }
+func (e *committedPINChangeError) Unwrap() error            { return e.err }
+func (e *committedPINChangeError) PINChangeCommitted() bool { return true }
 
 func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
 	if h := m.beforeChange; h != nil {
@@ -766,7 +777,7 @@ func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
 		return errors.New("current PIN mismatch")
 	}
 	m.pin = next
-	return nil
+	return m.failAfterChange
 }
 
 func (m *trackingPINBackend) currentPIN() string {
@@ -896,6 +907,33 @@ func TestPINService_ChangeUserPIN_SealDuringRejectedChangeKeepsBarrierOnOldPIN(t
 	assert.Equal(t, "old-pin", backend.currentPIN())
 	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
 	require.NoError(t, reopened.Unseal("old-pin", "passphrase"), "barrier must still accept the PIN the backend kept")
+}
+
+// A backend that commits the new PIN and then fails a later step (the
+// TPM backend's FIDO2 hash cache) has moved the PIN: the barrier must stay
+// on the new PIN, and the error must still reach the caller.
+func TestPINService_ChangeUserPIN_CommittedChangeWithErrorKeepsBarrierOnNewPIN(t *testing.T) {
+	cacheFailed := errors.New("could not cache the FIDO2 PIN hash")
+	backend := &trackingPINBackend{
+		mockPINBackend:  mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:             "old-pin",
+		failAfterChange: &committedPINChangeError{err: cacheFailed},
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	err := svc.ChangeUserPIN("old-pin", "new-pin")
+	require.ErrorIs(t, err, cacheFailed, "the post-commit error must surface")
+	assert.NotErrorIs(t, err, ErrBarrierResealFailed)
+	assert.Equal(t, "new-pin", backend.currentPIN())
+
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	assert.Error(t, reopened.Unseal("old-pin", "passphrase"), "barrier must not open with the PIN the backend replaced")
+	reopened = NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("new-pin", "passphrase"), "barrier must open with the PIN the backend committed")
 }
 
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
