@@ -28,6 +28,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
+// ShamirProtectedShare is the share type ShamirVerifyShare takes.
+type ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
+
 // Shamir secret sharing functions.
 var (
 	// ShamirVerifyShare checks if a share is valid and consistent with other shares.
