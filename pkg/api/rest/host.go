@@ -105,6 +105,16 @@ type TokenIssuerParams struct {
 
 	// Retry customizes transient-failure retry. Nil tries once.
 	Retry RetryFunc
+
+	// SystemTenant is the tenant whose refresh subjects resolve through
+	// QRDBClient.Users() under CallContext. Empty selects
+	// DefaultWebAuthnTenant.
+	SystemTenant string
+
+	// TenantUsers returns the tenant-confined user client (auth.CeremonyUsers)
+	// a refresh of another tenant's token re-resolves its subject through
+	// (go-xkms#2319); nil, or a nil result, keeps the system resolver.
+	TenantUsers func(tenantID string) qrdbtransport.UserClient
 }
 
 // TokenIssuerBackendError reports a signing-key backend failure (key
@@ -206,6 +216,13 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		}
 		refreshStore = bindRefreshStore(qs, p.CallContext)
 		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
+		if p.TenantUsers != nil {
+			systemTenant := p.SystemTenant
+			if systemTenant == "" {
+				systemTenant = DefaultWebAuthnTenant
+			}
+			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers)
+		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
 	}
@@ -876,6 +893,8 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			QRDBClient:   hc.QRDBClient,
 			CallContext:  CallContextFunc(hc.ServiceCallContext),
 			Logger:       logger,
+			SystemTenant: hc.WebAuthnTenantID,
+			TenantUsers:  hostCeremonyUsers(hc),
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+
@@ -915,6 +934,11 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 
 	if hc.QRDBClient != nil {
 		cfg.AuthUserStore = auth.NewQRDBUserStore(hc.QRDBClient.Users())
+		// Invitation lookup and activation of a tenant account run on the
+		// tenant-confined ceremony users, as xkmsd wires them (pkg/server).
+		if ceremony := hostCeremonyUsers(hc); ceremony != nil {
+			hc.XKMSService.SetCeremonyUsers(ceremony)
+		}
 
 		if hc.WebAuthn != nil {
 			tenantID := hc.WebAuthnTenantID

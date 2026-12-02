@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -203,6 +205,34 @@ func TestTenantLogin_EmbeddedNodeInvitation(t *testing.T) {
 	id, err := jwtAuth.AuthenticateHTTP(req)
 	require.NoError(t, err)
 	require.Equal(t, "tenant-b", id.TenantID)
+
+	// (a') The pair the browser lane mints for that login refreshes: the
+	// refresh re-check resolves the tenant-b subject through the
+	// tenant-confined user client, not the system service principal that
+	// may not read tenant-b's users. The same subject claimed for another
+	// tenant is refused.
+	browserIdentity := func(tenantID string) *auth.Identity {
+		return &auth.Identity{
+			Subject:  base64.RawURLEncoding.EncodeToString(webauthn.HandleFromUserID(finished.UserID)),
+			TenantID: tenantID,
+			Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUserHandle},
+		}
+	}
+	pair, err := issuer.Mint(ctx, browserIdentity("tenant-b"))
+	require.NoError(t, err)
+	refreshed, err := issuer.Refresh(ctx, pair.RefreshToken)
+	require.NoError(t, err, "a tenant browser login's refresh must succeed on the embedded node")
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+refreshed.AccessToken)
+	id, err = jwtAuth.AuthenticateHTTP(req)
+	require.NoError(t, err)
+	require.Equal(t, "tenant-b", id.TenantID)
+	require.Equal(t, "bea", id.Metadata["username"])
+
+	foreign, err := issuer.Mint(ctx, browserIdentity("tenant-c"))
+	require.NoError(t, err)
+	_, err = issuer.Refresh(ctx, foreign.RefreshToken)
+	require.Error(t, err, "a tenant-b subject claimed for tenant-c must not refresh")
 
 	// (b) The same login naming another tenant, or the system tenant, gets
 	// decoy options and a finish that fails like a wrong assertion.

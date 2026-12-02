@@ -52,6 +52,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -141,6 +142,19 @@ func WithQRDBClient(resolve QRDBClientResolver) Option {
 func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	return func(m *Module) {
 		m.serviceContext = bind
+	}
+}
+
+// WithCeremonyUserService wires the embedded node's user service (an
+// embedded node's Node.UserService) into the self-built REST surface
+// (rest.HostConfig.CeremonyUserService): each tenant relying party, the
+// refresh of a tenant's tokens and invitation redemption then read that
+// tenant's accounts through auth.CeremonyUsers, confined to the tenant
+// (go-xkms#2319). Without it, a node that enforces authentication refuses
+// tenant login, since the service principal is a system-tenant identity.
+func WithCeremonyUserService(users func() auth.CeremonyUserService) Option {
+	return func(m *Module) {
+		m.ceremonyUserService = users
 	}
 }
 
@@ -353,6 +367,9 @@ type Module struct {
 	// serviceContext is WithServiceContext's binder, applied to every
 	// datastore the module opens (openDatastore).
 	serviceContext qrdbstorage.CallContext
+
+	// ceremonyUserService is WithCeremonyUserService's node user service.
+	ceremonyUserService func() auth.CeremonyUserService
 
 	// Host composition inputs (module_host.go): the dependencies the module
 	// builds its store-backed features from when it self-builds.
