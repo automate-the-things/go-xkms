@@ -1141,6 +1141,16 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
+		// The signature algorithm tells callers the padding scheme (PKCS#1
+		// v1.5 or PSS) and hash; the primary version is authoritative, the
+		// template stands in when the listing omits the primary.
+		if key.Primary != nil {
+			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
+		}
+		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.VersionTemplate != nil {
+			attrs.SignatureAlgorithm = signatureAlgorithm(key.VersionTemplate.Algorithm)
+		}
+
 		if attrs.KeyType == 0 {
 			switch key.Purpose {
 			case kmspb.CryptoKey_ASYMMETRIC_SIGN:
@@ -1563,6 +1573,32 @@ func rsaSignAlgorithm(attrs *types.KeyAttributes) (kmspb.CryptoKeyVersion_Crypto
 		return 0, &errs.Detail{Err: ErrUnsupportedKeySize, Detail: fmt.Sprintf("RSA key size %d", keySize)}
 	}
 	return algorithm, nil
+}
+
+// signatureAlgorithm maps a GCP KMS key version algorithm to the x509
+// signature algorithm it signs with. Non-signing algorithms, and signing
+// algorithms x509 has no identifier for, map to UnknownSignatureAlgorithm.
+func signatureAlgorithm(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) x509.SignatureAlgorithm {
+	switch algorithm {
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
+		return x509.SHA256WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512:
+		return x509.SHA512WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256:
+		return x509.SHA256WithRSAPSS
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
+		return x509.SHA512WithRSAPSS
+	case kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256:
+		return x509.ECDSAWithSHA256
+	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
+		return x509.ECDSAWithSHA384
+	default:
+		return x509.UnknownSignatureAlgorithm
+	}
 }
 
 // splitKeyName splits a GCP KMS resource name into its component parts.
