@@ -242,6 +242,11 @@ func runDeviceAttest(cmd *cobra.Command, args []string) (err error) {
 		return nil
 	}
 
+	// With an xkmsd server configured, its appraisal decides chain trust.
+	if !noVerify && resolveXKMSdURL() != "" {
+		return attestViaServer(cmd, nonce, result.Nonce, result.CertificateChain, chain)
+	}
+
 	// Verify against Google Hardware Attestation root CAs and local trust store
 	if !noVerify {
 		fmt.Println("Verification")
@@ -313,18 +318,34 @@ func runDeviceAttest(cmd *cobra.Command, args []string) (err error) {
 		printAttestationCertificateChainWithTrustInfo(chain, matchedRoot)
 
 		printKeyDescription(desc)
-
-		// With an xkmsd server configured, the chain verified above is
-		// appraised under the tenant's endorsements too.
-		if err := appraiseAndroidChainRemote(cmd, os.Stdout, result.CertificateChain); err != nil {
-			return err
-		}
 	} else {
 		// Always show full certificate chain details without verification
 		printAttestationCertificateChain(chain)
 	}
 
 	return nil
+}
+
+// attestViaServer checks the reply's liveness locally and leaves chain trust to the xkmsd appraisal.
+// Liveness holds when the leaf's attestation challenge or the device's echoed nonce is this request's nonce.
+func attestViaServer(cmd *cobra.Command, nonce, echoed []byte, chainDER [][]byte, chain []*x509.Certificate) error {
+	fmt.Println("Verification")
+	fmt.Println(strings.Repeat("=", 70))
+
+	desc, parseErr := xkms.VerifyAndroidKeyAttestation(chain, &xkms.AndroidVerifyOptions{})
+	fresh := parseErr == nil && nonceMatches(nonce, desc.AttestationChallenge)
+	if !fresh && !nonceMatches(nonce, echoed) {
+		fmt.Println("  Liveness:            FAILED (the reply does not carry this request's nonce)")
+		return &DetailError{Err: ErrDeviceAttestVerifyFailed, Detail: ": the reply does not carry this request's nonce"}
+	}
+	fmt.Println("  Liveness:            VERIFIED")
+	fmt.Println()
+
+	printAttestationCertificateChain(chain)
+	if parseErr == nil {
+		printKeyDescription(desc)
+	}
+	return appraiseAndroidChainRemote(cmd, os.Stdout, chainDER)
 }
 
 // selectDevice picks a device from config by name, or returns the default.
