@@ -18,7 +18,9 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -69,6 +71,14 @@ var _ TransparencyLog = (*tlog.Log)(nil)
 // Thread-safe: Yes (atomic store)
 func (s *XKMSService) SetTransparencyLog(l TransparencyLog) {
 	s.transparencyLog.store(l)
+}
+
+// SetPeerChainVerifier gives the service the embedded node's client-auth
+// trust pool, which resolves a caller's verified chain on a connection the
+// pool admitted (its VerifiedChains is empty there). nil leaves only chains
+// crypto/tls verified.
+func (s *XKMSService) SetPeerChainVerifier(v qrdbsdk.IssuerVerifier) {
+	s.peerChainVerifier.store(v)
 }
 
 // getTransparencyLog returns the configured log, or
@@ -222,7 +232,7 @@ func (s *XKMSService) AppendTransparencyLogExternal(ctx context.Context, req *tr
 	if err != nil {
 		return nil, err
 	}
-	id, err := callerSPIFFEID(ctx)
+	id, err := callerSPIFFEID(ctx, s.peerChainVerifier.load())
 	if err != nil {
 		return nil, err
 	}
@@ -238,13 +248,20 @@ func (s *XKMSService) AppendTransparencyLogExternal(ctx context.Context, req *tr
 // certificate chain. Only a certificate the handshake verified counts, the
 // rule peergate applies; a certificate naming no SPIFFE ID, or two, names no
 // caller.
-func callerSPIFFEID(ctx context.Context) (string, error) {
+func callerSPIFFEID(ctx context.Context, verifier qrdbsdk.IssuerVerifier) (string, error) {
 	state := auth.TLSStateFromContext(ctx)
-	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+	if state == nil || len(state.PeerCertificates) == 0 {
 		return "", &errs.Detail{Err: ErrTransparencyLogNoCallerSPIFFEID, Detail: "no verified client certificate"}
 	}
+	// A connection the node's trust pool admitted (clienttrust.Pool.Wire)
+	// carries PeerCertificates but no VerifiedChains: the pool verifies the
+	// chain here. Without a pool only a chain crypto/tls verified counts.
+	chains, err := qrdbsdk.ResolveVerifiedChains(ctx, state, verifier)
+	if err != nil || len(chains) == 0 || len(chains[0]) == 0 {
+		return "", &errs.Joined{Lead: ErrTransparencyLogNoCallerSPIFFEID, Detail: "no verified client certificate", Cause: err}
+	}
 	var found []spiffe.ID
-	for _, u := range state.VerifiedChains[0][0].URIs {
+	for _, u := range chains[0][0].URIs {
 		id, ok, err := spiffe.ParseID(u)
 		if err != nil {
 			return "", &errs.Joined{Lead: ErrTransparencyLogNoCallerSPIFFEID, Detail: "client certificate URI SAN", Cause: err}

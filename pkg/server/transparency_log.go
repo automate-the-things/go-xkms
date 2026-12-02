@@ -146,6 +146,15 @@ func (s *Server) wireTransparencyLog(svc *xkms.XKMSService) {
 	if s.tlogService != nil {
 		svc.SetTransparencyLog(s.tlogService)
 	}
+	// The node's trust pool (Pool.Wire) leaves VerifiedChains empty, so the
+	// external-append verb resolves the caller's chain through it.
+	if s.qrdbNode != nil {
+		if v, err := s.qrdbNode.IssuerVerifier(); err == nil {
+			svc.SetPeerChainVerifier(v)
+		} else {
+			s.logger.Warn("client trust pool not wired; transparency log appends accept only crypto/tls-verified chains", "error", err)
+		}
+	}
 }
 
 // SignedTreeHead returns the log's signed tree head as the service principal.

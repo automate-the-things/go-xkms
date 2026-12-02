@@ -171,6 +171,11 @@ type XKMSService struct {
 	// external entries, set by
 	// SetTransparencyLog once the server has opened the log.
 	transparencyLog subsystem[TransparencyLog]
+	// peerChainVerifier is the embedded node's dynamic client-auth trust
+	// pool, set by SetPeerChainVerifier. Its Wire leaves VerifiedChains
+	// empty on the connections it admits, so a caller's chain is resolved
+	// through it (qrdbsdk.ResolveVerifiedChains).
+	peerChainVerifier subsystem[qrdbsdk.IssuerVerifier]
 
 	// attestationVerifiers holds the hardware-attestation verifiers keyed by
 	// normalized attestation format ("tpm2", "yubikey-piv", ...). Each verifier
