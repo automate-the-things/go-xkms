@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -146,11 +147,16 @@ func TestWebAuthnStartup_PrincipalHoldsTheUsersGrant(t *testing.T) {
 	ctx, err := s.qrdbNode.ServiceContext(context.Background())
 	require.NoError(t, err)
 
+	// The daemon principal holds no users permission (the ceremonies reach
+	// users through the node's user service): raw users calls are denied.
 	var denied *qrdbsdk.PermissionDeniedError
 	_, err = ds.Client().Users().GetUserByEmail(ctx, "system", "nobody@example.com")
-	require.NotErrorAs(t, err, &denied, "the service principal reads users")
+	require.ErrorAs(t, err, &denied, "the service principal reads no users")
 	_, err = ds.Client().Users().UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: 1, Name: "renamed"})
-	require.NotErrorAs(t, err, &denied, "the service principal updates users")
+	require.ErrorAs(t, err, &denied, "the service principal updates no users")
+	for _, p := range []qrdbsdk.Permission{"users:create", "users:read", "users:update"} {
+		require.False(t, qrdbsdk.HasPermissionRoleGrant(serviceprincipal.Name, p), "the service principal holds no %s", p)
+	}
 }
 
 // TestInviteRedemption_RPTenantOverRBACNode drives a full invitation
