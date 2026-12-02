@@ -90,7 +90,9 @@ type HTTPStatusListOptions struct {
 // conforms. Hosts that cannot reach the list configure a StatusList loaded
 // from a file instead.
 type HTTPStatusList struct {
-	url      string
+	url string
+	// display is url with any password redacted, for errors and logs.
+	display  string
 	client   *http.Client
 	timeout  time.Duration
 	maxBytes int64
@@ -138,10 +140,16 @@ func NewHTTPStatusList(opts HTTPStatusListOptions) (*HTTPStatusList, error) {
 
 	u, err := url.Parse(h.url)
 	if err != nil {
+		// The parse error quotes the raw URL, so only its cause is reported.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, &errs.Detail{Err: ErrInvalidStatusListURL, Detail: err.Error()}
 	}
+	h.display = u.Redacted()
 	if u.Scheme != "https" || u.Host == "" {
-		return nil, &errs.Detail{Err: ErrInvalidStatusListURL, Detail: "not an absolute https URL: " + h.url}
+		return nil, &errs.Detail{Err: ErrInvalidStatusListURL, Detail: "not an absolute https URL: " + h.display}
 	}
 	return h, nil
 }
@@ -172,7 +180,7 @@ func (h *HTTPStatusList) Current() (*StatusList, error) {
 		list, freshUntil, err = h.download(true)
 	}
 	if err != nil {
-		return nil, &StatusListUnavailableError{Source: h.url, Cause: err}
+		return nil, &StatusListUnavailableError{Source: h.display, Cause: err}
 	}
 	h.cached.Store(&cachedStatusList{list: list, freshUntil: freshUntil})
 	return list, nil
@@ -198,7 +206,7 @@ func (h *HTTPStatusList) download(revalidate bool) (_ *StatusList, _ time.Time, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url, nil)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, redactURLError(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if revalidate {
@@ -208,7 +216,7 @@ func (h *HTTPStatusList) download(revalidate bool) (_ *StatusList, _ time.Time, 
 	requested := h.now()
 	resp, err := httpsOnlyClient(h.client).Do(req)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, redactURLError(err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -237,6 +245,20 @@ func (h *HTTPStatusList) download(revalidate bool) (_ *StatusList, _ time.Time, 
 		return nil, time.Time{}, &errs.Detail{Err: ErrStatusListStale, Detail: fmt.Sprintf("not fresh on arrival (Cache-Control %q, Expires %q, Age %q)", resp.Header.Get("Cache-Control"), resp.Header.Get("Expires"), resp.Header.Get("Age"))}
 	}
 	return list, until, nil
+}
+
+// redactURLError returns err with the URL of a wrapped *url.Error redacted.
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	redacted := *urlErr
+	redacted.URL = ""
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		redacted.URL = u.Redacted()
+	}
+	return &redacted
 }
 
 // maxStatusListRedirects is the redirect limit applied when the caller's
