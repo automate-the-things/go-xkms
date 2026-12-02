@@ -56,12 +56,11 @@ import (
 // activation is confirmed (by re-reading the account on an ambiguous
 // write) before the token is spent.
 //
-// PIV runs validate, claim, bind, activate: the certificate chain and the
-// pending account are checked first (a failure leaves the invitation
-// retryable), then the invitation is claimed with the store's single-winner
-// Redeem, so of concurrent requests only one binds a certificate. A bind or
-// activation failure after the claim fails closed: the account stays
-// pending and needs a new invitation.
+// PIV runs validate, bind and activate, redeem: the certificate chain and the
+// pending account are checked first, then the binding and the activation are
+// one conditional commit on the pending account, so of concurrent requests
+// only one binds a certificate. The invitation is redeemed only after that
+// commit: a failure before it leaves the invitation redeemable for a retry.
 //
 // Every unauthenticated lookup collapses "not found", "expired" and
 // "already redeemed" into ErrInviteUnusable (classifyInviteError): telling a
@@ -218,7 +217,7 @@ func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteReq
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.inviteUserClient().GetUser(ctx, userID)
+	u, err := s.inviteUserClient().GetUser(ctx, req.TenantID, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -257,7 +256,7 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.inviteUserClient().GetUser(ctx, userID); err != nil {
+	if _, err := s.inviteUserClient().GetUser(ctx, req.TenantID, userID); err != nil {
 		return nil, ErrInviteUnusable
 	}
 
@@ -366,7 +365,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, ErrInviteUnusable
 	}
 
-	if err := s.activateInviteUser(ctx, userID, enrolled); err != nil {
+	if err := s.activateInviteUser(ctx, req.TenantID, userID, enrolled); err != nil {
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
@@ -379,15 +378,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 }
 
 // ActivateInvitePIV completes PIV invite activation in the safe order
-// validate, claim, bind, activate: it verifies the presented certificate's
-// chain against the CA's trust roots and checks the account is still
-// pending, then claims the invitation (the store's single-winner Redeem),
-// then binds the certificate's SPKI thumbprint to the account and
-// activates it. A request that fails validation never claims, so the
-// invitation stays retryable; of concurrent requests only the one that
-// wins the claim binds. If the bind or the activation fails after the
-// claim, the request fails closed: the account stays pending and needs a
-// new invitation. Implements transport.InviteServicer.
+// validate, bind and activate, redeem: it verifies the presented
+// certificate's chain against the CA's trust roots and checks the account is
+// still pending, then binds the certificate's SPKI thumbprint to the account
+// and activates it in one conditional commit, and only then redeems the
+// invitation. Of concurrent requests only the one whose conditional commit
+// finds the account pending binds; a request that fails before that commit
+// leaves the invitation redeemable for a retry.
 func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -440,7 +437,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrPIVCertRejected{Err: err}
 	}
 
-	u, err := s.inviteUserClient().GetUser(ctx, userID)
+	u, err := s.inviteUserClient().GetUser(ctx, req.TenantID, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -492,16 +489,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		}
 	}
 
-	// Claim the invitation BEFORE anything is bound. Concurrent requests can
-	// all pass the lookup and the pending check above; the store's Redeem
-	// resolves them to exactly one winner (ErrAlreadyRedeemed for the
-	// rest), so only the winner binds its certificate.
-	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
-		releaseClaim()
-		return nil, ErrInviteUnusable
-	}
-
-	// This request won the invitation: fence the first-credential claim
+	// Fence the first-credential claim
 	// BEFORE the account goes active. A WebAuthn finish that recovered the
 	// claim after its lease ran out may have committed a passkey under it;
 	// fencing makes that passkey unreadable first, so no moment exists where
@@ -518,12 +506,14 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 
 	// The binding and the activation are one conditional commit: an
 	// account that left pending after the check above (an administrator's
-	// disable, for one) is refused with nothing bound, and stays as the
-	// administrator left it.
+	// disable, or a concurrent activation of the same invitation) is refused
+	// with nothing bound, so of concurrent requests only one binds. The
+	// invitation is redeemed only after that commit, so a failed activation
+	// leaves it redeemable.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		releaseClaim()
-		if notPending := (*qrdbuser.AccountNotPendingError)(nil); errors.As(err, &notPending) {
+		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
 			return nil, ErrInviteUnusable
 		}
 		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
@@ -537,6 +527,9 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		if err != nil {
 			return nil, &ErrUserOperation{Operation: "finalize invited user's first-credential claim", Err: err}
 		}
+	}
+	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
+		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
 }
@@ -557,13 +550,13 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 // go-quicbaas's ActivateFIDO2Finish / PIVActivator.Activate. The re-read
 // follows only the guarded write, so it can never be what activates a
 // disabled account.
-func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enrolled []byte) error {
+func (s *XKMSService) activateInviteUser(ctx context.Context, tenantID string, userID uint64, enrolled []byte) error {
 	active := string(qrdbsdk.LifecycleActive)
-	_, err := s.inviteUserClient().ActivatePendingUser(ctx, userID)
+	_, err := s.inviteUserClient().ActivatePendingUser(ctx, tenantID, userID)
 	if err == nil {
 		return nil
 	}
-	notPending := (*qrdbuser.AccountNotPendingError)(nil)
+	notPending := (*accountNotPendingError)(nil)
 	if enrolled != nil && errors.As(err, &notPending) {
 		// A resume with this same passkey, still holding the claim, may have activated the account.
 		held, hErr := s.webAuthn().InviteCredentialHeld(context.WithoutCancel(ctx), enrolled)
@@ -571,7 +564,7 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enr
 			return &ErrUserOperation{Operation: "read invite passkey claim", Err: hErr}
 		}
 		if held {
-			if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+			if u, gErr := s.inviteUserClient().GetUser(ctx, tenantID, userID); gErr == nil && u != nil && u.Lifecycle == active {
 				return nil
 			}
 		}
@@ -594,7 +587,7 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enr
 			return ErrInviteUnusable
 		}
 	}
-	if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+	if u, gErr := s.inviteUserClient().GetUser(ctx, tenantID, userID); gErr == nil && u != nil && u.Lifecycle == active {
 		return nil
 	}
 	if errors.Is(err, ErrInviteUnusable) || errors.As(err, &notPending) {
@@ -610,12 +603,40 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enr
 // account that is no longer pending is refused with
 // *qrdbuser.AccountNotPendingError and nothing is written.
 type InviteUserClient interface {
-	GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error)
-	// ActivatePendingUser moves a pending account to active.
-	ActivatePendingUser(ctx context.Context, userID uint64) (*qrdbtransport.User, error)
+	// GetUser reads a user by id within tenantID.
+	GetUser(ctx context.Context, tenantID string, id uint64) (*qrdbtransport.User, error)
+	// ActivatePendingUser moves a pending account in tenantID to active.
+	ActivatePendingUser(ctx context.Context, tenantID string, userID uint64) (*qrdbtransport.User, error)
 	// ActivateWithCertBinding binds a first certificate to a pending
-	// account holding no binding and activates it, in one commit.
+	// account in tenantID holding no binding and activates it, in one
+	// commit.
+	ActivateWithCertBinding(ctx context.Context, tenantID string, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error)
+}
+
+// contextInviteUserClient is the shape of a user client that reads the
+// tenant from ctx (the credentialed qrdb client and its test doubles).
+type contextInviteUserClient interface {
+	GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error)
+	ActivatePendingUser(ctx context.Context, userID uint64) (*qrdbtransport.User, error)
 	ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error)
+}
+
+// contextInviteUsers adapts a contextInviteUserClient to InviteUserClient
+// by binding the tenant on ctx.
+type contextInviteUsers struct {
+	users contextInviteUserClient
+}
+
+func (u contextInviteUsers) GetUser(ctx context.Context, tenantID string, id uint64) (*qrdbtransport.User, error) {
+	return u.users.GetUser(bindInviteTenant(ctx, tenantID), id)
+}
+
+func (u contextInviteUsers) ActivatePendingUser(ctx context.Context, tenantID string, userID uint64) (*qrdbtransport.User, error) {
+	return u.users.ActivatePendingUser(bindInviteTenant(ctx, tenantID), userID)
+}
+
+func (u contextInviteUsers) ActivateWithCertBinding(ctx context.Context, tenantID string, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return u.users.ActivateWithCertBinding(bindInviteTenant(ctx, tenantID), userID, thumbprint, notAfterUnix)
 }
 
 // SetInviteUserClient wires the user client the invite routes use. The
@@ -647,11 +668,14 @@ func (s *XKMSService) inviteUserClient() InviteUserClient {
 	}
 	// A plain qrdb user client has no conditional activation: the invite
 	// routes stay unconfigured rather than activate unguarded.
-	if users, ok := s.users.(InviteUserClient); ok {
-		return users
+	if users, ok := s.users.(contextInviteUserClient); ok {
+		return contextInviteUsers{users: users}
 	}
 	return nil
 }
+
+// accountNotPendingError is go-qrdb's refusal to activate an account that is not pending.
+type accountNotPendingError = qrdbuser.AccountNotPendingError
 
 // bindInviteTenant binds the tenant an invite record was found in on ctx,
 // once inviteStore.Lookup has validated it there. The invite routes are

@@ -30,8 +30,10 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
-  # The init mTLS administrator needs its certificate requested; "verify"
-  # still lets the browser connect without one (issue #2254).
+  # Request but do not require a client certificate: the suite's fixture
+  # (tests/support/passkeyAccount.ts) presents the init-ceremony admin
+  # credential (.runtime/storage/admin-cert.pem) to provision its accounts,
+  # while the browser connects without one (issue #2254).
   client_auth: verify
 
 # Composite auth, enforced: anonymous sign-up is refused (ruling 602, pending

@@ -38,7 +38,7 @@ func TestBuildTokenIssuer_MintOnAuthEnforcingNode(t *testing.T) {
 			Backend:     xkmsmocks.NewMockKeyStore(),
 			BackendName: "test",
 			QRDBClient:  node.Client(),
-			CallContext: bind,
+			CallContext: CallContextFunc(bind),
 		})
 		require.NoError(t, err)
 		pair, err := issuer.Mint(context.Background(), &auth.Identity{Subject: "alice", TenantID: "system"})

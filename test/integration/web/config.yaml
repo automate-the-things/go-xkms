@@ -28,8 +28,10 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
-  # The init mTLS administrator needs its certificate requested; "verify"
-  # still lets clients without one connect (issue #2254).
+  # Request but do not require a client certificate: the suite's fixture
+  # (tests/support/passkeyAccount.ts) presents the init-ceremony admin
+  # credential (.runtime/storage/admin-cert.pem) to provision its operators,
+  # while the browser connects without one (issue #2254).
   client_auth: verify
 
 # Composite auth, enforced: anonymous sign-up is refused (ruling 602, pending
@@ -110,9 +112,9 @@ webauthn:
   authenticator_attachment: ""
   resident_key: "preferred"
   user_verification: "preferred"
-  # Registration is closed by default (go-xkms#184). The SPA's own /register
-  # screen creates the suite's first (and only) operator, so opt in explicitly.
-  allow_public_registration: true
+  # Closed: operators are provisioned as admin and redeem an invitation, and
+  # the fixture asserts anonymous sign-up is refused.
+  allow_public_registration: false
 
 # Embedded web UI, served at the default /ui/ prefix. Requires the daemon to
 # be built with `-tags ui` AND web/dist to be staged BEFORE that build (see

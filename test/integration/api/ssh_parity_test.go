@@ -233,7 +233,7 @@ func TestXkeySSHMultiProtocol(t *testing.T) {
 				algo := algo
 				t.Run(algo.name, func(t *testing.T) {
 					home := t.TempDir()
-					keyName := "xkey-" + string(proto) + "-" + algo.name
+					keyName := "xkey-" + string(proto) + "-" + algo.name + "-" + sshRunSuffix
 					sshKeyLifecycle(t, bin, serverURL, tlsArgs, home, keyName, algo)
 				})
 			}
@@ -246,7 +246,7 @@ func TestXkeySSHMultiProtocol(t *testing.T) {
 			algo := algo
 			t.Run(algo.name, func(t *testing.T) {
 				home := t.TempDir()
-				keyName := "xkey-embedded-" + algo.name
+				keyName := "xkey-embedded-" + algo.name + "-" + sshRunSuffix
 				sshKeyLifecycle(t, bin, "", nil, home, keyName, algo)
 			})
 		}
@@ -347,7 +347,7 @@ func TestXkeySSHBackendSelection(t *testing.T) {
 				algo := algo
 				t.Run(algo.name, func(t *testing.T) {
 					home := t.TempDir()
-					keyName := "xkey-backend-" + backend + "-" + algo.name
+					keyName := "xkey-backend-" + backend + "-" + algo.name + "-" + sshRunSuffix
 					args := append(algo.genArgs("user", keyName), "--backend", backend)
 					out, errOut, err := runXkeySSH(t, bin, serverURL, tlsArgs, home, args...)
 					if err != nil {

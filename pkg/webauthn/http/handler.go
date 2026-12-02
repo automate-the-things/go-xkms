@@ -332,6 +332,10 @@ func (h *Handler) handleServiceError(w http.ResponseWriter, err error) {
 	case webauthn.IsSessionLimit(err):
 		h.writeError(w, http.StatusServiceUnavailable, ErrorCodeSessionLimit, "too many unfinished ceremonies; retry later")
 	default:
+		// A 500 is the server's failure: its cause is logged at Error so an
+		// operator at the default level sees it (ruling 973 (4)). Service
+		// errors wrap lookup and storage failures, never the challenge or a
+		// credential.
 		h.logger.Error("webauthn ceremony failed", "error", err)
 		h.writeError(w, http.StatusInternalServerError, ErrorCodeInternalError, "internal server error")
 		return

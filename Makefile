@@ -1290,7 +1290,7 @@ coverage-gate:
 # never finished on a GitHub-hosted runner, so CI runs the unit suite as
 # SHARDS jobs. Shard SHARD tests every SHARDS-th package of test-go's sorted
 # list (round robin) with test-go's flags into $(COVERAGE_DIR)/shard-$(SHARD).out.
-# make test's other parts (shell, !frost, pkcs11, web, wailsjs) run as two
+# make test's other parts (shell, !frost, pkcs11, web, wailsjs, noui) run as two
 # extras shards, SHARD=extras-nofrost and SHARD=extras-other (make
 # coverage-extras, the parts in COVERAGE_EXTRAS_$(SHARD)): in shard 1 they made
 # it run 85+ min against 22-27 for the others (#2042). On 4 pinned CPUs
@@ -1302,8 +1302,8 @@ coverage-gate:
 SHARD ?= 1
 SHARDS ?= 1
 # make test's parts beside test-go, each in one extras shard (coverage-extras).
-COVERAGE_EXTRAS_extras-nofrost := test-nofrost test-noui
-COVERAGE_EXTRAS_extras-other := test-scripts test-pkcs11 test-web check-wailsjs
+COVERAGE_EXTRAS_extras-nofrost := test-nofrost
+COVERAGE_EXTRAS_extras-other := test-scripts test-pkcs11 test-web check-wailsjs test-noui
 
 .PHONY: coverage-shard-pkgs coverage-shard coverage-extras coverage-merge
 ## coverage-shard-pkgs: Print shard SHARD of SHARDS of test-go's package list
@@ -3195,7 +3195,7 @@ devcontainer-server-wait:
 # seam (cmd/xkmsctl/fido2_virtual.go) the CLI-exec tests below need. The release
 # binary (make build / make release-*) never carries those tags. See #807.
 integration-test-fido2:
-	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration fido2 gms_pure_go codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration$(comma)fido2$(comma)codec_json)' ./test/integration/fido2/... -timeout 10m,integration-test-fido2)
+	$(call run_in_devcontainer,mkdir -p build/bin && CGO_ENABLED=0 $(GO) build -buildvcs=false -tags='$(call go_tags,integration fido2 gms_pure_go codec_cbor codec_json codec_msgpack)' -o build/bin/xkmsctl ./cmd/xkmsctl && $(GO) test -v -tags='$(call go_tags,integration fido2 $(BUILD_TAGS))' ./test/integration/fido2/... -timeout 10m,integration-test-fido2)
 
 .PHONY: integration-test-fido2-cli
 ## integration-test-fido2-cli: Run FIDO2 CLI command tests (runs in devcontainer)
@@ -5171,8 +5171,6 @@ integration-test-api-mcp:
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'MCP|Mcp' -timeout 10m"
 	@echo "$(GREEN)✓ MCP protocol integration tests complete$(RESET)"
 
-# pkcs11 is out of the api SSH backend matrix until go-xkms#2262 lets xkmsd
-# start a PIN-protected PKCS#11 backend; config.test.yaml disables it (#2183).
 .PHONY: integration-test-api-ssh
 ## integration-test-api-ssh: Run SSH multi-protocol integration tests driving the xkey CLI against xkmsd
 integration-test-api-ssh:
@@ -5181,7 +5179,7 @@ integration-test-api-ssh:
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@$(call compose_trap_cmd,$(API_COMPOSE)) ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
 	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
 
 .PHONY: integration-test-ssh-backends

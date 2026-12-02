@@ -27,9 +27,11 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
-  client_auth: "verify"
+  # As config.yaml: the fixture presents the init-ceremony admin credential;
+  # the browser connects without one.
+  client_auth: verify
 
-# Adaptive: anonymous while zero users exist, required auth afterwards.
+# Composite auth, enforced: the fixture provisions each operator as admin.
 auth:
   enabled: true
   type: "composite"
@@ -99,9 +101,9 @@ webauthn:
   authenticator_attachment: ""
   resident_key: "preferred"
   user_verification: "preferred"
-  # The same opt-in as config.yaml: the SPA's /register screen creates the
-  # operators.
-  allow_public_registration: true
+  # Closed, as config.yaml: operators are provisioned as admin and redeem an
+  # invitation, and anonymous sign-up is refused.
+  allow_public_registration: false
 
 ui:
   enabled: true

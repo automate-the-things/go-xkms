@@ -32,6 +32,6 @@ func TestModuleHost_ForwardsServiceContext(t *testing.T) {
 
 	bound, err := hc.ServiceCallContext(context.Background())
 	require.NoError(t, err)
-	require.True(t, called, "HostConfig.ServiceContext must be the module's binder")
+	require.True(t, called, "HostConfig.ServiceCallContext must be the module's binder")
 	require.Equal(t, true, bound.Value(marker{}))
 }

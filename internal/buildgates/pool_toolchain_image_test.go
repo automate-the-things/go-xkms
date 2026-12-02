@@ -298,7 +298,10 @@ func runPoolRegistry(t *testing.T, extraEnv []string, args ...string) (stdout, s
 	cmd.Env = append(stubEnv(stub),
 		"GITHUB_SERVER_URL=https://github.com", "GITHUB_REPOSITORY_OWNER=example",
 		"GITHUB_RUN_ID=1", "GITHUB_RUN_ATTEMPT=1", "CI_STACK_PREFIX=xkmsci",
-		"CI_PUBLISH=false", "CI_POOL=", "CI_REGISTRY_BACKOFF=0", "RUNNER_TEMP="+stub)
+		"CI_PUBLISH=false", "CI_REGISTRY_BACKOFF=0", "RUNNER_TEMP="+stub,
+		// The lint-gates job sets CI_POOL=true on same-repo PRs; a test
+		// opts in through extraEnv (the last value of a key wins).
+		"CI_POOL=false")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -361,6 +364,9 @@ func TestCIRegistryPoolBuildsOnceAndPushes(t *testing.T) {
 }
 
 func TestCIRegistryPoolRefusesOutsideAPool(t *testing.T) {
+	// The lint-gates job runs these tests with CI_POOL=true in its env on a
+	// same-repo PR (Codex on #2302); the helper must not inherit it.
+	t.Setenv("CI_POOL", "true")
 	_, _, calls, err := runPoolRegistry(t, []string{"CI_IMAGE_REGISTRY=reg.example:5000/ci"}, "pool", "toolchain")
 	if err == nil {
 		t.Errorf("pool ran without CI_POOL=true")

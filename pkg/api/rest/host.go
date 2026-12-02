@@ -206,13 +206,13 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 	)
 	if p.QRDBClient != nil {
 		// The store binds each call itself, so its bookkeeping stays in system storage.
-		qs, storeErr := token.NewQRDBRefreshStore(p.QRDBClient.KV(), token.WithCallContext(token.CallContext(p.CallContext)))
+		qs, storeErr := newRefreshStore(p.QRDBClient.KV(), p.CallContext)
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
 		refreshStore = qs
 		if p.NodeUsers != nil {
-			userResolver = auth.NewQRDBUserResolver(auth.NewNodeUserClient(p.NodeUsers))
+			userResolver = auth.NewNodeUserResolver(auth.NewNodeUserClient(p.NodeUsers))
 		} else {
 			userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
 		}
@@ -466,8 +466,8 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 	callContext := p.CallContext
 	if p.NodeUsers != nil {
 		users = nodeWebAuthnUsers{
-			NodeUserClient: auth.NewNodeUserClient(p.NodeUsers),
-			creator:        users,
+			TenantNodeUsers: auth.NewNodeUserClient(p.NodeUsers).InTenant(tenantID),
+			creator:         users,
 		}
 		// The node user service needs no credentials; CreateUser keeps the request's own principal.
 		callContext = nil
@@ -517,12 +517,13 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 // reads, updates and deletes run on the node's user service (the ceremony
 // routes are public, so their request context carries no qrdb credentials,
 // ruling 973), but CreateUser runs on the qrdb client, whose transport
-// checks users:create. The node's routing user service checks no
-// permission, so creating through it would let anonymous registration/begin
-// persist an account the service principal is not granted to create (CA
-// ruling 602).
+// checks users:create; the service principal holds that grant for the RP
+// ceremonies (#2409). Whether an unknown account may be created at all is
+// webauthn.allow_public_registration: with it off, registration/begin
+// refuses the account before any create. The by-id calls run in tenantID, the configured WebAuthn
+// scope, never a tenant the request chose.
 type nodeWebAuthnUsers struct {
-	*auth.NodeUserClient
+	*auth.TenantNodeUsers
 	creator webauthn.QRDBUsers
 }
 

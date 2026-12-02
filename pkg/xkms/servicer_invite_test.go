@@ -38,7 +38,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
@@ -169,7 +168,7 @@ func newInviteFixtureIn(t *testing.T, tenant string) *inviteFixture {
 	}
 	// notPending is qrdb's refusal of a conditional activation.
 	notPending := func(u *qrdbtransport.User) error {
-		return &auth.AccountNotPendingError{
+		return &accountNotPendingError{
 			ID: u.ID, Lifecycle: qrdbsdk.Lifecycle(u.Lifecycle), HasCredential: len(bindings[u.ID]) > 0,
 		}
 	}
@@ -1210,12 +1209,12 @@ type lostResponseUsers struct {
 	before func()
 }
 
-func (u *lostResponseUsers) ActivatePendingUser(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+func (u *lostResponseUsers) ActivatePendingUser(ctx context.Context, tenantID string, userID uint64) (*qrdbtransport.User, error) {
 	if hook := u.before; hook != nil {
 		u.before = nil
 		hook()
 	}
-	_, _ = u.InviteUserClient.ActivatePendingUser(ctx, userID)
+	_, _ = u.InviteUserClient.ActivatePendingUser(ctx, tenantID, userID)
 	return nil, errors.New("connection reset")
 }
 
@@ -1233,7 +1232,7 @@ func TestFinishInviteRegistration_ActivationErrorAfterPIVWonRemovesPasskey(t *te
 
 	atActivate := make(chan struct{})
 	pivDone := make(chan struct{})
-	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: f.users, before: func() {
+	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: contextInviteUsers{users: f.users}, before: func() {
 		close(atActivate)
 		<-pivDone
 	}})
@@ -1292,7 +1291,7 @@ func TestFinishInviteRegistration_ActivationErrorAfterPIVWonRemovesPasskey(t *te
 func TestFinishInviteRegistration_LostActivationResponseKeepsWinningPasskey(t *testing.T) {
 	f := newInviteFixture(t)
 	token := f.mintInvite(t)
-	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: f.users})
+	f.svc.SetInviteUserClient(&lostResponseUsers{InviteUserClient: contextInviteUsers{users: f.users}})
 
 	begin, err := f.beginRegistration(inviteFixtureTenant, token)
 	require.NoError(t, err)
@@ -1303,6 +1302,40 @@ func TestFinishInviteRegistration_LostActivationResponseKeepsWinningPasskey(t *t
 	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
 	require.NoError(t, err)
 	assert.Len(t, creds, 1, "the winning passkey stays")
+}
+
+// An activation that fails after the invitation was claimed must leave the
+// invitation redeemable: a retry with the same token activates the account.
+func TestActivateInvitePIV_ActivationFailureLeavesInvitationRedeemable(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	activate := f.users.activateWithCertBinding
+	failed := false
+	f.users.activateWithCertBinding = func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+		if !failed {
+			failed = true
+			return nil, errors.New("injected: activation not committed")
+		}
+		return activate(ctx, userID, thumbprint, notAfterUnix)
+	}
+
+	_, err = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.Error(t, err, "the injected activation failure must surface")
+	f.requirePendingUnredeemed(t, token, inviteFixtureQRDBUserID)
+
+	result, err := f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.NoError(t, err, "a retry with the same invitation must activate")
+	assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), f.lifecycle(t, inviteFixtureQRDBUserID))
+	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1, "exactly one certificate may be bound")
+
+	_, err = f.getInvite(inviteFixtureTenant, token)
+	require.ErrorIs(t, err, ErrInviteUnusable, "the activated invitation must be consumed")
 }
 
 // A request whose chain fails verification does not claim the invitation:
@@ -1359,7 +1392,7 @@ func TestActivateInvitePIV_RefusesCertificateOfAnotherTenant(t *testing.T) {
 
 	_, err = f.getInvite(tenant, token)
 	require.NoError(t, err, "a refused certificate must not spend the invitation")
-	u, err := f.svc.inviteUserClient().GetUser(bindInviteTenant(context.Background(), tenant), inviteFixtureQRDBUserID)
+	u, err := f.svc.inviteUserClient().GetUser(context.Background(), tenant, inviteFixtureQRDBUserID)
 	require.NoError(t, err)
 	assert.Equal(t, string(qrdbsdk.LifecyclePending), u.Lifecycle, "the account must stay pending")
 

@@ -1042,9 +1042,10 @@ func (tpm *TPM2) LoadKeyPair(
 			slog.String("cn", keyAttrs.CN))
 		return nil, err
 	}
-	// A recovery that lost its fence and stopped before putting back what it displaced left that blob inside its private fence.
-	priv = keyPairDisplacedPrivate(priv)
 	tpm.logger.Debug("tpm: LoadKeyPair - loaded private blob", slog.Int("bytes", len(priv)))
+	if priv, err = tpm.restoreFencedPrivate(keyAttrs, backend, priv); err != nil {
+		return nil, err
+	}
 	if err := checkLoadAreaSizes(pub, priv); err != nil {
 		return nil, err
 	}
@@ -1255,26 +1256,33 @@ func isKeyPairRecoveryFence(pub []byte) bool {
 	return bytes.HasPrefix(pub, keyPairRecoveryFence)
 }
 
-// keyPairPrivateRecoveryFence prefixes a recovery's private fence: the
-// recovery's nonce followed by the private blob it displaced.
-var keyPairPrivateRecoveryFence = []byte("xkms-tpm2-key-pair-private-recovery\x00")
+// keyPairFenceNonceSize is the length of the nonce that makes each fence unique.
+const keyPairFenceNonceSize = 16
 
-// keyPairPrivateFence builds the private fence of the recovery holding nonce
-// over the displaced private blob.
-func keyPairPrivateFence(nonce, displaced []byte) []byte {
-	out := make([]byte, 0, len(keyPairPrivateRecoveryFence)+len(nonce)+len(displaced))
-	out = append(out, keyPairPrivateRecoveryFence...)
-	out = append(out, nonce...)
-	return append(out, displaced...)
-}
-
-// keyPairDisplacedPrivate returns the private blob a private fence displaced,
-// or priv itself when it is not a fence.
-func keyPairDisplacedPrivate(priv []byte) []byte {
-	if !bytes.HasPrefix(priv, keyPairPrivateRecoveryFence) || len(priv) < len(keyPairPrivateRecoveryFence)+16 {
-		return priv
+// restoreFencedPrivate returns the private bytes a recovery's private-slot
+// fence record replaced, for a key whose public blob is real. Only a stale
+// recovery's write over a published pair leaves such a record; the replaced
+// bytes are that pair's private blob, and they are written back when the
+// blob store allows a conditional write.
+func (tpm *TPM2) restoreFencedPrivate(keyAttrs *types.KeyAttributes, backend store.KeyBackend, priv []byte) ([]byte, error) {
+	if !isKeyPairRecoveryFence(priv) {
+		return priv, nil
 	}
-	return priv[len(keyPairPrivateRecoveryFence)+16:]
+	headerLen := len(keyPairRecoveryFence) + keyPairFenceNonceSize
+	if len(priv) <= headerLen || isKeyPairRecoveryFence(priv[headerLen:]) {
+		return nil, fmt.Errorf("%w: key pair %q is incomplete (its private blob is a recovery fence)",
+			store.ErrBlobNotFound, keyAttrs.CN)
+	}
+	replaced := bytes.Clone(priv[headerLen:])
+	if cas, ok := backend.(store.ConditionalKeyBackend); ok {
+		if _, err := cas.CompareAndSwap(keyAttrs, store.FSEXT_PRIVATE_BLOB, priv, replaced); err != nil {
+			tpm.logger.Debug("tpm: LoadKeyPair - restoring the fenced private blob failed",
+				slog.String("error", err.Error()), slog.String("cn", keyAttrs.CN))
+		}
+	}
+	tpm.logger.Warn("tpm: restored a key pair's private blob over a stale recovery fence",
+		slog.String("cn", keyAttrs.CN))
+	return replaced, nil
 }
 
 // recoverKeyPair replaces an incomplete key pair (a private blob without a
@@ -1315,11 +1323,22 @@ func (tpm *TPM2) recoverKeyPair(
 		return errors.Join(exists, ErrKeyPairRecoveryUnsupported)
 	}
 
-	nonce := make([]byte, 16)
+	// The private blob is read before the claim: a recovery that took this
+	// one's fence over replaced it after its own claim, so the swap below
+	// fails for the recovery that lost the fence.
+	current, err := cas.Get(keyAttrs, store.FSEXT_PRIVATE_BLOB)
+	if err != nil {
+		return errors.Join(exists, err)
+	}
+
+	nonce := make([]byte, keyPairFenceNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
 	fence := append(append([]byte{}, keyPairRecoveryFence...), nonce...)
+	// The private slot's fence record keeps the bytes it replaces: a stale
+	// write over a pair another recovery published leaves that pair loadable.
+	privateFence := append(append([]byte{}, fence...), current...)
 
 	if err := claimKeyPairFence(keyAttrs, cas, fence, exists); err != nil {
 		return err
@@ -1327,31 +1346,21 @@ func (tpm *TPM2) recoverKeyPair(
 	tpm.logger.Warn("tpm: replacing an incomplete key pair (private blob without public blob)",
 		slog.String("cn", keyAttrs.CN))
 
-	// The private blob is first swapped for this recovery's own private
-	// fence, which no other writer can reproduce, and only then checked
-	// against the public fence: a recovery that lost its public fence after
-	// reading the private blob (a winner may since have published the same
-	// private bytes) puts back what it displaced and never writes its own.
-	current, err := cas.Get(keyAttrs, store.FSEXT_PRIVATE_BLOB)
-	if err != nil {
-		return errors.Join(exists, err)
-	}
-	displaced := keyPairDisplacedPrivate(current)
-	privFence := keyPairPrivateFence(nonce, displaced)
-	if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, current, privFence, exists); err != nil {
+	// The fence stays on a failed write: the next create-only save takes the
+	// pair over. The private blob first takes this recovery's own fence, so a
+	// winner that stored the bytes read above again is told apart from them.
+	if err := ownKeyPairFence(keyAttrs, cas, fence, exists); err != nil {
 		return err
 	}
-	pub, err := cas.Get(keyAttrs, store.FSEXT_PUBLIC_BLOB)
-	if err != nil || !bytes.Equal(pub, fence) {
-		if _, rerr := cas.CompareAndSwap(keyAttrs, store.FSEXT_PRIVATE_BLOB, privFence, displaced); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
-		return errors.Join(exists, err)
+	if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, current, privateFence, exists); err != nil {
+		return err
 	}
-
-	// The fences stay on a failed write: the next create-only save takes the
-	// pair over.
-	if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, privFence, outPrivate.Buffer, exists); err != nil {
+	if err := ownKeyPairFence(keyAttrs, cas, fence, exists); err != nil {
+		// Another recovery published or took the fence over: give back the
+		// private bytes this recovery replaced.
+		return errors.Join(err, swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, privateFence, current, nil))
+	}
+	if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, privateFence, outPrivate.Buffer, exists); err != nil {
 		return err
 	}
 	return swapBlob(keyAttrs, cas, store.FSEXT_PUBLIC_BLOB, fence, outPublic.Bytes(), exists)
@@ -1381,6 +1390,18 @@ func claimKeyPairFence(keyAttrs *types.KeyAttributes, backend store.ConditionalK
 	// An earlier recovery never finished, or is still running: take its
 	// fence over, unless another recovery took it, or published, first.
 	return swapBlob(keyAttrs, backend, store.FSEXT_PUBLIC_BLOB, pub, fence, exists)
+}
+
+// ownKeyPairFence returns exists unless the public blob is still fence.
+func ownKeyPairFence(keyAttrs *types.KeyAttributes, backend store.ConditionalKeyBackend, fence []byte, exists error) error {
+	pub, err := backend.Get(keyAttrs, store.FSEXT_PUBLIC_BLOB)
+	if err != nil {
+		return errors.Join(exists, err)
+	}
+	if !bytes.Equal(pub, fence) {
+		return exists
+	}
+	return nil
 }
 
 // swapBlob replaces the ext blob with data only while it still holds

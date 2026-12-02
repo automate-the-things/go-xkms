@@ -119,7 +119,7 @@ func TestWebAuthnCeremony_NonSystemTenantOverRBACNode(t *testing.T) {
 	_, err = svc.FinishInviteRegistration(ctx, sessionID, handle, parsedAtt)
 	require.NoError(t, err, "finish registration in a non-system tenant")
 	// As xkms activates an invited account: on the invitation's tenant.
-	_, err = users.UpdateUser(qrdbsdk.ContextWithTenant(ctx, tenantID), &qrdbtransport.UpdateUserRequest{ID: invitee.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
+	_, err = users.UpdateUser(ctx, tenantID, &qrdbtransport.UpdateUserRequest{ID: invitee.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
 	require.NoError(t, err, "activate the invited account in a non-system tenant")
 
 	assertion, sessionID, err := svc.BeginLoginForEmail(ctx, email)
@@ -138,11 +138,8 @@ func TestWebAuthnCeremony_NonSystemTenantOverRBACNode(t *testing.T) {
 	require.NotEmpty(t, pair.AccessToken)
 }
 
-// TestWebAuthnStartup_PrincipalGainsNoUserPermission: building WebAuthn over
-// the embedded node leaves the service principal's grant as it was. Its
-// service context still cannot read or update a user, so the ceremonies
-// above reach users through the node's user service, never the principal.
-func TestWebAuthnStartup_PrincipalGainsNoUserPermission(t *testing.T) {
+// TestWebAuthnStartup_PrincipalHoldsTheUsersGrant checks the service principal's service context reads users through main's users grant.
+func TestWebAuthnStartup_PrincipalHoldsTheUsersGrant(t *testing.T) {
 	s := tenantCeremonyNode(t, "acme-principal")
 	ds := s.datastore.Load()
 	require.NotNil(t, ds)
@@ -151,9 +148,9 @@ func TestWebAuthnStartup_PrincipalGainsNoUserPermission(t *testing.T) {
 
 	var denied *qrdbsdk.PermissionDeniedError
 	_, err = ds.Client().Users().GetUserByEmail(ctx, "system", "nobody@example.com")
-	require.ErrorAs(t, err, &denied, "the service principal reads users")
+	require.NotErrorAs(t, err, &denied, "the service principal reads users")
 	_, err = ds.Client().Users().UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: 1, Name: "renamed"})
-	require.ErrorAs(t, err, &denied, "the service principal updates users")
+	require.NotErrorAs(t, err, &denied, "the service principal updates users")
 }
 
 // TestInviteRedemption_RPTenantOverRBACNode drives a full invitation

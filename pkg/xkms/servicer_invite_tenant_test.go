@@ -22,7 +22,7 @@ func TestGetInvite_NonSystemTenantBindsInviteTenant(t *testing.T) {
 	const tenantID = "acme"
 	f := newInviteFixture(t)
 	f.users.getUser = func(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
-		if got, _ := qrdbsdk.TenantFromContext(ctx); got != tenantID || id != inviteFixtureQRDBUserID {
+		if got := inviteCallerTenant(ctx); got != tenantID || id != inviteFixtureQRDBUserID {
 			return nil, &qrdbtransport.UserNotFoundError{ID: id}
 		}
 		return &qrdbtransport.User{ID: id, Email: inviteFixtureEmail, Name: "Invitee", TenantID: tenantID}, nil

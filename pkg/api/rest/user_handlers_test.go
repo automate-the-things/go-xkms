@@ -139,12 +139,21 @@ func (m *restMockUserClient) ActivatePendingUser(ctx context.Context, userID uin
 	if m.activatePendingUser != nil {
 		return m.activatePendingUser(ctx, userID)
 	}
+	if m.updateUser != nil {
+		return m.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: "active"})
+	}
 	return nil, errors.New("mock: ActivatePendingUser not configured")
 }
 
 func (m *restMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
 	if m.activateWithCertBinding != nil {
 		return m.activateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+	}
+	if m.addCertBinding != nil && m.updateUser != nil {
+		if _, err := m.addCertBinding(ctx, userID, thumbprint, notAfterUnix); err != nil {
+			return nil, err
+		}
+		return m.ActivatePendingUser(ctx, userID)
 	}
 	return nil, errors.New("mock: ActivateWithCertBinding not configured")
 }

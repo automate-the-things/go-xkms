@@ -187,7 +187,7 @@ func enrolInvitedPasskey(t *testing.T, node *qrdbnode.Node, svc *webauthn.Servic
 	require.NoError(t, err)
 	user, err := svc.FinishInviteRegistration(ctx, sessionID, handle, attestation)
 	require.NoError(t, err)
-	_, err = auth.NewNodeUserClient(node).ActivatePendingUser(qrdbsdk.ContextWithTenant(ctx, rest.DefaultWebAuthnTenant), pending.ID)
+	_, err = auth.NewNodeUserClient(node).ActivatePendingUser(qrdbsdk.ContextWithTenant(ctx, rest.DefaultWebAuthnTenant), rest.DefaultWebAuthnTenant, pending.ID)
 	require.NoError(t, err)
 	return authenticator, user
 }

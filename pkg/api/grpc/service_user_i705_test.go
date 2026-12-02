@@ -154,6 +154,15 @@ func (f *grpcFakeUserClient) UnsuspendUser(_ context.Context, id uint64) error {
 	return f.setLifecycle(id, "active")
 }
 
+func (f *grpcFakeUserClient) setLifecycle(id uint64, lifecycle string) error {
+	u, ok := f.byID[id]
+	if !ok {
+		return &qrdbtransport.UserNotFoundError{ID: id}
+	}
+	u.Lifecycle = lifecycle
+	return nil
+}
+
 // ActivatePendingUser is the guarded pending-to-active transition: only a
 // pending account becomes active; any other lifecycle or an unknown id is an
 // error.
@@ -169,8 +178,8 @@ func (f *grpcFakeUserClient) ActivatePendingUser(_ context.Context, userID uint6
 	return u, nil
 }
 
-// ActivateWithCertBinding binds the first certificate of a pending account
-// and activates it, under the same guard as ActivatePendingUser.
+// ActivateWithCertBinding binds the first certificate of a pending account and
+// activates it, under the same guard as ActivatePendingUser.
 func (f *grpcFakeUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
 	if _, err := f.AddCertBinding(ctx, userID, thumbprint, notAfterUnix); err != nil {
 		return nil, err
@@ -178,16 +187,12 @@ func (f *grpcFakeUserClient) ActivateWithCertBinding(ctx context.Context, userID
 	return f.ActivatePendingUser(ctx, userID)
 }
 
-var _ xkms.InviteUserClient = (*grpcFakeUserClient)(nil)
-
-func (f *grpcFakeUserClient) setLifecycle(id uint64, lifecycle string) error {
-	u, ok := f.byID[id]
-	if !ok {
-		return &qrdbtransport.UserNotFoundError{ID: id}
-	}
-	u.Lifecycle = lifecycle
-	return nil
-}
+// The invite routes adapt such a client by binding the invite's tenant on ctx
+// (servicer_invite.go contextInviteUsers).
+var _ interface {
+	ActivatePendingUser(context.Context, uint64) (*qrdbtransport.User, error)
+	ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error)
+} = (*grpcFakeUserClient)(nil)
 
 // grpcFakeRoleClient is an in-memory qrdbtransport.RoleClient covering only
 // ListRoles, the one method the xkms user servicer calls to resolve a role
