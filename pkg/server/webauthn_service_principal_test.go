@@ -15,6 +15,8 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
@@ -75,26 +78,69 @@ func TestWebAuthnService_RegistersOnAuthenticatingNode(t *testing.T) {
 	require.NoError(t, s.initializeWebAuthnService())
 	require.NotNil(t, s.webauthnService)
 
+	// A signed-in session adding a passkey is a registration path the
+	// invite-only default allows; the test binds the session's identity the
+	// way the auth middleware does.
+	var signedIn *auth.Identity
 	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if signedIn != nil {
+				req = req.WithContext(auth.WithIdentity(req.Context(), signedIn))
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	handler := wahttp.NewHandler(s.webauthnService)
 	r.Route("/api/v1/webauthn", func(r chi.Router) {
-		wahttp.MountChi(r, wahttp.NewHandler(s.webauthnService))
+		wahttp.MountChi(r, handler)
+		r.Post("/credentials/begin", handler.BeginAddCredential)
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 
-	// The service runs with the node's service call context, so the call reaches qrdb and the principal's users grant answers it.
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/webauthn/registration/begin",
-		strings.NewReader(`{"email":"alice@example.com","display_name":"Alice"}`))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
+	post := func(path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(raw)
+	}
 
-	assert.NotEqual(t, http.StatusInternalServerError, resp.StatusCode, "registration/begin: %s", body)
-	require.Equal(t, http.StatusOK, resp.StatusCode, "registration/begin: %s", body)
-	assert.NotContains(t, string(body), "unauthenticated")
+	// Registration is invite-only by default: the anonymous begin is the
+	// documented refusal, never a 500 or an unauthenticated node error.
+	code, body := post("/api/v1/webauthn/registration/begin", `{"email":"alice@example.com","display_name":"Alice"}`)
+	require.Equal(t, http.StatusForbidden, code, "anonymous registration/begin: %s", body)
+	assert.Contains(t, body, wahttp.ErrorCodeRegistrationRefused)
+	assert.NotContains(t, body, "unauthenticated")
+
+	// The service runs with the node's service call context, so a signed-in
+	// account's add-a-passkey begin reaches qrdb and registers on the node.
+	u, err := node.UserService().CreateUser(context.Background(), &qrdbsdk.CreateUserRequest{
+		Username: "carol@example.com",
+		Email:    "carol@example.com",
+		Name:     "Carol",
+	})
+	require.NoError(t, err)
+	var raw [8]byte
+	binary.BigEndian.PutUint64(raw[:], u.ID)
+	signedIn = &auth.Identity{
+		Subject:  base64.RawURLEncoding.EncodeToString(raw[:]),
+		TenantID: qrdbsdk.SystemTenantID,
+		Metadata: map[string]string{
+			auth.SubjectKindMetadataKey: auth.SubjectKindUserHandle,
+			"username":                  "carol@example.com",
+			"email":                     "carol@example.com",
+		},
+	}
+	code, body = post("/api/v1/webauthn/credentials/begin", ``)
+	assert.NotEqual(t, http.StatusInternalServerError, code, "credentials/begin: %s", body)
+	require.Equal(t, http.StatusOK, code, "credentials/begin: %s", body)
+	assert.NotContains(t, body, "unauthenticated")
 }
