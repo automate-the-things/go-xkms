@@ -24917,12 +24917,9 @@ func (x *SigningKeyResolution) GetDefault() bool {
 
 // SignReleaseCoRIMRequest is an unsigned CoRIM (CBOR) of a repository.
 type SignReleaseCoRIMRequest struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	Corim      []byte                 `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
-	// signer_name is the signer entity of the COSE envelope; empty names the
-	// repository.
-	SignerName    string `protobuf:"bytes,3,opt,name=signer_name,json=signerName,proto3" json:"signer_name,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	Corim         []byte                 `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -24969,13 +24966,6 @@ func (x *SignReleaseCoRIMRequest) GetCorim() []byte {
 		return x.Corim
 	}
 	return nil
-}
-
-func (x *SignReleaseCoRIMRequest) GetSignerName() string {
-	if x != nil {
-		return x.SignerName
-	}
-	return ""
 }
 
 // SignReleaseCoRIMResponse is the COSE_Sign1 signed CoRIM and its key.
@@ -29208,14 +29198,12 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"repository\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x03 \x01(\tR\abackend\x12\x18\n" +
-	"\adefault\x18\x04 \x01(\bR\adefault\"p\n" +
+	"\adefault\x18\x04 \x01(\bR\adefault\"b\n" +
 	"\x17SignReleaseCoRIMRequest\x12\x1e\n" +
 	"\n" +
 	"repository\x18\x01 \x01(\tR\n" +
 	"repository\x12\x14\n" +
-	"\x05corim\x18\x02 \x01(\fR\x05corim\x12\x1f\n" +
-	"\vsigner_name\x18\x03 \x01(\tR\n" +
-	"signerName\"n\n" +
+	"\x05corim\x18\x02 \x01(\fR\x05corimJ\x04\b\x03\x10\x04R\vsigner_name\"n\n" +
 	"\x18SignReleaseCoRIMResponse\x12!\n" +
 	"\fsigned_corim\x18\x01 \x01(\fR\vsignedCorim\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x18\n" +

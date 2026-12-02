@@ -45,7 +45,6 @@ Example:
 	Args: cobra.ExactArgs(2),
 	Run: func(cmd *cobra.Command, args []string) {
 		fr := newFlagReader(cmd)
-		signer := fr.String("signer")
 		outPath := fr.String("out")
 		if err := fr.Err(); err != nil {
 			handleError(err)
@@ -57,7 +56,7 @@ Example:
 			return
 		}
 		cfg := getConfig()
-		req := &client.SignReleaseCoRIMRequest{Repository: args[0], CoRIM: corim, SignerName: signer}
+		req := &client.SignReleaseCoRIMRequest{Repository: args[0], CoRIM: corim}
 		runClientCall(cfg, "Signing a release CoRIM for "+args[0], ErrSignReleaseCoRIMFailed, func(ctx context.Context, cl client.Client) (any, error) {
 			return cl.SignReleaseCoRIM(ctx, req)
 		}, func(p *Printer, result any) { printReleaseCoRIM(p, result, outPath) })
@@ -254,6 +253,5 @@ func init() {
 	keySigningKeyCmd.AddCommand(keySigningKeySignCmd, keySigningKeySetCmd, keySigningKeyGetCmd,
 		keySigningKeyListCmd, keySigningKeyDeleteCmd, keySigningKeyResolveCmd)
 	keySigningKeySetCmd.Flags().String("key-backend", "", "Backend of the key (default: the tenant's default backend)")
-	keySigningKeySignCmd.Flags().String("signer", "", "corim-meta signer name (default: the repository)")
 	keySigningKeySignCmd.Flags().String("out", "", "Write the signed CoRIM to this file instead of printing it")
 }

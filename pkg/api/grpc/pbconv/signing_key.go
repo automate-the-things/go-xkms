@@ -93,7 +93,7 @@ func ResolveSigningKeyRequestFromProto(r *pb.ResolveSigningKeyRequest) *transpor
 
 // SignReleaseCoRIMRequestFromProto converts a signing request.
 func SignReleaseCoRIMRequestFromProto(r *pb.SignReleaseCoRIMRequest) *transport.SignReleaseCoRIMRequest {
-	return &transport.SignReleaseCoRIMRequest{Repository: r.GetRepository(), CoRIM: r.GetCorim(), SignerName: r.GetSignerName()}
+	return &transport.SignReleaseCoRIMRequest{Repository: r.GetRepository(), CoRIM: r.GetCorim()}
 }
 
 // SignReleaseCoRIMResponseToProto converts a signed CoRIM.
@@ -200,7 +200,7 @@ func (c SigningKeyClient) SignReleaseCoRIM(ctx context.Context, req *transport.S
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.SignReleaseCoRIM(ctx, &pb.SignReleaseCoRIMRequest{Repository: req.Repository, Corim: req.CoRIM, SignerName: req.SignerName})
+	resp, err := c.Client.SignReleaseCoRIM(ctx, &pb.SignReleaseCoRIMRequest{Repository: req.Repository, Corim: req.CoRIM})
 	if err != nil {
 		return nil, err
 	}

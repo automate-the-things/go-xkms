@@ -4639,9 +4639,9 @@ message SigningKeyResolution {
 message SignReleaseCoRIMRequest {
   string repository = 1;
   bytes corim = 2;
-  // signer_name is the signer entity of the COSE envelope; empty names the
-  // repository.
-  string signer_name = 3;
+  // The signer entity of the COSE envelope is the repository.
+  reserved 3;
+  reserved "signer_name";
 }
 
 // SignReleaseCoRIMResponse is the COSE_Sign1 signed CoRIM and its key.
