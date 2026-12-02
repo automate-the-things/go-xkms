@@ -291,6 +291,8 @@ type CA struct {
 	revocationStore storage.Backend
 	// revocationLogMu serialises completion of pending revocation-log appends.
 	revocationLogMu sync.Mutex
+	// revocationLogAppended holds the claims this CA appended but has not cleared yet.
+	revocationLogAppended map[string]struct{}
 
 	// Serial number generator
 	serialGen SerialGenerator

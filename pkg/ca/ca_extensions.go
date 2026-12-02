@@ -21,7 +21,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -713,8 +715,10 @@ type persistedRevocation struct {
 	DeletedKeys bool      `json:"deleted_keys"`
 	// LogPending marks a revocation whose transparency-log append has not completed.
 	LogPending bool `json:"log_pending,omitempty"`
-	// LogClaimed marks a pending revocation whose log append one completer has claimed.
-	LogClaimed bool `json:"log_claimed,omitempty"`
+	// LogClaim names the completer that holds the pending log append until LogClaimUntil.
+	LogClaim string `json:"log_claim,omitempty"`
+	// LogClaimUntil is when LogClaim lapses and another completer may take the append over.
+	LogClaimUntil time.Time `json:"log_claim_until,omitzero"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -841,9 +845,11 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 // record and clears the flag; completed is false when nothing was pending.
 //
 // A completer first claims the record with a compare-and-swap, so of several
-// completers (on one node or many) only the claimer appends. A record found
-// already claimed is treated as appended and only has its flag cleared, so a
-// retry after a failed clear appends nothing a second time.
+// completers (on one node or many) only the claimer appends. The claim is a
+// lease: a live claim held by another completer is left alone, a lapsed one is
+// taken over and appended again, and a failed append releases it. A claim this
+// CA already appended under is only cleared, so a retry after a failed clear
+// appends nothing a second time.
 func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (completed bool, err error) {
 	ca.revocationLogMu.Lock()
 	defer ca.revocationLogMu.Unlock()
@@ -859,12 +865,28 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 	if !rec.LogPending {
 		return false, nil
 	}
-	if rec.LogClaimed {
-		return true, ca.clearRevocationLogPending(ctx, serial, data, rec)
+	now := ca.now()
+	if rec.LogClaim != "" {
+		if _, appended := ca.revocationLogAppended[rec.LogClaim]; appended {
+			// This CA appended under the claim; only clearing the flags is left.
+			if err := ca.clearRevocationLogPending(ctx, serial, data, rec); err != nil {
+				return false, err
+			}
+			delete(ca.revocationLogAppended, rec.LogClaim)
+			return true, nil
+		}
+		if now.Before(rec.LogClaimUntil) {
+			// A live claim belongs to a completer that is still appending.
+			return true, nil
+		}
 	}
 
+	claimID, err := newRevocationLogClaimID()
+	if err != nil {
+		return false, err
+	}
 	claimed := rec
-	claimed.LogClaimed = true
+	claimed.LogClaim, claimed.LogClaimUntil = claimID, now.Add(revocationLogClaimLease)
 	claimedData, err := json.Marshal(claimed)
 	if err != nil {
 		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
@@ -882,13 +904,39 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		Serial: serial.Text(16),
 		Reason: RevocationReasonName(rec.Reason),
 	}); err != nil {
-		// Release the claim so a later retry appends the entry.
-		if _, releaseErr := ca.swapRevocation(ctx, serial, claimedData, data); releaseErr != nil {
+		// Release the claim so a retry appends at once; an unreleased claim lapses at LogClaimUntil.
+		released := rec
+		released.LogClaim, released.LogClaimUntil = "", time.Time{}
+		releasedData, marshalErr := json.Marshal(released)
+		if marshalErr != nil {
+			return false, errors.Join(err, marshalErr)
+		}
+		if _, releaseErr := ca.swapRevocation(ctx, serial, claimedData, releasedData); releaseErr != nil {
 			return false, errors.Join(err, releaseErr)
 		}
 		return false, err
 	}
-	return true, ca.clearRevocationLogPending(ctx, serial, claimedData, claimed)
+	if ca.revocationLogAppended == nil {
+		ca.revocationLogAppended = make(map[string]struct{})
+	}
+	ca.revocationLogAppended[claimID] = struct{}{}
+	if err := ca.clearRevocationLogPending(ctx, serial, claimedData, claimed); err != nil {
+		return false, err
+	}
+	delete(ca.revocationLogAppended, claimID)
+	return true, nil
+}
+
+// revocationLogClaimLease bounds how long a claimed revocation-log append blocks other completers.
+const revocationLogClaimLease = 5 * time.Minute
+
+// newRevocationLogClaimID returns a random identifier for one revocation-log claim.
+func newRevocationLogClaimID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("revocation-log claim id: %v", err)}
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // decodeRevocation parses a stored revocation record.
@@ -903,7 +951,7 @@ func decodeRevocation(serial *big.Int, data []byte) (persistedRevocation, error)
 // clearRevocationLogPending swaps the stored record data for rec with its log
 // flags cleared; a record another completer already changed is left as it is.
 func (ca *CA) clearRevocationLogPending(ctx context.Context, serial *big.Int, data []byte, rec persistedRevocation) error {
-	rec.LogPending, rec.LogClaimed = false, false
+	rec.LogPending, rec.LogClaim, rec.LogClaimUntil = false, "", time.Time{}
 	buf, err := json.Marshal(rec)
 	if err != nil {
 		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
