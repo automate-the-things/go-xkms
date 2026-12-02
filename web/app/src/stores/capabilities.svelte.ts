@@ -24,7 +24,7 @@
 
 import { sessionStore } from "./session.svelte.ts";
 
-export type CapabilityFlag = "ca" | "ssh" | "tenants" | "passwords" | "webauthn" | "frost" | "tpm_policies";
+export type CapabilityFlag = "ca" | "ssh" | "tenants" | "passwords" | "webauthn" | "frost" | "tpm_policies" | "trust_roots";
 
 /** Disabled state of each gated subsystem: what is off and how to turn it on. */
 export const SUBSYSTEM_OFF: Readonly<Record<CapabilityFlag, { title: string; setting: string }>> = {
@@ -56,6 +56,10 @@ export const SUBSYSTEM_OFF: Readonly<Record<CapabilityFlag, { title: string; set
     title: "TPM policy management is off on this server.",
     setting: "xkmsd composes the TPM policy service from a TPM2 backend and its storage; configure both in xkmsd.yaml.",
   },
+  trust_roots: {
+    title: "Trust root management is off on this server.",
+    setting: "xkmsd composes the trust-root store from its storage (DAO factory); configure storage in xkmsd.yaml.",
+  },
 };
 
 /** Router name -> the capability flag (or every flag) its view's routes need. */
@@ -81,6 +85,7 @@ export const ROUTE_CAPABILITY: Readonly<Record<string, CapabilityFlag | readonly
   // The !frost build answers the FROST routes with 501 (handlers_frost_stub.go).
   frost: "frost",
   frostKeyImport: "frost",
+  trustRoots: "trust_roots",
 };
 
 /** The flag that gates a route, when the session reports it explicitly false. */

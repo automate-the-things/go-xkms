@@ -689,7 +689,7 @@ func (s *Server) capabilityFlags() map[string]bool {
 		"ssh":              s.hasSSH(),
 		"frost":            frostEnabled,
 		"cluster":          s.xkmsService != nil && s.xkmsService.Clustered(),
-		"trust_roots":      s.trustRootHandlers != nil,
+		"trust_roots":      s.trustRootHandlers != nil && s.xkmsService != nil && s.xkmsService.TrustRootStore() != nil,
 	}
 }
 
