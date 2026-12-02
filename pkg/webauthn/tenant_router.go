@@ -17,6 +17,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 // TenantRouterParams configures a TenantRouter.
@@ -42,8 +44,11 @@ type TenantRouter struct {
 	systemTenant string
 	system       *Service
 	decoy        *Service
-	exists       func(ctx context.Context, tenantID string) (bool, error)
-	build        func(tenantID string) (*Service, error)
+	// decoySessions backs every unknown tenant's decoy ceremonies, each
+	// tenant under its own key scope (see decoyFor).
+	decoySessions *MemorySessionStore
+	exists        func(ctx context.Context, tenantID string) (bool, error)
+	build         func(tenantID string) (*Service, error)
 
 	mu      sync.Mutex
 	tenants map[string]*Service
@@ -59,10 +64,11 @@ func NewTenantRouter(p TenantRouterParams) (*TenantRouter, error) {
 		return nil, ErrTenantRouterIncomplete
 	}
 	cfg := *p.System.config
+	decoySessions := NewMemorySessionStore()
 	decoy, err := NewService(ServiceParams{
 		Config:          &cfg,
 		UserStore:       emptyUserStore{},
-		SessionStore:    NewMemorySessionStore(),
+		SessionStore:    decoySessions,
 		CredentialStore: emptyCredentialStore{},
 		Logger:          p.System.logger,
 	})
@@ -70,12 +76,13 @@ func NewTenantRouter(p TenantRouterParams) (*TenantRouter, error) {
 		return nil, err
 	}
 	return &TenantRouter{
-		systemTenant: p.SystemTenant,
-		system:       p.System,
-		decoy:        decoy,
-		exists:       p.TenantExists,
-		build:        p.Build,
-		tenants:      make(map[string]*Service),
+		systemTenant:  p.SystemTenant,
+		system:        p.System,
+		decoy:         decoy,
+		decoySessions: decoySessions,
+		exists:        p.TenantExists,
+		build:         p.Build,
+		tenants:       make(map[string]*Service),
 	}, nil
 }
 
@@ -97,7 +104,7 @@ func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, erro
 		return nil, WrapError("look up tenant", err)
 	}
 	if !known {
-		return r.decoy.forTenant(tenantID), nil
+		return r.decoyFor(tenantID), nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -119,7 +126,7 @@ func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, erro
 func (r *TenantRouter) ForRequest(ctx context.Context, host, tenantID string) (*Service, error) {
 	if hostTenant, ok := r.system.config.TenantForHost(host); ok {
 		if tenantID != "" && tenantID != hostTenant {
-			return r.decoy.forTenant(tenantID), nil
+			return r.decoyFor(tenantID), nil
 		}
 		return r.For(ctx, hostTenant)
 	}
@@ -131,6 +138,44 @@ func (r *TenantRouter) CachedTenants() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tenants)
+}
+
+// decoyFor returns the decoy relying party for the unknown tenant tenantID.
+// Its ceremony sessions live in the shared decoy store under a scope keyed
+// by tenantID, so a session begun for one tenant is never found under
+// another: finishing it there fails as for a session never issued
+// (docs/SPEC.md, tenant-scoped decoy). The scopes share the store's session
+// limit, expiry and sweep, so unknown-tenant probes cannot grow memory
+// without bound.
+func (r *TenantRouter) decoyFor(tenantID string) *Service {
+	svc := r.decoy.forTenant(tenantID)
+	svc.sessions = tenantDecoySessions{store: r.decoySessions, scope: tenantID + "\x00"}
+	return svc
+}
+
+// tenantDecoySessions is one unknown tenant's view of the shared decoy
+// session store. Session IDs it returns have the same shape as any other;
+// the scope prefix exists only inside the store. Random session IDs are
+// hex, so the NUL-terminated scope never collides with an unscoped key.
+type tenantDecoySessions struct {
+	store *MemorySessionStore
+	scope string
+}
+
+func (d tenantDecoySessions) Save(_ context.Context, data *webauthn.SessionData) (string, error) {
+	return d.store.saveScoped(d.scope, data)
+}
+
+func (d tenantDecoySessions) Get(ctx context.Context, sessionID string) (*webauthn.SessionData, error) {
+	return d.store.Get(ctx, d.scope+sessionID)
+}
+
+func (d tenantDecoySessions) Take(ctx context.Context, sessionID string) (*webauthn.SessionData, error) {
+	return d.store.Take(ctx, d.scope+sessionID)
+}
+
+func (d tenantDecoySessions) Delete(ctx context.Context, sessionID string) error {
+	return d.store.Delete(ctx, d.scope+sessionID)
 }
 
 // services returns the system, decoy and every cached tenant service.
