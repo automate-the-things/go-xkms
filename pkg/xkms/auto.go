@@ -16,6 +16,8 @@ package xkms
 import (
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -52,6 +54,12 @@ type AutoConfig struct {
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
 	BackendConfigs map[BackendType]map[string]interface{}
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to. When nil, an in-memory go-qrdb audit ring buffer is used,
+	// the same default the embedded SDK service takes; a key use never runs
+	// unaudited.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // AutoInitialize discovers compiled-in backends via the registry and
@@ -147,11 +155,26 @@ func AutoInitialize(config *AutoConfig) error {
 	// Resolve default backend name
 	defaultBackend := ResolveDefaultBackend(config.DefaultBackend, backends)
 
-	return Initialize(&ServiceConfig{
+	if err := Initialize(&ServiceConfig{
 		Backends:       backends,
 		KeyProviders:   keyProviders,
 		DefaultBackend: defaultBackend,
-	})
+	}); err != nil {
+		return err
+	}
+	svc, err := Get()
+	if err != nil {
+		return err
+	}
+	// A sink the service already holds (a repeated AutoInitialize, or a
+	// test binary's default) is kept unless the config names one.
+	switch {
+	case config.KeyUseAudit != nil:
+		svc.SetKeyUseAuditLogger(config.KeyUseAudit)
+	case svc.keyUseAudit.load() == nil:
+		svc.SetKeyUseAuditLogger(qrdbsdk.NewAuditRingBuffer(DefaultKeyUseAuditRingCapacity))
+	}
+	return nil
 }
 
 // createCertStorage creates the certificate storage backend: a key-prefixed
