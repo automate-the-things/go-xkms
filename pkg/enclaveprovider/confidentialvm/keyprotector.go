@@ -131,10 +131,15 @@ var _ enclave.KeyProtector = (*KeyProtector)(nil)
 // It refuses with a *DerivedKeyError matching [ErrDerivedKeyUnavailable]: no
 // /dev/sev-guest (in a TDX guest too, which has no derived sealing key), a
 // refused device, no report, or a refused derivation. Off linux/amd64 it
-// refuses with no Cause.
+// refuses with no Cause. A build without runtime/secret erasure (built
+// without GOEXPERIMENT=runtimesecret) refuses with Op "erase": the AES-GCM
+// key schedule of the derived key would survive each operation in the heap.
 func NewKeyProtector() (*KeyProtector, error) {
 	if !supported {
 		return nil, &DerivedKeyError{}
+	}
+	if !secretErasure {
+		return nil, &DerivedKeyError{Op: opErase}
 	}
 	if err := openDevice(sevGuestDevice); err != nil {
 		return nil, err
