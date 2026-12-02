@@ -51,3 +51,35 @@ func TestSPKIPinningOnlyViaSpkipin(t *testing.T) {
 		t.Fatalf("walk %s: %v", repoRoot, err)
 	}
 }
+
+// TestSpkipinUpstreamReviewed pins the go-truststrap release whose spkipin
+// source was reviewed (docs/plans/2314.md, "Upstream review"): every go.sum
+// that resolves go-truststrap must carry a module hash that the review
+// records, so a bump fails here until the new release's ComputeSPKIPin and
+// VerifySPKIPin are reviewed and recorded.
+func TestSpkipinUpstreamReviewed(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join(repoRoot, "docs", "plans", "2314.md"))
+	if err != nil {
+		t.Fatalf("read the spkipin review record: %v", err)
+	}
+	const module = "github.com/jeremyhahn/go-truststrap "
+	found := 0
+	for _, sum := range []string{"go.sum", "sdk/go/go.sum", "xkey/go.sum", "web/desktop/go.sum"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(sum)))
+		if err != nil {
+			t.Fatalf("read %s: %v", sum, err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if !strings.HasPrefix(line, module) || strings.Contains(line, "/go.mod ") {
+				continue
+			}
+			found++
+			if !strings.Contains(string(plan), line) {
+				t.Errorf("%s: %q is not recorded as reviewed in docs/plans/2314.md; review its pkg/spkipin and record it", sum, line)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatalf("no go-truststrap module hash in any go.sum")
+	}
+}
