@@ -7,10 +7,11 @@ import (
 )
 
 // TestTemplateTrioV170 pins the template trio: ci.yml v1.70 ships with
-// automerge.yml v13.6 (handbook 02f7a05, its restart-held job, which reads
-// CI Gate's `Report a held run (v1.70)` step, and update_branch under
-// CI_MERGE_QUEUE) and code-review.yml v5.14.5 (handbook a2d7cf9), and
-// preflight runs every testdata file they ship with.
+// automerge.yml v13.7 (its restart-held job, which reads CI Gate's `Report a
+// held run (v1.70)` step, is its only job: no merge job, no schedule, no
+// repository variable) and code-review.yml v5.14.8 (the config-only review
+// class of v5.14.7 and the review tier of v5.14.6), and preflight runs every
+// testdata file they ship with that runs inside this repository.
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
@@ -29,14 +30,23 @@ func TestTemplateTrioV170(t *testing.T) {
 		{"ci.yml", "# ci-template: v1.70 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
-			"run: python3 -I .github/workflows/testdata/automerge-approvers-tests.py\n",
 		}},
-		{"automerge.yml", "# automerge v13.6 ", []string{
+		{"automerge.yml", "# automerge v13.7: ", []string{
 			"\n  restart-held:\n",
-			"CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}",
 		}},
-		{"code-review.yml", "# code-review-template: v5.14.5 ", nil},
+		{"code-review.yml", "# code-review-template: v5.14.8 ", nil},
+	}
+	// automerge v13.7 removed the merge job, its schedule, and every secret
+	// and repository variable it read.
+	for _, gone := range []string{"\n  merge:\n", "schedule:", "secrets.", "vars."} {
+		if strings.Contains(read("automerge.yml"), gone) {
+			t.Errorf("automerge.yml still carries %q, which v13.7 removed", gone)
+		}
+	}
+	if _, err := os.Stat(dir + "testdata/automerge-approvers-tests.py"); err == nil {
+		t.Errorf("testdata/automerge-approvers-tests.py tests the approver list automerge v13.7 removed")
 	}
 	for _, c := range cases {
 		src := read(c.file)
@@ -49,7 +59,7 @@ func TestTemplateTrioV170(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"automerge-approvers-tests.py", "code-review-v5144-tests.py", "code-review-v5145-tests.py", "hold-tests.py"} {
+	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "hold-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)

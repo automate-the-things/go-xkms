@@ -1563,15 +1563,15 @@ jobs:
       - name: Code review five-round tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
+      # The config-only review class (code-review v5.14.7).
+      - name: Code review config-only tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
       # The hold step, the guard and CI Gate's held step under bash, and
-      # automerge's restart of a cleared hold (ci-template v1.69/v1.70, automerge v13.6).
+      # automerge's restart of a cleared hold (ci-template v1.69/v1.70, automerge v13.7).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/hold-tests.py
-      # automerge v13.4's approver-list check (DS-11081).
-      - name: Automerge approver tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/automerge-approvers-tests.py
 
       - name: Is every changed file docs or markdown?
         id: diff
