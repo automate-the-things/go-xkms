@@ -1513,7 +1513,7 @@ jobs:
       # #2299: the pool registry is a secret; mask it, and its host, before
       # any step prints an image reference.
       - name: Mask the pool registry
-        if: ${{ env.CI_POOL == 'true' }}
+        if: ${{ env.CI_POOL == 'true' && (github.server_url != 'https://github.com' || (contains(needs.preflight.outputs.runner, 'self-hosted') && contains(needs.preflight.outputs.runner_docker, 'self-hosted'))) }}
         env:
           CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
         run: |
