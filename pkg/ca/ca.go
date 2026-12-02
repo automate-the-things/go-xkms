@@ -1590,13 +1590,21 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return auditErr
 	}
 
+	// The issuance entry is appended (or durably deferred) before the root
+	// is stored, the order the subordinate path uses: a root that cannot be
+	// logged is never stored, so Load reports it not found and Init runs
+	// again rather than serve a root whose entry is lost.
+	if err := ca.recordCAIssued(ctx, cert); err != nil {
+		return err
+	}
+
 	// Store the certificate
 	if err := ca.certStore.StoreCertificate(cert); err != nil {
 		return &errs.Wrapped{Msg: "failed to store root certificate", Err: err}
 	}
 
 	ca.rootCert = cert
-	return ca.recordCAIssued(ctx, cert)
+	return nil
 }
 
 // createIntermediateCertificates generates intermediate CA certificates.
