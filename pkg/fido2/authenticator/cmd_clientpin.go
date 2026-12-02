@@ -908,7 +908,7 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *Clien
 	}
 
 	a.mu.Lock()
-	encKey, err := a.prepareUvTokenLocked(req)
+	secret, err := a.prepareUvTokenLocked(req)
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -933,9 +933,11 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *Clien
 	if _, err := rand.Read(pinToken); err != nil {
 		return nil, ErrCryptoError
 	}
+	a.adoptSharedSecretLocked(secret, req.PinUvAuthProtocol)
+	a.pinState.protocol.sharedSecret = secret.hmacKey
 	a.beginUsingPinUvAuthTokenLocked(pinToken, req.Permissions, req.RPID)
 
-	encryptedToken, err := a.encryptData(encKey, req.PinUvAuthProtocol, pinToken)
+	encryptedToken, err := a.encryptData(secret.aesKey, req.PinUvAuthProtocol, pinToken)
 	if err != nil {
 		return nil, err
 	}
@@ -956,7 +958,7 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *Clien
 // prepareUvTokenLocked runs the checks of CTAP 2.1 §6.5.5.7.3 that precede the
 // user verification ceremony, so a malformed request never prompts the user,
 // and returns the key the minted token is encrypted under.
-func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) ([]byte, error) {
+func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) (*pinSharedSecret, error) {
 	if req.Permissions == 0 {
 		return nil, ErrInvalidParameter
 	}
@@ -989,16 +991,8 @@ func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) ([]byte, err
 		return nil, ErrMissingKeyAgreement
 	}
 
-	sharedSecret, err := a.deriveSharedSecret(req.KeyAgreement, req.PinUvAuthProtocol)
-	if err != nil {
-		return nil, err
-	}
-	a.pinState.protocol.sharedSecret = sharedSecret
-
-	if req.PinUvAuthProtocol == PINProtocol2 {
-		return a.pinState.protocol.aesKey, nil
-	}
-	return sharedSecret, nil
+	// The secret stays request-local until a token is issued.
+	return a.agreeSharedSecret(req.KeyAgreement, req.PinUvAuthProtocol)
 }
 
 // failUserVerificationLocked records a failed built-in user verification and
@@ -1323,13 +1317,17 @@ func (a *Authenticator) deriveSharedSecret(platformKeyAgreement []byte, protocol
 	if err != nil {
 		return nil, err
 	}
+	a.adoptSharedSecretLocked(secret, protocol)
+	return secret.hmacKey, nil
+}
 
+// adoptSharedSecretLocked makes secret the active pinUvAuthProtocol state.
+func (a *Authenticator) adoptSharedSecretLocked(secret *pinSharedSecret, protocol uint8) {
 	a.pinState.protocol.activeProtocol = protocol
 	if protocol == PINProtocol2 {
 		a.pinState.protocol.hmacKey = secret.hmacKey
 		a.pinState.protocol.aesKey = secret.aesKey
 	}
-	return secret.hmacKey, nil
 }
 
 // verifyPinAuth verifies the pinUvAuthParam using HMAC-SHA-256.
