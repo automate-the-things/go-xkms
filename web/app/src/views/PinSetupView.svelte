@@ -65,16 +65,22 @@
   let verified = $state<boolean | null>(null);
   let verifyBusy = $state(false);
 
+  // A verdict is shown only for the role its request was made against.
+  function roleChanged(): void {
+    verified = null;
+  }
+
   async function verify(): Promise<void> {
     verified = null;
     verifyBusy = true;
     const pin = verifyPin;
+    const role = verifyRole;
     try {
       const client = getSDKClient().pin;
-      await (verifyRole === "so" ? client.verifySO({ pin }) : client.verifyUser({ pin }));
-      verified = true;
+      await (role === "so" ? client.verifySO({ pin }) : client.verifyUser({ pin }));
+      if (role === verifyRole) verified = true;
     } catch {
-      verified = false;
+      if (role === verifyRole) verified = false;
     } finally {
       verifyPin = "";
       verifyBusy = false;
@@ -129,11 +135,11 @@
       {/if}
       <div class="flex gap-4" role="radiogroup" aria-label="PIN to verify against">
         <label class="label cursor-pointer gap-2">
-          <input type="radio" class="radio radio-sm" name="verify-role" value="so" bind:group={verifyRole} />
+          <input type="radio" class="radio radio-sm" name="verify-role" value="so" bind:group={verifyRole} onchange={roleChanged} />
           <span>SO</span>
         </label>
         <label class="label cursor-pointer gap-2">
-          <input type="radio" class="radio radio-sm" name="verify-role" value="user" bind:group={verifyRole} />
+          <input type="radio" class="radio radio-sm" name="verify-role" value="user" bind:group={verifyRole} onchange={roleChanged} />
           <span>User</span>
         </label>
       </div>
