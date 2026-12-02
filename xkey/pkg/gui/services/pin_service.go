@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -95,6 +96,12 @@ type PINService struct {
 	// policy is the enterprise policy section whose UserCanChangeOwnPIN
 	// field gates ChangeUserPIN. nil in personal mode. See SetPolicy.
 	policy atomic.Pointer[config.PolicySection]
+
+	// changeMu serializes ChangeUserPIN across the barrier re-seal, the PIN
+	// update and the rollback.
+	changeMu sync.Mutex
+	// changeWait, when set, runs when a change waits for another one.
+	changeWait func()
 }
 
 // NewPINService creates a new PINService. The underlying qrdbsdk.PINService must
@@ -372,6 +379,14 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	if err != nil {
 		return err
 	}
+
+	if !s.changeMu.TryLock() {
+		if wait := s.changeWait; wait != nil {
+			wait()
+		}
+		s.changeMu.Lock()
+	}
+	defer s.changeMu.Unlock()
 
 	s.log.Debug("ChangeUserPIN: attempting PIN change", "strategy", svc.Strategy())
 
