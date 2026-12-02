@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+)
+
+// withoutDefaultKeyUseAudit clears the TestMain default sink for one test so
+// it sees what a host binary (no TestMain) sees.
+func withoutDefaultKeyUseAudit(t *testing.T) {
+	t.Helper()
+	SetDefaultKeyUseAuditLogger(nil)
+	t.Cleanup(func() { SetDefaultKeyUseAuditLogger(audittest.Discard{}) })
+}
+
+// TestAutoInitialize_NoKeyUseAuditUsesInMemorySink pins that an
+// AutoInitialize host that names no key-use audit sink (xkey's GUI and CLI)
+// gets an in-memory one, as the embedded SDK service does, so its key uses
+// run audited instead of failing with ErrKeyUseAuditNotConfigured.
+func TestAutoInitialize_NoKeyUseAuditUsesInMemorySink(t *testing.T) {
+	withoutDefaultKeyUseAudit(t)
+	Reset()
+	t.Cleanup(func() { Reset() })
+
+	require.NoError(t, AutoInitialize(&AutoConfig{}))
+	svc, err := Get()
+	require.NoError(t, err)
+
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	assert.NotEmpty(t, sign(t, svc, "signer", []byte("data")).Signature)
+}
