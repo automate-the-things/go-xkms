@@ -79,7 +79,7 @@ func TestTlogHook_PendingRevocationLogHasOneCompleter(t *testing.T) {
 	}()
 	<-g.entered
 	_, err := c2.completeRevocationLog(ctx, serial)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrRevocationLogPending)
 	close(g.release)
 	require.NoError(t, <-done)
 
@@ -177,7 +177,7 @@ func TestTlogHook_CrashedClaimerIsRecoveredAfterItsLease(t *testing.T) {
 	other := newTlogHookCAStore(t, ct, store)
 	ct.rec.logs, ct.rec.entries = nil, nil
 	other.clock = func() time.Time { return base }
-	require.NoError(t, other.Revoke(ctx, serial, 1), "a live claim is left to its owner")
+	require.ErrorIs(t, other.Revoke(ctx, serial, 1), ErrRevocationLogPending, "a live claim is left to its owner")
 	require.Empty(t, ct.rec.logs)
 
 	other.clock = func() time.Time { return base.Add(time.Hour) }
@@ -230,7 +230,7 @@ func TestTlogHook_FailedAppendAfterConcurrentRetryKeepsTheEntryPending(t *testin
 	}()
 	<-g.entered
 	_, err := c2.completeRevocationLog(ctx, serial)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrRevocationLogPending)
 	close(g.release)
 	require.Error(t, <-done)
 
