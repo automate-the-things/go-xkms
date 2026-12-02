@@ -254,6 +254,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 				DAOs:            d.DAOs,
 				Storage:         d.Storage,
 				BackendForStore: backendForStore(d.Service),
+				TransparencyLog: d.TransparencyLog,
 				Logger:          b.logger,
 			})
 		})

@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server/credentials"
@@ -239,6 +240,15 @@ var WithServiceModuleNodeCredentials = apimodule.WithNodeCredentials
 // TrustedCAMultiIdentityConfig; each CA key lives in the XKMSService
 // backend named by its store type.
 var WithServiceModuleCA = apimodule.WithCA
+
+// WithServiceModuleCATransparencyLog gives the module's CA the transparency
+// log its cert-issued and revoked entries are appended to; the host binds
+// the TransparencyLogAppender to its log and head signer. Without it the
+// CA appends nothing.
+var WithServiceModuleCATransparencyLog = apimodule.WithCATransparencyLog
+
+// TransparencyLogAppender appends one entry to a named transparency log.
+type TransparencyLogAppender = tlog.Appender
 
 // WithServiceModuleVTPM makes vtpm mode available to the TPM policy service
 // the module composes over its XKMSService's TPM2 backend (see
