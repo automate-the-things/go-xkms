@@ -11,6 +11,23 @@
    certificate (the ceremony root init wrote joins its client CAs).
    `--data-dir` is only the fallback for an empty `datastore.path` and the
    directory init writes its artifacts to.
+   The shipped `configs/xkmsd.yaml` serves only the Unix socket on a loopback
+   `server.host`; clients bootstrap over REST, so open the REST listener on
+   every interface and name the certificate after the host clients dial:
+
+   ```yaml
+   server:
+     host: ""            # all interfaces: loopback for step 6, the network for clients
+     rest_port: 8443
+   protocols:
+     rest: true
+   tls:
+     server_cn: kms.example.com   # the client-facing name; the CA-issued certificate carries it
+   ```
+
+   Step 6 reads the certificate over loopback (`127.0.0.1:8443`) on the
+   server host; clients reach the same listener as
+   `https://kms.example.com:8443`.
 2. Run `xkmsd init` with the Security Officer PIN and the factors the
    administrator will log in with:
 
