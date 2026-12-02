@@ -112,7 +112,13 @@ func (s *XKMSService) resolveRepositorySigner(ctx context.Context, repository st
 		if err := s.authorizeSigningKeys(signCtx, auth.ActionSign); err != nil {
 			return nil, err
 		}
-		now, err := appraiser.ResolveSigningKey(signCtx, tenant, req)
+		// The binding store is the service's current one, not the one
+		// captured above: a replaced or cleared store is followed.
+		current, _, err := s.attestationAppraiser(signCtx)
+		if err != nil {
+			return nil, err
+		}
+		now, err := current.ResolveSigningKey(signCtx, tenant, req)
 		if err != nil {
 			return nil, err
 		}
