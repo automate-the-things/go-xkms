@@ -18,7 +18,12 @@ import type { PIVSlotStatus } from "@go-xkms/sdk";
 const listSlots = vi.fn<() => Promise<{ slots: PIVSlotStatus[]; page: number; page_size: number; total: number; has_more: boolean }>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ piv: { listSlots } }),
+  getSDKClient: () => ({
+    backends: {
+      list: async () => ({ backends: [{ id: "tpm-0", type: "tpm2", hardware_backed: true, capabilities: {} }] }),
+    },
+    piv: { listSlots },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -87,6 +92,6 @@ describe("PivView", () => {
 
     render(PivView);
 
-    expect(await screen.findByText("smart card reader not present")).toBeInTheDocument();
+    expect(await screen.findByText(/smart card reader not present/)).toBeInTheDocument();
   });
 });
