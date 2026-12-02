@@ -105,3 +105,61 @@ func TestListKeys_ReportsSignatureAlgorithm(t *testing.T) {
 		})
 	}
 }
+
+// The listed signature algorithm is the one of the version Signer pins, read
+// from its public key, not the version template: a PSS template over an
+// active PKCS#1 v1.5 version is reported as PKCS#1 v1.5.
+func TestListKeys_SignatureAlgorithmFollowsThePinnedVersion(t *testing.T) {
+	config := &Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}
+	key := &kmspb.CryptoKey{
+		Name:    config.KeyRingName() + "/cryptoKeys/release",
+		Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
+			Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		},
+	}
+	var asked string
+	mockClient := &MockKMSClient{
+		ListCryptoKeysFunc: func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
+			return []*kmspb.CryptoKey{key}, nil
+		},
+		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+			return key, nil
+		},
+		ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+			return []*kmspb.CryptoKeyVersion{{
+				Name:      req.Parent + "/cryptoKeyVersions/1",
+				State:     kmspb.CryptoKeyVersion_ENABLED,
+				Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+			}}, nil
+		},
+	}
+	b, err := NewBackendWithClient(config, mockClient)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+	mockClient.GetPublicKeyFunc = func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+		asked = req.Name
+		return &kmspb.PublicKey{Name: req.Name, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256}, nil
+	}
+
+	listed, err := b.ListKeys(context.Background())
+	if err != nil {
+		t.Fatalf("ListKeys() error = %v", err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("ListKeys() = %d keys, want 1", len(listed))
+	}
+	if got := listed[0].SignatureAlgorithm; got != x509.SHA256WithRSA {
+		t.Errorf("SignatureAlgorithm = %v, want %v (the active version, not the template)", got, x509.SHA256WithRSA)
+	}
+	if want := key.Name + "/cryptoKeyVersions/1"; asked != want {
+		t.Errorf("public key read from %q, want the pinned version %q", asked, want)
+	}
+}
