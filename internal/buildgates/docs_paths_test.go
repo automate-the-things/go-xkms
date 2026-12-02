@@ -191,7 +191,8 @@ func TestInitCeremonyDistributesServerTrust(t *testing.T) {
 // TestInitCeremonyPinFromServerHost guards Codex round 5 on #2263: the pin the
 // operator distributes must come from an authenticated source. A certificate
 // fetched over the network from another machine lets an interceptor choose the
-// pin, so the step takes it on the server host, from loopback or tls.cert_file.
+// pin, so the step takes it on the server host from the loopback listener
+// (round 6: not from tls.cert_file, which a configured CA overrides).
 func TestInitCeremonyPinFromServerHost(t *testing.T) {
 	doc := docsPathsRead(t, "docs/init-ceremony/user.md")
 	_, sec, ok := strings.Cut(doc, "## Bootstrap a new server")
@@ -224,9 +225,9 @@ func TestInitCeremonyPinFromServerHost(t *testing.T) {
 		t.Errorf("user.md pin step must say it runs on the server host, got:\n%s", step)
 	}
 	// With a CA configured (the shipped config; xkmsd refuses to start
-	// without one) buildTLSConfig serves the CA-issued certificate and
-	// ignores tls.cert_file, so a pin read from that file names a key the
-	// server never presents. Every pinned file must be the certificate the
+	// without one) buildTLSConfig serves the CA-issued certificate in
+	// preference to tls.cert_file, so a pin read from that file names a key
+	// the server does not present. Every pinned file must be the certificate the
 	// daemon served on the loopback listener in this same step.
 	fetched := map[string]bool{}
 	for _, m := range regexp.MustCompile(`openssl s_client[^\n]*\|\s*openssl x509[^\n]*>\s*(\S+)`).FindAllStringSubmatch(step, -1) {
