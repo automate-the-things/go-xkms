@@ -16,8 +16,11 @@
   let backend = $state("");
 
   let pending = $state<string | null>(null);
+  let pendingBackend = "";
   let typed = $state("");
   let busy = $state(false);
+  let generation = 0;
+  let shownBackend = "";
 
   const deleteReason = "Your role does not allow deleting PIV certificates (piv:delete).";
   const canDelete = $derived(can("piv", "delete"));
@@ -28,43 +31,53 @@
   }
 
   async function load(): Promise<void> {
+    const gen = ++generation;
     loading = true;
     error = null;
     try {
       if (backends === null) {
-        backends = (await getSDKClient().backends.list()).backends;
-        backend = backends[0]?.id ?? "";
+        const list = (await getSDKClient().backends.list()).backends;
+        if (gen !== generation) return;
+        backends = list;
+        backend = list[0]?.id ?? "";
       }
-      if (backend === "") {
+      const target = backend;
+      if (target === "") {
         slots = [];
+        shownBackend = "";
         return;
       }
-      const resp = await getSDKClient().piv.listSlots(backend);
+      const resp = await getSDKClient().piv.listSlots(target);
+      if (gen !== generation) return;
       slots = resp.slots;
+      shownBackend = target;
     } catch (e) {
-      error = message(e);
+      if (gen === generation) error = message(e);
     } finally {
-      loading = false;
+      if (gen === generation) loading = false;
     }
   }
 
   function askDelete(slot: string): void {
-    if (!canDelete) return;
+    if (!canDelete || shownBackend === "") return;
     typed = "";
+    pendingBackend = shownBackend;
     pending = slot;
   }
 
   function closeDelete(): void {
     pending = null;
+    pendingBackend = "";
     typed = "";
   }
 
   async function confirmDelete(): Promise<void> {
     const slot = pending;
-    if (!canDelete || slot === null || typed !== slot || backend === "") return;
+    const target = pendingBackend;
+    if (!canDelete || slot === null || typed !== slot || target === "") return;
     busy = true;
     try {
-      await getSDKClient().piv.deleteCertificate(slot, backend);
+      await getSDKClient().piv.deleteCertificate(slot, target);
       showToast("success", `Certificate deleted from slot ${slot}.`);
       closeDelete();
       await load();
