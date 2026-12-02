@@ -335,6 +335,48 @@ func TestCredentialStore_CrashedFirstCredentialClaimIsRecovered(t *testing.T) {
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a committed claim is never recovered")
 }
 
+// A PIV activation that committed its fence and then crashed (or lost its
+// activation's answer) must not block the invitation forever: the next PIV
+// activation adopts the fence, a WebAuthn claim stays refused, and the
+// crashed holder's Release cannot drop the adopted fence (Codex round-8 P1).
+func TestCredentialStore_CrashedPIVFenceIsAdoptedByPIVOnly(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	crashed, err := newTestCredentialStore(t, factory).ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, crashed.Commit(ctx, nil))
+	// crash: the activation the fence guards never commits.
+
+	restarted := newTestCredentialStore(t, factory)
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a WebAuthn claim never takes a PIV fence")
+
+	adopted, err := restarted.ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err, "a PIV activation must adopt a crashed PIV fence")
+	require.NoError(t, crashed.Release(ctx), "the crashed holder's release is a no-op")
+	require.NoError(t, adopted.Commit(ctx, nil), "the adopted fence must still be held")
+
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+}
+
+// A claim a WebAuthn finish committed, its passkey saved, is never adopted
+// by a PIV activation.
+func TestCredentialStore_WebAuthnCommittedClaimIsNotAdoptedByPIV(t *testing.T) {
+	ctx := context.Background()
+	store := newTestCredentialStore(t, newTestDAOFactory())
+
+	claim, err := store.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("passkey-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, cred))
+	require.NoError(t, claim.Commit(ctx, cred))
+
+	_, err = store.ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+}
+
 // TestCredentialStore_RecoveredClaimFencesSlowClaimer proves the fence: a
 // live claimer slower than its lease, whose claim another ceremony
 // recovered, loses at commit, and the credential it saved is removed — the
