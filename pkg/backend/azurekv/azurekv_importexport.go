@@ -358,6 +358,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":   attrs.TenantID,
 		"cn":          attrs.CN,
 		"algorithm":   attrs.KeyAlgorithm.String(),
 		"key_type":    attrs.KeyType.String(), // see the CreateKey comment in azurekv.go
