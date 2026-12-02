@@ -607,6 +607,12 @@ func listedKey(keys store.KeyBackend, cn, tenant string) *types.KeyAttributes {
 	if algo, ok := keyAlgorithmFromPublicBlob(keys, cn); ok {
 		attrs.KeyAlgorithm = algo
 	}
+	// An RSA key's signature capability is the scheme its public area
+	// fixes; a key with no fixed scheme lists none and signs the padding
+	// its caller asks for.
+	if pub, ok := publicFromBlob(keys, cn); ok {
+		attrs.SignatureAlgorithm = rsaSignatureAlgorithm(pub)
+	}
 	// Recover the PIV slot from the "piv-<slot>" CN convention.
 	if strings.HasPrefix(cn, pivCNPrefix) {
 		attrs.PIVSlot = cn[len(pivCNPrefix):]
@@ -625,24 +631,10 @@ const pivCNPrefix = "piv-"
 // (UnknownPublicKeyAlgorithm, false) so that callers fall back to their
 // existing behavior without erroring.
 func keyAlgorithmFromPublicBlob(keys store.KeyBackend, cn string) (x509.PublicKeyAlgorithm, bool) {
-	if keys == nil {
+	pub, ok := publicFromBlob(keys, cn)
+	if !ok {
 		return x509.UnknownPublicKeyAlgorithm, false
 	}
-
-	pubBytes, err := keys.Get(&types.KeyAttributes{CN: cn}, store.FSEXT_PUBLIC_BLOB)
-	if err != nil {
-		return x509.UnknownPublicKeyAlgorithm, false
-	}
-
-	// The stored public blob is the bare TPMTPublic marshaling produced by
-	// outPublic.Bytes() (no length prefix), so it must be wrapped with
-	// BytesAs2B, mirroring the production read path in TPM2.ParsePublicKey.
-	pub2b := tpm2.BytesAs2B[tpm2.TPMTPublic](pubBytes)
-	pub, err := pub2b.Contents()
-	if err != nil {
-		return x509.UnknownPublicKeyAlgorithm, false
-	}
-
 	switch pub.Type {
 	case tpm2.TPMAlgRSA:
 		return x509.RSA, true
@@ -651,6 +643,74 @@ func keyAlgorithmFromPublicBlob(keys store.KeyBackend, cn string) (x509.PublicKe
 	default:
 		return x509.UnknownPublicKeyAlgorithm, false
 	}
+}
+
+// publicFromBlob unmarshals the persisted TPM2B_PUBLIC blob of cn
+// (store.FSEXT_PUBLIC_BLOB). It is best-effort: a missing or malformed blob
+// returns false.
+func publicFromBlob(keys store.KeyBackend, cn string) (*tpm2.TPMTPublic, bool) {
+	if keys == nil {
+		return nil, false
+	}
+
+	pubBytes, err := keys.Get(&types.KeyAttributes{CN: cn}, store.FSEXT_PUBLIC_BLOB)
+	if err != nil {
+		return nil, false
+	}
+
+	// The stored public blob is the bare TPMTPublic marshaling produced by
+	// outPublic.Bytes() (no length prefix), so it must be wrapped with
+	// BytesAs2B, mirroring the production read path in TPM2.ParsePublicKey.
+	pub2b := tpm2.BytesAs2B[tpm2.TPMTPublic](pubBytes)
+	pub, err := pub2b.Contents()
+	if err != nil {
+		return nil, false
+	}
+	return pub, true
+}
+
+// rsaSignatureAlgorithm returns the signature algorithm an RSA public area
+// fixes through its scheme: RSASSA is PKCS#1 v1.5 and RSAPSS is RSASSA-PSS,
+// under the scheme's hash. A key with no fixed scheme (TPM_ALG_NULL) signs
+// the padding its caller asks for, and reports x509.UnknownSignatureAlgorithm,
+// as does any other object.
+func rsaSignatureAlgorithm(pub *tpm2.TPMTPublic) x509.SignatureAlgorithm {
+	if pub == nil || pub.Type != tpm2.TPMAlgRSA {
+		return x509.UnknownSignatureAlgorithm
+	}
+	detail, err := pub.Parameters.RSADetail()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	switch detail.Scheme.Scheme {
+	case tpm2.TPMAlgRSASSA:
+		s, err := detail.Scheme.Details.RSASSA()
+		if err != nil {
+			return x509.UnknownSignatureAlgorithm
+		}
+		switch s.HashAlg {
+		case tpm2.TPMAlgSHA256:
+			return x509.SHA256WithRSA
+		case tpm2.TPMAlgSHA384:
+			return x509.SHA384WithRSA
+		case tpm2.TPMAlgSHA512:
+			return x509.SHA512WithRSA
+		}
+	case tpm2.TPMAlgRSAPSS:
+		s, err := detail.Scheme.Details.RSAPSS()
+		if err != nil {
+			return x509.UnknownSignatureAlgorithm
+		}
+		switch s.HashAlg {
+		case tpm2.TPMAlgSHA256:
+			return x509.SHA256WithRSAPSS
+		case tpm2.TPMAlgSHA384:
+			return x509.SHA384WithRSAPSS
+		case tpm2.TPMAlgSHA512:
+			return x509.SHA512WithRSAPSS
+		}
+	}
+	return x509.UnknownSignatureAlgorithm
 }
 
 // Signer returns a crypto.Signer for the key identified by attrs.
