@@ -161,9 +161,10 @@ printf 200
 // runRunnerSelect runs the selector script with the stub curl, as a pull
 // request with FORK_PR=fork, and returns its GITHUB_OUTPUT and the API
 // URLs it asked for.
-// preflightRunsOn is the v1.65 preflight runs-on: CI_PREFLIGHT_RUNS_ON only on
-// the balanced pool for a push to main or a same-repository pull request.
-const preflightRunsOn = "${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}"
+// preflightRunsOn is the v1.66 preflight runs-on: CI_PREFLIGHT_RUNS_ON only on
+// the balanced pool for a push to main, a same-repository pull request or a
+// merge_group run (owner item 393 a, DS-11028: a queue entry is never a fork head).
+const preflightRunsOn = "${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}"
 
 func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	wf := readDigestWorkflow(t)
@@ -202,24 +203,26 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	if depth != 0 {
 		t.Fatalf("%s runs-on guarded selection is unbalanced: %q", preflightJob, inner)
 	}
-	// Balanced pool: only a push to main or a same-repository pull request on
-	// github.com reads CI_PREFLIGHT_RUNS_ON; a fork and merge_group stay hosted.
+	// Balanced pool: only a push to main, a same-repository pull request or a
+	// merge_group run on github.com reads CI_PREFLIGHT_RUNS_ON (v1.66); a fork
+	// stays hosted.
 	for _, want := range []string{
 		"github.server_url == 'https://github.com' && (",
 		"(github.event_name == 'push' && github.ref == 'refs/heads/main')",
 		"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)",
+		"|| github.event_name == 'merge_group')",
 		"&& vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest'",
 	} {
 		if !strings.Contains(inner, want) {
 			t.Errorf("%s runs-on guarded selection lacks %q: %q", preflightJob, want, inner)
 		}
 	}
-	if n := strings.Count(inner, "github.event_name =="); n != 2 {
-		t.Errorf("%s runs-on tests github.event_name %d times, want 2 (push to main, same-repository pull request)", preflightJob, n)
+	if n := strings.Count(inner, "github.event_name =="); n != 3 {
+		t.Errorf("%s runs-on tests github.event_name %d times, want 3 (push to main, same-repository pull request, merge_group)", preflightJob, n)
 	}
-	for _, bad := range []string{"merge_group", "pull_request_target", "github.event_name !=", "head.repo.fork"} {
+	for _, bad := range []string{"pull_request_target", "github.event_name !=", "head.repo.fork"} {
 		if strings.Contains(inner, bad) {
-			t.Errorf("%s runs-on guarded selection names %q: only a push to main or a same-repository pull request may leave the hosted pool", preflightJob, bad)
+			t.Errorf("%s runs-on guarded selection names %q: only a push to main, a same-repository pull request or a merge_group run may leave the hosted pool", preflightJob, bad)
 		}
 	}
 	if strings.Count(inner, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_PREFLIGHT_RUNS_ON") != 2 || strings.Count(j.RunsOn, "CI_RUNNER_POOL") != 1 {
@@ -416,7 +419,7 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 				t.Errorf("Actions API called = %v, want %v:\n%s", got, tc.apiCall, calls)
 			}
 			if !tc.apiCall {
-				note := "::notice::runner selection: event " + tc.event + " on " + tc.ref + " is not a push to main or a pull request"
+				note := "::notice::runner selection: event " + tc.event + " on " + tc.ref + " is not a push to main, a pull request or a merge queue run"
 				if !strings.Contains(log, note) {
 					t.Errorf("log lacks %q:\n%s", note, log)
 				}
@@ -468,8 +471,12 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"POOL="}, integSH, "ci-template v1.64", false},
 		{"pool unset, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL="}, hosted, "", false},
+		// v1.66 (DS-11028): a queue run is no longer a refused event, so with
+		// the pool unset its Integration keeps bigdisk-docker like a
+		// same-repository pull request's (a hosted disk is too small for the
+		// integration image).
 		{"pool unset, merge_group", "false", "merge_group", queue, twelve,
-			[]string{"POOL="}, hosted, "", false},
+			[]string{"POOL="}, integSH, "ci-template v1.64", false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
