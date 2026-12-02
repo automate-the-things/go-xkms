@@ -15,8 +15,10 @@ package android
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -284,6 +286,36 @@ func TestHTTPStatusList_FollowsRedirectOverHTTPS(t *testing.T) {
 	list, err := source.Current()
 	require.NoError(t, err)
 	assert.NotNil(t, list)
+}
+
+// A failed fetch of a URL carrying user information reports the URL with
+// its password redacted, in the source and in the wrapped request error.
+func TestHTTPStatusList_FetchErrorRedactsURLPassword(t *testing.T) {
+	const password = "s3cret-pass"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"entries":{}}`))
+	}))
+	t.Cleanup(server.Close)
+	withUser := strings.Replace(server.URL, "https://", "https://user:"+password+"@", 1) + "/status"
+
+	// The default client does not trust the test server, so the request fails.
+	source, err := NewHTTPStatusList(HTTPStatusListOptions{URL: withUser})
+	require.NoError(t, err)
+	_, err = source.Current()
+	require.ErrorIs(t, err, ErrStatusListUnavailable)
+	assert.NotContains(t, err.Error(), password)
+	var unavailable *StatusListUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.NotContains(t, unavailable.Source, password)
+	assert.Contains(t, unavailable.Source, "user:")
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		assert.NotContains(t, urlErr.URL, password)
+	}
+
+	_, err = NewHTTPStatusList(HTTPStatusListOptions{URL: "http://user:" + password + "@status.test/list"})
+	require.ErrorIs(t, err, ErrInvalidStatusListURL)
+	assert.NotContains(t, err.Error(), password)
 }
 
 func TestFreshUntil_AgeBeyondLifetimeIsStale(t *testing.T) {
