@@ -159,7 +159,10 @@ func (a *Appraiser) AppraiseAndroidKeyAttestation(ctx context.Context, tenant st
 	if err != nil {
 		return nil, err
 	}
-	key, err := attestation.VerifyAndroidDeviceKey(req.ChainDER, &attestation.AndroidDeviceTrust{Roots: pool, Applications: apps})
+	// One instant per appraisal: the chain is validated and the result
+	// stamped at the appraiser's clock.
+	now := a.now()
+	key, err := attestation.VerifyAndroidDeviceKey(req.ChainDER, &attestation.AndroidDeviceTrust{Roots: pool, Applications: apps, CurrentTime: now})
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -169,7 +172,7 @@ func (a *Appraiser) AppraiseAndroidKeyAttestation(ctx context.Context, tenant st
 		TrustAnchor: endorsementFor(roots, key.TrustAnchor),
 		BootState:   key.RootOfTrust.VerifiedBootState.String(),
 		KeyOrigin:   KeyOriginGenerated,
-		AppraisedAt: a.now().UTC(),
+		AppraisedAt: now.UTC(),
 	}, nil
 }
 
