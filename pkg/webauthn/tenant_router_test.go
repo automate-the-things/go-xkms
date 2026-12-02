@@ -16,10 +16,12 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
 
+	"github.com/descope/virtualwebauthn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,6 +143,53 @@ func TestTenantRouter_DeletedDuringCeremonyCannotFinish(t *testing.T) {
 	require.True(t, IsUserNotFound(err), "deleted tenant resolved an account: %v", err)
 	_, err = finish.sessions.Get(ctx, sessionID)
 	require.Error(t, err, "decoy holds the deleted tenant's ceremony session")
+}
+
+// TestTenantRouter_DecoySessionIsBoundToItsTenant pins that a login begun
+// for one unknown tenant is never found under another tenant: finishing it
+// under a second unknown tenant or an existing tenant fails exactly like
+// finishing a session that was never issued there, so the finish response
+// does not reveal whether the second tenant exists.
+func TestTenantRouter_DecoySessionIsBoundToItsTenant(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	cfg := f.system.config
+	rp := virtualwebauthn.RelyingParty{Name: cfg.RPDisplayName, ID: cfg.RPID, Origin: cfg.RPOrigins[0]}
+
+	unknownA, err := f.router.For(ctx, "tenant-unknown-a")
+	require.NoError(t, err)
+	options, sessionID, err := unknownA.BeginLoginForEmail(ctx, "nobody@example.com")
+	require.NoError(t, err)
+
+	optionsJSON, err := json.Marshal(options.Response)
+	require.NoError(t, err)
+	parsedOptions, err := virtualwebauthn.ParseAssertionOptions(string(optionsJSON))
+	require.NoError(t, err)
+	credential := newEC2Credential(t)
+	authenticator := virtualwebauthn.NewAuthenticator()
+	authenticator.AddCredential(credential)
+	assertion := virtualwebauthn.CreateAssertionResponse(rp, authenticator, credential, *parsedOptions)
+
+	for _, tenant := range []string{"tenant-unknown-b", routerTestTenantB} {
+		t.Run(tenant, func(t *testing.T) {
+			svc, err := f.router.For(ctx, tenant)
+			require.NoError(t, err)
+
+			parsed, err := parseAssertionResponse(assertion)
+			require.NoError(t, err)
+			_, _, crossErr := svc.FinishLogin(ctx, sessionID, nil, parsed)
+			require.Error(t, crossErr)
+
+			parsed, err = parseAssertionResponse(assertion)
+			require.NoError(t, err)
+			_, _, unknownErr := svc.FinishLogin(ctx, "never-issued-session", nil, parsed)
+			require.Error(t, unknownErr)
+
+			require.Equal(t, ClassifyLoginFinish(unknownErr), ClassifyLoginFinish(crossErr),
+				"a session begun for another tenant was found under %s: %v", tenant, crossErr)
+			require.True(t, IsSessionNotFound(crossErr), "cross-tenant finish: %v", crossErr)
+		})
+	}
 }
 
 // A failing tenant lookup fails closed even for a tenant already cached.
