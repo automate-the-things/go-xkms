@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -66,16 +67,24 @@ type Service struct {
 	// decoyKey keys the decoy login ceremonies (decoy.go). It is drawn
 	// once per process and never leaves memory.
 	decoyKey []byte
+
+	// credMu makes the credential ID lookup and Save one step within this
+	// service, whatever the store does on Save. Across services sharing one
+	// store, the store's Save refuses a duplicate ID atomically.
+	credMu sync.Mutex
 }
 
-// createCredential saves cred only if no credential with its ID exists, whatever the store does on Save.
+// createCredential saves cred through the store's Save only if no credential
+// with its ID exists, so every accepted registration passes through Save.
 func (s *Service) createCredential(ctx context.Context, cred *Credential) error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
 	if _, err := s.creds.GetByCredentialID(ctx, cred.ID); err == nil {
 		return WrapError("save credential", ErrCredentialAlreadyExists)
 	} else if !errors.Is(err, ErrCredentialNotFound) {
 		return WrapError("get credential", err)
 	}
-	if err := s.creds.Create(ctx, cred); err != nil {
+	if err := s.creds.Save(ctx, cred); err != nil {
 		return WrapError("save credential", err)
 	}
 	return nil

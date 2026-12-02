@@ -59,16 +59,6 @@ func (c *countingCredentialStore) Save(ctx context.Context, cred *webauthn.Crede
 }
 
 // count returns how many credentials were saved through the decorator.
-func (c *countingCredentialStore) Create(ctx context.Context, cred *webauthn.Credential) error {
-	if err := c.CredentialStore.Create(ctx, cred); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.saved = append(c.saved, string(cred.ID))
-	return nil
-}
-
 func (c *countingCredentialStore) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
