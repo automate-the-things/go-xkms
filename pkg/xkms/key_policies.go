@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -152,31 +153,50 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	// never erased by a rotation publishing a newer version.
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-	if err != nil {
-		return err
-	}
-	if !rec.Material(k.record.Current) {
-		// k was resolved before a rotation the counters have already moved
-		// past (keyRotated runs after the new version is recorded), so the
-		// key is resolved again and the operation uses, and is charged to,
-		// the new version.
-		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+	// The lock serialises this process only. The charge is saved with a
+	// compare-and-swap against the record it was computed from, so a write by
+	// another instance in between (a revocation, a policy change) is never
+	// overwritten: the record is read again, checked again and charged again.
+	for range maxPolicyChargeAttempts {
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
 			return err
 		}
-		*k = *fresh
-		if !rec.Material(k.record.Current) {
-			return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+		var expected *keypolicy.Record
+		if found {
+			read := *rec
+			read.OperationCounts = maps.Clone(rec.OperationCounts)
+			expected = &read
 		}
-	}
-	for _, n := range sizes {
-		if err := rec.Check(principal, op, n, now); err != nil {
+		if !rec.Material(k.record.Current) {
+			// k was resolved before a rotation the counters have already moved
+			// past (keyRotated runs after the new version is recorded), so the
+			// key is resolved again and the operation uses, and is charged to,
+			// the new version.
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+			if err != nil {
+				return err
+			}
+			*k = *fresh
+			if !rec.Material(k.record.Current) {
+				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+			}
+		}
+		for _, n := range sizes {
+			if err := rec.Check(principal, op, n, now); err != nil {
+				return err
+			}
+			rec.Use(op, n, now)
+		}
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
+		if err != nil {
 			return err
 		}
-		rec.Use(op, n, now)
+		if swapped {
+			return nil
+		}
 	}
-	return store.Put(ctx, k.tenant, rec)
+	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // updatePolicyRecord applies change to k's record under its lock and stores
@@ -232,4 +252,21 @@ func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) e
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 	return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
+}
+
+// maxPolicyChargeAttempts bounds how many times admitKey reads a key's
+// policy record again after another writer changed it between the read and
+// the guarded save of the use.
+const maxPolicyChargeAttempts = 8
+
+// KeyPolicyConflictError reports a use whose charge to the key's policy
+// record lost every guarded save to concurrent writers of that record. The
+// use was not admitted; the caller may try again.
+type KeyPolicyConflictError struct {
+	KeyID   string
+	Backend string
+}
+
+func (e *KeyPolicyConflictError) Error() string {
+	return fmt.Sprintf("xkms: key %s/%s policy record changed concurrently; use not admitted", e.Backend, e.KeyID)
 }
