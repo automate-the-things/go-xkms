@@ -99,21 +99,32 @@
     }
   }
 
+  // The WebAuthn user handle is the 8-byte big-endian user ID, base64url without padding.
+  function userHandle(userID: string): string {
+    if (!/^\d+$/.test(userID)) throw new Error("invalid user ID");
+    const id = BigInt(userID);
+    if (id >= 1n << 64n) throw new Error("invalid user ID");
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, id);
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
   async function register(): Promise<void> {
     if (stage === "ceremony") return;
     // One immutable target for the whole ceremony: begin, finish and the
     // follow-up sign-in all use the invite this ceremony started on, even if
     // the route moves to another invite meanwhile.
     const target: Target = Object.freeze({ tenant, token });
-    const email = invite?.email;
     const id = seq;
     const current = (): boolean => id === seq;
     stage = "ceremony";
     errorMessage = "";
+    let userID: string;
     try {
       const begin = await client.invites.beginRegistration(target.tenant, target.token);
       const credential = await provider.createCredential(begin.options);
-      await client.invites.finishRegistration(target.tenant, target.token, begin.sessionId, credential);
+      const done = await client.invites.finishRegistration(target.tenant, target.token, begin.sessionId, credential);
+      userID = done.user_id;
     } catch (e: unknown) {
       if (!current()) return;
       if (statusOf(e) === 404) {
@@ -125,7 +136,7 @@
       return;
     }
     try {
-      const login = await client.auth.webAuthnBeginLogin(email ? { email } : undefined);
+      const login = await client.auth.webAuthnBeginLogin({ user_id: userHandle(userID) });
       const assertion = await provider.getAssertion(login.options);
       const resp = await client.auth.webAuthnFinishLogin(login.sessionId, assertion);
       setAuthenticated({ access_token: resp.token, refresh_token: resp.refresh_token });

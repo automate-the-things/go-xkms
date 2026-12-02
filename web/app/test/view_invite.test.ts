@@ -112,7 +112,7 @@ describe("InviteView", () => {
     expect(invitesBegin).toHaveBeenCalledWith("t1", "tok");
     expect(createCredential).toHaveBeenCalledWith({ publicKey: {} });
     expect(invitesFinish).toHaveBeenCalledWith("t1", "tok", "s1", { id: "cred" });
-    expect(loginBegin).toHaveBeenCalledWith({ email: "ada@example.com" });
+    expect(loginBegin).toHaveBeenCalledWith({ user_id: "AAAAAAAAACo" });
     expect(loginFinish).toHaveBeenCalledWith("s2", { id: "cred" });
     expect(setAuthenticated).toHaveBeenCalledWith({ access_token: "at", refresh_token: "rt" });
     expect(loadSession).toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe("InviteView", () => {
       expect(invitesBegin).toHaveBeenCalledWith("tA", "tokA");
       expect(invitesFinish).toHaveBeenCalledWith("tA", "tokA", "sA", { id: "cred" });
       expect(invitesFinish).not.toHaveBeenCalledWith("tB", expect.anything(), expect.anything(), expect.anything());
-      await waitFor(() => expect(loginBegin).toHaveBeenCalledWith({ email: "a@example.com" }));
+      await waitFor(() => expect(loginBegin).toHaveBeenCalledWith({ user_id: "AAAAAAAAACo" }));
     });
   });
 });
