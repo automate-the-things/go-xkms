@@ -354,7 +354,8 @@ func walDaemonBootFailureStaysUp(t *testing.T, wantSealed string) {
 	case <-time.After(5 * time.Second):
 	}
 
-	// (b) Still answering on its listener, with the precise boot error.
+	// (b) Still answering on its listener with the failed stage; the cause
+	// (storage paths included) goes only to the local log, never the body.
 	client := walDaemonClient(t, storage)
 	resp, err := client.Get(base + "/v1/barrier/status")
 	if err != nil {
@@ -366,11 +367,14 @@ func walDaemonBootFailureStaysUp(t *testing.T, wantSealed string) {
 		t.Fatalf("read barrier status: %v", err)
 	}
 	status := string(raw)
-	for _, want := range []string{walDaemonBootStage, "block authentication failed", wantSealed} {
+	for _, want := range []string{walDaemonBootStage, wantSealed} {
 		if !strings.Contains(status, want) {
-			t.Errorf("barrier status must report the boot failure precisely: missing %q in %d %s",
+			t.Errorf("barrier status must report the failed boot stage: missing %q in %d %s",
 				want, resp.StatusCode, status)
 		}
+	}
+	if strings.Contains(status, "block authentication failed") {
+		t.Errorf("barrier status must not expose the boot cause: %d %s", resp.StatusCode, status)
 	}
 }
 
