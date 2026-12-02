@@ -1,0 +1,1 @@
+- docs(init-ceremony): the distributed server pin is computed from the `tls.cert_file` certificate read on the server host (loopback only as fallback), never from a certificate fetched over the network.
