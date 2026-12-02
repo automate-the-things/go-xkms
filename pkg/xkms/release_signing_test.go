@@ -190,9 +190,16 @@ func TestRepositorySigner_AdmitsEverySign(t *testing.T) {
 		require.NoError(t, err)
 		signer, err := svc.RepositorySigner(ctx, "acme/app")
 		require.NoError(t, err)
-		_, firstErr := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		sig, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		require.NoError(t, err, "the first sign of a MaxUsageCount=1 key is allowed")
+		pub, ok := signer.Public().(*ecdsa.PublicKey)
+		require.True(t, ok)
+		require.True(t, ecdsa.VerifyASN1(pub, digest, sig), "the first signature verifies under the signer's public key")
 		_, err = signer.Sign(rand.Reader, digest, crypto.SHA256)
-		require.Error(t, err, "a MaxUsageCount=1 key signed more than once (first sign: %v)", firstErr)
+		var denied *keypolicy.PolicyDeniedError
+		require.ErrorAs(t, err, &denied, "a MaxUsageCount=1 key signed more than once")
+		assert.Equal(t, keypolicy.OpSign, denied.Operation)
+		assert.Equal(t, "the usage count is exhausted", denied.Reason)
 	})
 }
 
