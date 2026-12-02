@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -141,4 +142,99 @@ func TestTlogHook_RetryAfterFailedClearDoesNotAppendTwice(t *testing.T) {
 	require.NoError(t, c.Revoke(ctx, serial, 1))
 	require.ErrorIs(t, c.Revoke(ctx, serial, 1), ErrAlreadyRevoked)
 	require.Equal(t, []string{tlog.LogRevocation}, h.rec.logs, "a retry after a failed clear appends nothing again")
+}
+
+// crashTlog fails its first append and takes the store down with it, so the claim stays persisted.
+type crashTlog struct {
+	store   *writeFailStore
+	crashed bool
+	rec     tlogRecorder
+}
+
+func (c *crashTlog) Append(ctx context.Context, log string, entry []byte) error {
+	if !c.crashed {
+		c.crashed = true
+		c.store.fail.Store(true)
+		return errors.New("claimer crashed")
+	}
+	return c.rec.Append(ctx, log, entry)
+}
+
+func TestTlogHook_CrashedClaimerIsRecoveredAfterItsLease(t *testing.T) {
+	ctx := context.Background()
+	store := &writeFailStore{Backend: storage.NewMemory()}
+	fl := &flakyTlog{}
+	c := newTlogHookCAStore(t, fl, store)
+	serial := pendingRevocation(t, c, fl, "crash.example.com")
+
+	base := time.Now()
+	c.clock = func() time.Time { return base }
+	ct := &crashTlog{store: store}
+	c.transparencyLog = ct
+	require.Error(t, c.Revoke(ctx, serial, 1), "the claim is persisted and neither append nor release completes")
+	store.fail.Store(false)
+
+	other := newTlogHookCAStore(t, ct, store)
+	other.clock = func() time.Time { return base }
+	require.NoError(t, other.Revoke(ctx, serial, 1), "a live claim is left to its owner")
+	require.Empty(t, ct.rec.logs)
+
+	other.clock = func() time.Time { return base.Add(time.Hour) }
+	require.NoError(t, other.Revoke(ctx, serial, 1))
+	require.Equal(t, []string{tlog.LogRevocation}, ct.rec.logs, "an expired claim is taken over and appended")
+	require.ErrorIs(t, other.Revoke(ctx, serial, 1), ErrAlreadyRevoked)
+	require.Len(t, ct.rec.logs, 1)
+}
+
+// failingGatedTlog holds its first append until release is closed, then fails it; later appends are recorded.
+type failingGatedTlog struct {
+	mu      sync.Mutex
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+	rec     tlogRecorder
+}
+
+func (g *failingGatedTlog) Append(ctx context.Context, log string, entry []byte) error {
+	g.mu.Lock()
+	g.calls++
+	first := g.calls == 1
+	g.mu.Unlock()
+	if first {
+		close(g.entered)
+		<-g.release
+		return errors.New("append failed")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.rec.Append(ctx, log, entry)
+}
+
+func TestTlogHook_FailedAppendAfterConcurrentRetryKeepsTheEntryPending(t *testing.T) {
+	ctx := context.Background()
+	store := storage.NewMemory()
+	fl := &flakyTlog{}
+	c1 := newTlogHookCAStore(t, fl, store)
+	c2 := newTlogHookCAStore(t, fl, store)
+	serial := pendingRevocation(t, c1, fl, "blocked.example.com")
+
+	g := &failingGatedTlog{entered: make(chan struct{}), release: make(chan struct{})}
+	c1.transparencyLog = g
+	c2.transparencyLog = g
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c1.completeRevocationLog(ctx, serial)
+		done <- err
+	}()
+	<-g.entered
+	_, err := c2.completeRevocationLog(ctx, serial)
+	require.NoError(t, err)
+	close(g.release)
+	require.Error(t, <-done)
+
+	require.NoError(t, c2.Revoke(ctx, serial, 1), "the entry is still pending and a retry appends it")
+	require.Equal(t, []string{tlog.LogRevocation}, g.rec.logs)
+	require.ErrorIs(t, c1.Revoke(ctx, serial, 1), ErrAlreadyRevoked)
+	require.Len(t, g.rec.logs, 1)
 }
