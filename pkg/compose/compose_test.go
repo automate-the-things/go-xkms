@@ -15,7 +15,16 @@ package compose
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -186,6 +196,64 @@ func TestBuildCA_ReloadsPersistedRoot(t *testing.T) {
 	secondCert, err := second.CACertificate()
 	require.NoError(t, err)
 	assert.Equal(t, firstCert.Raw, secondCert.Raw)
+}
+
+// composeTlog records every entry the CA appends.
+type composeTlog struct {
+	mu      sync.Mutex
+	entries []map[string]any
+}
+
+func (r *composeTlog) Append(_ context.Context, _ string, entry []byte) error {
+	var m map[string]any
+	if err := json.Unmarshal(entry, &m); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, m)
+	return nil
+}
+
+func (r *composeTlog) serials(kind string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, e := range r.entries {
+		if e["kind"] == kind {
+			out = append(out, fmt.Sprint(e["serial"]))
+		}
+	}
+	return out
+}
+
+// TestBuild_CAAppendsToTheTransparencyLog pins the host wiring: the CA that
+// Build composes appends its issuance and revocation entries to the
+// transparency log the host supplies in Deps.
+func TestBuild_CAAppendsToTheTransparencyLog(t *testing.T) {
+	rec := &composeTlog{}
+	deps := fullDeps(t, hostdeps.NewService(t))
+	deps.TransparencyLog = rec
+	st, err := Build(context.Background(), deps)
+	require.NoError(t, err)
+	require.NotNil(t, st.CA)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: "tlog.compose.example.com"},
+		DNSNames: []string{"tlog.compose.example.com"},
+	}, key)
+	require.NoError(t, err)
+	csr := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+
+	cert, err := st.CA.SignCSR(context.Background(), csr, &ca.SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	serial := cert.SerialNumber.Text(16)
+	require.Contains(t, rec.serials("cert-issued"), serial, "the issued certificate reaches the host's log")
+
+	require.NoError(t, st.CA.Revoke(context.Background(), cert.SerialNumber, 1))
+	require.Contains(t, rec.serials("revoked"), serial, "the revocation reaches the host's log")
 }
 
 // TestBuildCA_StoresCertificatesInTheCADatabase proves the CA keeps its
