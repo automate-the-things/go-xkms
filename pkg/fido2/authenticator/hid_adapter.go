@@ -634,9 +634,9 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//     required) and the authenticator is waiting for a physical touch.
 	keepaliveDone := make(chan struct{})
 	var keepaliveWG sync.WaitGroup
-	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || isClientPINUvTokenRequest(cmd, data) {
+	if cmd == CmdMakeCredential || cmd == CmdGetAssertion {
 		keepaliveStatus := byte(KeepaliveStatusUpNeeded)
-		if cmd == CmdClientPIN || h.authenticator.NeedsPINBeforeTouch(cmd, data) {
+		if h.authenticator.NeedsPINBeforeTouch(cmd, data) {
 			keepaliveStatus = KeepaliveStatusProcessing
 		}
 		if h.logger != nil {
@@ -695,15 +695,6 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 }
 
 // ctapCommandName returns a human-readable name for a CTAP2 command byte.
-// isClientPINUvTokenRequest reports whether a CTAP2 command waits on the user verifier.
-func isClientPINUvTokenRequest(cmd byte, data []byte) bool {
-	if cmd != CmdClientPIN {
-		return false
-	}
-	req, err := decodeClientPINRequest(data)
-	return err == nil && req.SubCommand == ClientPINSubCmdGetPinUvAuthTokenUsingUvWithPermissions
-}
-
 var ctapCommandNames = map[byte]string{
 	CmdMakeCredential:       "MakeCredential",
 	CmdGetAssertion:         "GetAssertion",

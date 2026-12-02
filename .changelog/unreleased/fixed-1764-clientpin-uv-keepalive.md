@@ -1,1 +1,0 @@
-- **clientPIN UV token keepalives and cancellation (#1764)** — the CTAPHID transport sends processing keepalives while the `getPinUvAuthTokenUsingUvWithPermissions` subcommand waits on the user verifier, and a command cancelled during verification issues no `pinUvAuthToken` even when the verifier then succeeds.

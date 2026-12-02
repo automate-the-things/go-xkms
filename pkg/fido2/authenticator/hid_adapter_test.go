@@ -1140,53 +1140,6 @@ func TestCTAPHIDHandler_KeepalivesDuringMakeCredential(t *testing.T) {
 	}
 }
 
-// The clientPIN UV token subcommand waits on a user verifier, so the HID
-// transport sends processing keepalives until the token response.
-func TestCTAPHIDHandler_KeepalivesDuringClientPINUvToken(t *testing.T) {
-	backend := &delayedVerifyingKeyBackend{
-		verifyingKeyBackend: verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}},
-		delay:               500 * time.Millisecond,
-	}
-	auth := newDelayedVerifyingAuthenticator(t, backend)
-	handler := NewCTAPHIDHandler(auth)
-	collector := newTestResponseCollector()
-	handler.SetResponseHandler(collector.handler)
-	defer func() { _ = handler.Close() }()
-
-	cid := initializeChannel(t, handler, collector)
-
-	reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionCredentialMgmt, "example.com")
-	sendMultiPacketCBOR(handler, cid, append([]byte{CmdClientPIN}, reqBytes...))
-
-	keepaliveCount := 0
-	cborResponseIdx := -1
-	for i, resp := range collector.getResponses() {
-		switch resp[4] {
-		case CTAPHIDKeepalive:
-			keepaliveCount++
-			if status := resp[7]; status != KeepaliveStatusProcessing {
-				t.Errorf("keepalive status = 0x%02x, want KeepaliveStatusProcessing (0x%02x)",
-					status, KeepaliveStatusProcessing)
-			}
-		case CTAPHIDCBOR:
-			cborResponseIdx = i
-		}
-	}
-
-	if keepaliveCount == 0 {
-		t.Fatal("expected keepalive messages during the clientPIN UV token subcommand, got none")
-	}
-	if cborResponseIdx < 0 {
-		t.Fatal("expected CBOR response after keepalives")
-	}
-	if status := collector.getResponses()[cborResponseIdx][7]; status != StatusOK {
-		t.Errorf("clientPIN UV token status = 0x%02x, want StatusOK (0x00)", status)
-	}
-	if backend.calls != 1 {
-		t.Errorf("verifier calls = %d, want 1", backend.calls)
-	}
-}
-
 // TestCTAPHIDHandler_NoKeepalivesForGetInfo verifies that CTAPHID_KEEPALIVE
 // messages are NOT sent for quick commands like GetInfo that don't require
 // user interaction.
