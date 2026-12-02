@@ -877,7 +877,7 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		}
 		if now.Before(rec.LogClaimUntil) {
 			// A live claim belongs to a completer that is still appending.
-			return true, nil
+			return false, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " claimed by another completer"}
 		}
 	}
 
@@ -896,8 +896,8 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		return false, err
 	}
 	if !swapped {
-		// Another completer changed the record first and owns its append.
-		return true, nil
+		// Another completer changed the record first; only a cleared flag is a completed append.
+		return ca.revocationLogSettled(ctx, serial)
 	}
 
 	if err := tlog.AppendEntry(ctx, ca.transparencyLog, tlog.Revoked{
@@ -924,6 +924,23 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 		return false, err
 	}
 	delete(ca.revocationLogAppended, claimID)
+	return true, nil
+}
+
+// revocationLogSettled reports completed when the stored record's log append is
+// durably done, else ErrRevocationLogPending so the caller retries.
+func (ca *CA) revocationLogSettled(ctx context.Context, serial *big.Int) (bool, error) {
+	data, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	rec, err := decodeRevocation(serial, data)
+	if err != nil {
+		return false, err
+	}
+	if rec.LogPending {
+		return false, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " changed by another completer"}
+	}
 	return true, nil
 }
 
