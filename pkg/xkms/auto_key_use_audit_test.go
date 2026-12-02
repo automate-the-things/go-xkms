@@ -46,3 +46,20 @@ func TestAutoInitialize_NoKeyUseAuditUsesInMemorySink(t *testing.T) {
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	assert.NotEmpty(t, sign(t, svc, "signer", []byte("data")).Signature)
 }
+
+// TestAutoInitialize_KeyUseAuditSinkReceivesEvents pins that a sink named in
+// AutoConfig receives the key-use decisions.
+func TestAutoInitialize_KeyUseAuditSinkReceivesEvents(t *testing.T) {
+	withoutDefaultKeyUseAudit(t)
+	Reset()
+	t.Cleanup(func() { Reset() })
+
+	rec := &audittest.Recorder{}
+	require.NoError(t, AutoInitialize(&AutoConfig{KeyUseAudit: rec}))
+	svc, err := Get()
+	require.NoError(t, err)
+
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	sign(t, svc, "signer", []byte("data"))
+	assert.NotEmpty(t, keyUseEvents(rec, "signer"))
+}
