@@ -15,6 +15,7 @@
     REVOCATION_REASONS,
     reasonLabel,
   } from "$lib/pem.ts";
+  import { XkmsApiError } from "@go-xkms/sdk";
   import type {
     GetCACertificateResponse,
     IssueCertificateResponse,
@@ -33,6 +34,10 @@
   const canRevoke = $derived(can("certs", "revoke"));
   const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
   const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
+
+  function isMissingCA(e: unknown): boolean {
+    return e instanceof XkmsApiError && e.status === 503;
+  }
 
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
@@ -101,7 +106,10 @@
       }
     } catch (e) {
       caCert = null;
-      error = e instanceof Error ? e.message : String(e);
+      // The server answers a CA that is not configured or not initialized
+      // with 503 (caErrorStatusMap): that is the setup empty state, not a
+      // failure to retry.
+      if (!isMissingCA(e)) error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
