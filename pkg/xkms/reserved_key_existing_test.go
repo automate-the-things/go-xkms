@@ -46,6 +46,18 @@ func TestLoginCAPrefix_ExistingApplicationKeyUsableWithoutFactory(t *testing.T) 
 		Backend: "software", KeyID: "qrdb-login-ca-other", KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
 	})
 	assert.NoError(t, err, "a caller may create a prefixed name while no factory owns the namespace")
+
+	const bare = "qrdb-login-ca"
+	initech := identityCtx("initech", "operator")
+	_, err = svc.GenerateKey(initech, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: bare, KeyType: "signing", Algorithm: "ecdsa", TenantID: "initech",
+	})
+	require.NoError(t, err, "an application key may take the bare name while no factory runs")
+	_, err = svc.Sign(initech, &transport.SignRequest{Backend: "software", KeyID: bare, Data: []byte("tbs"), TenantID: "initech"})
+	assert.NoError(t, err, "an application key with the bare name signs")
+	err = svc.SaveCertificate(initech, &transport.SaveCertificateRequest{Backend: "software", KeyID: bare, CertificatePEM: selfSignedPEM(t), TenantID: "initech"})
+	assert.NoError(t, err, "an application key with the bare name takes a certificate")
+	assert.NoError(t, svc.DeleteKey(initech, "software", bare), "an application key with the bare name is deleted")
 }
 
 // While a tenant login CA key factory runs in this process the prefix is the
