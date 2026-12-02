@@ -249,3 +249,30 @@ describe("PivView delete certificate", () => {
     expect(deleteCertificate).not.toHaveBeenCalled();
   });
 });
+
+describe("PivView stale delete response", () => {
+  it("keeps the dialog of a newer selection when an earlier delete finishes", async () => {
+    await session({ "piv:read": true, "piv:delete": true });
+    listSlots.mockResolvedValueOnce({ slots: [slot9a] });
+    listSlots.mockResolvedValue({ slots: [slot9c] });
+    const del = deferred<{ success: boolean }>();
+    deleteCertificate.mockReturnValueOnce(del.promise);
+    render(PivView);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete certificate in slot 9a" }));
+    await fireEvent.input(screen.getByLabelText("Type 9a to confirm"), { target: { value: "9a" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate" }));
+    await waitFor(() => expect(deleteCertificate).toHaveBeenCalledWith("9a", "tpm-0"));
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await fireEvent.change(screen.getByLabelText("PIV backend"), { target: { value: "yk-0" } });
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete certificate in slot 9c" }));
+    await fireEvent.input(screen.getByLabelText("Type 9c to confirm"), { target: { value: "9c" } });
+
+    del.resolve({ success: true });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.getByLabelText("Type 9c to confirm")).toHaveValue("9c");
+    expect(screen.getByRole("button", { name: "Delete certificate" })).toBeEnabled();
+  });
+});
