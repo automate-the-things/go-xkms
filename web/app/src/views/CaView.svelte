@@ -1,9 +1,13 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
+  import EmptyState from "$components/EmptyState.svelte";
+  import { can } from "$stores/session.svelte.ts";
+  import { expiryState, nextExpiryChange, sha256Fingerprint } from "$lib/caCert.ts";
+
+  const MAX_TIMER_MS = 2_147_483_647;
   import {
     decodePEM,
     encodePEM,
@@ -18,9 +22,38 @@
     IsRevokedResponse,
   } from "@go-xkms/sdk";
 
+  const canRead = $derived(can("certs", "read"));
+  const canIssue = $derived(can("certs", "issue"));
+  const ISSUE_REASON = "Your role cannot issue certificates. Ask an administrator for the certs:issue permission.";
+
+  const SIGN_REASON = "Your role cannot sign certificate requests. Ask an administrator for the certs:issue permission.";
+
+  const CHAIN_REASON = "Your role cannot download the CA chain. Ask an administrator for the certs:read permission.";
+
+  const canRevoke = $derived(can("certs", "revoke"));
+  const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
+  const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
+
+  function errText(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+  }
+
   let caCert = $state<GetCACertificateResponse | null>(null);
+  let fingerprint = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let loading = $state(true);
+  let loading = $state(can("certs", "read"));
+  const hasCert = $derived(caCert !== null && caCert.certificate_pem !== "");
+  let now = $state(Date.now());
+  const expiry = $derived(caCert === null ? null : expiryState(caCert.not_before, caCert.not_after, now));
+
+  // Re-render the expiry state at the next validity boundary or day-count change.
+  $effect(() => {
+    if (caCert === null) return;
+    const delay = nextExpiryChange(caCert.not_before, caCert.not_after, now);
+    if (delay === null) return;
+    const timer = setTimeout(() => (now = Date.now()), Math.min(delay, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  });
 
   type Tab = "issue" | "csr" | "revoke";
   let tab = $state<Tab>("issue");
@@ -45,6 +78,8 @@
 
   // ---- revoke / status ----
   let rSerial = $state("");
+  let rConfirm = $state("");
+  const revokeConfirmed = $derived(rSerial.trim() !== "" && rConfirm.trim() === rSerial.trim());
   let rReason = $state(1);
   let rBusy = $state(false);
   let rErr = $state<string | null>(null);
@@ -57,9 +92,15 @@
   async function load(): Promise<void> {
     loading = true;
     error = null;
+    fingerprint = null;
     try {
       caCert = await getSDKClient().ca.certificate();
+      now = Date.now();
+      if (caCert.certificate_pem !== "") {
+        fingerprint = await sha256Fingerprint(decodePEM(caCert.certificate_pem)).catch(() => null);
+      }
     } catch (e) {
+      caCert = null;
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
@@ -67,6 +108,7 @@
   }
 
   async function issue(): Promise<void> {
+    if (!canIssue) return;
     iBusy = true;
     iErr = null;
     issued = null;
@@ -83,7 +125,7 @@
       });
       showToast("success", `Certificate issued (serial ${issued.serial_number}).`);
     } catch (e) {
-      iErr = e instanceof Error ? e.message : String(e);
+      iErr = `Could not issue the certificate: ${errText(e)}. Check the common name and profile, then try again.`;
     } finally {
       iBusy = false;
     }
@@ -93,6 +135,7 @@
   // the requester proves possession, the CA never sees the key. Prefer it over
   // issue() whenever the subject can produce its own CSR.
   async function signCSR(): Promise<void> {
+    if (!canIssue) return;
     if (!cCsr.includes("-----BEGIN CERTIFICATE REQUEST-----")) {
       cErr = "Paste a PEM certificate signing request (-----BEGIN CERTIFICATE REQUEST-----).";
       return;
@@ -108,21 +151,24 @@
       });
       showToast("success", `CSR signed (serial ${signed.serial_number}).`);
     } catch (e) {
-      cErr = e instanceof Error ? e.message : String(e);
+      cErr = `Could not sign the request: ${errText(e)}. Check the request and profile, then try again.`;
     } finally {
       cBusy = false;
     }
   }
 
   async function revoke(): Promise<void> {
+    if (!canRevoke || !revokeConfirmed) return;
+    const serial = rSerial.trim();
     rBusy = true;
     rErr = null;
     try {
-      await getSDKClient().ca.revoke({ serial_number: rSerial.trim(), reason: rReason });
-      showToast("success", `Serial ${rSerial} revoked (${reasonLabel(rReason)}).`);
-      await checkStatus(rSerial.trim());
+      await getSDKClient().ca.revoke({ serial_number: serial, reason: rReason });
+      showToast("success", `Serial ${serial} revoked (${reasonLabel(rReason)}).`);
+      rConfirm = "";
+      if (canRead) await checkStatus(serial);
     } catch (e) {
-      rErr = e instanceof Error ? e.message : String(e);
+      rErr = `Could not revoke ${serial}: ${errText(e)}. Check the serial number, then try again.`;
     } finally {
       rBusy = false;
     }
@@ -130,7 +176,7 @@
 
   async function checkStatus(serial: string): Promise<void> {
     const s = serial.trim();
-    if (s === "") return;
+    if (!canRead || s === "") return;
     rErr = null;
     status = null;
     try {
@@ -142,13 +188,14 @@
   }
 
   async function downloadBundle(): Promise<void> {
+    if (!canRead) return;
     bundleBusy = true;
     try {
       const resp = await getSDKClient().ca.bundle();
       downloadText("xkms-ca-bundle.pem", decodePEM(resp.bundle_pem));
-      showToast("success", `Trust bundle downloaded (${resp.certificates.length} certificates).`);
+      showToast("success", `CA chain downloaded (${resp.certificates.length} certificates).`);
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      showToast("error", `Could not download the CA chain: ${errText(e)}. Try again in a moment.`);
     } finally {
       bundleBusy = false;
     }
@@ -160,6 +207,7 @@
   }
 
   async function generateCRL(): Promise<void> {
+    if (!canRead) return;
     crlBusy = true;
     try {
       const resp = await getSDKClient().ca.generateCRL();
@@ -172,63 +220,100 @@
     }
   }
 
-  // Mount-time load: the view has no reactive inputs, so onMount is both
-  // correct and immune to an $effect re-running on unrelated state.
-  onMount(() => {
-    void load();
+  // Load once read permission is known; auth/me may resolve after mount on a deep link.
+  let requested = false;
+  $effect(() => {
+    if (canRead && !requested) {
+      requested = true;
+      void load();
+    }
   });
 </script>
 
-<PageHeader title="Certificate Authority" subtitle="Issue, sign, revoke, and distribute trust">
+<PageHeader title="Certificate authority" subtitle="Check the CA certificate, issue and sign certificates, and download the chain">
   {#snippet actions()}
-    <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy}>
-      {bundleBusy ? "Fetching…" : "Download trust bundle"}
+    {#if !canRead}
+      <span id="ca-chain-reason" class="sr-only">{CHAIN_REASON}</span>
+    {/if}
+    <button
+      class="btn btn-sm"
+      onclick={downloadBundle}
+      disabled={!canRead || bundleBusy}
+      title={canRead ? undefined : CHAIN_REASON}
+      aria-describedby={canRead ? undefined : "ca-chain-reason"}
+    >
+      {bundleBusy ? "Downloading…" : "Download chain"}
     </button>
   {/snippet}
 </PageHeader>
 
-{#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
-{:else}
-  {#if error}<Alert kind="warning" class="mb-4"><span>{error}</span></Alert>{/if}
+{#if !canRead}
+  <Alert kind="info" class="mb-6">
+    <span>Your role cannot view the CA certificate. Ask an administrator for the certs:read permission.</span>
+  </Alert>
+{/if}
 
-  {#if caCert}
-    <div class="card bg-base-200 mb-6">
-      <div class="card-body">
-        <div class="flex items-start justify-between">
-          <h2 class="card-title text-base">CA certificate</h2>
-          <button class="btn btn-ghost btn-xs" onclick={downloadCACert}>Download</button>
+{#if loading}
+  <div role="status" class="flex items-center justify-center gap-3 py-12 text-base-content/80">
+    <span class="loading loading-spinner loading-md motion-reduce:hidden" aria-hidden="true"></span>
+    <span>Loading the CA certificate…</span>
+  </div>
+{:else}
+  {#if error}
+    <Alert kind="error" class="mb-6">
+      <span>Could not load the CA certificate: {error}. Check that the server is reachable, then try again.</span>
+      <button class="btn btn-sm" onclick={() => void load()}>Try again</button>
+    </Alert>
+  {:else if canRead && !hasCert}
+    <div class="mb-6">
+      <EmptyState
+        title="No CA certificate yet"
+        message="Set up the certificate authority on the server, then reload this page to issue and sign certificates."
+      />
+    </div>
+  {/if}
+
+  {#if caCert && hasCert}
+    <section class="card bg-base-200 mb-6" aria-labelledby="ca-cert-title">
+      <div class="card-body gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 id="ca-cert-title" class="card-title text-base">CA certificate</h2>
+            {#if expiry}
+              <span class="badge {expiry.badge}" data-testid="ca-expiry">{expiry.label}</span>
+            {/if}
+          </div>
+          <button class="btn btn-ghost btn-xs" onclick={downloadCACert}>Download CA certificate</button>
         </div>
-        <dl class="text-sm space-y-1">
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Subject</dt><dd class="text-right">{caCert.subject}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Issuer</dt><dd class="text-right">{caCert.issuer}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Serial</dt>
-            <dd class="font-mono text-xs text-right">{caCert.serial_number}</dd>
-          </div>
-          <div class="flex justify-between gap-4">
-            <dt class="text-base-content/60">Valid</dt>
-            <dd class="text-right">{caCert.not_before} → {caCert.not_after}</dd>
-          </div>
+        {#if expiry}<p class="text-sm text-base-content/80">{expiry.detail}</p>{/if}
+        <dl class="grid grid-cols-1 sm:grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+          <dt class="text-base-content/80">Subject</dt>
+          <dd class="break-all">{caCert.subject}</dd>
+          <dt class="text-base-content/80">Issuer</dt>
+          <dd class="break-all">{caCert.issuer}</dd>
+          <dt class="text-base-content/80">Serial</dt>
+          <dd class="font-mono text-xs break-all">{caCert.serial_number}</dd>
+          <dt class="text-base-content/80">Valid from</dt>
+          <dd>{caCert.not_before}</dd>
+          <dt class="text-base-content/80">Valid until</dt>
+          <dd>{caCert.not_after}</dd>
+          <dt class="text-base-content/80">SHA-256 fingerprint</dt>
+          <dd class="font-mono text-xs break-all">{fingerprint ?? "Not available"}</dd>
         </dl>
       </div>
-    </div>
+    </section>
   {/if}
 
   <div role="tablist" class="tabs tabs-bordered mb-4">
     <button role="tab" class="tab" class:tab-active={tab === "issue"} onclick={() => (tab = "issue")}>Issue</button>
     <button role="tab" class="tab" class:tab-active={tab === "csr"} onclick={() => (tab = "csr")}>Sign CSR</button>
-    <button role="tab" class="tab" class:tab-active={tab === "revoke"} onclick={() => (tab = "revoke")}>Revoke &amp; CRL</button>
+    <button role="tab" class="tab" class:tab-active={tab === "revoke"} onclick={() => (tab = "revoke")}>Revoke and CRL</button>
   </div>
 
   {#if tab === "issue"}
     <div class="card bg-base-200">
       <div class="card-body space-y-3">
-        <p class="text-xs text-base-content/60">
+        <p class="text-sm text-base-content/80">
           The CA generates the key and returns it with the certificate. When the
           subject can produce its own key, prefer <strong>Sign CSR</strong> — the
           private key then never leaves the machine that will use it.
@@ -258,27 +343,37 @@
             <input type="number" class="input input-bordered input-sm" bind:value={iValidity} />
           </label>
         </div>
-        <button class="btn btn-primary btn-sm w-fit" onclick={issue} disabled={iBusy || iCN === ""}>
+        {#if !canIssue}
+          <p id="ca-issue-reason" class="text-sm text-base-content/80">{ISSUE_REASON}</p>
+        {/if}
+        <button
+          class="btn btn-primary btn-sm w-fit"
+          onclick={issue}
+          disabled={!canIssue || iBusy || iCN === ""}
+          title={canIssue ? undefined : ISSUE_REASON}
+          aria-describedby={canIssue ? undefined : "ca-issue-reason"}
+        >
           {iBusy ? "Issuing…" : "Issue certificate"}
         </button>
         {#if issued}
-          <div>
-            <div class="flex items-center justify-between mb-1">
-              <span class="text-xs uppercase text-base-content/60">Certificate · serial {issued.serial_number}</span>
+          <section aria-labelledby="ca-issued-title">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h3 id="ca-issued-title" class="text-sm font-semibold">Issued certificate</h3>
+              <span class="text-sm text-base-content/80">Serial <span class="font-mono">{issued.serial_number}</span></span>
               <button
                 class="btn btn-ghost btn-xs"
                 onclick={() => downloadText(`${iCN || "certificate"}.pem`, decodePEM(issued!.certificate_pem))}
               >Download</button>
             </div>
             <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-64">{decodePEM(issued.certificate_pem)}</pre>
-          </div>
+          </section>
         {/if}
       </div>
     </div>
   {:else if tab === "csr"}
     <div class="card bg-base-200">
       <div class="card-body space-y-3">
-        <p class="text-xs text-base-content/60">
+        <p class="text-sm text-base-content/80">
           Sign a certificate signing request produced elsewhere. The requester
           proves possession of the private key; the CA never sees it.
         </p>
@@ -304,34 +399,46 @@
             <input type="number" class="input input-bordered input-sm" bind:value={cValidity} />
           </label>
         </div>
-        <button class="btn btn-primary btn-sm w-fit" onclick={signCSR} disabled={cBusy || cCsr === ""}>
+        {#if !canIssue}
+          <p id="ca-sign-reason" class="text-sm text-base-content/80">{SIGN_REASON}</p>
+        {/if}
+        <button
+          class="btn btn-primary btn-sm w-fit"
+          onclick={signCSR}
+          disabled={!canIssue || cBusy || cCsr === ""}
+          title={canIssue ? undefined : SIGN_REASON}
+          aria-describedby={canIssue ? undefined : "ca-sign-reason"}
+        >
           {cBusy ? "Signing…" : "Sign CSR"}
         </button>
         {#if signed}
-          <div class="space-y-2">
+          <section class="space-y-2" aria-labelledby="ca-signed-title">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="ca-signed-title" class="text-sm font-semibold">Signed certificate</h3>
+              <span class="text-sm text-base-content/80">Serial <span class="font-mono">{signed.serial_number}</span></span>
+            </div>
             <div>
-              <div class="flex items-center justify-between mb-1">
-                <span class="text-xs uppercase text-base-content/60">Certificate · serial {signed.serial_number}</span>
+              <div class="flex items-center justify-end mb-1">
                 <button
                   class="btn btn-ghost btn-xs"
                   onclick={() => downloadText("signed.pem", decodePEM(signed!.certificate_pem))}
-                >Download</button>
+                >Download certificate</button>
               </div>
               <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-64">{decodePEM(signed.certificate_pem)}</pre>
             </div>
             {#if signed.chain_pem}
               <div>
                 <div class="flex items-center justify-between mb-1">
-                  <span class="text-xs uppercase text-base-content/60">Chain</span>
+                  <span class="text-sm text-base-content/80">Chain</span>
                   <button
                     class="btn btn-ghost btn-xs"
                     onclick={() => downloadText("chain.pem", decodePEM(signed!.chain_pem))}
-                  >Download</button>
+                  >Download chain</button>
                 </div>
                 <pre class="bg-base-300 rounded p-2 text-xs overflow-x-auto max-h-40">{decodePEM(signed.chain_pem)}</pre>
               </div>
             {/if}
-          </div>
+          </section>
         {/if}
       </div>
     </div>
@@ -357,11 +464,38 @@
               distrust everything that key signed, not just this certificate.
             </span>
           </label>
-          <div class="flex gap-2">
-            <button class="btn btn-error btn-outline btn-sm" onclick={revoke} disabled={rBusy || rSerial === ""}>
+          <label class="form-control">
+            <span class="label-text">Type the serial number to confirm</span>
+            <input class="input input-bordered input-sm font-mono" autocomplete="off" bind:value={rConfirm} />
+            {#if rSerial.trim() !== ""}
+              <span class="label-text-alt text-base-content/80">
+                Revoking {rSerial.trim()} cannot be undone. Type {rSerial.trim()} to confirm.
+              </span>
+            {/if}
+          </label>
+          {#if !canRevoke}
+            <p id="ca-revoke-reason" class="text-sm text-base-content/80">{REVOKE_REASON}</p>
+          {/if}
+          {#if !canRead}
+            <span id="ca-read-reason" class="sr-only">{READ_REASON}</span>
+          {/if}
+          <div class="flex flex-wrap gap-2">
+            <button
+              class="btn btn-error btn-outline btn-sm"
+              onclick={revoke}
+              disabled={!canRevoke || rBusy || !revokeConfirmed}
+              title={canRevoke ? undefined : REVOKE_REASON}
+              aria-describedby={canRevoke ? undefined : "ca-revoke-reason"}
+            >
               {rBusy ? "Revoking…" : "Revoke"}
             </button>
-            <button class="btn btn-sm" onclick={() => void checkStatus(rSerial)} disabled={rSerial === ""}>
+            <button
+              class="btn btn-sm"
+              onclick={() => void checkStatus(rSerial)}
+              disabled={!canRead || rSerial === ""}
+              title={canRead ? undefined : READ_REASON}
+              aria-describedby={canRead ? undefined : "ca-read-reason"}
+            >
               Check status
             </button>
           </div>
@@ -383,15 +517,21 @@
       <div class="card bg-base-200">
         <div class="card-body space-y-3">
           <h2 class="card-title text-base">Revocation list</h2>
-          <p class="text-xs text-base-content/60">
+          <p class="text-sm text-base-content/80">
             Generates a fresh CRL signed by the CA and downloads it. Publish it
             wherever your relying parties fetch their CRL distribution point.
           </p>
-          <button class="btn btn-sm w-fit" onclick={generateCRL} disabled={crlBusy}>
-            {crlBusy ? "Generating…" : "Generate &amp; download CRL"}
+          <button
+            class="btn btn-sm w-fit"
+            onclick={generateCRL}
+            disabled={!canRead || crlBusy}
+            title={canRead ? undefined : READ_REASON}
+            aria-describedby={canRead ? undefined : "ca-read-reason"}
+          >
+            {crlBusy ? "Generating…" : "Generate CRL"}
           </button>
           <div class="divider my-1"></div>
-          <p class="text-xs text-base-content/60">
+          <p class="text-sm text-base-content/80">
             TCG EK/AK issuance and TPM device enrollment run against hardware on
             the device being provisioned, so they stay in
             <code class="font-mono">xkmsctl ca tcg</code>.
