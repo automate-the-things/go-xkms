@@ -639,10 +639,17 @@ def section_u(src, v, ev):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
                 ran, folded, did, names = outcome(label, ready, fork=fork, server=server)
-                idle = not any(ran[j] for j in ("supersede", "scope", "review", "review-opencode", "gate", "queue"))
-                check(idle and REQUIRED not in names.values(),
-                      f"U4 {label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'}): "
-                      f"no job runs and no skipped job is named {REQUIRED} ({ran}, {names})")
+                # PR #2518 (Codex round 4 P1): every removal keeps the
+                # required check as an API-only gate; only needs-owner
+                # starts a review round.
+                where = f"{label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'})"
+                if server == v.GH and not fork:
+                    check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
+                          and not ran["scope"] and not ran["gate"],
+                          f"U4 {where}: the codex job runs as {REQUIRED} with the gate steps only, no guard or review ({ran}, {folded})")
+                else:
+                    check(ran["scope"] and ran["gate"] and not ran["review"] and names["gate"] == REQUIRED,
+                          f"U4 {where}: scope and the gate run as {REQUIRED}, no review ({ran}, {names})")
 
     # U5: the guard reads the removal as a fresh request on the live head.
     guard = run_script(step(job(src, "review"), GUARD))
