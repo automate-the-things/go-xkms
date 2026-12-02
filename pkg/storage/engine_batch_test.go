@@ -7,8 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	qrdbstorage "github.com/jeremyhahn/go-qrdb/pkg/storage"
-	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,12 +26,12 @@ func (e *failingEngine) Set(key, value []byte) error {
 	return e.Storage.Set(key, value)
 }
 
-func (e *failingEngine) Batch() qrdbstorage.Batch {
-	return &failingBatch{Batch: e.Storage.Batch(), failKey: e.failKey}
+func (e *failingEngine) Batch() qrdbstorage.StorageBatch {
+	return &failingBatch{StorageBatch: e.Storage.Batch(), failKey: e.failKey}
 }
 
 type failingBatch struct {
-	qrdbstorage.Batch
+	qrdbstorage.StorageBatch
 	failKey string
 }
 
@@ -40,12 +39,12 @@ func (b *failingBatch) Set(key, value []byte) error {
 	if string(key) == b.failKey {
 		return errInjectedWrite
 	}
-	return b.Batch.Set(key, value)
+	return b.StorageBatch.Set(key, value)
 }
 
 func TestEngineBackend_GuardedBatchWriteFailureLeavesNoPartialWrite(t *testing.T) {
 	ctx := context.Background()
-	backend := NewEngineBackend(&failingEngine{Storage: memory.NewStorage(), failKey: "b"})
+	backend := NewEngineBackend(&failingEngine{Storage: qrdbstorage.NewMemoryStorage(), failKey: "b"})
 	gb, ok := backend.(GuardedBatcher)
 	require.True(t, ok)
 	require.NoError(t, backend.Put(ctx, "old", []byte("x")))
@@ -68,7 +67,7 @@ func TestEngineBackend_GuardedBatchWriteFailureLeavesNoPartialWrite(t *testing.T
 
 func TestEngineBackend_GuardedBatchIsNotObservedHalfApplied(t *testing.T) {
 	ctx := context.Background()
-	backend := NewEngineBackend(memory.NewStorage())
+	backend := NewEngineBackend(qrdbstorage.NewMemoryStorage())
 	gb, ok := backend.(GuardedBatcher)
 	require.True(t, ok)
 	require.NoError(t, backend.Put(ctx, "a", []byte("0")))
