@@ -257,6 +257,38 @@ func TestFinishInviteRegistration_ActivatesAndRedeemsExactlyOnce(t *testing.T) {
 	require.ErrorIs(t, err, ErrInviteUnusable)
 }
 
+// An invite in a non-system tenant enrols its own account: the ceremony starts
+// from the invite's user ID, not an email lookup in the store's fixed tenant.
+func TestInviteRegistration_NonSystemTenant(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	const tenant = "acme"
+	invitee, err := f.users.GetUser(ctx, inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	invitee.TenantID = tenant
+	// The same email in the system tenant is a different account.
+	f.users.getUserByEmail = func(_ context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+		if tenantID == inviteFixtureTenant && email == inviteFixtureEmail {
+			return &qrdbtransport.User{
+				ID: inviteFixtureQRDBUserID + 100, Username: email, Email: email, Name: "System namesake",
+				TenantID: inviteFixtureTenant, Lifecycle: string(qrdbsdk.LifecyclePending),
+			}, nil
+		}
+		return nil, &qrdbtransport.UserNotFoundError{Lookup: qrdbtransport.UserLookupKey(tenantID, email)}
+	}
+	info, err := f.svc.createInvite(ctx, tenant, inviteFixtureQRDBUserID, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(tenant, info.Token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	result, err := f.finishRegistration(tenant, info.Token, begin.SessionID, attestation)
+	require.NoError(t, err)
+	assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), invitee.Lifecycle)
+}
+
 // A ceremony begun with one invite cannot be finished with another invite's
 // token: nothing is activated, no credential is saved, no token is spent.
 func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
