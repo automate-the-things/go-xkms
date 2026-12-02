@@ -395,9 +395,23 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 	// Run the post-unseal hook outside the mutex. Initialize leaves the
 	// barrier in the unsealed state, so barrier-dependent services (data
 	// directory, PIN, FIDO2, etc.) can be initialized immediately.
+	// A hook failure (e.g. the durable audit sink did not open) seals the
+	// barrier again, as in Unseal: the root key stays, so the next Unseal
+	// rebuilds the barrier and reruns the hook.
 	if hook != nil {
-		if err := hook(); err != nil {
-			s.log.Warn("post-init hook failed", "error", err)
+		if hookErr := hook(); hookErr != nil {
+			s.log.Error("post-init hook failed - sealing the barrier again", "error", hookErr)
+			s.mu.Lock()
+			var sealErr error
+			if s.barrier == barrier {
+				sealErr = barrier.Seal()
+				s.barrier = nil
+				s.barrierBackend = nil
+			}
+			closeErr := base.Close()
+			s.mu.Unlock()
+			s.notifySealState()
+			return &SentinelCauseError{Sentinel: ErrBarrierPostUnsealFailed, Cause: errors.Join(hookErr, sealErr, closeErr)}
 		}
 	}
 	s.notifySealState()
