@@ -23,3 +23,11 @@ func TestShamirVerifyShare_ProtectedShare(t *testing.T) {
 		t.Fatal("ShamirVerifyShare accepted a nil share")
 	}
 }
+
+// TestShamirVerifyShare_SDKProtectedShareType passes the sdk share type to ShamirVerifyShare.
+func TestShamirVerifyShare_SDKProtectedShareType(t *testing.T) {
+	var share ShamirProtectedShare
+	if err := ShamirVerifyShare(&share, []*ShamirProtectedShare{nil}); err == nil {
+		t.Fatal("ShamirVerifyShare accepted an empty share with a nil peer")
+	}
+}
