@@ -654,3 +654,25 @@ func newDelayedVerifyingAuthenticator(t *testing.T, backend *delayedVerifyingKey
 	require.NoError(t, initKeyAgreement(t, auth))
 	return auth
 }
+
+// A command cancelled while the verifier is still running issues no token,
+// even when the verifier then reports success.
+func TestGetPinUvAuthTokenUsingUv_CancelBeforeIssuanceMintsNoToken(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	backend := &delayedVerifyingKeyBackend{
+		verifyingKeyBackend: verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}},
+		delay:               50 * time.Millisecond,
+		onVerify:            cancel,
+	}
+	auth := newDelayedVerifyingAuthenticator(t, backend)
+
+	reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionCredentialMgmt, "example.com")
+	resp, err := auth.ProcessCBORWithContext(ctx, CmdClientPIN, reqBytes)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, []byte{byte(StatusKeepaliveCancel)}, resp)
+	require.Equal(t, 1, backend.calls)
+	require.Equal(t, DefaultUVRetries, auth.state.UVRetries())
+	require.Nil(t, auth.GetPinUvAuthToken())
+}
