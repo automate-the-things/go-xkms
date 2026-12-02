@@ -370,6 +370,9 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
+		if errors.Is(err, qrdbsdk.ErrInviteAlreadyRedeemed) {
+			return nil, ErrInviteUnusable
+		}
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
 	}
 	return &transport.FinishInviteRegistrationResponse{UserID: userID}, nil
@@ -547,6 +550,16 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64, enr
 	}
 	notPending := (*qrdbuser.AccountNotPendingError)(nil)
 	if enrolled != nil && errors.As(err, &notPending) {
+		// A resume with this same passkey, still holding the claim, may have activated the account.
+		held, hErr := s.webAuthn().InviteCredentialHeld(context.WithoutCancel(ctx), enrolled)
+		if hErr != nil {
+			return &ErrUserOperation{Operation: "read invite passkey claim", Err: hErr}
+		}
+		if held {
+			if u, gErr := s.inviteUserClient().GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+				return nil
+			}
+		}
 		// Another activation won the account after this enrolment checked it pending: remove the passkey.
 		if delErr := s.webAuthn().DeleteCredential(context.WithoutCancel(ctx), enrolled); delErr != nil {
 			return &ErrUserOperation{Operation: "remove passkey of a refused invite activation", Err: delErr}
