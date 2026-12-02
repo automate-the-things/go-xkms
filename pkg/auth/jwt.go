@@ -263,6 +263,15 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata["attest_level"] = level
 	}
 
+	// The subject kind decides how bindUserRecord checks the user record's identity.
+	if kind, present := claims[SubjectKindMetadataKey]; present {
+		k, _ := kind.(string)
+		if k != SubjectKindUsername && k != SubjectKindUserHandle {
+			return nil, &errs.Message{Msg: "invalid sub_kind claim"}
+		}
+		identity.Metadata[SubjectKindMetadataKey] = k
+	}
+
 	if err := a.bindUserRecord(identity); err != nil {
 		return nil, err
 	}
