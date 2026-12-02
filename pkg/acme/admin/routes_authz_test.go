@@ -87,9 +87,9 @@ var tenantRouteCases = []routeCase{
 	{"delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
 	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"delete role", http.MethodDelete, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 
 	{"list users", http.MethodGet, "/api/v1/tenants/t1/users", auth.ResourceUsers, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
@@ -178,21 +178,8 @@ func TestACMEAdminRoutes_RequestExactPermission(t *testing.T) {
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, requestWithRoles(tc, tc.allowedRole))
 
-				want := []string{tc.resource + ":" + tc.action}
-				if tc.resource == auth.ResourceRoles {
-					// Role mutation also requires the rest of the
-					// role-administration family (SO-only).
-					switch tc.action {
-					case auth.ActionCreate:
-						want = []string{"roles:create", "roles:update", "roles:delete"}
-					case auth.ActionUpdate:
-						want = []string{"roles:update", "roles:create", "roles:delete"}
-					case auth.ActionDelete:
-						want = []string{"roles:delete", "roles:create", "roles:update"}
-					}
-				}
-				require.Equal(t, want, client.requests(),
-					"route %s %s must request exactly its permissions", tc.method, tc.path)
+				require.Equal(t, []string{tc.resource + ":" + tc.action}, client.requests(),
+					"route %s %s must request exactly one permission", tc.method, tc.path)
 			})
 		}
 	}
