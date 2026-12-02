@@ -5,66 +5,73 @@ package server
 import (
 	"bufio"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// sigkillChildDirEnv names the datastore directory of the child xkmsd
-// process TestServerSIGKILLKeepsCreatedKey re-executes.
+// sigkillChildDirEnv names the data directory the child xkmsd process opens;
+// its presence makes the test binary run as that child.
 const sigkillChildDirEnv = "XKMS_SIGKILL_KEY_DIR"
 
-// sigkillKeyBackend is the backend the test key and its version record
-// belong to.
+// sigkillKeyBackend is the configured backend the child creates the key on.
 const sigkillKeyBackend = "software"
 
-// sigkillKeyRecord is the key record the child stores through the shared
-// storage backend software key records take.
-type sigkillKeyRecord struct {
-	PKCS8  []byte `json:"pkcs8"`
-	Public []byte `json:"public"`
-}
+// sigkillKeyID is the key the child creates through GenerateKey.
+const sigkillKeyID = "sigkill-signer"
 
-// newSIGKILLTestServer opens the standalone xkmsd storage on dir with the
-// pebble engine, as Server.New does on the run path.
-func newSIGKILLTestServer(t *testing.T, dir string) *Server {
+// newSIGKILLKeyServer composes the standalone xkmsd on dir, with the pebble
+// datastore and a software key backend both under dir, so a second process
+// on the same dir reopens the first one's state.
+func newSIGKILLKeyServer(t *testing.T, dir string) *Server {
 	t.Helper()
-	s := &Server{
-		ctx: context.Background(),
-		config: &config.Config{
-			Datastore: config.DatastoreConfig{Path: dir, Engine: "pebble"},
-		},
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	require.NoError(t, s.initializeQRDBStorage())
-	require.NotNil(t, s.sharedStorage())
+	xkms.Reset()
+	cfg := createMinimalConfig(t)
+	cfg.Datastore = config.DatastoreConfig{Path: dir, Engine: "pebble"}
+	cfg.Backends.Software.Path = filepath.Join(dir, sigkillKeyBackend)
+	// First boot binds the bootstrap admin's certificate from the CA;
+	// without it the embedded node serves no data plane.
+	cfg.CA = testFirstBootCAConfig()
+	s, err := New(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, s.XKMSService())
 	return s
 }
 
-func sigkillKeyRecordKey(keyID string) string {
-	return "keys/" + keyID
+// sigkillCtx is a system-tenant administrator, the standalone operator.
+func sigkillCtx() context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject:  "admin@" + qrdbsdk.SystemTenantID,
+		TenantID: qrdbsdk.SystemTenantID,
+		Roles:    []string{"admin"},
+	})
 }
 
-// TestServerSIGKILLKeepsCreatedKey is issue #2252's acceptance on the xkmsd
-// run path: a key xkmsd acknowledges as created, and its version record,
-// read back after the process is SIGKILLed and restarted on the same
-// datastore.
+// TestServerSIGKILLKeepsCreatedKey proves that a key xkmsd acknowledged
+// (GenerateKey returned) survives a SIGKILL of the process: a child process
+// creates the key through the XKMSService on a configured software backend,
+// prints its acknowledgment only after GenerateKey returns, and is killed;
+// the restarted server then signs with that key through the same service and
+// the signature verifies against the public key the child acknowledged.
 func TestServerSIGKILLKeepsCreatedKey(t *testing.T) {
 	if dir := os.Getenv(sigkillChildDirEnv); dir != "" {
 		runSIGKILLKeyChild(t, dir)
@@ -105,58 +112,44 @@ func TestServerSIGKILLKeepsCreatedKey(t *testing.T) {
 	fields := strings.Fields(line)
 	require.Len(t, fields, 3, "acked line %q", line)
 	keyID := fields[1]
-	wantPub, err := hex.DecodeString(fields[2])
+	require.Equal(t, sigkillKeyID, keyID)
+	der, err := hex.DecodeString(fields[2])
 	require.NoError(t, err)
-
-	s := newSIGKILLTestServer(t, dir)
-	t.Cleanup(func() { _ = s.closeQRDBStorage() })
-	ctx := context.Background()
-
-	raw, err := s.sharedStorage().Get(ctx, sigkillKeyRecordKey(keyID))
-	require.NoError(t, err, "the acknowledged key record must survive SIGKILL")
-	var rec sigkillKeyRecord
-	require.NoError(t, json.Unmarshal(raw, &rec))
-	require.Equal(t, wantPub, rec.Public)
-
-	parsed, err := x509.ParsePKCS8PrivateKey(rec.PKCS8)
+	parsed, err := x509.ParsePKIXPublicKey(der)
 	require.NoError(t, err)
-	priv, ok := parsed.(ed25519.PrivateKey)
-	require.True(t, ok, "private key type %T", parsed)
+	wantPub, ok := parsed.(*ecdsa.PublicKey)
+	require.True(t, ok, "public key type %T", parsed)
+
+	t.Cleanup(xkms.Reset)
+	s := newSIGKILLKeyServer(t, dir)
+	t.Cleanup(func() { _ = s.Shutdown() })
+
 	msg := []byte("issue 2252: signed after restart")
-	require.True(t, ed25519.Verify(ed25519.PublicKey(wantPub), msg, ed25519.Sign(priv, msg)))
+	resp, err := s.XKMSService().Sign(sigkillCtx(), &transport.SignRequest{Backend: sigkillKeyBackend, KeyID: keyID, Data: msg})
+	require.NoError(t, err, "the acknowledged key must sign after SIGKILL and restart")
+	digest := sha256.Sum256(msg)
+	require.True(t, ecdsa.VerifyASN1(wantPub, digest[:], resp.Signature),
+		"the restarted server must sign with the very key the child acknowledged")
 
-	daos, err := s.daoFactory(keyversion.DatabaseName)
-	require.NoError(t, err)
-	versions, err := keyversion.NewStore(daos)
-	require.NoError(t, err)
-	got, found, err := versions.Load(ctx, "", sigkillKeyBackend, keyID)
-	require.NoError(t, err)
-	require.True(t, found, "the acknowledged key version record must survive SIGKILL")
-	require.Equal(t, keyID, got.KeyID)
 }
 
-// runSIGKILLKeyChild is the xkmsd side: it creates a key, records its
-// version, acknowledges both on stdout and blocks until it is killed.
+// runSIGKILLKeyChild is the child xkmsd: it creates the key through the
+// XKMSService, acknowledges it only after GenerateKey returns, then blocks
+// until the parent kills it.
 func runSIGKILLKeyChild(t *testing.T, dir string) {
-	s := newSIGKILLTestServer(t, dir)
-	ctx := context.Background()
+	s := newSIGKILLKeyServer(t, dir)
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	resp, err := s.XKMSService().GenerateKey(sigkillCtx(), &transport.GenerateKeyRequest{
+		KeyID:     sigkillKeyID,
+		Backend:   sigkillKeyBackend,
+		KeyType:   "signing",
+		Algorithm: "ecdsa",
+		Curve:     "P-256",
+	})
 	require.NoError(t, err)
-	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
-	require.NoError(t, err)
-	keyID := "sigkill-" + hex.EncodeToString(pub[:8])
+	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+	require.NotNil(t, block, "GenerateKey must return the public key")
 
-	raw, err := json.Marshal(sigkillKeyRecord{PKCS8: pkcs8, Public: pub})
-	require.NoError(t, err)
-	require.NoError(t, s.sharedStorage().Put(ctx, sigkillKeyRecordKey(keyID), raw))
-
-	daos, err := s.daoFactory(keyversion.DatabaseName)
-	require.NoError(t, err)
-	versions, err := keyversion.NewStore(daos)
-	require.NoError(t, err)
-	require.NoError(t, versions.Put(ctx, "", keyversion.Implicit(keyID, sigkillKeyBackend)))
-
-	fmt.Fprintf(os.Stdout, "acked %s %s\n", keyID, hex.EncodeToString(pub))
+	fmt.Fprintf(os.Stdout, "acked %s %s\n", sigkillKeyID, hex.EncodeToString(block.Bytes))
 	select {}
 }
