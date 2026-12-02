@@ -15,6 +15,7 @@
     REVOCATION_REASONS,
     reasonLabel,
   } from "$lib/pem.ts";
+  import { XkmsApiError } from "@go-xkms/sdk";
   import type {
     GetCACertificateResponse,
     IssueCertificateResponse,
@@ -101,10 +102,18 @@
       }
     } catch (e) {
       caCert = null;
-      error = e instanceof Error ? e.message : String(e);
+      // No CA yet is the setup empty state, not a load failure.
+      error = isMissingCA(e) ? null : e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
+  }
+
+  // The server answers 503 with its JSON error envelope when no CA is wired
+  // or the CA is not initialized. A 503 without the envelope (a proxy or
+  // gateway) stays a load failure.
+  function isMissingCA(e: unknown): boolean {
+    return e instanceof XkmsApiError && e.status === 503 && e.envelope !== undefined;
   }
 
   async function issue(): Promise<void> {
