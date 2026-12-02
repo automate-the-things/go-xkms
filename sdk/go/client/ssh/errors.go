@@ -50,15 +50,22 @@ func (e *InvalidAlgorithmError) Error() string {
 // UnsupportedSignatureAlgorithmError is returned when a signature is
 // requested with an algorithm the key cannot sign with (for example
 // rsa-sha2-256 on an Ed25519 key). The signer never falls back to the
-// key's default algorithm.
+// key's default algorithm. Err, when set, is the backend refusal that
+// caused it.
 type UnsupportedSignatureAlgorithmError struct {
 	Algorithm string
 	KeyType   string
+	Err       error
 }
 
 // Error implements the error interface.
 func (e *UnsupportedSignatureAlgorithmError) Error() string {
 	return "sdk/ssh: signature algorithm " + e.Algorithm + " is not usable with a " + e.KeyType + " key"
+}
+
+// Unwrap returns the backend refusal, if any.
+func (e *UnsupportedSignatureAlgorithmError) Unwrap() error {
+	return e.Err
 }
 
 // BackendUnavailableError is returned when a GenerateRequest selects a
