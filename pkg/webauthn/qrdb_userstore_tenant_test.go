@@ -153,6 +153,12 @@ func TestQRDBAdapter_NonSystemTenant_CredentialCallsUnbound(t *testing.T) {
 			if _, err := cs.GetByCredentialID(bound, cred.ID); err != nil {
 				t.Fatalf("credential GetByCredentialID: %v", err)
 			}
+			// An assertion's counter update runs under the same ctx.
+			counted := *cred
+			counted.Authenticator.SignCount = 1
+			if err := cs.UpdateSignCount(bound, &counted, 0); err != nil {
+				t.Fatalf("credential UpdateSignCount: %v", err)
+			}
 			if _, err := us.GetByID(ctx, u.WebAuthnID()); err != nil {
 				t.Fatalf("GetByID: %v", err)
 			}

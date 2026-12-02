@@ -994,6 +994,67 @@ func TestActivateInvitePIV_ActivationFailureLeavesInvitationRedeemable(t *testin
 	require.ErrorIs(t, err, ErrInviteUnusable, "the activated invitation must be consumed")
 }
 
+// recoveredClaimStore hands out first-credential claims whose Commit runs
+// beforeCommit and then loses, as a claim does when this request outlived
+// its lease and a WebAuthn invite finish recovered and committed it.
+type recoveredClaimStore struct {
+	webauthn.CredentialStore
+	beforeCommit func()
+}
+
+func (s recoveredClaimStore) ClaimFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
+	claim, err := s.CredentialStore.ClaimFirstCredential(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return lostClaim{FirstCredentialClaim: claim, beforeCommit: s.beforeCommit}, nil
+}
+
+type lostClaim struct {
+	webauthn.FirstCredentialClaim
+	beforeCommit func()
+}
+
+func (c lostClaim) Commit(context.Context, *webauthn.Credential) error {
+	c.beforeCommit()
+	return webauthn.ErrFirstCredentialClaimed
+}
+
+// TestActivateInvitePIV_RecoveredClaimActivatesNothing: a PIV request whose
+// claim a WebAuthn finish recovered after the lease must neither bind its
+// certificate nor activate the account; the claim commit fences the
+// activation, so it happens before any account write.
+func TestActivateInvitePIV_RecoveredClaimActivatesNothing(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+
+	stores := webauthntest.NewStoresFor(t, f.users)
+	committedBeforeWrite := true
+	cfg := &webauthn.Config{RPID: "example.com", RPDisplayName: "xkms test", RPOrigins: []string{"https://example.com"}}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config:       cfg,
+		UserStore:    stores.Users,
+		SessionStore: webauthn.NewMemorySessionStore(),
+		CredentialStore: recoveredClaimStore{CredentialStore: stores.Credentials, beforeCommit: func() {
+			if len(f.certBindings(inviteFixtureQRDBUserID)) > 0 {
+				committedBeforeWrite = false
+			}
+		}},
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	_, err = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.ErrorIs(t, err, ErrInviteUnusable, "a PIV request that lost its claim must be refused")
+	assert.True(t, committedBeforeWrite, "the claim must be committed before the activation writes")
+	assert.Empty(t, f.certBindings(inviteFixtureQRDBUserID), "no certificate may be bound")
+	f.requirePendingUnredeemed(t, token, inviteFixtureQRDBUserID)
+}
+
 // A request whose chain fails verification does not claim the invitation:
 // a following valid request still activates.
 func TestActivateInvitePIV_RejectedChainLeavesInvitationRedeemable(t *testing.T) {

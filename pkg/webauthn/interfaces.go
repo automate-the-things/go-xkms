@@ -175,8 +175,10 @@ type FirstCredentialClaim interface {
 	// and returns ErrFirstCredentialClaimed: only the recoverer's credential
 	// stays.
 	Commit(ctx context.Context, cred *Credential) error
-	// Release drops the claim after a failed save. It drops only this
-	// claim, never one another ceremony recovered from it.
+	// Release drops the claim after a failed save, or after a successful
+	// Commit when the write that commit fenced failed (a PIV activation
+	// commits first, then activates). It drops only this claim's current
+	// generation, never one another ceremony recovered or replaced.
 	Release(ctx context.Context) error
 }
 
