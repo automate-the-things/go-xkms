@@ -394,6 +394,69 @@ func TestCredentialStore_ActivationReclaimsRecoveredClaim(t *testing.T) {
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the reclaimed claim is final")
 }
 
+// TestCredentialStore_FenceHidesRecoveredCredentialBeforeActivation: an
+// activation fences the claim a recoverer committed its credential under
+// BEFORE the activation commits, so that credential is never readable once
+// the account is active; the fenced claim keeps a lease until Finalize.
+func TestCredentialStore_FenceHidesRecoveredCredentialBeforeActivation(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+
+	other := newTestCredentialStore(t, factory)
+	other.now = pastClaimLease()
+	recovered, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("taken-over-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.NoError(t, recovered.Commit(ctx, cred))
+
+	require.NoError(t, activation.Fence(ctx))
+	owned, err := newTestCredentialStore(t, factory).GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Empty(t, owned, "the fenced recoverer's credential is not readable before the activation commits")
+
+	fresh := newTestCredentialStore(t, factory)
+	_, err = fresh.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the fenced claim holds a fresh lease")
+
+	require.NoError(t, activation.Finalize(ctx))
+	fresh.now = pastClaimLease()
+	_, err = fresh.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the finalized fence is never recovered")
+}
+
+// TestCredentialStore_ReleaseAfterFenceRestoresDisplacedClaim: an
+// activation that fenced another ceremony's claim and then failed to commit
+// gives that claim back, so the other ceremony's credential is readable
+// again.
+func TestCredentialStore_ReleaseAfterFenceRestoresDisplacedClaim(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+
+	other := newTestCredentialStore(t, factory)
+	other.now = pastClaimLease()
+	recovered, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("winner-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.NoError(t, recovered.Commit(ctx, cred))
+
+	require.NoError(t, activation.Fence(ctx))
+	require.NoError(t, activation.Release(ctx))
+
+	owned, err := newTestCredentialStore(t, factory).GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1, "the displaced ceremony's credential is readable again")
+}
+
 // TestCredentialStore_UpdatedCredentialStaysClaimBound: an Update of a
 // claimed credential keeps its claim, so a later Reclaim still hides it.
 func TestCredentialStore_UpdatedCredentialStaysClaimBound(t *testing.T) {
