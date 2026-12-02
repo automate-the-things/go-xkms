@@ -125,7 +125,7 @@ func TestAppraiseRemoteConnectFailure(t *testing.T) {
 	if err := appraiseAndroidChainRemote(&cobra.Command{}, &bytes.Buffer{}, [][]byte{{0x30, 0x01}}); !errors.Is(err, ErrXKMSdConnectFailed) {
 		t.Fatalf("android error = %v, want ErrXKMSdConnectFailed", err)
 	}
-	if err := appraiseEKCertificateRemote(&cobra.Command{}, &bytes.Buffer{}, []byte{0x30, 0x01}); !errors.Is(err, ErrXKMSdConnectFailed) {
+	if err := appraiseEKCertificateRemote(&cobra.Command{}, &bytes.Buffer{}, []byte{0x30, 0x01}, ""); !errors.Is(err, ErrXKMSdConnectFailed) {
 		t.Fatalf("ek error = %v, want ErrXKMSdConnectFailed", err)
 	}
 }
@@ -139,7 +139,7 @@ func TestAppraiseEKCertificateRemoteSendsTheCertificate(t *testing.T) {
 
 	der := []byte{0x30, 0x82, 0x01, 0x0a}
 	var out bytes.Buffer
-	if err := appraiseEKCertificateRemote(&cobra.Command{}, &out, der); err != nil {
+	if err := appraiseEKCertificateRemote(&cobra.Command{}, &out, der, ""); err != nil {
 		t.Fatalf("appraiseEKCertificateRemote() error = %v", err)
 	}
 
@@ -166,7 +166,7 @@ func TestAppraiseEKCertificateRemoteRefusal(t *testing.T) {
 	refusal := &appraisal.EvidenceRefusedError{Check: "ek_certificate", Cause: errors.New("no endorsement")}
 	withDeviceAppraisalServer(t, newAppraisalClient(&fakeAttestationAppraisal{err: refusal}), nil)
 
-	err := appraiseEKCertificateRemote(&cobra.Command{}, &bytes.Buffer{}, []byte{0x30, 0x01})
+	err := appraiseEKCertificateRemote(&cobra.Command{}, &bytes.Buffer{}, []byte{0x30, 0x01}, "")
 	if !errors.Is(err, ErrDeviceEvidenceRefused) || !errors.Is(err, appraisal.ErrEvidenceRefused) {
 		t.Fatalf("error = %v, want ErrDeviceEvidenceRefused with the server's refusal", err)
 	}
@@ -188,7 +188,7 @@ func TestDeviceAppraisalStandaloneMakesNoClientCall(t *testing.T) {
 	if err := appraiseAndroidChainRemote(&cobra.Command{}, &out, [][]byte{{0x30, 0x01}}); err != nil {
 		t.Fatalf("android error = %v, want nil", err)
 	}
-	if err := appraiseEKCertificateRemote(&cobra.Command{}, &out, []byte{0x30, 0x01}); err != nil {
+	if err := appraiseEKCertificateRemote(&cobra.Command{}, &out, []byte{0x30, 0x01}, ""); err != nil {
 		t.Fatalf("ek error = %v, want nil", err)
 	}
 	if out.Len() != 0 {
