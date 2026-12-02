@@ -25,8 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/require"
@@ -87,7 +85,7 @@ func walRebootUnsealBoot(t *testing.T, dataDir string) (*qrdbnode.Node, error) {
 	require.NotNil(t, svc)
 	require.NotNil(t, svc.Barrier)
 	require.NoError(t, svc.Barrier.BarrierUnseal(ctx, []byte(walRebootPassphrase)))
-	return node, node.Unseal(ctx, seal.Credentials{})
+	return node, node.Unseal(ctx, qrdbsdk.Credentials{})
 }
 
 func walRebootBackend(node *qrdbnode.Node) *qrdbstorage.Backend {
@@ -321,8 +319,14 @@ func TestWALReboot_BootCompletionFailureIsPrecise(t *testing.T) {
 	require.ErrorAs(t, err, &nodeErr)
 	require.Equal(t, node.IsSealed(), nodeErr.Resealed)
 	require.Equal(t, "complete boot after sealed window", nodeErr.Stage)
-	require.ErrorIs(t, err, encfs.ErrAuthFailed)
+	// go-qrdb's encfs.ErrAuthFailed: sdk/go does not re-export it and tests
+	// import go-qrdb only through sdk/go (docs/18 V40), so match its text.
+	require.ErrorContains(t, err, walRebootEncfsAuthFailed)
 }
+
+// walRebootEncfsAuthFailed is the text of go-qrdb encfs.ErrAuthFailed, the
+// error a WAL block that fails AES-GCM authentication returns on replay.
+const walRebootEncfsAuthFailed = "encfs: block authentication failed"
 
 // walRebootCorruptInteriorWALBlock flips one byte in the middle of the main
 // store's newest WAL, inside a full encfs block that is not the trailing

@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,6 +27,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/require"
+
+	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
 // Red reproductions of go-qrdb encfs WAL defects, built only with the
@@ -121,10 +124,11 @@ func walRebootSurvivingPrefix(t *testing.T, node *qrdbnode.Node, run, n int) int
 	for i := 0; i < n; i++ {
 		k, want := walRebootRecord(run, i)
 		got, err := b.Get(context.Background(), k)
-		if err != nil {
+		if errors.Is(err, qrdbstorage.ErrNotFound) {
 			lost = true
 			continue
 		}
+		require.NoError(t, err, "record %s: only a missing record counts as a lost tail record", k)
 		require.False(t, lost, "record %s replayed after an earlier record was lost", k)
 		require.Equal(t, want, got, "record %s", k)
 		survived++
