@@ -96,20 +96,56 @@ func jsonRequest(t *testing.T, method, path string, payload any) *http.Request {
 // unauthenticated", because the WebAuthn user store looked users up through
 // the datastore client with the anonymous request context.
 func TestPublicRouteWiring_WebAuthnBeginOverAuthNode(t *testing.T) {
-	do, _ := publicRouteWiring(t)
+	do, admin := publicRouteWiring(t)
 
 	const email = "passkey-user@example.com"
 	w := do(jsonRequest(t, http.MethodPost, "/api/v1/webauthn/registration/begin", map[string]string{
 		"email":        email,
 		"display_name": "Passkey User",
 	}))
-	// The lookup no longer fails unauthenticated, and the principal's users grant answers the create.
-	require.Equal(t, http.StatusOK, w.Code, "registration/begin: %s", w.Body.String())
+	// Registration is invite-only by default: the anonymous begin is the
+	// documented refusal, and the lookup never fails unauthenticated.
+	require.Equal(t, http.StatusForbidden, w.Code, "anonymous registration/begin: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "registration_refused")
+	require.NotContains(t, w.Body.String(), "unauthenticated")
+
+	// An administrator-provisioned account registers through its invite over
+	// the auth node.
+	token := publicRouteInvite(t, do, admin, "passkey-user", email)
+	w = do(jsonRequest(t, http.MethodPost, "/api/v1/invites/"+qrdbsdk.SystemTenantID+"/"+token+"/fido2/begin", nil))
+	require.Equal(t, http.StatusOK, w.Code, "invite fido2/begin: %s", w.Body.String())
 	require.NotContains(t, w.Body.String(), "unauthenticated")
 
 	w = do(jsonRequest(t, http.MethodPost, "/api/v1/webauthn/login/begin", map[string]string{"email": email}))
 	require.NotEqual(t, http.StatusInternalServerError, w.Code, "login/begin: %s", w.Body.String())
 	require.NotContains(t, w.Body.String(), "unauthenticated")
+}
+
+// publicRouteInvite provisions an account as the administrator and returns
+// the token of the invite the create issues.
+func publicRouteInvite(t *testing.T, do func(*http.Request) *httptest.ResponseRecorder, admin, username, email string) string {
+	t.Helper()
+	req := jsonRequest(t, http.MethodPost, "/api/v1/users", map[string]any{
+		"username":     username,
+		"email":        email,
+		"display_name": username,
+	})
+	req.Header.Set("Authorization", "Bearer "+admin)
+	w := do(req)
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, w.Code, "create user: %s", w.Body.String())
+	var created struct {
+		Invite struct {
+			Token string `json:"token"`
+			URL   string `json:"url"`
+		} `json:"invite"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created), w.Body.String())
+	token := created.Invite.Token
+	if token == "" {
+		token = created.Invite.URL[strings.LastIndex(created.Invite.URL, "/")+1:]
+	}
+	require.NotEmpty(t, token, "create user must issue an invite: %s", w.Body.String())
+	return token
 }
 
 // TestPublicRouteWiring_FreshInviteRedeems_NotUnauthenticatedAsUnusable is
