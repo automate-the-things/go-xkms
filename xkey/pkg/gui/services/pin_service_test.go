@@ -741,6 +741,66 @@ func TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier(t *testing.T) {
 	require.NoError(t, reopened.Unseal("old-pin", "passphrase"))
 }
 
+// trackingPINBackend keeps the current user PIN so a test can compare it
+// with the barrier's credential after a change.
+type trackingPINBackend struct {
+	mockPINBackend
+	mu  sync.Mutex
+	pin string
+	// beforeChange, when set, runs before a change is applied.
+	beforeChange func(current, next string)
+}
+
+func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
+	if h := m.beforeChange; h != nil {
+		h(current, next)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current != m.pin {
+		return errors.New("current PIN mismatch")
+	}
+	m.pin = next
+	return nil
+}
+
+func (m *trackingPINBackend) currentPIN() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pin
+}
+
+// barrierAcceptsPIN seals the barrier and reports whether a fresh barrier
+// service on the same directory unseals with pin.
+func barrierAcceptsPIN(t *testing.T, b *BarrierService, pin string) bool {
+	t.Helper()
+	b.SetAuditLogger(&failingBarrierAuditLogger{err: nil})
+	require.NoError(t, b.Seal())
+	reopened := NewBarrierService(b.configDir, slog.Default())
+	return reopened.Unseal(pin, "passphrase") == nil
+}
+
+func TestPINService_ChangeUserPIN_BarrierAuditFailureKeepsCredentialsInSync(t *testing.T) {
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "old-pin",
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	auditErr := errors.New("audit sink down")
+	barrierSvc.SetAuditLogger(&failingBarrierAuditLogger{err: auditErr})
+	svc.SetBarrierService(barrierSvc)
+
+	err := svc.ChangeUserPIN("old-pin", "new-pin")
+	assert.ErrorIs(t, err, auditErr)
+
+	pin := backend.currentPIN()
+	assert.Equal(t, "new-pin", pin)
+	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds")
+}
+
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
 	backend := &mockPINBackend{
 		strategy:   qrdbsdk.PINStrategySoftware,
