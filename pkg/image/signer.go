@@ -195,6 +195,18 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 			return nil, err
 		}
 	}
+	// The completed signature is appended to the image-signing transparency
+	// log before it is published; a failed append fails the call with a
+	// *tlog.AppendError and leaves nothing in the registry, so no published
+	// signature is ever missing its log entry.
+	envelopeSum := sha256.Sum256(envelope)
+	if err := tlog.AppendEntry(ctx, s.log, tlog.ImageSigned{
+		ImageDigest:    subject.Digest,
+		EnvelopeSHA256: hex.EncodeToString(envelopeSum[:]),
+		Signer:         s.signerID,
+	}); err != nil {
+		return nil, err
+	}
 	push, err := s.registry.PushAttestation(ctx, pinned, subject, &Attestation{
 		Envelope:      envelope,
 		PredicateType: predicateType,
@@ -203,16 +215,6 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 		Timestamp:     timestamp,
 	})
 	if err != nil {
-		return nil, err
-	}
-	// The pushed signature is appended to the image-signing transparency
-	// log; a failed append fails the call with a *tlog.AppendError.
-	envelopeSum := sha256.Sum256(envelope)
-	if err := tlog.AppendEntry(ctx, s.log, tlog.ImageSigned{
-		ImageDigest:    subject.Digest,
-		EnvelopeSHA256: hex.EncodeToString(envelopeSum[:]),
-		Signer:         s.signerID,
-	}); err != nil {
 		return nil, err
 	}
 	return &SignResult{Digest: subject.Digest, Envelope: envelope, Timestamp: timestamp, Push: push}, nil
