@@ -264,11 +264,11 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 		return nil, err
 	}
 	u, err := s.users.GetUser(uctx, userID)
-	if err != nil {
+	if err != nil || (u.TenantID != "" && u.TenantID != req.TenantID) {
 		return nil, ErrInviteUnusable
 	}
 
-	options, sessionID, err := s.webauthnService.BeginInviteRegistration(uctx, u.Email)
+	options, sessionID, err := s.webauthnService.BeginInviteRegistrationForUser(uctx, xkmswebauthn.HandleFromUserID(userID))
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable

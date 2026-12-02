@@ -234,6 +234,27 @@ func (s *Service) BeginInviteRegistration(ctx context.Context, email string) (*p
 		}
 		return nil, "", WrapError("get user by email", err)
 	}
+	return s.beginInviteFor(ctx, user)
+}
+
+// BeginInviteRegistrationForUser starts the invite ceremony for the account
+// with the given user handle, independent of the store's tenant.
+func (s *Service) BeginInviteRegistrationForUser(ctx context.Context, userHandle []byte) (*protocol.CredentialCreation, string, error) {
+	if !s.configured {
+		return nil, "", ErrNotConfigured
+	}
+	user, err := s.users.GetByID(ctx, userHandle)
+	if err != nil {
+		if IsUserNotFound(err) {
+			return nil, "", ErrRegistrationRefused
+		}
+		return nil, "", WrapError("get user by id", err)
+	}
+	return s.beginInviteFor(ctx, user)
+}
+
+// beginInviteFor refuses an account that is not pending or already holds a credential.
+func (s *Service) beginInviteFor(ctx context.Context, user User) (*protocol.CredentialCreation, string, error) {
 	if user.Lifecycle() != qrdbsdk.LifecyclePending {
 		return nil, "", ErrRegistrationRefused
 	}
