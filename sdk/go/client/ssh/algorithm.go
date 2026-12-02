@@ -14,11 +14,30 @@
 package ssh
 
 import (
+	"errors"
 	"io"
 	"slices"
 
 	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 )
+
+// backendAlgorithmRefusals are the sentinels a backend returns when it
+// cannot sign with a requested algorithm. Backends built behind a tag add
+// their own sentinel from a file with the same tag.
+var backendAlgorithmRefusals = []error{backend.ErrInvalidAlgorithm}
+
+// isBackendAlgorithmRefusal reports whether err is a backend's refusal of
+// the requested signature algorithm.
+func isBackendAlgorithmRefusal(err error) bool {
+	for _, sentinel := range backendAlgorithmRefusals {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
+}
 
 // signatureAlgorithms returns the signature algorithms a key of pub's type
 // can produce. A certificate signs with its underlying key's algorithms.
@@ -71,6 +90,10 @@ func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorit
 	}
 	sig, err := as.SignWithAlgorithm(rand, data, algorithm)
 	if err != nil {
+		if isBackendAlgorithmRefusal(err) {
+			unsupported.Err = err
+			return nil, unsupported
+		}
 		return nil, err
 	}
 	if sig.Format != algorithm {

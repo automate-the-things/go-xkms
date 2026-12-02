@@ -8,9 +8,11 @@ import (
 	"crypto/rsa"
 	"errors"
 	"io"
+	"net/http"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/grpc/codes"
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
@@ -64,6 +66,19 @@ func assertTypedRefusal(t *testing.T, sentinel error) {
 	}
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("SignWithAlgorithm error = %v, want errors.Is the backend sentinel", err)
+	}
+
+	// Every transport reports the refusal as it reports a bare one, never
+	// as an internal error.
+	bare := &sshclient.UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: ssh.KeyAlgoRSA}
+	if got, want := sshclient.HTTPStatusForError(err), sshclient.HTTPStatusForError(bare); got != want || got == http.StatusInternalServerError {
+		t.Errorf("HTTP status = %d, want %d (not 500)", got, want)
+	}
+	if got, want := sshclient.GRPCCodeForError(err), sshclient.GRPCCodeForError(bare); got != want || got == codes.Internal {
+		t.Errorf("gRPC code = %v, want %v (not Internal)", got, want)
+	}
+	if got, want := sshclient.JSONRPCCodeForError(err), sshclient.JSONRPCCodeForError(bare); got != want || got == sshclient.JSONRPCCodeForError(errors.New("x")) {
+		t.Errorf("JSON-RPC code = %d, want %d (not internal)", got, want)
 	}
 }
 
