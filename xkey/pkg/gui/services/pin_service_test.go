@@ -51,6 +51,7 @@ type mockPINBackend struct {
 	// verifyUserCalls counts VerifyUserPIN calls so a test can assert that
 	// an unlock never reached the PIN verification path.
 	verifyUserCalls atomic.Int32
+	changeUserCalls atomic.Int32
 }
 
 func (m *mockPINBackend) Strategy() qrdbsdk.PINStrategyID             { return m.strategy }
@@ -59,11 +60,14 @@ func (m *mockPINBackend) UserPINSet() bool                            { return m
 func (m *mockPINBackend) IsInitialized() bool                         { return m.initialized }
 func (m *mockPINBackend) GetLockoutStatus() *qrdbsdk.PINLockoutStatus { return m.lockoutStatus }
 
-func (m *mockPINBackend) SetSOPIN(_, _ string) error      { return m.setSOPINErr }
-func (m *mockPINBackend) SetUserPIN(_, _ string) error    { return m.setUserPINErr }
-func (m *mockPINBackend) ChangeSOPIN(_, _ string) error   { return m.changeSOPINErr }
-func (m *mockPINBackend) ChangeUserPIN(_, _ string) error { return m.changeUserErr }
-func (m *mockPINBackend) VerifySOPIN(_ string) error      { return m.verifySOErr }
+func (m *mockPINBackend) SetSOPIN(_, _ string) error    { return m.setSOPINErr }
+func (m *mockPINBackend) SetUserPIN(_, _ string) error  { return m.setUserPINErr }
+func (m *mockPINBackend) ChangeSOPIN(_, _ string) error { return m.changeSOPINErr }
+func (m *mockPINBackend) ChangeUserPIN(_, _ string) error {
+	m.changeUserCalls.Add(1)
+	return m.changeUserErr
+}
+func (m *mockPINBackend) VerifySOPIN(_ string) error { return m.verifySOErr }
 func (m *mockPINBackend) VerifyUserPIN(_ string) error {
 	m.verifyUserCalls.Add(1)
 	return m.verifyUserErr
@@ -675,6 +679,58 @@ func TestPINService_ChangeUserPIN_BarrierResealFails(t *testing.T) {
 	err := svc.ChangeUserPIN("old-pin", "new-pin")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrBarrierResealFailed)
+}
+
+// TestPINService_ChangeUserPIN_BarrierPassphraseDiffersFromPIN pins that a
+// passphrase barrier sealed with a credential other than the user PIN never
+// leaves the new PIN committed while the call reports ErrBarrierResealFailed:
+// the change either succeeds fully or fails before the PIN is committed.
+func TestPINService_ChangeUserPIN_BarrierPassphraseDiffersFromPIN(t *testing.T) {
+	backend := &mockPINBackend{
+		strategy:   qrdbsdk.PINStrategySoftware,
+		userPINSet: true,
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("barrier-secret", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	err := svc.ChangeUserPIN("old-pin", "new-pin")
+	if err != nil {
+		require.ErrorIs(t, err, ErrBarrierResealFailed)
+		assert.Equal(t, int32(0), backend.changeUserCalls.Load(),
+			"the new PIN must not be committed when the barrier re-seal fails")
+	}
+
+	// The barrier credential is untouched either way.
+	require.NoError(t, barrierSvc.Seal())
+	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, svc2.Unseal("barrier-secret", "passphrase"))
+}
+
+// TestPINService_ChangeUserPIN_PINCommitFailureRollsBackBarrier pins that a
+// PIN backend refusal after the barrier was re-sealed restores the barrier to
+// the current PIN, so the old PIN still opens both.
+func TestPINService_ChangeUserPIN_PINCommitFailureRollsBackBarrier(t *testing.T) {
+	errTest := errors.New("test: change user pin error")
+	backend := &mockPINBackend{
+		strategy:      qrdbsdk.PINStrategySoftware,
+		userPINSet:    true,
+		changeUserErr: errTest,
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	err := svc.ChangeUserPIN("old-pin", "new-pin")
+	require.ErrorIs(t, err, errTest)
+
+	require.NoError(t, barrierSvc.Seal())
+	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, svc2.Unseal("old-pin", "passphrase"))
 }
 
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
