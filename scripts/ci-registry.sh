@@ -625,6 +625,11 @@ pool_registry() {
   reg=${reg%/}
   [ -n "$reg" ] || die "CI_IMAGE_REGISTRY is empty: the pool registry secret is not in the job's environment"
   [[ $reg =~ ^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$ ]] || die "CI_IMAGE_REGISTRY does not name a registry"
+  # #2302 Codex round 4: Docker reads a single-label first component as a
+  # Docker Hub namespace, so the pool host has a dot or a port, or is
+  # localhost, as lan_ref requires.
+  local host=${reg%%/*}
+  [[ $host == *[.:]* || $host == localhost ]] || die "CI_IMAGE_REGISTRY is a single-label name: Docker would read it as a Docker Hub namespace"
   printf '%s\n' "$reg"
 }
 
