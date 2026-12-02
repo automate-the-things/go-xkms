@@ -175,6 +175,54 @@ func TestJWTAuthenticator_RolesComeOnlyFromBoundUserRecord(t *testing.T) {
 	})
 }
 
+func signSubjectKindTestJWT(t *testing.T, subject, username, kind string) string {
+	t.Helper()
+	claims := jwt.MapClaims{
+		"sub":                  subject,
+		"username":             username,
+		"tenant_id":            qrdbsdk.SystemTenantID,
+		"exp":                  time.Now().Add(5 * time.Minute).Unix(),
+		SubjectKindMetadataKey: kind,
+	}
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(userRecordTestKey)
+	require.NoError(t, err)
+	return signed
+}
+
+func TestJWTAuthenticator_UserHandleTokenNotBoundToReusedUsername(t *testing.T) {
+	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	// The username "alice" now belongs to account 2; the token was minted for deleted account 1.
+	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
+		ID: 2, Username: "alice", TenantID: qrdbsdk.SystemTenantID,
+		RoleIDs: []string{adminRole}, Lifecycle: qrdbsdk.LifecycleActive,
+	}})
+	a := newUserRecordJWTAuthenticator(t, users)
+
+	stale := httptest.NewRequest("GET", "/", nil)
+	stale.Header.Set("Authorization", "Bearer "+signSubjectKindTestJWT(t, userHandleSubject(1), "alice", SubjectKindUserHandle))
+	id, err := a.AuthenticateHTTP(stale)
+	require.Error(t, err)
+	require.Nil(t, id)
+
+	current := httptest.NewRequest("GET", "/", nil)
+	current.Header.Set("Authorization", "Bearer "+signSubjectKindTestJWT(t, userHandleSubject(2), "alice", SubjectKindUserHandle))
+	id, err = a.AuthenticateHTTP(current)
+	require.NoError(t, err)
+	require.Equal(t, SubjectKindUserHandle, id.Metadata[SubjectKindMetadataKey])
+	require.Equal(t, []string{adminRole}, id.Roles)
+}
+
+func TestJWTAuthenticator_UnknownSubjectKindRefused(t *testing.T) {
+	users := UserServiceRecords(tenantCheckedUsers{user: &qrdbsdk.User{
+		ID: 2, Username: "alice", TenantID: qrdbsdk.SystemTenantID, Lifecycle: qrdbsdk.LifecycleActive,
+	}})
+	a := newUserRecordJWTAuthenticator(t, users)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+signSubjectKindTestJWT(t, "alice", "alice", "bogus"))
+	_, err := a.AuthenticateHTTP(req)
+	require.Error(t, err)
+}
+
 func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
 	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
 	owner := Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}}
