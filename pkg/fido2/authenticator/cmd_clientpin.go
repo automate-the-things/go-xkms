@@ -914,11 +914,16 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *Clien
 		return nil, err
 	}
 
-	verifyErr := verifier.VerifyUser(a.commandContext(), uvConsentRPID(req))
+	ctx := a.commandContext()
+	verifyErr := verifier.VerifyUser(ctx, uvConsentRPID(req))
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	// A cancelled command issues no token, whatever the verifier returned.
+	if err := ctx.Err(); err != nil && verifyErr == nil {
+		return nil, err
+	}
 	if verifyErr != nil {
 		return nil, a.failUserVerificationLocked(verifyErr)
 	}
