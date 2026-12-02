@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -334,5 +335,105 @@ func TestBackend_DeleteWithoutAliasDeleterIsUnsupported(t *testing.T) {
 	}
 	if _, err := b.Signer(ctx, attrs); err != nil {
 		t.Fatalf("Signer() after the refused Delete: %v, want the key still reachable", err)
+	}
+}
+
+// pausingAliasKMS holds its first DeleteAlias call, which Delete makes right
+// after its final alias check, until resume is closed.
+type pausingAliasKMS struct {
+	*aliasKMS
+	once   sync.Once
+	paused chan struct{}
+	resume chan struct{}
+}
+
+func (p *pausingAliasKMS) DeleteAlias(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error) {
+	first := false
+	p.once.Do(func() { first = true })
+	if first {
+		close(p.paused)
+		<-p.resume
+	}
+	return p.aliasKMS.DeleteAlias(ctx, params, optFns...)
+}
+
+// TestBackend_PausedDeleteKeepsReplacementAlias pauses one Delete after its
+// final alias check while a second backend instance deletes the same CN and
+// creates a replacement; the paused Delete must not remove the replacement's
+// alias or metadata.
+func TestBackend_PausedDeleteKeepsReplacementAlias(t *testing.T) {
+	ctx := context.Background()
+	fake := newAliasKMS(t)
+	client := &pausingAliasKMS{aliasKMS: fake, paused: make(chan struct{}), resume: make(chan struct{})}
+	keys := storage.New()
+	cfg := func() *Config {
+		return &Config{Region: "us-east-1", KeyStorage: keys, CertStorage: storage.New()}
+	}
+	b1, err := NewBackendWithClient(cfg(), client)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient: %v", err)
+	}
+	b2, err := NewBackendWithClient(cfg(), client)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient: %v", err)
+	}
+	attrs := &types.KeyAttributes{CN: "qrdb-login-ca-tenant-race", KeyType: backend.KEY_TYPE_SIGNING, KeyAlgorithm: x509.ECDSA, StoreType: backend.STORE_AWSKMS}
+	if _, err := b1.CreateKey(attrs); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- b1.DeleteKey(ctx, attrs) }()
+	<-client.paused
+
+	type result struct {
+		delErr error
+		newID  string
+		newErr error
+	}
+	secondDone := make(chan result, 1)
+	go func() {
+		var r result
+		r.delErr = b2.DeleteKey(ctx, attrs)
+		r.newID, r.newErr = b2.CreateKey(attrs)
+		secondDone <- r
+	}()
+
+	var second result
+	finished := false
+	select {
+	case second = <-secondDone:
+		finished = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(client.resume)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("paused DeleteKey: %v", err)
+	}
+	if !finished {
+		second = <-secondDone
+	}
+	if second.delErr != nil && !errors.Is(second.delErr, backend.ErrKeyNotFound) {
+		t.Fatalf("second DeleteKey: %v", second.delErr)
+	}
+	if second.newErr != nil {
+		t.Fatalf("replacement CreateKey: %v", second.newErr)
+	}
+
+	fake.mu.Lock()
+	target, ok := fake.aliases["alias/"+attrs.CN]
+	fake.mu.Unlock()
+	if !ok || target != second.newID {
+		t.Fatalf("alias/%s -> %q (present=%v), want the replacement key %q kept", attrs.CN, target, ok, second.newID)
+	}
+	if _, err := storage.GetKey(ctx, keys, attrs.CN); err != nil {
+		t.Fatalf("replacement metadata: %v, want it kept", err)
+	}
+	signer, err := b2.Signer(ctx, attrs)
+	if err != nil {
+		t.Fatalf("Signer() for the replacement key: %v", err)
+	}
+	if got := signer.(*kmsSigner).keyID; got != second.newID {
+		t.Fatalf("Signer() resolved %q, want the replacement key %q", got, second.newID)
 	}
 }
