@@ -15,8 +15,10 @@ package xkms
 
 import (
 	"context"
+	"maps"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -96,4 +98,61 @@ func TestKeyUse_DoesNotOverwriteAConcurrentRevocation(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, keypolicy.StatusRevoked, rec.Status)
 	assert.Equal(t, "compromised", rec.RevokeReason)
+}
+
+// TestKeyMetadataUpdate_DoesNotOverwriteAConcurrentUse proves a metadata
+// change saved from a policy record read before another instance charged a
+// use of the key keeps that charge: instance A reads the record, instance B
+// charges one operation with a compare-and-swap, and A's save then holds both
+// A's change and B's counters.
+func TestKeyMetadataUpdate_DoesNotOverwriteAConcurrentUse(t *testing.T) {
+	ctx := context.Background()
+	shared := qrdbsdk.NewMemoryKVStore()
+	kv := &beforeWriteKV{MemoryKVStore: shared}
+	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	storeB, err := keypolicy.NewStore(dao.NewStoreFactory(shared))
+	require.NoError(t, err)
+
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(storeA)
+	storeSymmetricKey(t, svc, "kdf-base")
+	_, err = svc.DeriveKey(ctx, &transport.DeriveKeyRequest{
+		Backend: "software", KeyID: "kdf-base", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"),
+	})
+	require.NoError(t, err)
+
+	before, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+	require.NoError(t, err)
+	require.True(t, found)
+	usedAt := time.Unix(before.LastUsedAt, 0).Add(time.Hour)
+
+	// Instance B admits one more use through the guarded write, between A's
+	// read and A's save.
+	kv.hook = func() {
+		rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+		require.NoError(t, err)
+		require.True(t, found)
+		expected := *rec
+		expected.OperationCounts = maps.Clone(rec.OperationCounts)
+		rec.Use(keypolicy.OpDeriveKey, 0, usedAt)
+		swapped, err := storeB.CompareAndPut(ctx, "", &expected, rec)
+		require.NoError(t, err)
+		require.True(t, swapped)
+	}
+	kv.armed.Store(true)
+
+	_, err = svc.UpdateKeyMetadata(ctx, &transport.UpdateKeyMetadataRequest{
+		Backend: "software", KeyID: "kdf-base", Name: "renamed",
+	})
+	require.NoError(t, err)
+	require.False(t, kv.armed.Load(), "the interleaved charge never ran")
+
+	rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "renamed", rec.DisplayName)
+	assert.Equal(t, before.Usage.Uses+1, rec.Usage.Uses)
+	assert.Equal(t, before.OperationCounts[keypolicy.OpDeriveKey]+1, rec.OperationCounts[keypolicy.OpDeriveKey])
+	assert.Equal(t, usedAt.Unix(), rec.LastUsedAt)
 }
