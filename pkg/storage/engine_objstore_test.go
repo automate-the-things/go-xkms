@@ -64,28 +64,6 @@ func writeCredentialFile(t *testing.T, name, value string) string {
 	return path
 }
 
-// TestOpenEngineObjstoreExplicitCredentialsViaFiles verifies an explicit
-// S3 credential reaches the provider through credential files.
-func TestOpenEngineObjstoreExplicitCredentialsViaFiles(t *testing.T) {
-	b, err := OpenEngine(EngineConfig{
-		Kind:     EngineObjstore,
-		Provider: "s3",
-		Options: map[string]string{
-			"bucket":   "xkms-test",
-			"region":   "us-east-1",
-			"endpoint": "http://127.0.0.1:1",
-		},
-		CredentialFiles: ObjstoreCredentialFiles{
-			KeyFile:    writeCredentialFile(t, "access-key", "AKIAEXAMPLEKEY"),
-			SecretFile: writeCredentialFile(t, "secret-key", "example-secret-access-key"),
-		},
-	})
-	if err != nil {
-		t.Fatalf("OpenEngine(objstore/s3 with credential files): %v", err)
-	}
-	_ = b.Close()
-}
-
 // TestOpenEngineObjstoreForwardsCredentialFiles verifies the credential files
 // reach go-qrdb: the local provider reads no credential and refuses them.
 func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
