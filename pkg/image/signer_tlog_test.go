@@ -87,3 +87,24 @@ func TestSignImage_AppendFailureIsAppendError(t *testing.T) {
 	require.Equal(t, tlog.LogImageSigning, ae.Log)
 	require.Nil(t, result)
 }
+
+// TestSignImage_AppendFailurePublishesNothing checks that a signature whose
+// transparency-log append fails is never published: no attestation
+// manifest, cosign tag or referrer reaches the registry.
+func TestSignImage_AppendFailurePublishesNothing(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	signer, _ := tlogSigner(t, f, failingTlog{})
+	f.registry.mu.Lock()
+	manifests, uploads := len(f.registry.manifests), f.registry.uploads
+	f.registry.mu.Unlock()
+
+	_, err := signer.SignImage(t.Context(), f.ref, nil)
+	var ae *tlog.AppendError
+	require.ErrorAs(t, err, &ae)
+
+	f.registry.mu.Lock()
+	defer f.registry.mu.Unlock()
+	require.Equal(t, manifests, len(f.registry.manifests), "no attestation manifest or cosign tag is published")
+	require.Equal(t, uploads, f.registry.uploads, "no attestation blob is uploaded")
+	require.Zero(t, len(f.registry.referring), "no referrer is published")
+}
