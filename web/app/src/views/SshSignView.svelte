@@ -17,7 +17,19 @@
   let isBase64 = $state(false);
   let result = $state<SSHSignResponse | null>(null);
 
-  const key = $derived(keys.find((k) => keyId(k) === selected) ?? null);
+  // Typed key fields, offered when the key list cannot be read (for example without ssh:read).
+  let manual = $state(false);
+  let manualScope = $state("");
+  let manualOwner = $state("");
+  let manualName = $state("");
+
+  const key = $derived<Pick<SSHKey, "scope" | "owner" | "name"> | null>(
+    manual
+      ? manualScope.trim() !== "" && manualOwner.trim() !== "" && manualName.trim() !== ""
+        ? { scope: manualScope.trim(), owner: manualOwner.trim(), name: manualName.trim() }
+        : null
+      : (keys.find((k) => keyId(k) === selected) ?? null),
+  );
   const digest = $derived(signDigest(message, isBase64));
   const canSign = $derived(key !== null && digest !== null && !busy);
 
@@ -28,6 +40,7 @@
       keys = (await getSDKClient().ssh.listKeys()).items;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+      manual = true;
     } finally {
       loading = false;
     }
@@ -72,12 +85,20 @@
 {:else}
   <div class="card bg-base-100 shadow mb-4">
     <div class="card-body space-y-3">
-      <select id="ssh-sign-key" class="select select-bordered w-full" aria-label="Key" bind:value={selected}>
+      {#if manual}
+        <div class="grid grid-cols-3 gap-2">
+          <input class="input input-bordered w-full" aria-label="Key scope" placeholder="Scope" bind:value={manualScope} />
+          <input class="input input-bordered w-full" aria-label="Key owner" placeholder="Owner" bind:value={manualOwner} />
+          <input class="input input-bordered w-full" aria-label="Key name" placeholder="Name" bind:value={manualName} />
+        </div>
+      {:else}
+        <select id="ssh-sign-key" class="select select-bordered w-full" aria-label="Key" bind:value={selected}>
           <option value="">Choose a key</option>
           {#each keys as k (keyId(k))}
             <option value={keyId(k)}>{signLabel(k)}</option>
           {/each}
         </select>
+      {/if}
       <textarea class="textarea textarea-bordered w-full font-mono" aria-label="Message" placeholder="Message" rows="4" bind:value={message}></textarea>
       <label class="label cursor-pointer justify-start gap-2">
         <input type="checkbox" class="checkbox checkbox-sm" bind:checked={isBase64} />

@@ -40,6 +40,6 @@ export function signDigest(message: string, isBase64: boolean): string | null {
 }
 
 /** Sign the digest with the stored key; the private key stays on the server. */
-export function signWithKey(key: SSHKey, digest: string): Promise<SSHSignResponse> {
+export function signWithKey(key: Pick<SSHKey, "scope" | "owner" | "name">, digest: string): Promise<SSHSignResponse> {
   return getSDKClient().ssh.sign(key.scope, key.owner, key.name, { digest });
 }

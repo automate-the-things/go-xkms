@@ -19,6 +19,8 @@
 
   let busy = $state(false);
   let confirming = $state(false);
+  // Set when the existence probe failed (for example without certs:read).
+  let existenceUnknown = $state<string | null>(null);
   let error = $state<string | null>(null);
 
   /** Splits PEM text into certificate blocks on the END marker. */
@@ -63,14 +65,15 @@
     pending = req;
     busy = true;
     error = null;
+    existenceUnknown = null;
     try {
       if (await getSDKClient().certs.exists(req.id, req.backend)) {
         confirming = true;
         return;
       }
     } catch (e) {
-      error = message(e);
-      pending = null;
+      existenceUnknown = message(e);
+      confirming = true;
       return;
     } finally {
       busy = false;
@@ -80,6 +83,7 @@
 
   function cancel(): void {
     confirming = false;
+    existenceUnknown = null;
     pending = null;
   }
 
@@ -88,6 +92,7 @@
     if (req === null) return;
     const { id, backend, certPem, chain } = req;
     confirming = false;
+    existenceUnknown = null;
     busy = true;
     error = null;
     try {
@@ -124,12 +129,16 @@
 
 <div class="space-y-3 max-w-2xl">
   <input class="input input-bordered w-full" aria-label="Key ID" placeholder="Key ID" bind:value={keyId} />
-  <select class="select select-bordered w-full" aria-label="Backend" bind:value={backend}>
-    <option value="">Select a backend</option>
-    {#each backends as b (b.id)}
-      <option value={b.id}>{b.id}</option>
-    {/each}
-  </select>
+  {#if loadError}
+    <input class="input input-bordered w-full" aria-label="Backend" placeholder="Backend ID" bind:value={backend} />
+  {:else}
+    <select class="select select-bordered w-full" aria-label="Backend" bind:value={backend}>
+      <option value="">Select a backend</option>
+      {#each backends as b (b.id)}
+        <option value={b.id}>{b.id}</option>
+      {/each}
+    </select>
+  {/if}
   <textarea
     class="textarea textarea-bordered w-full font-mono"
     aria-label="Certificate PEM"
@@ -149,7 +158,14 @@
 
   {#if confirming}
     <Alert kind="warning">
-      <span>A certificate already exists for key "{pending?.id}" on {pending?.backend}. Overwrite it?</span>
+      {#if existenceUnknown !== null}
+        <span>
+          Could not check whether key "{pending?.id}" on {pending?.backend} already has a certificate ({existenceUnknown}).
+          Importing overwrites any existing certificate. Overwrite it?
+        </span>
+      {:else}
+        <span>A certificate already exists for key "{pending?.id}" on {pending?.backend}. Overwrite it?</span>
+      {/if}
     </Alert>
     <div class="flex gap-2">
       <button class="btn btn-ghost" onclick={cancel} disabled={busy}>Cancel</button>
