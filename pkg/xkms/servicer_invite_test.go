@@ -27,6 +27,7 @@ import (
 	"math/big"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -569,6 +570,55 @@ func TestFinishInviteRegistration_ResumesActivationAfterFailure(t *testing.T) {
 	// The resume ran once: a replay of the assertion is refused.
 	_, err = f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, assertion)
 	require.ErrorIs(t, err, ErrInviteUnusable)
+}
+
+// TestFinishInviteRegistration_ResumeWhileFinishPausedKeepsPasskey: a fresh
+// finish commits its passkey and pauses before activation; a resume with that
+// same passkey activates the account and redeems the invite first. The
+// original finish then finds the account active and keeps the passkey.
+func TestFinishInviteRegistration_ResumeWhileFinishPausedKeepsPasskey(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	credential := newInviteEC2Credential(t)
+	attestation := f.attestInvite(t, begin.OptionsJSON, credential)
+
+	activate := f.users.activatePendingUser
+	paused, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	f.users.activatePendingUser = func(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+		if calls.Add(1) == 1 {
+			close(paused)
+			<-release
+		}
+		return activate(ctx, userID)
+	}
+	finishDone := make(chan error, 1)
+	go func() {
+		_, err := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+		finishDone <- err
+	}()
+	select {
+	case <-paused:
+	case err := <-finishDone:
+		t.Fatalf("the finish ended before its activation: %v", err)
+	}
+
+	resume, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	require.Equal(t, xkmstransport.InviteCeremonyGet, resume.Ceremony, "the committed passkey makes the enrolment resumable")
+	result, err := f.finishRegistration(inviteFixtureTenant, token, resume.SessionID, f.assertInvite(t, resume.OptionsJSON, credential))
+	require.NoError(t, err)
+	assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+
+	close(release)
+	finishErr := <-finishDone
+	require.ErrorIs(t, finishErr, ErrInviteUnusable, "the resume redeemed the invitation first")
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), f.lifecycle(t, inviteFixtureQRDBUserID))
+	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Len(t, creds, 1, "the passkey that activated the account stays")
 }
 
 // Each resume finish without a valid assertion by the enrolled credential
