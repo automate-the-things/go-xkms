@@ -48,6 +48,7 @@ func TestBuild_EveryDependencyComposesEveryFeature(t *testing.T) {
 	assert.NotNil(t, st.KeyPolicies)
 	assert.NotNil(t, st.Invite)
 	assert.NotNil(t, st.TrustRoots)
+	assert.NotNil(t, st.Attestation)
 	assert.NotNil(t, st.OIDCCredentials)
 	assert.Equal(t, "barrier", st.Credentials.Strategy())
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
@@ -121,6 +122,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		FeatureOIDCCredentials: "barrier registry",
 		FeatureInvite:          "storage",
 		FeatureTrustRoots:      "DAO factory",
+		FeatureAttestation:     "DAO factory",
 	}, missing)
 
 	assert.Nil(t, st.PasswordStore)
