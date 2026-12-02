@@ -1,4 +1,32 @@
-# ci-template: v1.70 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# ci-template: v1.77 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# v1.77 (2026-12-02, owner order via the Tenant Agent): the toolchain image
+# cache on github.com, with no new credential. toolchain-image.yml (v1)
+# builds the toolchain image once per content hash on a push to main (or a
+# dispatch on main) and pushes ghcr.io/<owner>/<repo>/toolchain:<hash>-main
+# with the workflow GITHUB_TOKEN (packages: write on that job alone).
+# go-xkms has no lint, image-cache or publish-images job of the template's
+# shape (ruling 169): the ci-images job publishes through ci-registry.sh and
+# every other job takes the image with `ci-registry.sh use toolchain`,
+# unchanged. So the v1.77 pull step (scripts/ci-image-cache.sh v5, id
+# `tcache`) runs in ci-images before `Publish the CI images`: a hit tags the
+# local toolchain tag, so ci-registry.sh publish's `make
+# docker-build-toolchain` finds it present and does not build; a miss prints
+# a notice and the job builds as before. ci-images keeps `packages: write`,
+# which includes the `packages: read` the pull needs.
+# v1.76 (2026-12-02, Tenant Agent order, item 412): (a) a ci:full pull
+# request runs Integration only when a changed file matches the CUSTOMIZE
+# pattern INTEGRATION_PATTERN (default `.`, every file). Preflight's diff
+# step sets `integration_paths` (false only on a ci:full PR whose diff was
+# read, was not empty and has no matching file; true otherwise); go-xkms
+# reads the label through CI_FULL_TIER, which is the label on a PR. The
+# integration job's `if:` requires it, and CI Gate skips a `full` job on a
+# PR when it is false. (b) preflight runs on ubuntu-latest on every event;
+# the v1.65/v1.66 CI_RUNNER_POOL=balanced placement and CI_PREFLIGHT_RUNS_ON
+# are withdrawn from preflight.
+# v1.73 (2026-12-02, Tenant Agent order, item 408): under the merge queue
+# (CI_MERGE_QUEUE `true`) CI Gate skips a draft pull request's held run:
+# its `if:` is false when preflight succeeded and held a pull_request run
+# for a reason that starts `draft`. go-xkms keeps its schedule/busy clause.
 # v1.70 (2026-12-01, the Codex review of go-xkms PR #2518, P1 on v1.67's
 # CI Gate): a held run passed CI Gate whatever CI_MERGE_QUEUE said, so where
 # main requires no merge queue an approved PR carrying a hold could merge
@@ -901,6 +929,13 @@ env:
   # lint-gates read (scripts, workflows, generated code, go.mod). The default
   # matches every file, so lint-gates runs on every PR.
   LINT_GATES_PATTERN: '.'
+  # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
+  # the Integration job only when a changed file matches this extended
+  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
+  # (the packages they import, their compose files, the image inputs). The
+  # default matches every file, so every ci:full PR runs Integration. The
+  # merge_group run and main never read it: they are always the full tier.
+  INTEGRATION_PATTERN: '.'
   # v1.26.1 (Company Agent m1128 (9)): the repository's releasability test, which
   # a docs-only PR still runs because make coverage skips on it. CUSTOMIZE: the
   # `go test` arguments, package and -run pattern (for example
@@ -1006,7 +1041,10 @@ jobs:
     # v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group
     # run is placed like a trusted same-repository pull request: a queue
     # entry is always a ref of this repository, never a fork head.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
+    # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
+    # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
+    # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
+    runs-on: ubuntu-latest   # v1.76
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
@@ -1020,6 +1058,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
+      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1583,7 +1622,17 @@ jobs:
         run: |
           # v1.30: lint_gates is false only on a PR whose changed files all
           # miss LINT_GATES_PATTERN; any doubt runs the job.
-          docs_only=false lint_gates=true
+          # v1.76: integration_paths is false only on a ci:full PR (CI_FULL_TIER
+          # is the ci:full label on a PR) whose changed files all miss
+          # INTEGRATION_PATTERN; any doubt (the diff unread or empty) runs
+          # Integration.
+          docs_only=false lint_gates=true integration_paths=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
+              printf '%s\n' "$files"
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
@@ -1596,6 +1645,8 @@ jobs:
           echo "docs only: $docs_only; lint-gates: $lint_gates"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
+          echo "integration paths: $integration_paths"
+          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1700,7 +1751,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      packages: write
+      packages: write         # v1.77: includes the read the toolchain cache pull needs
     outputs:
       toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
       it_ref: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}
@@ -1747,6 +1798,22 @@ jobs:
         run: |
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+
+      # v1.77: the toolchain image from the registry cache first. On
+      # github.com, ghcr.io by digest (toolchain-image.yml publishes it from
+      # main). A hit tags the local toolchain tag, so ci-registry.sh publish
+      # finds it present and does not build it; a miss builds, as before.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.CI_PUBLISH == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
       - name: Publish the CI images
@@ -2282,7 +2349,9 @@ jobs:
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
     needs: preflight   # v1.34
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    # v1.76 (item 412): a ci:full PR also needs a changed file matching
+    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}
     # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing), Tenant
     # order 2026-11-27 17:18Z: Integration always takes the bigdisk-docker
     # pool on a push to main or a same-repository pull request (the
@@ -3506,7 +3575,16 @@ jobs:
     # variable CI_MERGE_QUEUE is `true`, a pull request takes !cancelled():
     # the queue's merge_group run, still on always(), is what guards main, so
     # a cancelled PR run posts no gate and leaves nothing waiting.
-    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
+    # v1.73 (Tenant Agent order 2026-12-02 17:34Z, item 408): under the merge
+    # queue (CI_MERGE_QUEUE `true`) a draft pull request's run skips CI Gate
+    # instead of running it: preflight read the live PR, succeeded and held
+    # the run with a reason that starts `draft`. The ruleset requires the
+    # merge queue, a draft cannot enter it, and the queue's merge_group run
+    # (never held, gate on always()) is what guards main, so the skipped PR
+    # gate is never the one a merge uses. Marking the PR ready starts a run
+    # of its own (`ready_for_review`). With no merge queue a draft still
+    # fails CI Gate (v1.70): a skipped required check counts as passed.
+    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
@@ -3555,6 +3633,9 @@ jobs:
           PROOF: ${{ needs.preflight.outputs.proof }}
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only == 'true' }}
           LINT_GATES_SEL: ${{ needs.preflight.outputs.lint_gates != 'false' }}
+          # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
+          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          PULL: ${{ github.event_name == 'pull_request' }}   # v1.76
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -3577,6 +3658,8 @@ jobs:
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
+                elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${INTEGRATION_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then
                   echo "SKIP $1 (nightly and dispatch only)"
                 else
