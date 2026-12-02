@@ -1151,6 +1151,7 @@ func (a *App) initializeDataDir() error {
 func (a *App) moveAuditStoreBehindBarrier(dir string, barrierBackend xkmssdk.StorageBackend) error {
 	if barrierBackend == nil {
 		a.log.Info("audit events kept in memory only: no barrier to encrypt them at rest")
+		a.auditStore.KeepInMemory()
 		return nil
 	}
 	if a.auditStore.SealedAtRest() {

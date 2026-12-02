@@ -20,6 +20,25 @@ func startupStore(t *testing.T) *QRDBStore {
 	return store
 }
 
+// TestQRDBStore_RefusesWritesBeyondThePendingBound: a store on a ring keeps
+// each accepted event for replay and refuses a write past its bound rather
+// than lose an unpersisted event; KeepInMemory ends the bound.
+func TestQRDBStore_RefusesWritesBeyondThePendingBound(t *testing.T) {
+	store, err := NewQRDBStore(xkms.NewQRDBAuditRingBuffer(2))
+	require.NoError(t, err)
+	store.pendingLimit = 3
+	for _, k := range []string{"k1", "k2", "k3"} {
+		require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", k, true, nil, 1))
+	}
+	err = store.LogKeyOperation(OpKeyCreated, "software", "k4", true, nil, 1)
+	require.ErrorIs(t, err, ErrAuditPendingFull)
+	require.Len(t, store.pending, 3, "the refused event is not pending")
+
+	store.KeepInMemory()
+	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k4", true, nil, 1))
+	require.Empty(t, store.pending)
+}
+
 // countByResource walks the whole sink and counts the events per resource.
 func countByResource(t *testing.T, sink xkms.QRDBNodeAuditLogger) map[string]int {
 	t.Helper()

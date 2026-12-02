@@ -53,6 +53,14 @@ var ErrNilQRDBSink = errors.New("audit: go-qrdb audit sink is nil")
 // timestamp than one go-qrdb page holds, so they cannot all be read.
 var ErrAuditTimestampOverflow = errors.New("audit: more events share one timestamp than a go-qrdb page holds")
 
+// ErrAuditPendingFull is returned when a write would exceed the events a
+// store holds for replay before they reach a persistent sink.
+var ErrAuditPendingFull = errors.New("audit: too many events wait to reach persistent storage")
+
+// maxPendingReplay bounds the events a store keeps for replay while its sink
+// is not persistent (the startup ring).
+const maxPendingReplay = 100_000
+
 // QRDBStore is the xkey audit Store over go-qrdb's audit store: every entry
 // is written to a go-qrdb node audit sink through go-xkms sdk/go, and Query
 // reads it back from that sink. xkey keeps no audit storage of its own.
@@ -64,6 +72,15 @@ type QRDBStore struct {
 	// Log assigned from the clock.
 	clockMu   sync.Mutex
 	lastClock time.Time
+
+	// emitMu orders emits and guards pending. While the sink is not
+	// persistent (the startup ring, which evicts), pending holds every
+	// accepted event until MoveTo replays it into a persistent sink;
+	// tracking ends at that move or at KeepInMemory.
+	emitMu       sync.Mutex
+	tracking     bool
+	pending      []xkms.QRDBNodeAuditEvent
+	pendingLimit int
 }
 
 var _ Store = (*QRDBStore)(nil)
@@ -73,7 +90,64 @@ func NewQRDBStore(sink xkms.QRDBNodeAuditLogger) (*QRDBStore, error) {
 	if sink == nil {
 		return nil, ErrNilQRDBSink
 	}
-	return &QRDBStore{sink: sink}, nil
+	_, durable := sink.(*BarrierSink)
+	return &QRDBStore{sink: sink, tracking: !durable, pendingLimit: maxPendingReplay}, nil
+}
+
+// KeepInMemory ends replay tracking: the current sink is the store's final
+// home (no barrier to persist through), so its own retention applies.
+func (s *QRDBStore) KeepInMemory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	s.tracking = false
+	s.pending = nil
+}
+
+// emit writes ev to the sink and, while tracking, keeps it for replay. It
+// refuses a write that would exceed the pending bound instead of letting the
+// sink evict an event that never reached persistent storage.
+func (s *QRDBStore) emit(ev xkms.QRDBNodeAuditEvent) error {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if s.tracking && len(s.pending) >= s.pendingLimit {
+		return ErrAuditPendingFull
+	}
+	if err := s.sink.Emit(context.Background(), ev); err != nil {
+		return err
+	}
+	if s.tracking {
+		s.pending = append(s.pending, ev)
+	}
+	return nil
+}
+
+// eachUnpersisted visits the events MoveTo replays: every event in the
+// current sink plus the pending events it evicted. The caller holds mu.
+func (s *QRDBStore) eachUnpersisted(ctx context.Context, fn func(xkms.QRDBNodeAuditEvent) (bool, error)) error {
+	if len(s.pending) > 0 {
+		// The pending events the sink no longer holds (evicted, so the
+		// oldest) come first; the sink's own events follow.
+		inSink := map[string]int{}
+		err := walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+			inSink[eventFingerprint(ev)]++
+			return true, nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, ev := range s.pending {
+			if fp := eventFingerprint(ev); inSink[fp] > 0 {
+				inSink[fp]--
+				continue
+			}
+			if more, err := fn(ev); err != nil || !more {
+				return err
+			}
+		}
+	}
+	return walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, fn)
 }
 
 // MoveTo replays every event of the current sink into next, closes the
@@ -88,11 +162,11 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
-	held, err := replayedEvents(ctx, s.sink, next)
+	held, err := replayedEvents(ctx, s.eachUnpersisted, next)
 	if err != nil {
 		return err
 	}
-	err = walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+	err = s.eachUnpersisted(ctx, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
 		if fp := eventFingerprint(ev); fp != "" && held[fp] > 0 {
 			held[fp]--
 			return true, nil
@@ -105,16 +179,23 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	if err != nil {
 		return err
 	}
+	if _, durable := next.(*BarrierSink); durable {
+		// Every pending event now sits in persistent storage.
+		s.emitMu.Lock()
+		s.tracking = false
+		s.pending = nil
+		s.emitMu.Unlock()
+	}
 	old := s.sink
 	s.sink = next
 	return old.Close()
 }
 
 // replayedEvents counts the fingerprints next already holds inside the time
-// window of the events in src, so a retried replay skips what persisted.
-func replayedEvents(ctx context.Context, src, next xkms.QRDBNodeAuditLogger) (map[string]int, error) {
+// window of the events each visits, so a retried replay skips what persisted.
+func replayedEvents(ctx context.Context, each func(context.Context, func(xkms.QRDBNodeAuditEvent) (bool, error)) error, next xkms.QRDBNodeAuditLogger) (map[string]int, error) {
 	var from, to time.Time
-	err := walkSink(ctx, src, xkms.QRDBNodeAuditFilter{}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
+	err := each(ctx, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
 		if from.IsZero() || ev.Timestamp.Before(from) {
 			from = ev.Timestamp
 		}
@@ -252,11 +333,11 @@ func (s *QRDBStore) Log(entry Entry) error {
 		}
 		s.lastClock = now
 		entry.Timestamp = now
-		writeErr := s.sink.Emit(context.Background(), entryToQRDBEvent(entry))
+		writeErr := s.emit(entryToQRDBEvent(entry))
 		s.clockMu.Unlock()
 		return handleWriteFailure(slog.Default(), entry.Operation, writeErr)
 	}
-	writeErr := s.sink.Emit(context.Background(), entryToQRDBEvent(entry))
+	writeErr := s.emit(entryToQRDBEvent(entry))
 	return handleWriteFailure(slog.Default(), entry.Operation, writeErr)
 }
 

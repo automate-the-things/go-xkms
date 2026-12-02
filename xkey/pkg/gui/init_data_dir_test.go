@@ -256,12 +256,15 @@ func TestInitializeDataDir_AuditKeepsStartupEventsBeyondTheRing(t *testing.T) {
 	entries, err := persisted.Query(audit.QueryFilter{})
 	require.NoError(t, err)
 	keys := map[string]bool{}
+	created := 0
 	for _, e := range entries {
 		if e.Operation == audit.OpKeyCreated {
 			keys[e.KeyID] = true
+			created++
 		}
 	}
 	assert.Len(t, keys, accepted, "every accepted startup event is persisted")
+	assert.Equal(t, accepted, created, "each event is persisted once")
 }
 
 // An installation upgraded from the removed BackendStore (Entry JSON at

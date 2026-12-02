@@ -155,6 +155,7 @@ func runSecretService(cmd *cobra.Command, args []string) (err error) {
 	if auditErr != nil {
 		return &SentinelCauseError{Sentinel: ErrSecretServiceStartFailed, Cause: auditErr}
 	}
+	auditStore.KeepInMemory()
 	daemon.SetAuditLogger(auditStore)
 
 	// Unseal immediately when a password was supplied up front, so the
