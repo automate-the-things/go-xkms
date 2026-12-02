@@ -128,6 +128,16 @@ describe("console capability gate (ruling 972 (1))", () => {
     }
   });
 
+  it("a direct trust-roots route with trust_roots off shows the gate, not the view", async () => {
+    expect(ROUTE_CAPABILITY).toMatchObject({ trustRoots: "trust_roots" });
+    me.mockResolvedValue(session({ trust_roots: false }));
+    await loadSession();
+    render(RouteGate, { props: { route: "trustRoots", children: child } });
+    const off = await screen.findByTestId("subsystem-off");
+    expect(off.textContent).toContain("trust-root store");
+    expect(screen.queryByTestId("gated-child")).toBeNull();
+  });
+
   it("tenantTpm needs both tenants and tpm_policies", async () => {
     me.mockResolvedValue(session({ tenants: false, tpm_policies: true }));
     await loadSession();

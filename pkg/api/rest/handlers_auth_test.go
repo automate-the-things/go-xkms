@@ -633,7 +633,8 @@ func TestCapabilityFlags_Cluster(t *testing.T) {
 
 func TestCapabilityFlags_TrustRoots(t *testing.T) {
 	t.Run("trust root handlers wired", func(t *testing.T) {
-		server := &Server{trustRootHandlers: NewTrustRootHandlers(nil)}
+		svc := newTrustRootRESTService(t)
+		server := &Server{xkmsService: svc, trustRootHandlers: NewTrustRootHandlers(svc)}
 		assert.True(t, server.capabilityFlags()["trust_roots"])
 	})
 
