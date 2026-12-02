@@ -1,0 +1,1 @@
+- **CI template v1.77.** A new workflow, toolchain-image.yml, builds the toolchain image on a push to main and pushes it to the repository's GitHub container registry under its content hash, with the workflow token alone. scripts/ci-image-cache.sh v5 pulls that image by digest in the CI jobs that need the toolchain; on a miss the job builds it as before.
