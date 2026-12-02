@@ -905,7 +905,7 @@ for reg in registry registry/ci; do
 done
 start_case "pool: CI_IMAGE_REGISTRY=localhost/ci is a registry host"
 run_script 0 pool toolchain -- CI_POOL=true CI_IMAGE_REGISTRY=localhost/ci
-called "docker pull --quiet localhost/ci/go-xkms-ci-toolchain:0123456789abcdef"
+called "docker push localhost/ci/go-xkms-ci-toolchain:0123456789abcdef"
 
 start_case "use: the pool reference on a self-hosted forge runner pulls the pool digest, with no build (#2302 Codex round 4)"
 run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted
@@ -928,12 +928,13 @@ called "docker pull --quiet reg.example:5000/ci/$POOL_REF"
 called "creds none pull"
 not_called "creds stored"
 
-start_case "pool: a pool image already published is pulled without the runner's stored Docker credentials (#2302 Codex round 5)"
+start_case "pool: an image already under the pool tag is never trusted; it is rebuilt and pushed (#2302 Codex round 5)"
 run_script 0 pool toolchain -- "${POOL_ENV[@]}" DOCKER_CONFIG="$HOST_DOCKER"
-called "docker pull --quiet reg.example:5000/ci/go-xkms-ci-toolchain:0123456789abcdef"
-called "creds none pull"
+not_called "docker pull"
+called "make "
+called "docker push reg.example:5000/ci/go-xkms-ci-toolchain:0123456789abcdef"
+called "creds none push"
 not_called "creds stored"
-not_called "make "
 
 start_case "pool: a missing pool image is built and pushed without the runner's stored Docker credentials (#2302 Codex round 5)"
 run_script 0 pool toolchain -- "${POOL_ENV[@]}" DOCKER_CONFIG="$HOST_DOCKER" FAKE_PULL_RC=1
@@ -945,7 +946,6 @@ start_case "pool: with no DOCKER_CONFIG, the runner's ~/.docker credentials are 
 mkdir -p "$WORK_DIR/home/.docker"
 cp "$HOST_DOCKER/config.json" "$WORK_DIR/home/.docker/config.json"
 run_script 0 pool toolchain -- "${POOL_ENV[@]}" FAKE_PULL_RC=1
-called "creds none pull"
 called "creds none push"
 not_called "creds stored"
 rm -rf "$WORK_DIR/home/.docker"
