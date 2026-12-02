@@ -236,6 +236,36 @@ func TestRepositorySigner_StaleSignerDoesNotChargeTheReplacement(t *testing.T) {
 	require.True(t, ecdsa.VerifyASN1(pub, digest, sig))
 }
 
+// A retained signer checks the binding in the service's current appraiser on
+// every sign: a replaced binding store that binds the repository to another
+// key, and a cleared one, both stop it.
+func TestRepositorySigner_FollowsTheCurrentAppraiser(t *testing.T) {
+	digest := make([]byte, 32)
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	generateSigningKey(t, svc, "tenant-a", "app-release")
+	signer, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	_, err = signer.Sign(rand.Reader, digest, crypto.SHA256)
+	require.NoError(t, err)
+
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	replaced, err := appraisal.NewAppraiser(store, appraisal.WithSigningKeySource(svc))
+	require.NoError(t, err)
+	_, err = replaced.SetSigningKeyBinding(ctx, "tenant-a", &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-release", Backend: "software"})
+	require.NoError(t, err)
+	svc.SetAttestationAppraiser(replaced)
+	_, err = signer.Sign(rand.Reader, digest, crypto.SHA256)
+	var changed *RepositorySigningKeyChangedError
+	require.ErrorAs(t, err, &changed, "a retained signer kept the replaced binding store")
+	assert.Equal(t, "app-release", changed.Now)
+
+	svc.SetAttestationAppraiser(nil)
+	_, err = signer.Sign(rand.Reader, digest, crypto.SHA256)
+	require.ErrorIs(t, err, ErrNotConfigured, "a retained signer kept the cleared binding store")
+}
+
 // TestRepositorySigner_KeepsItsKeyAcrossRotation checks that a retained
 // signer whose key gets a newer version either refuses or keeps signing with
 // the key its Public returns; it never signs under a different key.
