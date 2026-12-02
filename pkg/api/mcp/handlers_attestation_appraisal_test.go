@@ -43,8 +43,6 @@ var appraisalMethods = map[string]string{
 	"attestation.reference_values.list":   "attestation_reference_values:list",
 	"attestation.reference_values.delete": "attestation_reference_values:delete",
 	"attestation.appraise":                "attestation_verifier:verify",
-	"attestation.appraise.android_key":    "attestation_verifier:verify",
-	"attestation.appraise.ek_certificate": "attestation_verifier:verify",
 }
 
 // appraisalAKRootPEM returns a self-signed CA certificate usable as an AK

@@ -15,12 +15,8 @@ package mcp
 
 import (
 	"context"
-	"errors"
-	"strings"
 
-	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
 // The attestation Verifier's appraisal API (row 1660) over the MCP JSON-RPC
@@ -89,27 +85,4 @@ func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *t
 // result.
 func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	return appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise", req)
-}
-
-// AppraiseAndroidKeyAttestation calls the attestation.appraise.android_key tool.
-func (t *Transport) AppraiseAndroidKeyAttestation(ctx context.Context, req *transport.AppraiseAndroidKeyAttestationRequest) (*transport.AttestationResult, error) {
-	resp, err := appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise.android_key", req)
-	return resp, evidenceRefusal(err)
-}
-
-// evidenceRefusal restores appraisal.ErrEvidenceRefused from an invalid-params
-// error whose message starts with appraisal.EvidenceRefusedCode.
-func evidenceRefusal(err error) error {
-	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) && rpcErr.Code == xkmsmcp.ErrCodeInvalidParams &&
-		strings.HasPrefix(rpcErr.Message, appraisal.EvidenceRefusedCode+": ") {
-		return &appraisal.RemoteEvidenceRefusedError{Cause: err}
-	}
-	return err
-}
-
-// AppraiseEKCertificate calls the attestation.appraise.ek_certificate tool.
-func (t *Transport) AppraiseEKCertificate(ctx context.Context, req *transport.AppraiseEKCertificateRequest) (*transport.AttestationResult, error) {
-	resp, err := appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise.ek_certificate", req)
-	return resp, evidenceRefusal(err)
 }

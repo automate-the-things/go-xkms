@@ -35,7 +35,6 @@ import (
 var (
 	ekExportOutput string
 	ekUseEC        bool
-	ekIssuerChain  string
 	ekBackupOutput string
 	ekRestoreInput string
 	ekRestoreForce bool
@@ -160,8 +159,6 @@ func init() {
 	// Show flags
 	tpmEKShowCmd.Flags().BoolVar(&ekUseEC, "ec", false,
 		"Show EC EK certificate instead of RSA (default)")
-	tpmEKShowCmd.Flags().StringVar(&ekIssuerChain, "issuer-chain", "",
-		"PEM file of the EK certificate's intermediate CA certificates, sent with the server appraisal")
 
 	// Export flags
 	tpmEKExportCmd.Flags().BoolVar(&ekUseEC, "ec", false,
@@ -212,22 +209,12 @@ func runEKShow(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Output based on format
-	// Output based on format. With an xkmsd server configured, the EK
-	// certificate verified locally is appraised under the tenant's
-	// endorsements too; the JSON form prints the verdict on stderr so stdout
-	// stays one JSON document.
-	verdictOut := out
 	switch tpmCfg.outputFormat {
 	case "json":
-		err = outputEKJSON(out, ekAttrs, ekCert)
-		verdictOut = cmd.ErrOrStderr()
+		return outputEKJSON(out, ekAttrs, ekCert)
 	default:
-		err = outputEKText(out, ekAttrs, ekCert)
+		return outputEKText(out, ekAttrs, ekCert)
 	}
-	if err != nil || ekCert == nil {
-		return err
-	}
-	return appraiseEKCertificateRemote(cmd, verdictOut, ekCert.Raw, ekIssuerChain)
 }
 
 // readRSAEK reads the persistent RSA EK and its certificate.

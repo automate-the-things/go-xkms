@@ -119,8 +119,9 @@ of the 8 verbs returns `ErrNotSupported`
 
 ### Android application allow-list
 
-`AppraiseAndroidKeyAttestation` admits only an attested application on the
-tenant's allow-list. The allow-list is server configuration,
+The library method `Appraiser.AppraiseAndroidKeyAttestation`
+(`pkg/attestation/appraisal/device.go:139`) admits only an attested
+application on the tenant's allow-list; no remote verb exposes it. The allow-list is server configuration,
 `attestation.android_applications` (`pkg/config/attestation.go:79`): tenant
 ID -> package name -> hex SHA-256 signing-certificate digests. `server.New`
 composes it into the Appraiser

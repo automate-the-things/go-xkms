@@ -246,48 +246,6 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 	}
 }
 
-// AppraiseAndroidKeyAttestationRequestToProto converts an Android Key
-// Attestation appraisal request to its protobuf message.
-func AppraiseAndroidKeyAttestationRequestToProto(r *transport.AppraiseAndroidKeyAttestationRequest) *pb.AppraiseAndroidKeyAttestationRequest {
-	if r == nil {
-		return nil
-	}
-	return &pb.AppraiseAndroidKeyAttestationRequest{ChainDer: r.ChainDER}
-}
-
-// AppraiseAndroidKeyAttestationRequestFromProto converts a protobuf Android
-// Key Attestation appraisal request.
-func AppraiseAndroidKeyAttestationRequestFromProto(r *pb.AppraiseAndroidKeyAttestationRequest) *transport.AppraiseAndroidKeyAttestationRequest {
-	if r == nil {
-		return nil
-	}
-	return &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: r.GetChainDer()}
-}
-
-// AppraiseEKCertificateRequestToProto converts an EK certificate appraisal
-// request to its protobuf message.
-func AppraiseEKCertificateRequestToProto(r *transport.AppraiseEKCertificateRequest) *pb.AppraiseEKCertificateRequest {
-	if r == nil {
-		return nil
-	}
-	return &pb.AppraiseEKCertificateRequest{
-		CertificateDer:   r.CertificateDER,
-		IntermediatesDer: r.IntermediatesDER,
-	}
-}
-
-// AppraiseEKCertificateRequestFromProto converts a protobuf EK certificate
-// appraisal request.
-func AppraiseEKCertificateRequestFromProto(r *pb.AppraiseEKCertificateRequest) *transport.AppraiseEKCertificateRequest {
-	if r == nil {
-		return nil
-	}
-	return &transport.AppraiseEKCertificateRequest{
-		CertificateDER:   r.GetCertificateDer(),
-		IntermediatesDER: r.GetIntermediatesDer(),
-	}
-}
-
 // AttestationResultToProto converts an attestation result.
 func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationResult {
 	if r == nil {
@@ -438,22 +396,6 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	return AttestationResultFromProto(resp), nil
 }
 
-// EvidenceRefusalFromStatus returns err as an *appraisal.RemoteEvidenceRefusedError
-// when its status details carry appraisal.EvidenceRefusedCode, and err
-// unchanged otherwise.
-func EvidenceRefusalFromStatus(err error) error {
-	st, ok := status.FromError(err)
-	if !ok {
-		return err
-	}
-	for _, d := range st.Details() {
-		if info, isInfo := d.(*errdetails.ErrorInfo); isInfo && info.GetReason() == appraisal.EvidenceRefusedCode {
-			return &appraisal.RemoteEvidenceRefusedError{Cause: err}
-		}
-	}
-	return err
-}
-
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a
 // device evidence refusal.
@@ -474,27 +416,3 @@ func EvidenceRefusalStatus(code codes.Code, err error) error {
 
 // EvidenceRefusalDomain is the ErrorInfo domain of a device evidence refusal.
 const EvidenceRefusalDomain = "xkms.attestation"
-
-// AppraiseAndroidKeyAttestation appraises an Android Key Attestation chain.
-func (c AttestationAppraisalClient) AppraiseAndroidKeyAttestation(ctx context.Context, req *transport.AppraiseAndroidKeyAttestationRequest) (*transport.AttestationResult, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	resp, err := c.Client.AppraiseAndroidKeyAttestation(ctx, AppraiseAndroidKeyAttestationRequestToProto(req))
-	if err != nil {
-		return nil, EvidenceRefusalFromStatus(err)
-	}
-	return AttestationResultFromProto(resp), nil
-}
-
-// AppraiseEKCertificate appraises a TPM endorsement-key certificate.
-func (c AttestationAppraisalClient) AppraiseEKCertificate(ctx context.Context, req *transport.AppraiseEKCertificateRequest) (*transport.AttestationResult, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	resp, err := c.Client.AppraiseEKCertificate(ctx, AppraiseEKCertificateRequestToProto(req))
-	if err != nil {
-		return nil, EvidenceRefusalFromStatus(err)
-	}
-	return AttestationResultFromProto(resp), nil
-}

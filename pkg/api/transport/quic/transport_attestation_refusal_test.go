@@ -31,9 +31,7 @@ func TestAttestationAppraisal_DeviceRefusalKeepsItsIdentity(t *testing.T) {
 	tr, _ := newWireTransport(t, http.StatusBadRequest, string(envelope))
 	ctx := context.Background()
 
-	_, err = tr.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{0x30, 0x01}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	_, err = tr.AppraiseAndroidKeyAttestation(ctx, &transport.AppraiseAndroidKeyAttestationRequest{})
+	_, err = tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
 }
 
@@ -44,7 +42,7 @@ func TestAttestationAppraisal_PlainBadRequestIsNotARefusal(t *testing.T) {
 	require.NoError(t, err)
 	tr, _ := newWireTransport(t, http.StatusBadRequest, string(envelope))
 
-	_, err = tr.AppraiseEKCertificate(context.Background(), &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{0x30, 0x01}})
+	_, err = tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, appraisal.ErrEvidenceRefused)
 }

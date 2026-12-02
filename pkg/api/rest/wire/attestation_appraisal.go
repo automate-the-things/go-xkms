@@ -24,12 +24,10 @@ import (
 // values are collections of the caller's tenant; a record is named by the
 // AttestationNameParam query parameter.
 const (
-	AttestationEndorsementsPath          = "/api/v1/attestation/endorsements"
-	AttestationReferenceValuesPath       = "/api/v1/attestation/reference-values"
-	AttestationReferenceValuesEntryPath  = AttestationReferenceValuesPath + "/entry"
-	AttestationAppraisePath              = "/api/v1/attestation/appraise"
-	AttestationAppraiseAndroidKeyPath    = AttestationAppraisePath + "/android-key"
-	AttestationAppraiseEKCertificatePath = AttestationAppraisePath + "/ek-certificate"
+	AttestationEndorsementsPath         = "/api/v1/attestation/endorsements"
+	AttestationReferenceValuesPath      = "/api/v1/attestation/reference-values"
+	AttestationReferenceValuesEntryPath = AttestationReferenceValuesPath + "/entry"
+	AttestationAppraisePath             = "/api/v1/attestation/appraise"
 )
 
 // AttestationNameParam names a record; AttestationKindParam filters the
@@ -137,30 +135,6 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	var resp transport.AttestationResult
 	if err := callJSON(ctx, c.Do, http.MethodPost, AttestationAppraisePath, req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// AppraiseAndroidKeyAttestation appraises an Android key attestation chain.
-func (c AttestationAppraisalClient) AppraiseAndroidKeyAttestation(ctx context.Context, req *transport.AppraiseAndroidKeyAttestationRequest) (*transport.AttestationResult, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	var resp transport.AttestationResult
-	if err := callJSON(ctx, c.Do, http.MethodPost, AttestationAppraiseAndroidKeyPath, req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// AppraiseEKCertificate appraises a TPM endorsement key certificate.
-func (c AttestationAppraisalClient) AppraiseEKCertificate(ctx context.Context, req *transport.AppraiseEKCertificateRequest) (*transport.AttestationResult, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	var resp transport.AttestationResult
-	if err := callJSON(ctx, c.Do, http.MethodPost, AttestationAppraiseEKCertificatePath, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

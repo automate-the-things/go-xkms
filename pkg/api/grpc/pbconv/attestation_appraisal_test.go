@@ -20,7 +20,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -167,18 +166,6 @@ func (s *appraisalRecordingServer) AppraiseAttestationQuote(_ context.Context, r
 
 // TestDeviceAppraisalRequests_RoundTrip proves both device appraisal
 // requests survive the protobuf conversion, and nil stays nil.
-func TestDeviceAppraisalRequests_RoundTrip(t *testing.T) {
-	android := &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: [][]byte{{1}, {2}}}
-	assert.Equal(t, android, AppraiseAndroidKeyAttestationRequestFromProto(AppraiseAndroidKeyAttestationRequestToProto(android)))
-	ek := &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{3}, IntermediatesDER: [][]byte{{4}}}
-	assert.Equal(t, ek, AppraiseEKCertificateRequestFromProto(AppraiseEKCertificateRequestToProto(ek)))
-
-	assert.Nil(t, AppraiseAndroidKeyAttestationRequestToProto(nil))
-	assert.Nil(t, AppraiseAndroidKeyAttestationRequestFromProto(nil))
-	assert.Nil(t, AppraiseEKCertificateRequestToProto(nil))
-	assert.Nil(t, AppraiseEKCertificateRequestFromProto(nil))
-}
-
 func TestDeviceAttestationResult_RoundTripKeepsDeviceMetadata(t *testing.T) {
 	r := &transport.AttestationResult{
 		Verified:    true,
@@ -263,43 +250,4 @@ func TestAttestationAppraisalClient_WireErrors(t *testing.T) {
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 	_, err = c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
-}
-
-// refusingAppraisalServer refuses every device appraisal with the refusal
-// reason in the status details.
-type refusingAppraisalServer struct {
-	pb.UnimplementedKeystoreServiceServer
-}
-
-func refusedAppraisalStatus() error {
-	st, err := status.New(codes.InvalidArgument, "attestation: ek-certificate refused: bad chain").
-		WithDetails(&errdetails.ErrorInfo{Reason: "EVIDENCE_REFUSED", Domain: "xkms.attestation"})
-	if err != nil {
-		return err
-	}
-	return st.Err()
-}
-
-func (refusingAppraisalServer) AppraiseAndroidKeyAttestation(context.Context, *pb.AppraiseAndroidKeyAttestationRequest) (*pb.AttestationResult, error) {
-	return nil, refusedAppraisalStatus()
-}
-
-func (refusingAppraisalServer) AppraiseEKCertificate(context.Context, *pb.AppraiseEKCertificateRequest) (*pb.AttestationResult, error) {
-	return nil, refusedAppraisalStatus()
-}
-
-func TestAttestationAppraisalClient_DeviceRefusalOverTheWire(t *testing.T) {
-	c := AttestationAppraisalClient{Client: serveOIDC(t, refusingAppraisalServer{}).Client}
-	ctx := context.Background()
-	_, err := c.AppraiseAndroidKeyAttestation(ctx, &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: [][]byte{{1}}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	_, err = c.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{1}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	assert.ErrorContains(t, err, "bad chain")
-
-	c = AttestationAppraisalClient{Client: serveOIDC(t, &pb.UnimplementedKeystoreServiceServer{}).Client}
-	_, err = c.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{1}})
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, appraisal.ErrEvidenceRefused)
 }

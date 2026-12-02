@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
 // appraisalCalls returns one call per attestation appraisal method, keyed by
@@ -57,14 +56,6 @@ func appraisalCalls(ctx context.Context, svc transport.AttestationAppraisalServi
 		},
 		"attestation.appraise": func() error {
 			_, err := svc.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
-			return err
-		},
-		"attestation.appraise.android_key": func() error {
-			_, err := svc.AppraiseAndroidKeyAttestation(ctx, &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: [][]byte{{0x30}}})
-			return err
-		},
-		"attestation.appraise.ek_certificate": func() error {
-			_, err := svc.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{0x30}})
 			return err
 		},
 	}
@@ -111,27 +102,6 @@ func TestAttestationAppraisal_ServerRefusal(t *testing.T) {
 	for tool, call := range appraisalCalls(context.Background(), tr) {
 		t.Run(tool, func(t *testing.T) { assert.ErrorContains(t, call(), "invalid name") })
 	}
-}
-
-func TestAttestationAppraisal_DeviceRefusalOverTheWire(t *testing.T) {
-	text := "EVIDENCE_REFUSED: attestation ek certificate appraise: attestation: ek-certificate refused: bad chain"
-	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		if req.Method == "health" {
-			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
-		}
-		return jsonrpcResponse{ErrorText: text, Envelope: qrdbsdk.MCPCodeInvalidArgument}
-	})
-	defer cleanup()
-	tr := connectToMockServer(t, addr)
-	defer tr.Close()
-	ctx := context.Background()
-	_, err := tr.AppraiseAndroidKeyAttestation(ctx, &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: [][]byte{{1}}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	_, err = tr.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{1}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	assert.ErrorContains(t, err, "bad chain")
-	_, err = tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
-	assert.NotErrorIs(t, err, appraisal.ErrEvidenceRefused, "only the device appraisals refuse evidence")
 }
 
 // TestAttestationAppraisal_NotConnected refuses every method before dialing.

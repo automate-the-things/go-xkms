@@ -117,7 +117,9 @@ func TestServer_AppraisesAnAllowedAndroidApplication(t *testing.T) {
 		require.NoError(t, err)
 		chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
 		require.NoError(t, err)
-		result, err := svc.AppraiseAndroidKeyAttestation(ctx, &appraisal.AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
+		appraiser := svc.AttestationAppraiser()
+		require.NotNil(t, appraiser)
+		result, err := appraiser.AppraiseAndroidKeyAttestation(ctx, scope.SystemTenant, &appraisal.AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
 		if err != nil {
 			return err
 		}

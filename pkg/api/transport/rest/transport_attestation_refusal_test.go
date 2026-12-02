@@ -33,9 +33,7 @@ func TestAttestationAppraisal_DeviceRefusalOverTheWire(t *testing.T) {
 	})
 	tr := newPKCS11StateCADTransport(t, refusing)
 	ctx := context.Background()
-	_, err := tr.AppraiseAndroidKeyAttestation(ctx, &transport.AppraiseAndroidKeyAttestationRequest{ChainDER: [][]byte{{1}}})
-	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
-	_, err = tr.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{1}})
+	_, err := tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
 	assert.ErrorContains(t, err, "bad chain")
 
@@ -45,7 +43,7 @@ func TestAttestationAppraisal_DeviceRefusalOverTheWire(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"attestation: evidence refused","code":400}`))
 	})
 	tr = newPKCS11StateCADTransport(t, invalid)
-	_, err = tr.AppraiseEKCertificate(ctx, &transport.AppraiseEKCertificateRequest{CertificateDER: []byte{1}})
+	_, err = tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, appraisal.ErrEvidenceRefused, "only the reason field marks a refusal")
 }
