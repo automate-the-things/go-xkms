@@ -99,6 +99,10 @@ func runProcess() int {
 // count to prove the goroutine does not outlive run.
 var liveReloaders atomic.Int32
 
+// newServer is server.New; the daemon lifecycle tests wrap it to shape the
+// boot failure the real node returns.
+var newServer = server.New
+
 func run() int {
 	// Check for subcommands before parsing global flags.
 	if len(os.Args) > 1 {
@@ -207,21 +211,17 @@ func run() int {
 	}
 
 	// Create server
-	srv, err := server.New(cfg, server.WithExtraModules(adminModule))
+	srv, err := newServer(cfg, server.WithExtraModules(adminModule))
 	if err != nil {
 		// #2290: the supervisor restart re-seals the barrier, so exiting on a
 		// boot failure after unseal makes a crash loop that needs an unseal per boot.
-		// A failure that already re-sealed the barrier exits: the restart
-		// reopens the sealed window, where unseal works.
-		if nodeErr, ok := server.ResealedBootFailure(err); ok {
-			logger.Error("qrdb boot failed after unseal and re-sealed the barrier; "+
-				"exiting so the restart reopens the sealed window",
-				slog.String("stage", nodeErr.Stage), slog.Any("error", nodeErr.Err))
-		}
+		// A failure that re-sealed the barrier (clustered boot) stays up too,
+		// reporting sealed=true: a restart would fail the same way again.
 		if nodeErr, ok := server.BootCompletionFailure(err); ok {
 			logger.Error("qrdb boot failed after unseal; staying up and reporting it on the listener "+
-				"(the barrier needs no new unseal until the cause is fixed)",
-				slog.String("stage", nodeErr.Stage), slog.Any("error", nodeErr.Err))
+				"(no restart needs a new unseal until the cause is fixed)",
+				slog.String("stage", nodeErr.Stage), slog.Bool("resealed", nodeErr.Resealed),
+				slog.Any("error", nodeErr.Err))
 			bootFailCtx, _ := setupSignalHandler(logger)
 			if serveErr := server.ServeBootFailure(bootFailCtx, cfg, nodeErr, logger); serveErr != nil {
 				logger.Error("failed-boot listener", slog.Any("error", serveErr))

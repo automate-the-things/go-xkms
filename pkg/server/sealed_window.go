@@ -157,25 +157,13 @@ const StageBootAfterSealedWindow = "complete boot after sealed window"
 // boot-completion failure after unseal, and returns that QRDBNodeError. It
 // walks the whole chain: the outer QRDBNodeError is the "sealed window"
 // stage wrapping the boot-completion one. Every other failure (a cancelled
-// or timed-out window, a bind refusal, a TLS build error) returns false, and
-// so does a boot-completion failure that re-sealed the node (Resealed): the
-// failed-boot listener has nothing to hold there, and exiting lets the
-// supervisor restart reopen the sealed window, where unseal works.
+// or timed-out window, a bind refusal, a TLS build error) returns false. A
+// failure that re-sealed the node (Resealed) is returned too: exiting on it
+// would make a restart loop that needs an unseal per boot (#2290), so the
+// failed-boot listener reports it with sealed=true.
 func BootCompletionFailure(err error) (*QRDBNodeError, bool) {
 	nodeErr := bootStageError(err)
-	if nodeErr == nil || nodeErr.Resealed {
-		return nil, false
-	}
-	return nodeErr, true
-}
-
-// ResealedBootFailure reports whether err (as returned by New) carries a
-// boot-completion failure after unseal on which qrdb re-sealed the barrier,
-// and returns that QRDBNodeError. The daemon exits on it, so the supervisor
-// restart reopens the sealed window.
-func ResealedBootFailure(err error) (*QRDBNodeError, bool) {
-	nodeErr := bootStageError(err)
-	if nodeErr == nil || !nodeErr.Resealed {
+	if nodeErr == nil {
 		return nil, false
 	}
 	return nodeErr, true
