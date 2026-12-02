@@ -91,13 +91,6 @@ type faultyCredStore struct {
 	getByCredIDErr  error
 }
 
-func (s *faultyCredStore) Create(ctx context.Context, cred *Credential) error {
-	if s.saveErr != nil {
-		return s.saveErr
-	}
-	return s.inner.Create(ctx, cred)
-}
-
 func (s *faultyCredStore) Save(ctx context.Context, cred *Credential) error {
 	if s.saveErr != nil {
 		return s.saveErr

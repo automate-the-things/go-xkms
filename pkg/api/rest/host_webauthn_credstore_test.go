@@ -56,16 +56,6 @@ func (r *recordingCredentialStore) Save(ctx context.Context, cred *webauthn.Cred
 }
 
 // savedIDs returns a copy of the recorded credential ids.
-func (r *recordingCredentialStore) Create(ctx context.Context, cred *webauthn.Credential) error {
-	if err := r.CredentialStore.Create(ctx, cred); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.saved = append(r.saved, cred.ID)
-	return nil
-}
-
 func (r *recordingCredentialStore) savedIDs() [][]byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -288,9 +278,5 @@ type failingCredentialStore struct {
 // Save reports the decorator's own failure without touching the wrapped
 // store.
 func (f *failingCredentialStore) Save(context.Context, *webauthn.Credential) error {
-	return errDecoratedSaveFailed
-}
-
-func (f *failingCredentialStore) Create(context.Context, *webauthn.Credential) error {
 	return errDecoratedSaveFailed
 }

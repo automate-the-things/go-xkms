@@ -49,11 +49,6 @@ func (s *overwritingCredentialStore) Save(ctx context.Context, cred *Credential)
 	return s.CredentialStore.Save(ctx, cred)
 }
 
-func (s *overwritingCredentialStore) Create(ctx context.Context, cred *Credential) error {
-	s.saves.Add(1)
-	return s.CredentialStore.Create(ctx, cred)
-}
-
 func (s *overwritingCredentialStore) GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error) {
 	if s.lookupErr != nil {
 		return nil, s.lookupErr
@@ -138,14 +133,14 @@ func TestFinishRegistration_CredentialLookupErrorFailsClosed(t *testing.T) {
 
 // lookupBarrierStore holds each not-found lookup until two lookups arrived or a timeout passed.
 type lookupBarrierStore struct {
-	*overwritingCredentialStore
+	CredentialStore
 	mu      sync.Mutex
 	arrived int
 	both    chan struct{}
 }
 
 func (s *lookupBarrierStore) GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error) {
-	cred, err := s.overwritingCredentialStore.GetByCredentialID(ctx, credID)
+	cred, err := s.CredentialStore.GetByCredentialID(ctx, credID)
 	if !errors.Is(err, ErrCredentialNotFound) {
 		return cred, err
 	}
@@ -165,7 +160,7 @@ func (s *lookupBarrierStore) GetByCredentialID(ctx context.Context, credID []byt
 func TestFinishRegistration_ConcurrentSameIDOnlyOneSucceeds(t *testing.T) {
 	f, inner := newOverwritingEnrollFixture(t)
 	ctx := context.Background()
-	store := &lookupBarrierStore{overwritingCredentialStore: inner, both: make(chan struct{})}
+	store := &lookupBarrierStore{CredentialStore: inner, both: make(chan struct{})}
 	allow := true
 	cfg := validTestConfig()
 	cfg.AllowPublicRegistration = &allow
@@ -223,9 +218,11 @@ func TestFinishRegistration_ConcurrentSameIDOnlyOneSucceeds(t *testing.T) {
 }
 
 func TestFinishRegistration_TwoServicesSharingStoreOnlyOneSucceeds(t *testing.T) {
-	f, inner := newOverwritingEnrollFixture(t)
+	// Across services only the store can refuse the duplicate, so the shared
+	// store is the real one, whose Save refuses an existing ID atomically.
+	f, _ := newOverwritingEnrollFixture(t)
 	ctx := context.Background()
-	store := &lookupBarrierStore{overwritingCredentialStore: inner, both: make(chan struct{})}
+	store := &lookupBarrierStore{CredentialStore: f.creds, both: make(chan struct{})}
 	allow := true
 	services := make([]*Service, 2)
 	for i := range services {
