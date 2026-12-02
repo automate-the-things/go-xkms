@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // releaseSigningService is a service with a software backend, an appraiser
@@ -414,6 +415,38 @@ func TestCoseAlgorithm_RSAFollowsTheKeyPadding(t *testing.T) {
 		got, err := coseAlgorithm(pub, sigAlg)
 		require.ErrorIs(t, err, refvalue.ErrUnsupportedKey, sigAlg.String())
 		assert.NotEqual(t, cose.AlgorithmPS256, got, sigAlg.String())
+	}
+}
+
+// A TPM RSA key signs the padding its public scheme fixes, or, with no fixed
+// scheme, the padding the options ask for: an RSASSA key signs images, a
+// fixed-PSS key signs release CoRIMs only, and a key with no fixed scheme
+// signs both.
+func TestReleaseSigning_TPMRSAKeysFollowTheirScheme(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tests := []struct {
+		name    string
+		sigAlg  x509.SignatureAlgorithm
+		pkcs1v5 bool
+		cose    cose.Algorithm
+	}{
+		{"rsassa", x509.SHA256WithRSA, true, 0},
+		{"fixed pss", x509.SHA256WithRSAPSS, false, cose.AlgorithmPS256},
+		{"no fixed scheme", x509.UnknownSignatureAlgorithm, true, cose.AlgorithmPS256},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := opaqueSigner{signer: key, sigAlg: tt.sigAlg, store: types.StoreTPM2}
+			assert.Equal(t, tt.pkcs1v5, o.SignsPKCS1v15())
+			alg, err := releaseAlgorithm(o)
+			if tt.cose == 0 {
+				require.ErrorIs(t, err, refvalue.ErrUnsupportedKey)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.cose, alg)
+		})
 	}
 }
 
