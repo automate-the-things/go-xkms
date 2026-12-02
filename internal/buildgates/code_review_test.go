@@ -40,7 +40,7 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.65 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.66 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
 		regexp.MustCompile(`(?m)^  merge_group:\n    types: \[checks_requested\]\n`),
 		regexp.MustCompile(`(?m)^# v1\.60 \(handbook 1bea157, #123\): `),
 		regexp.MustCompile(`(?m)^# v1\.59 \(handbook b18e6499, #113\): `),
