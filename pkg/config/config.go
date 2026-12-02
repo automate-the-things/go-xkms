@@ -446,6 +446,29 @@ type AuthConfig struct {
 	Session *SessionConfig `yaml:"session,omitempty"`
 }
 
+// usesMTLS reports whether the auth chain accepts mTLS client-certificate
+// identities: type mtls, or a composite chain that lists mtls or leaves its
+// methods at the default; the mtls flag alone selects no authenticator.
+func (a AuthConfig) usesMTLS() bool {
+	if !a.Enabled {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(a.Type)) {
+	case "mtls":
+		return true
+	case "composite":
+		if a.Composite == nil || len(a.Composite.Methods) == 0 {
+			return true
+		}
+		for _, m := range a.Composite.Methods {
+			if strings.EqualFold(strings.TrimSpace(m), "mtls") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PIVLoginConfig configures the TLS-client-certificate login exchange.
 type PIVLoginConfig struct {
 	// Enabled turns the endpoint on. Requires tls.client_auth to request
@@ -1634,6 +1657,18 @@ func (c *Config) Validate() error {
 		return &errs.Message{Msg: fmt.Sprintf("invalid log format: %s (must be json, text, or console)", c.Logging.Format)}
 	}
 
+	// xkmsd init provisions an mTLS administrator (issue #2254). When TLS is
+	// on and the auth chain accepts mTLS identities, the handshake must ask
+	// for the client certificate, or that administrator is never seen.
+	if c.TLS.Enabled && c.Auth.usesMTLS() {
+		// The listener matches these values exactly; anything else serves NoClientCert.
+		switch c.TLS.ClientAuth {
+		case "request", "require", "verify", "require_and_verify":
+		default:
+			return &errs.Message{Msg: "tls.client_auth must request client certificates when auth accepts mTLS administrators (use \"verify\", \"request\", or \"require_and_verify\")"}
+		}
+	}
+
 	// PIV/mTLS cert login exchanges a TLS-verified client certificate for a
 	// bearer token, so the TLS layer must actually request client certs —
 	// otherwise the endpoint can never succeed and the operator config is a
@@ -1689,6 +1724,13 @@ func (c *Config) Validate() error {
 		if c.TLS.KeyFile == "" {
 			return &errs.Message{Msg: "TLS key_file is required when TLS is enabled without CA"}
 		}
+	}
+	// With a CA and neither cert_file nor key_file, the listeners' TLS
+	// certificate (the Unix socket's included) is issued by the CA, and the
+	// CA needs a Common Name for it; without one the CA is asked for an empty
+	// CN and the node never gets a CA-issued certificate (#2253).
+	if c.TLS.Enabled && c.CA != nil && strings.TrimSpace(c.TLS.ServerCN) == "" && c.TLS.CertFile == "" && c.TLS.KeyFile == "" {
+		return &errs.Message{Msg: "tls.server_cn is required when tls.enabled is true without cert_file/key_file: the CA-issued server certificate needs a Common Name (set it to the external host name)"}
 	}
 
 	// Validate RNG mode
