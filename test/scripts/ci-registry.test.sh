@@ -893,6 +893,20 @@ run_script 1 pool toolchain -- "${DEPENDABOT_ENV[@]}"
 stderr_has "CI_POOL is not true"
 not_called "docker"
 
+# #2302 Codex round 4 P1: Docker reads a single-label first component as a
+# Docker Hub namespace, so the pool path refuses it before any pull or push.
+for reg in registry registry/ci; do
+  start_case "pool: a single-label CI_IMAGE_REGISTRY ($reg) is refused with no pull or push"
+  run_script 1 pool toolchain -- CI_POOL=true CI_IMAGE_REGISTRY="$reg"
+  stderr_has "CI_IMAGE_REGISTRY is a single-label name"
+  not_called "docker pull"
+  not_called "docker push"
+  not_called "make "
+done
+start_case "pool: CI_IMAGE_REGISTRY=localhost/ci is a registry host"
+run_script 0 pool toolchain -- CI_POOL=true CI_IMAGE_REGISTRY=localhost/ci
+called "docker pull --quiet localhost/ci/go-xkms-ci-toolchain:0123456789abcdef"
+
 start_case "use: the pool reference on a self-hosted forge runner pulls the pool digest, with no build (#2302 Codex round 4)"
 run_script 0 use toolchain "$POOL_REF" -- "${RUN_TOKEN[@]}" "${POOL_ENV[@]}" RUNNER_ENVIRONMENT=self-hosted
 called "docker pull --quiet reg.example:5000/ci/$POOL_REF"
