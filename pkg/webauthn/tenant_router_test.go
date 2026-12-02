@@ -268,6 +268,37 @@ func TestConfig_TenantForHostFoldsDNSCase(t *testing.T) {
 	require.False(t, ok)
 }
 
+// TestConfig_TenantHostsOnPortQualifiedOrigin pins that a bare tenant host
+// validates against an RP origin with an explicit port, and that a request
+// on that origin's host:port resolves the tenant (SPEC row tenant-aware-login).
+func TestConfig_TenantHostsOnPortQualifiedOrigin(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.RPOrigins = append(cfg.RPOrigins, "https://b.example.com:8443")
+	cfg.TenantHosts = map[string]string{"b.example.com": routerTestTenantB}
+	cfg.SetDefaults()
+	require.NoError(t, cfg.Validate())
+
+	for _, host := range []string{"b.example.com:8443", "b.example.com", "B.example.com:443"} {
+		tenant, ok := cfg.TenantForHost(host)
+		require.True(t, ok, host)
+		require.Equal(t, routerTestTenantB, tenant, host)
+	}
+}
+
+// TestConfig_TenantHostsWithPortRejected pins that a tenant host carrying a
+// port is refused, so a bare and a port-qualified entry can never map the
+// same hostname to two tenants (lookup would depend on map order).
+func TestConfig_TenantHostsWithPortRejected(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.RPOrigins = append(cfg.RPOrigins, "https://b.example.com", "https://b.example.com:8443")
+	cfg.TenantHosts = map[string]string{"b.example.com:8443": routerTestTenantB}
+	cfg.SetDefaults()
+	require.ErrorContains(t, cfg.Validate(), "without a port")
+
+	cfg.TenantHosts = map[string]string{"b.example.com": routerTestTenantB, "b.example.com:8443": "tenant-c"}
+	require.Error(t, cfg.Validate())
+}
+
 // TestConfig_TenantHostsCaseDuplicatesRejected pins that two tenant hosts
 // naming the same DNS host in different case are refused.
 func TestConfig_TenantHostsCaseDuplicatesRejected(t *testing.T) {

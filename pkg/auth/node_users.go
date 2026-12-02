@@ -18,7 +18,6 @@ import (
 	"errors"
 	"time"
 
-	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -256,8 +255,8 @@ func wireUser(u *qrdbsdk.User) *qrdbtransport.User {
 		System:       u.System,
 		Lifecycle:    string(u.Lifecycle),
 		AuthMethods:  append([]string(nil), u.AuthMethods...),
-		CertBindings: qrdbuser.WireCertBindings(u.CertBindings),
-		RoleBindings: qrdbuser.WireRoleBindings(u.RoleBindings),
+		CertBindings: wireCertBindings(u.CertBindings),
+		RoleBindings: wireRoleBindings(u.RoleBindings),
 	}
 	if u.LastAuth != nil {
 		out.LastAuth = u.LastAuth.UTC().Format(time.RFC3339)
@@ -267,6 +266,37 @@ func wireUser(u *qrdbsdk.User) *qrdbtransport.User {
 		for k, v := range u.Attributes {
 			out.Attributes[k] = v
 		}
+	}
+	return out
+}
+
+// wireCertBindings projects cert bindings onto the SDK wire type through the
+// SDK's re-exported types only (docs/SPEC.md: no go-qrdb/pkg imports): in
+// enrolment order and in full, expired ones included; NotAfter is RFC 3339,
+// or empty for a binding that does not expire.
+func wireCertBindings(bindings []qrdbsdk.CertBinding) []qrdbtransport.CertBinding {
+	if len(bindings) == 0 {
+		return nil
+	}
+	out := make([]qrdbtransport.CertBinding, len(bindings))
+	for i, b := range bindings {
+		out[i] = qrdbtransport.CertBinding{Thumbprint: b.Thumbprint, Kind: b.Kind.String()}
+		if !b.NotAfter.IsZero() {
+			out[i].NotAfter = b.NotAfter.UTC().Format(time.RFC3339)
+		}
+	}
+	return out
+}
+
+// wireRoleBindings projects tenant-scoped role bindings onto the SDK wire
+// type.
+func wireRoleBindings(bindings []qrdbsdk.RoleBinding) []qrdbtransport.RoleBinding {
+	if len(bindings) == 0 {
+		return nil
+	}
+	out := make([]qrdbtransport.RoleBinding, len(bindings))
+	for i, b := range bindings {
+		out[i] = qrdbtransport.RoleBinding{RoleID: b.RoleID, TenantID: b.TenantID}
 	}
 	return out
 }
