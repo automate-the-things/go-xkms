@@ -240,7 +240,9 @@ func tierProblems(wf workflow) []string {
 		case "pr":
 			guardedPR := guarded && (cond == verdictRun || cond == draftIf+" && "+verdictRun)
 			switch {
-			case cond == "" && len(j.Needs) == 0:
+			// v1.67 (DS-11073): preflight has no if:; its hold step holds a
+			// draft (verdict `held`) and every other job skips with it.
+			case cond == "" && len(j.Needs) == 0 && name != scheduleGuardJob:
 				problems = append(problems, fmt.Sprintf("%s is tagged pr but has no if: %q and needs no job, so it runs on a draft", name, draftIf))
 			case cond != "" && cond != draftIf && !guardedPR:
 				problems = append(problems, fmt.Sprintf("%s is tagged pr but its if: is %q, want %q or none", name, cond, draftIf))
