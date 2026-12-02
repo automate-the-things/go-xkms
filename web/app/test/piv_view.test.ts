@@ -157,6 +157,37 @@ describe("PivView backend selection", () => {
     expect(deleteCertificate).toHaveBeenCalledWith("9a", "tpm-0");
     expect(deleteCertificate).not.toHaveBeenCalledWith("9a", "yk-0");
   });
+
+  it("loads, shows and deletes on the backend the picker's change event selects", async () => {
+    await session({ "piv:read": true, "piv:delete": true });
+    listSlots.mockImplementation(((backend: string) =>
+      Promise.resolve({ slots: [backend === "yk-0" ? slot9c : slot9a] })) as () => Promise<{
+      slots: PIVSlotStatus[];
+    }>);
+    deleteCertificate.mockResolvedValue({ success: true });
+    render(PivView);
+
+    expect(await screen.findByText("Subject: CN=alice")).toBeInTheDocument();
+    const picker = screen.getByLabelText("PIV backend") as HTMLSelectElement;
+    expect(picker.value).toBe("tpm-0");
+    listSlots.mockClear();
+
+    picker.value = "yk-0";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => expect(listSlots).toHaveBeenCalled());
+    expect(listSlots).toHaveBeenCalledTimes(1);
+    expect(listSlots).toHaveBeenCalledWith("yk-0");
+    expect(await screen.findByText("Subject: CN=bob")).toBeInTheDocument();
+    expect(screen.queryByText("Subject: CN=alice")).toBeNull();
+    expect(picker.value).toBe("yk-0");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate in slot 9c" }));
+    await fireEvent.input(screen.getByLabelText("Type 9c to confirm"), { target: { value: "9c" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete certificate" }));
+    await waitFor(() => expect(deleteCertificate).toHaveBeenCalled());
+    expect(deleteCertificate).toHaveBeenCalledWith("9c", "yk-0");
+    expect(deleteCertificate).not.toHaveBeenCalledWith("9c", "tpm-0");
+  });
 });
 
 describe("PivView states", () => {
