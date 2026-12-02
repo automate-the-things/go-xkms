@@ -211,31 +211,60 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 
-	rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	// A record admission created to count uses is initialized here too.
-	if !found || rec.CreatedAt == 0 {
-		rec.CreatedAt = now.Unix()
-		rec.Owner = callerSubject(ctx)
-	}
-	if err := change(rec, now); err != nil {
-		return nil, err
-	}
-	rec.UpdatedAt = now.Unix()
-
-	if rec.Empty() {
-		if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
+	// The lock serialises this process only. The change is saved with a
+	// compare-and-swap against the record it was applied to, as admission
+	// saves a charge, so a use another instance counted in between is never
+	// overwritten: the record is read again and the change applied again.
+	for range maxPolicyChargeAttempts {
+		// change may edit the record's maps and pointers in place, so the
+		// record the swap compares against is a second, separate read. Should
+		// another writer land between the two reads, the swap fails and the
+		// change is applied again.
+		expected, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
 			return nil, err
+		}
+		if !found {
+			expected = nil
+		}
+		rec, stillFound, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if stillFound != found {
+			continue
+		}
+		now := time.Now()
+		// A record admission created to count uses is initialized here too.
+		if !found || rec.CreatedAt == 0 {
+			rec.CreatedAt = now.Unix()
+			rec.Owner = callerSubject(ctx)
+		}
+		if err := change(rec, now); err != nil {
+			return nil, err
+		}
+		rec.UpdatedAt = now.Unix()
+
+		if rec.Empty() && !found {
+			return rec, nil
+		}
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
+		if err != nil {
+			return nil, err
+		}
+		if !swapped {
+			continue
+		}
+		if rec.Empty() {
+			// The guarded write proved nothing changed since the read; the
+			// record that now holds nothing is removed.
+			if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
+				return nil, err
+			}
 		}
 		return rec, nil
 	}
-	if err := store.Put(ctx, k.tenant, rec); err != nil {
-		return nil, err
-	}
-	return rec, nil
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // deletePolicyRecord removes k's record once its backend keys are deleted,
