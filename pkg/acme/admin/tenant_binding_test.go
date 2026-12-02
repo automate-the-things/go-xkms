@@ -393,6 +393,24 @@ func TestTenantBinding_PlatformReachesEveryTenant(t *testing.T) {
 	assert.ErrorIs(t, err, ErrTenantNotFound)
 }
 
+// TestTenantBinding_PlatformCreatesRoleInAnotherTenant pins that a platform
+// administrator can still create a permission-bearing role for another
+// tenant through the admin API: its system-tenant roles must authorise the
+// cross-tenant grant even though they do not resolve in the target tenant.
+func TestTenantBinding_PlatformCreatesRoleInAnotherTenant(t *testing.T) {
+	f := newBindingFixture(t)
+	svc := f.svc
+	ctx := platformCtx()
+
+	role, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "platform-made", Permissions: []string{"acme_orders:read"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme_orders:read"}, role.Permissions)
+
+	got, err := svc.GetTenantRole(ctx, boundTenantB, role.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "platform-made", got.Name)
+}
+
 // acmeScopeFixture is an admin service over real ACME storage holding one
 // account, order and issued certificate per tenant, plus a tenant-less
 // (platform) account.
