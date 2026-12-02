@@ -718,7 +718,13 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil backend test request"}
 	}
-	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, req.TenantID)
+	// An omitted TenantID is the caller's own tenant, as in Seal, so the
+	// probe tests the sealing key the caller's Seal uses.
+	tenant, err := ownTenant(ctx, "BackendTest", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +736,7 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	}
 
 	start := time.Now()
-	message, err := backendRoundTrip(ctx, s, b, backendName, req.TenantID)
+	message, err := backendRoundTrip(ctx, s, b, backendName, tenant)
 	if err != nil {
 		return nil, err
 	}
