@@ -152,9 +152,13 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 		return err
 	}
 	// ChangeAuth proved the current auth value and installed the new one, so
-	// the credential is now known either way.
+	// the credential is now known either way. A cache failure from here on
+	// comes after the PIN moved, so it is marked as a committed change.
 	b.userPINSet.Store(true)
-	return b.cacheFIDO2Hash([]byte(newUserPIN))
+	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
+		return &PINChangeCommittedError{Err: err}
+	}
+	return nil
 }
 
 // VerifySOPIN is not supported for the TPM2 backend.

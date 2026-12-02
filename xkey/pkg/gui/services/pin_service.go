@@ -410,7 +410,20 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		return err
 	}
 
-	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
+	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil && pinChangeCommitted(err) {
+		// The backend installed the new PIN before a later step failed (the
+		// TPM backend's FIDO2 hash cache): the barrier stays on the new PIN,
+		// since rolling it back would lock the next unlock out, and the
+		// error still reaches the caller.
+		s.log.Warn("ChangeUserPIN: PIN changed, then failed", "strategy", svc.Strategy(), "error", err)
+		if auditErr := s.logPINOperation(audit.OpPINChanged, true, nil, map[string]any{
+			"operation": "change",
+			"type":      "user_pin",
+		}); auditErr != nil {
+			return errors.Join(err, resealPostErr, auditErr)
+		}
+		return errors.Join(err, resealPostErr)
+	} else if err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
 		if resealed {
 			committed, rbErr := bsvc.changePassword(newUserPIN, currentUserPIN)
@@ -439,6 +452,15 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		return errors.Join(resealPostErr, auditErr)
 	}
 	return resealPostErr
+}
+
+// pinChangeCommitted reports whether a ChangeUserPIN error came after the
+// backend committed the new PIN. A backend marks such an error with a
+// PINChangeCommitted method (pkg/pintpm2.PINChangeCommittedError); any
+// other error means the change was rejected and the PIN is unchanged.
+func pinChangeCommitted(err error) bool {
+	var c interface{ PINChangeCommitted() bool }
+	return errors.As(err, &c) && c.PINChangeCommitted()
 }
 
 // resealBarrierWithPIN re-seals the barrier root key from currentUserPIN to
