@@ -14,7 +14,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
-import type { GetCACertificateResponse } from "@go-xkms/sdk";
+import { XkmsApiError, type GetCACertificateResponse } from "@go-xkms/sdk";
 import { textToB64 } from "../src/lib/b64.ts";
 
 const m = vi.hoisted(() => ({
@@ -122,13 +122,20 @@ describe("CA status", () => {
     expect(await within(card).findByText(await expectedFingerprint())).toBeInTheDocument();
   });
 
-  it("shows an empty state that invites setting up the CA when no certificate exists", async () => {
-    m.certificate.mockResolvedValue(caCert({ certificate_pem: "" }));
+  it.each([
+    ["no CA is configured", "keystore: subsystem not configured"],
+    ["the CA is not initialized", "ca: get certificate: ca: not initialized"],
+  ])("shows an empty state that invites setting up the CA when %s", async (_case, message) => {
+    // GetCACertificate answers a missing or uninitialized CA with 503, never
+    // with an empty certificate (pkg/api/rest/handlers_ca.go caErrorStatusMap).
+    m.certificate.mockRejectedValue(new XkmsApiError(503, "UNAVAILABLE", message));
     render(CaView);
 
     expect(await screen.findByText("No CA certificate yet")).toBeInTheDocument();
     expect(screen.getByText(/Set up the certificate authority on the server/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "CA certificate" })).toBeNull();
+    expect(screen.queryByText(/Could not load the CA certificate/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("says what failed and offers a retry that loads again", async () => {
