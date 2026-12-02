@@ -225,13 +225,15 @@ func (ca *CA) IssueSubordinateCA(ctx context.Context, req *SubordinateCARequest)
 		return nil, err
 	}
 
+	// The append comes before the certificate is stored, as in
+	// issueSignedSpec: a failed append publishes nothing.
+	if err := ca.recordIssued(ctx, cert, ProfileNameCA, ""); err != nil {
+		return nil, err
+	}
 	if err := ca.certStore.StoreCertificate(cert); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, ""); err != nil {
-		return nil, err
-	}
-	if err := ca.recordIssued(ctx, cert, ProfileNameCA, ""); err != nil {
 		return nil, err
 	}
 	return cert, nil
