@@ -14,6 +14,10 @@
 package commands
 
 import (
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -406,6 +410,28 @@ func PIVSkipReason(output string) (string, bool) {
 		return "the PIV manager is not provisioned: neither xkmsd nor the embedded service initializes PIV", true
 	}
 	return "", false
+}
+
+// PIVExportCertificate returns the PEM certificate "piv export" printed in
+// output. The block must be a CERTIFICATE that parses as X.509: a successful
+// export with malformed output is an error, never a reason to skip the cells
+// that import the certificate.
+func PIVExportCertificate(output string) ([]byte, error) {
+	start := strings.Index(output, "-----BEGIN")
+	if start < 0 {
+		return nil, errors.New("no PEM block in the output")
+	}
+	block, _ := pem.Decode([]byte(output[start:]))
+	if block == nil {
+		return nil, errors.New("the PEM block does not decode")
+	}
+	if block.Type != "CERTIFICATE" {
+		return nil, fmt.Errorf("the PEM block is %q, not CERTIFICATE", block.Type)
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return nil, fmt.Errorf("the certificate does not parse: %w", err)
+	}
+	return pem.EncodeToMemory(block), nil
 }
 
 func SecretsCommand(name string) (CommandDefinition, bool) {

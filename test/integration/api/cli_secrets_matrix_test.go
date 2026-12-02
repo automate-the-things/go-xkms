@@ -17,7 +17,6 @@ package integration
 
 import (
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -371,15 +370,26 @@ func (w *secretsWorkflow) piv(t *testing.T) {
 	out, exported := w.cell(t, "piv-export")
 
 	certFile := ""
-	if block, _ := pem.Decode([]byte(out[max(0, strings.Index(out, "-----BEGIN")):])); exported && block != nil {
-		certFile = filepath.Join(t.TempDir(), "piv.pem")
-		if err := os.WriteFile(certFile, pem.EncodeToMemory(block), 0o600); err != nil {
-			t.Fatalf("write %s: %v", certFile, err)
+	if exported {
+		// A passing export must print a certificate that parses; malformed
+		// output fails the workflow instead of skipping its dependents.
+		cert, err := commands.PIVExportCertificate(out)
+		if err != nil {
+			t.Errorf("[%s] piv-export passed but printed no valid certificate: %v\nstdout: %s", w.protocol, err, out)
+		} else {
+			certFile = filepath.Join(t.TempDir(), "piv.pem")
+			if err := os.WriteFile(certFile, cert, 0o600); err != nil {
+				t.Fatalf("write %s: %v", certFile, err)
+			}
 		}
 	}
 	if certFile == "" {
-		skipCell(t, "piv-store", "needs the certificate \"piv export\" prints, and that cell failed")
-		skipCell(t, "piv-import", "needs the certificate \"piv export\" prints, and that cell failed")
+		reason := "needs the certificate \"piv export\" prints, and that cell failed"
+		if exported {
+			reason = "needs the certificate \"piv export\" prints, and its output is not a valid certificate"
+		}
+		skipCell(t, "piv-store", reason)
+		skipCell(t, "piv-import", reason)
 	} else {
 		w.cell(t, "piv-store", map[string]string{"cert-file": certFile})
 		w.cell(t, "piv-import", map[string]string{"cert-file": certFile})
