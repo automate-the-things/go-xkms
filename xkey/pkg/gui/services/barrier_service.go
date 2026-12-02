@@ -56,6 +56,14 @@ type BaseBackendFactory func(storageDir string) (xkms.StorageBackend, error)
 // BarrierService wraps the seal.Barrier for GUI integration, providing
 // cross-platform encrypted storage with automatic strategy selection.
 type BarrierService struct {
+	// txMu serializes Seal with a credential transaction that spans several
+	// barrier calls (PINService.ChangeUserPIN: re-seal, PIN update, rollback),
+	// so the barrier cannot seal between the re-seal and its rollback. Taken
+	// before mu.
+	txMu sync.Mutex
+	// sealWait, when set, runs when Seal waits for a credential transaction.
+	sealWait func()
+
 	mu      sync.Mutex
 	ctx     context.Context
 	log     *slog.Logger
@@ -554,6 +562,14 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 // encryption key. Returns ErrBarrierNotInitialized if the barrier has
 // not been created.
 func (s *BarrierService) Seal() error {
+	if !s.txMu.TryLock() {
+		if wait := s.sealWait; wait != nil {
+			wait()
+		}
+		s.txMu.Lock()
+	}
+	defer s.txMu.Unlock()
+
 	s.mu.Lock()
 	if s.barrier == nil {
 		s.mu.Unlock()
@@ -624,6 +640,14 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}
 	s.log.Info("barrier password changed")
 	return true, nil
+}
+
+// beginCredentialTx holds off Seal until the returned function runs, so a
+// caller can re-wrap the root key, update the credential it mirrors and roll
+// the re-wrap back without the barrier sealing in between.
+func (s *BarrierService) beginCredentialTx() (end func()) {
+	s.txMu.Lock()
+	return s.txMu.Unlock
 }
 
 // Status returns the current barrier status. If the barrier has not been
