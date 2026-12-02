@@ -102,7 +102,11 @@
 {#if backends && backends.length > 0}
   <label class="form-control mb-4 max-w-xs">
     <span class="label-text">PIV backend</span>
-    <select class="select select-bordered select-sm {focus}" bind:value={backend} onchange={() => void load()}>
+    <select class="select select-bordered select-sm {focus}" bind:value={backend}
+      onchange={(e) => {
+        backend = e.currentTarget.value;
+        void load();
+      }}>
       {#each backends as b (b.id)}
         <option value={b.id}>{b.id} ({b.type})</option>
       {/each}
