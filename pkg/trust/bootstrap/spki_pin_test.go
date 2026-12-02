@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,5 +114,78 @@ func TestSPKIPinVerifyConnection(t *testing.T) {
 
 	if err := verify(tls.ConnectionState{}); !errors.Is(err, spkipin.ErrNoCertificates) {
 		t.Errorf("no certs: err = %v, want ErrNoCertificates", err)
+	}
+}
+
+// TestSPKIPinVerifyConnection_UpstreamContract pins the go-truststrap
+// spkipin.VerifySPKIPin contract that pinned bootstrap connections rely on:
+// an empty pin never authenticates, the hex pin compares case-insensitively,
+// and a malformed or foreign pin is a mismatch.
+func TestSPKIPinVerifyConnection_UpstreamContract(t *testing.T) {
+	leaf, _ := newSPKIPinTestCert(t)
+	other, _ := newSPKIPinTestCert(t)
+	pin := spkipin.ComputeSPKIPin(leaf)
+	cs := tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
+
+	if len(pin) != 64 {
+		t.Fatalf("pin length = %d, want 64 hex characters (SHA-256)", len(pin))
+	}
+	if err := SPKIPinVerifyConnection("")(cs); !errors.Is(err, spkipin.ErrNoPinConfigured) {
+		t.Errorf("empty pin: err = %v, want ErrNoPinConfigured", err)
+	}
+	if err := SPKIPinVerifyConnection(strings.ToUpper(pin))(cs); err != nil {
+		t.Errorf("upper-case pin rejected: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"truncated": pin[:63],
+		"extended":  pin + "0",
+		"foreign":   spkipin.ComputeSPKIPin(other),
+		"not hex":   strings.Repeat("z", 64),
+	} {
+		if err := SPKIPinVerifyConnection(bad)(cs); !errors.Is(err, spkipin.ErrSPKIPinMismatch) {
+			t.Errorf("%s pin: err = %v, want ErrSPKIPinMismatch", name, err)
+		}
+	}
+}
+
+// TestPinTLSConfig_Handshake drives a real TLS 1.3 handshake: the pinned
+// client config accepts only the server whose leaf SPKI matches the pin.
+func TestPinTLSConfig_Handshake(t *testing.T) {
+	cert, key := newSPKIPinTestCert(t)
+	other, _ := newSPKIPinTestCert(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{cert.Raw}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS13,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*tls.Conn).Handshake()
+			_ = c.Close()
+		}
+	}()
+
+	dial := func(pin string) error {
+		conn, err := tls.Dial("tcp", ln.Addr().String(), PinTLSConfig(nil, pin))
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	}
+	if err := dial(spkipin.ComputeSPKIPin(cert)); err != nil {
+		t.Errorf("matching pin: handshake failed: %v", err)
+	}
+	if err := dial(spkipin.ComputeSPKIPin(other)); !errors.Is(err, spkipin.ErrSPKIPinMismatch) {
+		t.Errorf("foreign pin: err = %v, want ErrSPKIPinMismatch", err)
+	}
+	if err := dial(""); !errors.Is(err, spkipin.ErrNoPinConfigured) {
+		t.Errorf("empty pin: err = %v, want ErrNoPinConfigured", err)
 	}
 }
