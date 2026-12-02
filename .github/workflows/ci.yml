@@ -78,7 +78,8 @@
 #   - CI_RUNNER_POOL unset: the hosted default is emitted after the fork and
 #     refused-event cases, not before them, so Integration keeps bigdisk-docker
 #     on a push to main or a same-repository pull request (Tenant order
-#     2026-11-27 17:18Z); a fork, merge_group and every other event stay hosted;
+#     2026-11-27 17:18Z) and, since v1.66, on a merge_group run; a fork and
+#     every other event stay hosted;
 #   - the main-only labels give Integration the CI_MAIN_RUNNER_LABEL_DOCKER list;
 #   - the v1.63 `Runner labels (ruling 633)` hunks are not taken (the step is not
 #     in this file, above).
