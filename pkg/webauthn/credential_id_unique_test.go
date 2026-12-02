@@ -216,3 +216,67 @@ func TestFinishRegistration_ConcurrentSameIDOnlyOneSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, winner.WebAuthnID(), stored.UserID)
 }
+
+func TestFinishRegistration_TwoServicesSharingStoreOnlyOneSucceeds(t *testing.T) {
+	f, inner := newOverwritingEnrollFixture(t)
+	ctx := context.Background()
+	store := &lookupBarrierStore{overwritingCredentialStore: inner, both: make(chan struct{})}
+	allow := true
+	services := make([]*Service, 2)
+	for i := range services {
+		cfg := validTestConfig()
+		cfg.AllowPublicRegistration = &allow
+		svc, err := NewService(ServiceParams{
+			Config:          cfg,
+			UserStore:       f.users,
+			SessionStore:    NewMemorySessionStore(),
+			CredentialStore: store,
+		})
+		require.NoError(t, err)
+		services[i] = svc
+	}
+
+	credential := newEC2Credential(t)
+	sessions := make([]string, 2)
+	responses := make([]*protocol.ParsedCredentialCreationData, 2)
+	for i, name := range []string{"first@example.com", "second@example.com"} {
+		options, sessionID, err := services[i].BeginRegistration(ctx, name, name)
+		require.NoError(t, err)
+		optionsJSON, err := json.Marshal(options.Response)
+		require.NoError(t, err)
+		parsedOptions, err := virtualwebauthn.ParseAttestationOptions(string(optionsJSON))
+		require.NoError(t, err)
+		attestation := virtualwebauthn.CreateAttestationResponse(f.rp, virtualwebauthn.NewAuthenticator(), credential, *parsedOptions)
+		parsed, err := parseAttestationResponse(attestation)
+		require.NoError(t, err)
+		sessions[i], responses[i] = sessionID, parsed
+	}
+
+	users := make([]User, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range services {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, users[i], errs[i] = services[i].FinishRegistration(ctx, sessions[i], responses[i])
+		}(i)
+	}
+	wg.Wait()
+
+	var winner User
+	refused := 0
+	for i, err := range errs {
+		if err == nil {
+			winner = users[i]
+			continue
+		}
+		require.ErrorIs(t, err, ErrCredentialAlreadyExists)
+		refused++
+	}
+	require.Equal(t, 1, refused, "exactly one registration across the two services is refused")
+	require.NotNil(t, winner)
+	stored, err := f.creds.GetByCredentialID(ctx, credential.ID)
+	require.NoError(t, err)
+	assert.Equal(t, winner.WebAuthnID(), stored.UserID)
+}
