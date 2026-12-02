@@ -134,7 +134,9 @@ services:
     privileged: true
     user: root
     # Started, not healthy: the server stays sealed (and unhealthy) until the
-    # suite's TestMain unseals its barrier, as the cluster stack does.
+    # suite's TestMain unseals its barrier, as the cluster stack does. The
+    # entrypoint unseals too; whichever loses that race reconciles it
+    # (scripts/unseal-barrier.sh, test/scripts/unseal-barrier.test.sh).
     depends_on:
       xkms-server:
         condition: service_started
