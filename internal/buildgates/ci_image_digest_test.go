@@ -59,6 +59,7 @@ var (
 	releaseLabel  = regexp.MustCompile(`(^|')release('|$)`)
 	imageRebuild  = regexp.MustCompile(`docker image inspect "?\$\{?(TOOLCHAIN|IT)_|make (-s )?docker-build(-toolchain|-it)?\b|devcontainer/Dockerfile`)
 	registryWrite = regexp.MustCompile(`ci-registry\.sh publish|docker (login|push)\b`)
+	handoffWrite  = regexp.MustCompile(`ci-registry\.sh handoff publish\b`)
 	// runnerCredential is the release runner's credential contract (ruling
 	// 173): the runner exports it, and no workflow env may set it.
 	runnerCredential = []string{"RELEASE_REGISTRY", "RELEASE_REGISTRY_USER", "RELEASE_REGISTRY_TOKEN"}
@@ -121,6 +122,47 @@ type digestJob struct {
 	Outputs     map[string]string `yaml:"outputs"`
 	Env         map[string]string `yaml:"env"`
 	Steps       []digestStep      `yaml:"steps"`
+}
+
+// imageHandoff is the one job besides imageProducer that holds packages:
+// write (#2525): it builds the integration images once per run and hands them
+// to the integration shards on other pool hosts, through
+// `scripts/ci-registry.sh handoff publish` alone (run-scoped tags, never a
+// main image).
+const imageHandoff = "integration-images"
+
+// handsOverRunImages reports whether job is imageHandoff and its only
+// registry write is the handoff publish.
+func handsOverRunImages(name string, steps []digestStep) bool {
+	if name != imageHandoff {
+		return false
+	}
+	handoff := false
+	for _, s := range steps {
+		if registryWrite.MatchString(s.Run) {
+			return false
+		}
+		if handoffWrite.MatchString(s.Run) {
+			handoff = true
+		}
+	}
+	return handoff
+}
+
+func TestHandsOverRunImages_OnlyTheHandoffJob(t *testing.T) {
+	handoff := []digestStep{{Run: "scripts/ci-registry.sh handoff publish $images"}}
+	if !handsOverRunImages(imageHandoff, handoff) {
+		t.Error("the integration-images handoff must be allowed packages: write")
+	}
+	if handsOverRunImages("integration", handoff) {
+		t.Error("only " + imageHandoff + " may hand images over")
+	}
+	if handsOverRunImages(imageHandoff, append(handoff, digestStep{Run: "scripts/ci-registry.sh publish it"})) {
+		t.Error(imageHandoff + " must not publish a main image")
+	}
+	if handsOverRunImages(imageHandoff, []digestStep{{Run: "make integration-images"}}) {
+		t.Error(imageHandoff + " without a handoff step has no reason for packages: write")
+	}
 }
 
 type digestStep struct {
@@ -383,7 +425,7 @@ func digestProblems(wf digestWorkflow, floor int) []string {
 			problems = append(problems, credentialProblems(name, step.Env)...)
 		}
 		if name != imageProducer {
-			if job.Permissions["packages"] == "write" {
+			if job.Permissions["packages"] == "write" && !handsOverRunImages(name, job.Steps) {
 				problems = append(problems, fmt.Sprintf("%s: has packages: write; only %s publishes", name, imageProducer))
 			}
 			for _, step := range job.Steps {
