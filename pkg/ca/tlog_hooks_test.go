@@ -126,7 +126,8 @@ func newTlogHierarchyCA(t *testing.T, rec tlog.Appender) *CA {
 	inter.Keys = append(inter.Keys[:0:0], inter.Keys...)
 	inter.Subject.CommonName = "Tlog Intermediate CA"
 	config.Identity = append(config.Identity, inter)
-	iface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
+	config.SelectedCA = 1
+	iface, err := NewHierarchicalCA(&MultiIdentityParams{
 		Config:          config,
 		KeyStore:        backend,
 		BackendForStore: singleBackendFactory(backend),
