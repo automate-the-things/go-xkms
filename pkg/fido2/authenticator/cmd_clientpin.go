@@ -14,7 +14,6 @@
 package authenticator
 
 import (
-	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -27,14 +26,11 @@ import (
 	"io"
 	"log/slog"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/crypto/hkdf"
-
-	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator/keybackend"
 )
 
 // CTAP2 ClientPIN request parameter keys (CBOR map indices).
@@ -305,7 +301,18 @@ func (a *Authenticator) handleClientPIN(data []byte) ([]byte, error) {
 		return a.handleGetPINToken(req)
 
 	case ClientPINSubCmdGetPinUvAuthTokenUsingUvWithPermissions:
-		return a.handleGetPinUvAuthTokenUsingUvWithPermissions(req)
+		// Unsupported, deliberately (#1145). Minting a token here requires a
+		// standalone built-in user verification ceremony whose success the
+		// authenticator can check (CTAP 2.1 §6.5.5.7.3), and no key backend
+		// offers one. keybackend.FIDO2KeyCapabilities.HandlesUserVerification
+		// means verification happens INSIDE the backend's own key operation
+		// (a phone biometric gating Sign), not that a user can be verified on
+		// demand, so it can never authorize a token that later drives
+		// credential management or authenticatorConfig. getOptions keeps the
+		// uv option off whenever pinUvAuthToken is advertised, so a
+		// conforming platform never sends this subcommand; the PIN path
+		// (subcommand 0x09) is the one way to obtain a pinUvAuthToken.
+		return nil, ErrInvalidSubcommand
 
 	case ClientPINSubCmdGetPinUvAuthTokenUsingPinWithPermissions:
 		return a.handleGetPinUvAuthTokenUsingPinWithPermissions(req)
@@ -466,11 +473,12 @@ func (a *Authenticator) establishPINLocked(newPIN []byte) error {
 	a.state.SetPINRetries(a.config.PINMaxRetries)
 
 	// CTAP 2.1 §6.5.2.1: a pinUvAuthToken must not outlive the PIN state it
-	// was minted under. This path runs only when no PIN was set, yet a token
-	// can be outstanding: getPinUvAuthTokenUsingUvWithPermissions mints one
-	// from the key backend's built-in user verification without a PIN
-	// (ruling 167). Establishing a PIN must never leave a token minted
-	// without one usable.
+	// was minted under. This path runs only when no PIN was set, and today
+	// every minting path requires a PIN (getPinUvAuthTokenUsingUv is refused,
+	// #1145), so no token should be outstanding here. The invalidation stays
+	// so that guarantee does not depend on every future minting path
+	// remembering to check for a PIN: establishing a PIN must never leave a
+	// token minted without one usable.
 	//
 	// Placed after the new PIN is accepted into a.state and before it is
 	// persisted, so a storage failure cannot leave a live token behind a PIN
@@ -698,7 +706,7 @@ func (a *Authenticator) handleGetPINToken(req *ClientPINRequest) ([]byte, error)
 		currentPinHash = nil
 	}
 
-	if err := a.verifyPinForTokenLocked(currentPinHash); err != nil {
+	if err := a.verifyPinHashAndConsumeRetryLocked(currentPinHash); err != nil {
 		return nil, err
 	}
 
@@ -804,7 +812,7 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingPinWithPermissions(req *Clie
 		currentPinHash = nil
 	}
 
-	if err := a.verifyPinForTokenLocked(currentPinHash); err != nil {
+	if err := a.verifyPinHashAndConsumeRetryLocked(currentPinHash); err != nil {
 		if errors.Is(err, ErrPINInvalid) || errors.Is(err, ErrPINBlocked) {
 			slog.Warn("[CTAP2] PIN hash mismatch",
 				"error", err,
@@ -842,195 +850,6 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingPinWithPermissions(req *Clie
 	}
 
 	return a.successResponse(data), nil
-}
-
-// rpIDIgnoredPermissions are the permissions CTAP 2.1 §6.5.5.7 marks
-// "RP ID: Ignored": bioEnrollment, largeBlobWrite and authenticatorConfig act
-// on the whole authenticator, and the rpId parameter does not narrow them.
-const rpIDIgnoredPermissions = PINPermissionBioEnrollment | PINPermissionLargeBlobWrite | PINPermissionAuthenticatorCfg
-
-// uvConsentRPID names the RP the user is asked to consent for in the built-in
-// user verification of getPinUvAuthTokenUsingUvWithPermissions. The prompt
-// must not claim a narrower scope than the token carries. mc and ga are bound
-// to the rpId (CTAP 2.1 §6.5.5.7), and so is cm: a credentialMgmt token with
-// a permissions RP ID manages that RP's credentials only (§6.8.3-§6.8.6). A
-// permission whose rpId is ignored is authenticator-wide whatever rpId the
-// request names, so a request carrying one asks for authenticator-wide
-// consent: the empty RP ID, which the verifier presents as the authenticator
-// itself (keybackend.UserVerifier).
-func uvConsentRPID(req *ClientPINRequest) string {
-	if req.Permissions&rpIDIgnoredPermissions != 0 {
-		return ""
-	}
-	return req.RPID
-}
-
-// UserVerificationRPNameMaxLen bounds, in bytes, the RP ID built-in user
-// verification is asked for: 253, the longest domain name in text form
-// (RFC 1035 §2.3.4), so every valid RP ID passes whole. Only the text the
-// verifier displays is truncated, to the 64 bytes WebAuthn L2 §5.4.1 allows
-// for a name; that truncation never applies to the identifier. It equals
-// pairingproto.VerifyUserRPNameMaxLen, the bound of the phone verifier
-// (pairingproto imports this package, so the value is repeated here and
-// pinned by a test).
-const UserVerificationRPNameMaxLen = 253
-
-// ValidateUserVerificationRPName reports ErrInvalidParameter for an RP name
-// the built-in verifier refuses before it asks the user: empty, longer than
-// UserVerificationRPNameMaxLen bytes, not UTF-8, or carrying a control
-// character. It applies the rules of pairingproto.ValidateVerifyUserRPName.
-func ValidateUserVerificationRPName(rpName string) error {
-	if rpName == "" || len(rpName) > UserVerificationRPNameMaxLen || !utf8.ValidString(rpName) {
-		return ErrInvalidParameter
-	}
-	for _, r := range rpName {
-		if unicode.IsControl(r) {
-			return ErrInvalidParameter
-		}
-	}
-	return nil
-}
-
-// handleGetPinUvAuthTokenUsingUvWithPermissions mints a pinUvAuthToken on the
-// strength of the key backend's built-in user verification (CTAP 2.1
-// §6.5.5.7.3, ruling 167). The token is minted only after the backend's
-// VerifyUser returned nil for this request; a key backend without a
-// keybackend.UserVerifier has no built-in method, and the subcommand is
-// refused as it always was.
-//
-// The ceremony runs without mu: it waits on a device and a human, and mu
-// guards state every other caller reads. cmdMu (ProcessCBORWithContext) still
-// serializes it against every other CTAP command.
-func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *ClientPINRequest) ([]byte, error) {
-	verifier := a.userVerifier()
-	if verifier == nil {
-		return nil, ErrInvalidSubcommand
-	}
-
-	a.mu.Lock()
-	secret, err := a.prepareUvTokenLocked(req)
-	a.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-
-	ctx := a.commandContext()
-	verifyErr := verifier.VerifyUser(ctx, uvConsentRPID(req))
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	// A cancelled command issues no token, whatever the verifier returned.
-	if err := ctx.Err(); err != nil && verifyErr == nil {
-		return nil, err
-	}
-	if verifyErr != nil {
-		return nil, a.failUserVerificationLocked(verifyErr)
-	}
-	a.state.ResetUVRetries()
-
-	pinToken := make([]byte, PINTokenSize)
-	if _, err := rand.Read(pinToken); err != nil {
-		return nil, ErrCryptoError
-	}
-	a.adoptSharedSecretLocked(secret, req.PinUvAuthProtocol)
-	a.pinState.protocol.sharedSecret = secret.hmacKey
-	a.beginUsingPinUvAuthTokenLocked(pinToken, req.Permissions, req.RPID)
-
-	encryptedToken, err := a.encryptData(secret.aesKey, req.PinUvAuthProtocol, pinToken)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := a.storage.SaveState(a.state); err != nil {
-		return nil, ErrStorageError
-	}
-
-	data, err := encodeCBOR(map[int]interface{}{
-		clientPINResponseKeyPinUvAuthToken: encryptedToken,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return a.successResponse(data), nil
-}
-
-// prepareUvTokenLocked runs the checks of CTAP 2.1 §6.5.5.7.3 that precede the
-// user verification ceremony, so a malformed request never prompts the user,
-// and returns the key the minted token is encrypted under.
-func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) (*pinSharedSecret, error) {
-	if req.Permissions == 0 {
-		return nil, ErrInvalidParameter
-	}
-	// The rpId parameter is optional in CTAP 2.1 §6.5.5.7.3, and a token
-	// minted without one binds to the RP of its first makeCredential or
-	// getAssertion (§6.1.2, §6.2.2). This authenticator's
-	// built-in verification asks the user on behalf of the named RP, so an
-	// RP-scoped token without one would be consented to for no RP and then
-	// bound to whichever RP used it first. It answers
-	// CTAP2_ERR_MISSING_PARAMETER (§8.2) before the user is asked instead.
-	if req.Permissions&(PINPermissionMakeCredential|PINPermissionGetAssertion) != 0 && req.RPID == "" {
-		return nil, ErrMissingRPID
-	}
-	// The built-in verifier shows the RP to the user and refuses a name it
-	// cannot show before it asks. Refused there, the request would spend a
-	// uvRetries count with no verification attempted, so it is refused here
-	// as an invalid parameter first.
-	if rpName := uvConsentRPID(req); rpName != "" {
-		if err := ValidateUserVerificationRPName(rpName); err != nil {
-			return nil, err
-		}
-	}
-	if a.state.UVRetries() <= 0 {
-		return nil, ErrUVBlocked
-	}
-	if err := a.initPINProtocol(); err != nil {
-		return nil, err
-	}
-	if len(req.KeyAgreement) == 0 {
-		return nil, ErrMissingKeyAgreement
-	}
-
-	// The secret stays request-local until a token is issued.
-	return a.agreeSharedSecret(req.KeyAgreement, req.PinUvAuthProtocol)
-}
-
-// failUserVerificationLocked records a failed built-in user verification and
-// returns the status for it: CTAP2_ERR_UV_INVALID, or CTAP2_ERR_UV_BLOCKED
-// once the uvRetries counter is spent (CTAP 2.1 §6.5.5.7.3). uvRetries counts
-// failed attempts to verify the user, so only those spend one. A platform
-// that cancelled the request did not fail a verification. Nor did a verifier
-// that could not reach a decision (keybackend.ErrUserVerificationUnavailable:
-// the phone disconnected, the exchange timed out, the revocation list could
-// not be read); it answers CTAP1_ERR_OTHER (§8.2), and the retries are left
-// as they were, so an outage cannot block built-in user verification. Nor did
-// a user who dismissed the prompt on the verifier
-// (keybackend.ErrUserVerificationCancelled): it answers
-// CTAP2_ERR_OPERATION_DENIED and spends no retry either.
-func (a *Authenticator) failUserVerificationLocked(verifyErr error) error {
-	if errors.Is(verifyErr, context.Canceled) {
-		return verifyErr
-	}
-	if errors.Is(verifyErr, keybackend.ErrUserVerificationUnavailable) {
-		slog.Warn("[CTAP2] built-in user verification unavailable", "error", verifyErr)
-		return verifyErr
-	}
-	if errors.Is(verifyErr, keybackend.ErrUserVerificationCancelled) {
-		return &SentinelCauseError{Sentinel: ErrOperationDenied, Cause: verifyErr}
-	}
-
-	remaining := a.state.DecrementUVRetries()
-	if err := a.storage.SaveState(a.state); err != nil {
-		return ErrStorageError
-	}
-	slog.Warn("[CTAP2] built-in user verification failed",
-		"error", verifyErr,
-		"uv_retries_remaining", remaining,
-	)
-	if remaining <= 0 {
-		return &SentinelCauseError{Sentinel: ErrUVBlocked, Cause: verifyErr}
-	}
-	return &SentinelCauseError{Sentinel: ErrUVInvalid, Cause: verifyErr}
 }
 
 // verifyPinHashAndConsumeRetryLocked implements the CTAP 2.1 §6.5.5.5
@@ -1091,28 +910,6 @@ func (a *Authenticator) verifyPinHashAndConsumeRetryLocked(candidateHash []byte)
 
 	a.pinState.mismatches.reset()
 	a.state.SetPINRetries(a.config.PINMaxRetries)
-	if err := a.storage.SaveState(a.state); err != nil {
-		return errors.Join(ErrStorageError, err)
-	}
-	return nil
-}
-
-// verifyPinForTokenLocked verifies the PIN of a request that mints a
-// pinUvAuthToken. A matching PIN in getPinToken (CTAP 2.1 §6.5.5.5) or
-// getPinUvAuthTokenUsingPinWithPermissions (§6.5.5.7.1) sets pinRetries and,
-// on an authenticator with built-in user verification, uvRetries back to
-// their maximum, so UV blocked by failed ceremonies recovers through the PIN
-// rather than only through a reset.
-//
-// The caller must hold a.mu for writing.
-func (a *Authenticator) verifyPinForTokenLocked(candidateHash []byte) error {
-	if err := a.verifyPinHashAndConsumeRetryLocked(candidateHash); err != nil {
-		return err
-	}
-	if a.userVerifier() == nil || a.state.UVRetries() == DefaultUVRetries {
-		return nil
-	}
-	a.state.ResetUVRetries()
 	if err := a.storage.SaveState(a.state); err != nil {
 		return errors.Join(ErrStorageError, err)
 	}
@@ -1317,17 +1114,13 @@ func (a *Authenticator) deriveSharedSecret(platformKeyAgreement []byte, protocol
 	if err != nil {
 		return nil, err
 	}
-	a.adoptSharedSecretLocked(secret, protocol)
-	return secret.hmacKey, nil
-}
 
-// adoptSharedSecretLocked makes secret the active pinUvAuthProtocol state.
-func (a *Authenticator) adoptSharedSecretLocked(secret *pinSharedSecret, protocol uint8) {
 	a.pinState.protocol.activeProtocol = protocol
 	if protocol == PINProtocol2 {
 		a.pinState.protocol.hmacKey = secret.hmacKey
 		a.pinState.protocol.aesKey = secret.aesKey
 	}
+	return secret.hmacKey, nil
 }
 
 // verifyPinAuth verifies the pinUvAuthParam using HMAC-SHA-256.
@@ -1657,11 +1450,6 @@ func (a *Authenticator) GetPinUvAuthToken() []byte {
 //
 // The caller must hold a.mu for writing.
 func (a *Authenticator) beginUsingPinUvAuthTokenLocked(token []byte, permissions uint8, rpID string) {
-	// CTAP 2.1 §6.8 and §6.5.5.7: a credential management enumeration is
-	// bound to the token that began it, so issuing a new token by any path
-	// (PIN or built-in UV) discards the enumeration in progress.
-	a.credMgmtState = nil
-
 	now := time.Now()
 	a.pinState.protocol.pinUvAuthToken = token
 	a.pinState.protocol.tokenPermissions = permissions

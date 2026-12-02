@@ -2295,16 +2295,7 @@ func (s *PhoneService) loadAttestationTrust() (*xkms.AndroidDeviceTrust, error) 
 	if err != nil {
 		return nil, err
 	}
-
-	unified, err := config.Load()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrPhoneAttestFailed, Cause: err}
-	}
-	revocation, err := xkeyAttestation.RevocationSource(unified.Phone)
-	if err != nil {
-		return nil, err
-	}
-	return xkeyAttestation.LoadTrust(s.trustStore, apps, revocation)
+	return xkeyAttestation.LoadTrust(s.trustStore, apps)
 }
 
 // ResolvedApplicationPolicy returns the attested-application allow-list a
