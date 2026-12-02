@@ -91,12 +91,12 @@ func TestSignReleaseCoRIM_SignsWithTheRepositoryKey(t *testing.T) {
 
 	_, err = appraiser.SetSigningKeyBinding(ctx, "tenant-a", &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-release", Backend: "software"})
 	require.NoError(t, err)
-	resp, err = svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: payload, SignerName: "Acme Releases"})
+	resp, err = svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: payload})
 	require.NoError(t, err)
 	assert.Equal(t, "app-release", resp.KeyID)
 	m, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: app})
 	require.NoError(t, err)
-	assert.Equal(t, "Acme Releases", m.Signer)
+	assert.Equal(t, "acme/app", m.Signer, "a bound key signs under the repository's name")
 }
 
 func TestSignReleaseCoRIM_UnknownKeyIsNotFound(t *testing.T) {

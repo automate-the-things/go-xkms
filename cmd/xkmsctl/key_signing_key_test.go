@@ -65,9 +65,12 @@ func TestKeySigningKeySignCmd(t *testing.T) {
 	assert.Contains(t, out, "release-signing")
 	assert.Equal(t, &client.SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: []byte("corim")}, mock.req)
 
-	_, _, code = runOTAImageCmd(t, mock, keySigningKeySignCmd, []string{"acme/app", corim}, map[string]string{"signer": "ci"})
-	assert.Equal(t, -1, code)
-	assert.Equal(t, "ci", mock.req.SignerName, "--signer names the signer in the request")
+}
+
+// The CoRIM signer name is the repository's: sign offers no flag to name
+// another signer.
+func TestKeySigningKeySignCmd_HasNoSignerFlag(t *testing.T) {
+	assert.Nil(t, keySigningKeySignCmd.Flags().Lookup("signer"), "sign must not take a --signer name")
 }
 
 func TestKeySigningKeySignCmd_WritesOutFile(t *testing.T) {
