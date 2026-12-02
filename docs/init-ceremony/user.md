@@ -23,7 +23,22 @@
      rest: true
    tls:
      server_cn: kms.example.com   # the client-facing name; the CA-issued certificate carries it
+   barrier:
+     sealed_window_allow_remote: true   # the sealed node may serve its unseal window on this host
    ```
+
+   The shipped barrier is `passphrase`, which never auto-unseals, so the
+   daemon starts sealed and first serves its sealed window on
+   `server.host`. A sealed node refuses a non-loopback `server.host` unless
+   `barrier.sealed_window_allow_remote` is set, and binding loopback for the
+   ceremony then switching to all interfaces does not help: every restart
+   seals the node again. The risk of the setting: while the node is sealed,
+   the window's init verbs (barrier status, initialize, unseal) are
+   unauthenticated, so anyone who reaches the listener sees the barrier
+   status and can race the operator's unseal. Restrict the listener to a
+   trusted management network (firewall) whenever the node is sealed. To
+   keep the window loopback-only instead, use a hardware strategy
+   (`barrier.strategy: tpm2` or `pkcs11`), which unseals unattended.
 
    Step 6 reads the certificate over loopback (`127.0.0.1:8443`) on the
    server host; clients reach the same listener as
@@ -42,7 +57,9 @@
    and `/var/lib/xkms/spki-pin.txt` is the pin of that ceremony root. The
    ceremony CA key is gone when init exits.
 4. Keep `admin-key.pem` private; it is the administrator's mTLS credential.
-5. Start the daemon: `xkmsd --config xkmsd.yaml`.
+5. Start the daemon: `xkmsd --config xkmsd.yaml`. With a `passphrase`
+   barrier it waits sealed: unseal the node through go-qrdb's barrier
+   surface (see [After a restart](#after-a-restart)) before step 6.
 6. Give clients the running server's trust material. In a shell on the
    server host (the trusted administrative channel), take the TLS
    certificate the daemon serves, compute its pin and distribute the pin out
