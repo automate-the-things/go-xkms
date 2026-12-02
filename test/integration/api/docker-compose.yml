@@ -49,13 +49,10 @@ services:
       # Certificate directory
       - CERT_DIR=/etc/xkms/certs
       # First boot runs `xkmsd init --admin-factor mtls`, which writes the
-      # administrator credential into the datastore (/data/xkms) and
+      # administrator credential into the datastore (/data/storage) and
       # initializes the passphrase barrier under XKMS_SO_PIN. The suite's
       # TestMain unseals with the same value (apiharness.BarrierPassphrase).
       - XKMS_SO_PIN=xkms-api-harness-barrier-passphrase
-      # Trust the ceremony root so the admin certificate authenticates over
-      # mTLS (config.test.yaml: client_auth verify).
-      - XKMS_TLS_CLIENT_CAS=/data/xkms/ca-bundle.pem
     depends_on:
       swtpm:
         condition: service_healthy

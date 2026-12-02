@@ -63,11 +63,10 @@ webauthn:
   authenticator_attachment: ""
   resident_key: "preferred"
   user_verification: "preferred"
-  # Registration is closed by default (go-xkms#184). Even opted in, an
-  # enforcing node refuses anonymous sign-up with 403 registration_refused
-  # (ruling 602, pending #2202); the suite proves that and provisions its
-  # accounts as admin, redeeming each invitation with a passkey.
-  allow_public_registration: true
+  # Closed: the suite proves anonymous sign-up is refused with 403
+  # registration_refused and provisions its accounts as admin, redeeming each
+  # invitation with a passkey.
+  allow_public_registration: false
 
 # Submitted credentials persist in the barrier, so the PKCS#11 PIN survives a restart.
 credentials:

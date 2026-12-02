@@ -194,3 +194,26 @@ func TestWebAuthnBrowserConfigValidates(t *testing.T) {
 		t.Fatalf("ComplianceGaps() = %q, want none; xkmsd refuses to start with an insecure configuration", gaps)
 	}
 }
+
+// The web-console fixtures run `xkmsd init` with these files and provision
+// operators by invitation, so they must load, validate and keep sign-up closed.
+func TestWebConsoleConfigsValidate(t *testing.T) {
+	for _, name := range []string{"config.yaml", "config-node.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join("..", "..", "test", "integration", "web", name)
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load(%s) failed, so xkmsd could not start with it: %v", path, err)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+			if gaps := cfg.ComplianceGaps(); len(gaps) > 0 {
+				t.Fatalf("ComplianceGaps() = %q, want none", gaps)
+			}
+			if cfg.WebAuthn == nil || cfg.WebAuthn.AllowPublicRegistration == nil || *cfg.WebAuthn.AllowPublicRegistration {
+				t.Fatal("webauthn.allow_public_registration must be false: the suite asserts anonymous sign-up is refused")
+			}
+		})
+	}
+}
