@@ -388,6 +388,14 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	}
 	defer s.changeMu.Unlock()
 
+	// The barrier must not seal (app lock, inactivity timer) between the
+	// re-seal below and its rollback: a rollback on a sealed barrier fails
+	// and leaves the barrier on a PIN the backend refused.
+	bsvc := s.barrierSvc.Load()
+	if bsvc != nil {
+		defer bsvc.beginCredentialTx()()
+	}
+
 	s.log.Debug("ChangeUserPIN: attempting PIN change", "strategy", svc.Strategy())
 
 	// Re-seal the barrier root key before the PIN changes, so a failed
@@ -397,7 +405,7 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	// An error after the barrier committed the new PIN (an audit write) does
 	// not undo the re-seal: the PIN update still runs, then the error is
 	// reported.
-	resealed, resealPostErr, err := s.resealBarrierWithPIN(currentUserPIN, newUserPIN)
+	resealed, resealPostErr, err := s.resealBarrierWithPIN(bsvc, currentUserPIN, newUserPIN)
 	if err != nil {
 		return err
 	}
@@ -405,7 +413,7 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
 		if resealed {
-			committed, rbErr := s.barrierSvc.Load().changePassword(newUserPIN, currentUserPIN)
+			committed, rbErr := bsvc.changePassword(newUserPIN, currentUserPIN)
 			switch {
 			case !committed:
 				s.log.Error("ChangeUserPIN: barrier rollback failed", "error", rbErr)
@@ -438,8 +446,7 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 // whether it re-sealed: a barrier that rejects currentUserPIN as its
 // credential is sealed under a password of its own, which it keeps. Any
 // other failure is ErrBarrierResealFailed.
-func (s *PINService) resealBarrierWithPIN(currentUserPIN, newUserPIN string) (resealed bool, postCommitErr, err error) {
-	bsvc := s.barrierSvc.Load()
+func (s *PINService) resealBarrierWithPIN(bsvc *BarrierService, currentUserPIN, newUserPIN string) (resealed bool, postCommitErr, err error) {
 	if bsvc == nil {
 		return false, nil, nil
 	}
