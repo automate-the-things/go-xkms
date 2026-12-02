@@ -80,6 +80,11 @@ func TestListKeys_ReportsSignatureAlgorithm(t *testing.T) {
 				ListCryptoKeysFunc: func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
 					return []*kmspb.CryptoKey{key}, nil
 				},
+				// The active version, the one Signer pins, has the case's
+				// algorithm.
+				GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+					return &kmspb.PublicKey{Name: req.Name, Algorithm: tt.algorithm}, nil
+				},
 			}
 			b, err := NewBackendWithClient(config, mockClient)
 			if err != nil {

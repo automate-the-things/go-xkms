@@ -1142,13 +1142,16 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		}
 
 		// The signature algorithm tells callers the padding scheme (PKCS#1
-		// v1.5 or PSS) and hash; the primary version is authoritative, the
-		// template stands in when the listing omits the primary.
-		if key.Primary != nil {
-			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
+		// v1.5 or PSS) and hash. It is the algorithm of the exact version
+		// Signer pins, read from that version's public key: the template
+		// names only what a future version gets, and the active version may
+		// use another padding. The listed primary stands in when the pinned
+		// version cannot be read.
+		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
+			attrs.SignatureAlgorithm = b.pinnedSignatureAlgorithm(ctx, keyID)
 		}
-		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.VersionTemplate != nil {
-			attrs.SignatureAlgorithm = signatureAlgorithm(key.VersionTemplate.Algorithm)
+		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.Primary != nil {
+			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
 
 		if attrs.KeyType == 0 {
@@ -1356,6 +1359,21 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 
 	b.versionCache.Store(keyID, versionName)
 	return versionName, nil
+}
+
+// pinnedSignatureAlgorithm returns the signature algorithm of the version
+// Signer pins for keyID, read from that version's public key, or
+// x509.UnknownSignatureAlgorithm when the version cannot be read.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x509.SignatureAlgorithm {
+	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
+	if err != nil || pub == nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	return signatureAlgorithm(pub.Algorithm)
 }
 
 // initialVersionStates are the states a newly created key's first version
