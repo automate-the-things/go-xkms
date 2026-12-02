@@ -326,11 +326,11 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Generate key via xkms package-level function. A command run without
-	// Execute has no context; the tenant binding reads the caller's
-	// identity from it, so it must never be nil.
+	// Generate key via xkms package-level function.
 	ctx := cmd.Context()
 	if ctx == nil {
+		// A command not run through cobra's Execute has no context, and
+		// GeneratePIVKey reads the caller's tenant from it.
 		ctx = context.Background()
 	}
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
