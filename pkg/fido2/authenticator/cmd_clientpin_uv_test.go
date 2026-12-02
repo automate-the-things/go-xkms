@@ -5,6 +5,8 @@ package authenticator
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -279,6 +281,43 @@ func TestGetPinUvAuthTokenUsingUv_VerifierRefusalBlocksMinting(t *testing.T) {
 	require.Equal(t, []byte{byte(StatusUVInvalid)}, resp)
 	require.Equal(t, want, auth.GetPinUvAuthToken(), "a refusal must not replace the outstanding token")
 	require.Equal(t, DefaultUVRetries-1, auth.state.UVRetries())
+}
+
+func TestGetPinUvAuthTokenUsingUv_FailedRequestKeepsTokenProtocol(t *testing.T) {
+	unavailable := &keybackend.SentinelCauseError{
+		Sentinel: keybackend.ErrUserVerificationUnavailable,
+		Cause:    errors.New("test: phone disconnected"),
+	}
+	failures := map[string]error{
+		"refused":     errUserNotVerified,
+		"cancelled":   context.Canceled,
+		"unavailable": unavailable,
+	}
+	for name, failure := range failures {
+		t.Run(name, func(t *testing.T) {
+			backend := &verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}}
+			auth := newVerifyingAuthenticator(t, backend)
+
+			reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionCredentialMgmt, "example.com")
+			_, err := auth.ProcessCBOR(CmdClientPIN, reqBytes)
+			require.NoError(t, err)
+			token := append([]byte(nil), auth.GetPinUvAuthToken()...)
+			require.NotEmpty(t, token)
+
+			backend.err = failure
+			reqBytes, _ = uvTokenRequest(t, auth, PINProtocol1, PINPermissionCredentialMgmt, "example.com")
+			_, err = auth.ProcessCBOR(CmdClientPIN, reqBytes)
+			require.Error(t, err)
+			require.Equal(t, token, auth.GetPinUvAuthToken(), "a failed request must not replace the outstanding token")
+
+			clientDataHash := authzClientDataHash()
+			mac := hmac.New(sha256.New, token)
+			mac.Write(clientDataHash)
+			require.NoError(t, auth.AuthorizePinUvAuthToken(clientDataHash, mac.Sum(nil),
+				PINPermissionCredentialMgmt, "example.com"),
+				"the outstanding token keeps its protocol-2 pinUvAuthParam width")
+		})
+	}
 }
 
 // TestPINTokenRestoresUVRetries covers CTAP 2.1 §6.5.5.5 and §6.5.5.7.1: a
