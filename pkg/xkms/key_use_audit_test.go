@@ -185,11 +185,12 @@ func TestKeyUseAudit_NoPolicyStoreAuditsTheImplicitAllow(t *testing.T) {
 	assert.Equal(t, KeyUseReasonAllowed, events[0].Details["reason"])
 }
 
-// A key use with neither a policy store nor an audit sink is refused: a
-// missing sink fails the use on every path, including keys with no policy
-// record.
+// TestKeyUseAudit_NoPolicyStoreNoSinkFailsTheUse pins that a key use with
+// neither a policy store nor an audit sink is refused: a missing sink fails
+// the use on every path, including keys with no policy record.
 func TestKeyUseAudit_NoPolicyStoreNoSinkFailsTheUse(t *testing.T) {
 	svc := setupDeriveService(t)
+	svc.SetKeyUseAuditLogger(nil)
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 
 	_, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})

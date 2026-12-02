@@ -592,11 +592,15 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	if sink := defaultKeyUseAudit.load(); sink != nil {
+		svc.keyUseAudit.store(sink)
+	}
+	return svc, nil
 }
 
 // Reset clears the service (useful for testing)

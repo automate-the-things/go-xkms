@@ -189,8 +189,6 @@ func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keyp
 	var err error
 	if store := s.keyPolicies.load(); store != nil {
 		err = s.admitKeyDecision(ctx, store, k, op, sizes...)
-	} else if s.keyUseAudit.load() == nil {
-		return nil
 	}
 	outcome, reason, decided := keyUseDecision(err)
 	if !decided {

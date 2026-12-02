@@ -35,14 +35,27 @@ const (
 	KeyUseReasonKeyUnavailable = "key_unavailable"
 )
 
-// SetKeyUseAuditLogger sets the go-qrdb audit sink every decision of the
-// per-key policy gate is written to; nil writes none.
-// ErrKeyUseAuditNotConfigured refuses a gated key use when no key-use audit
-// sink is set.
+// ErrKeyUseAuditNotConfigured refuses every key use, gated or not, when no
+// key-use audit sink is set.
 var ErrKeyUseAuditNotConfigured = errors.New("xkms: key-use audit sink not configured")
 
+// SetKeyUseAuditLogger sets the go-qrdb audit sink every key-use decision is
+// written to; with nil every key use fails with ErrKeyUseAuditNotConfigured.
 func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
 	s.keyUseAudit.store(sink)
+}
+
+// defaultKeyUseAudit is the key-use audit sink NewService installs on each
+// service it builds. Its zero value installs none, so a production service
+// fails every key use until its composition root calls SetKeyUseAuditLogger.
+var defaultKeyUseAudit subsystem[qrdbsdk.NodeAuditLogger]
+
+// SetDefaultKeyUseAuditLogger sets the key-use audit sink NewService installs
+// on every service it builds afterwards; nil installs none. It is for test
+// binaries (TestMain) that build services without a composition root; a host
+// sets its sink with SetKeyUseAuditLogger.
+func SetDefaultKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
+	defaultKeyUseAudit.store(sink)
 }
 
 // keyUseDecision maps the gate's result to an audit outcome and reason; it
