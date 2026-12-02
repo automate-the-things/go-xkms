@@ -332,7 +332,7 @@ func freshUntil(header http.Header, requested, received time.Time) (_ time.Time,
 // heuristic freshness but does not require it, and a revocation list is
 // not something to guess the freshness of.
 func freshnessLifetime(header http.Header, received time.Time) (_ time.Duration, explicit bool) {
-	maxAge, hasMaxAge := int64(0), false
+	maxAge, hasMaxAge, duplicate := int64(0), false, false
 	for _, field := range header.Values("Cache-Control") {
 		for _, directive := range strings.Split(field, ",") {
 			name, value, _ := strings.Cut(strings.TrimSpace(directive), "=")
@@ -345,9 +345,16 @@ func freshnessLifetime(header http.Header, received time.Time) (_ time.Duration,
 					// An invalid max-age is a response that is not fresh.
 					return 0, true
 				}
+				if hasMaxAge {
+					duplicate = true
+				}
 				maxAge, hasMaxAge = seconds, true
 			}
 		}
+	}
+	if duplicate {
+		// §4.2.1: a duplicate max-age makes the response stale.
+		return 0, true
 	}
 	if hasMaxAge {
 		return time.Duration(maxAge) * time.Second, true
