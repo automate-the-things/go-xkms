@@ -20,6 +20,7 @@
   let typed = $state("");
   let busy = $state(false);
   let generation = 0;
+  let deleteRequest = 0;
   let shownBackend = "";
 
   const deleteReason = "Your role does not allow deleting PIV certificates (piv:delete).";
@@ -60,6 +61,10 @@
 
   function askDelete(slot: string): void {
     if (!canDelete || shownBackend === "") return;
+    // A new dialog owns the delete state: a request still in flight for an
+    // earlier dialog must not close it or release its busy flag.
+    deleteRequest++;
+    busy = false;
     typed = "";
     pendingBackend = shownBackend;
     pending = slot;
@@ -75,11 +80,12 @@
     const slot = pending;
     const target = pendingBackend;
     if (!canDelete || slot === null || typed !== slot || target === "") return;
+    const request = deleteRequest;
     busy = true;
     try {
       await getSDKClient().piv.deleteCertificate(slot, target);
       showToast("success", `Certificate deleted from slot ${slot}.`);
-      closeDelete();
+      if (request === deleteRequest) closeDelete();
       await load();
     } catch (e) {
       showToast(
@@ -87,7 +93,7 @@
         `Could not delete the certificate in slot ${slot}: ${message(e)}. Unlock the card with its PIN and try again.`,
       );
     } finally {
-      busy = false;
+      if (request === deleteRequest) busy = false;
     }
   }
 
