@@ -277,7 +277,13 @@ func (s *XKMSService) keyMetadataAt(ctx context.Context, k *versionedKey, rec *k
 	for range maxPolicyChargeAttempts {
 		view := *rec
 		if view.Material(k.record.Current) {
-			return keyMetadataOf(k, &view), nil
+			md := keyMetadataOf(k, &view)
+			if s.keyPolicies.load() == nil {
+				// Nothing counts uses without a policy store: report no
+				// statistics rather than zero counts.
+				md.UsageStats = nil
+			}
+			return md, nil
 		}
 		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
 		if err != nil {
