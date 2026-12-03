@@ -20,9 +20,11 @@ import (
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
-// remoteRefusalAlgorithm passes the public-key check for an RSA key but is
-// refused by a backend that does not sign with SHA-1.
-const remoteRefusalAlgorithm = gossh.KeyAlgoRSA
+// remoteRefusalAlgorithm passes the public-key check for an RSA key, in FIPS
+// mode and under the default weak-hash policy alike, but is refused by a
+// simulated backend that signs with SHA-256 only, so the round trip reaches
+// the wire in every mode.
+const remoteRefusalAlgorithm = gossh.KeyAlgoRSASHA512
 
 // rsaKeyLine returns an RSA public key in authorized_keys form.
 func rsaKeyLine(t *testing.T) (string, gossh.PublicKey) {
