@@ -2219,6 +2219,54 @@ func TestParseKeyAttestation_IncompleteAuthorizationListRefused(t *testing.T) {
 	}
 }
 
+// TestParseKeyAttestation_MalformedUserAuthTypeRefused checks that tag 504
+// counts only in its exact KeyMint form: one constructed [504] EXPLICIT
+// wrapper holding one INTEGER and nothing after it, appearing once. Trailing
+// bytes, a primitive wrapper, or a second conflicting 504 are each refused
+// rather than read as biometric-only.
+func TestParseKeyAttestation_MalformedUserAuthTypeRefused(t *testing.T) {
+	biometricInt, err := asn1.Marshal(UserAuthBiometric)
+	if err != nil {
+		t.Fatalf("marshal INTEGER: %v", err)
+	}
+	wrap := func(compound bool, content []byte) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(asn1.RawValue{
+			Class: asn1.ClassContextSpecific, Tag: tagUserAuthType, IsCompound: compound, Bytes: content,
+		})
+		if err != nil {
+			t.Fatalf("marshal tag 504: %v", err)
+		}
+		return out
+	}
+	biometric := wrap(true, biometricInt)
+	if err := perUseVerdict(t, nil, biometric); err != nil {
+		t.Fatalf("well-formed biometric-only userAuthType refused: %v", err)
+	}
+
+	mixed, err := marshalExplicitInt(tagUserAuthType, userAuthTypePassword|userAuthTypeFingerprint)
+	if err != nil {
+		t.Fatalf("marshal tagged userAuthType: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		tee  []byte
+	}{
+		{name: "trailing bytes after the INTEGER", tee: wrap(true, append(append([]byte{}, biometricInt...), asn1.NullBytes...))},
+		{name: "primitive wrapper", tee: wrap(false, biometricInt)},
+		{name: "two conflicting tags", tee: append(append([]byte{}, biometric...), mixed...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := perUseVerdict(t, nil, tc.tee)
+			if !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("err = %v, want ErrExtensionParseFailed", err)
+			}
+		})
+	}
+}
+
 // makeCertWithExtension wraps extBytes in a self-signed certificate carrying
 // the Android key-attestation extension, for tests that only need to parse
 // the extension back out.
