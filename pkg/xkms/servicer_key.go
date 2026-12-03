@@ -1373,23 +1373,28 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKeyUse(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated()}); err != nil {
-		return nil, err
-	}
-	versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
-	if err != nil {
-		return nil, err
-	}
-
 	params := wrapParams{
 		iv:        req.IV,
 		aad:       req.AAD,
 		tagBits:   req.TagBits,
 		oaepLabel: req.OAEPLabel,
 	}
-	keyMaterial, err := unwrapFirstSuccess(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
+	// The audit event records the version that unwrapped the blob.
+	var keyMaterial []byte
+	err = s.admitKeyRun(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated()}, func() (string, error) {
+		versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
+		if err != nil {
+			return "", err
+		}
+		opened, used, err := unwrapFirstSuccessVersion(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
+		if err != nil {
+			return "", &ErrKeyOperation{Operation: "unwrap key", KeyID: req.TargetKeyID, Err: err}
+		}
+		keyMaterial = opened
+		return keyVersionList(used), nil
+	})
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "unwrap key", KeyID: req.TargetKeyID, Err: err}
+		return nil, err
 	}
 	// The recovered plaintext outlives nothing beyond the import below, so it
 	// is wiped on the way out rather than left for the garbage collector.
