@@ -282,11 +282,7 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 		return client, stores.KnownHosts, closer, nil
 	}
 
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	client, closeClient, err := sshClientForEndpointContext(ctx, endpoint)
+	client, closeClient, err := sshClientForEndpointContext(commandContext(cmd), endpoint)
 	if err != nil {
 		return nil, nil, nil, err
 	}
