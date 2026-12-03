@@ -61,8 +61,8 @@ func (a *sshTokenAuth) admitted() []string {
 
 // TestSSHREST_OmittedOwnerThroughSDKTransport drives the in-tree SDK REST
 // client against the tenancy-backed handlers behind bearer authentication:
-// an omitted user owner travels as an empty path segment
-// (/keys/user//laptop/...), survives routing and authentication, and
+// an omitted user owner travels as the caller marker segment
+// (/keys/user/~/laptop/...), survives routing and authentication, and
 // resolves to the caller's own key on the server, never another caller's.
 func TestSSHREST_OmittedOwnerThroughSDKTransport(t *testing.T) {
 	client := newSSHTenancyClient(t)
@@ -104,8 +104,8 @@ func TestSSHREST_OmittedOwnerThroughSDKTransport(t *testing.T) {
 	require.NoError(t, stored.Verify(data, sig), "remote signature verifies with alice's generated key")
 
 	paths := mw.admitted()
-	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user//laptop/public")
-	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user//laptop/sign")
+	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user/~/laptop/public")
+	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user/~/laptop/sign")
 
 	// An omitted owner never reaches another caller's key.
 	_, err = alice.Keys().ExportPublic(ctx, sdkssh.ExportRequest{Scope: "user", Name: "bob-key"})

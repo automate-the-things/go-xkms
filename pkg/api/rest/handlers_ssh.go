@@ -174,7 +174,7 @@ func (h *SSHHandlers) handleListKeys(w http.ResponseWriter, r *http.Request) {
 func (h *SSHHandlers) handleGetKey(w http.ResponseWriter, r *http.Request) {
 	out, err := h.client.Keys().Get(r.Context(), sdkssh.GetKeyRequest{
 		Scope: chi.URLParam(r, "scope"),
-		Owner: chi.URLParam(r, "owner"),
+		Owner: keyLookupOwner(r),
 		Name:  chi.URLParam(r, "name"),
 	})
 	if err != nil {
@@ -200,7 +200,7 @@ func (h *SSHHandlers) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 func (h *SSHHandlers) handleExportPublic(w http.ResponseWriter, r *http.Request) {
 	out, err := h.client.Keys().ExportPublic(r.Context(), sdkssh.ExportRequest{
 		Scope: chi.URLParam(r, "scope"),
-		Owner: chi.URLParam(r, "owner"),
+		Owner: keyLookupOwner(r),
 		Name:  chi.URLParam(r, "name"),
 	})
 	if err != nil {
@@ -230,7 +230,7 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 	// currently expose a closer, so we open the key directly via the
 	// store pathway.
 	signer, closer, err := h.openPersistentSigner(r.Context(), chi.URLParam(r, "scope"),
-		chi.URLParam(r, "owner"), chi.URLParam(r, "name"))
+		keyLookupOwner(r), chi.URLParam(r, "name"))
 	if err != nil {
 		writeSSHError(w, err)
 		return
@@ -254,6 +254,18 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 // for the first Signer (re-open-per-sign path); upgrading to the
 // persistent variant happens when the SDK surfaces it (tracked by a
 // follow-up item).
+// keyLookupOwner returns the owner of a key lookup, export or sign route.
+// The sdkssh.CallerOwner segment stands for an omitted owner, which the
+// client below resolves to the caller; any other segment is the explicit
+// owner. Removals read the raw segment, so the marker never removes a key.
+func keyLookupOwner(r *http.Request) string {
+	owner := chi.URLParam(r, "owner")
+	if owner == sdkssh.CallerOwner {
+		return ""
+	}
+	return owner
+}
+
 func (h *SSHHandlers) openPersistentSigner(ctx context.Context, scope, owner, name string) (gossh.Signer, func(), error) {
 	signer, err := h.client.Keys().Signer(ctx, sdkssh.GetKeyRequest{
 		Scope: scope,
