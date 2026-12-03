@@ -210,6 +210,12 @@ func (a *Appraiser) AppraiseEKCertificate(ctx context.Context, tenant string, re
 	if err := evidence.VerifyEKCertificate(leaf, intermediates, evidence.EKCertificateOptions{Roots: pool, Now: now}); err != nil {
 		return nil, refuse(err)
 	}
+	// VerifyEKCertificate also takes anyExtendedKeyUsage; an appraisal
+	// verdict names the certificate an endorsement key, so it requires the
+	// tcg-kp-EKCertificate OID itself.
+	if !carriesTCGEKUsage(leaf) {
+		return nil, refuse(errEKUsageMissing)
+	}
 	// The chain verified under the pool; name the endorsement it anchored
 	// in by re-verifying under each root alone.
 	anchor := ""
@@ -227,6 +233,28 @@ func (a *Appraiser) AppraiseEKCertificate(ctx context.Context, tenant string, re
 		TrustAnchor: anchor,
 		AppraisedAt: now.UTC(),
 	}, nil
+}
+
+// errEKUsageMissing refuses an EK certificate that lacks the
+// tcg-kp-EKCertificate OID, including one that carries only
+// anyExtendedKeyUsage.
+var errEKUsageMissing = errors.New("endorsement key certificate does not carry the tcg-kp-EKCertificate extended key usage")
+
+// carriesTCGEKUsage reports whether cert names the tcg-kp-EKCertificate OID,
+// as an extended key usage or as the standalone extension some
+// manufacturers emit. anyExtendedKeyUsage does not count.
+func carriesTCGEKUsage(cert *x509.Certificate) bool {
+	for _, oid := range cert.UnknownExtKeyUsage {
+		if oid.Equal(evidence.OIDTCGKpEKCertificate) {
+			return true
+		}
+	}
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(evidence.OIDTCGKpEKCertificate) {
+			return true
+		}
+	}
+	return false
 }
 
 // endorsedRoot is a stored CA endorsement with its parsed certificate.
