@@ -927,12 +927,11 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	// that store is client-side state. attrs.Sensitive comes from the backend's
 	// record, fixed when the key was created, so clearing the client's copy
 	// changes nothing here.
-	if attrs.Sensitive {
-		return nil, &ErrOperationWrap{
-			Sentinel: ErrExportKeyMaterialFailed,
-			Err:      ErrKeySensitive,
-		}
-	}
+	//
+	// The refusal is part of the audited decision: it is checked under the
+	// gate, on the version selected there and before any material leaves the
+	// backend, and is recorded as a policy denial.
+	//
 	// The material released is the version selected under the gate, so a
 	// rotation between resolution and admission releases, and audits, the
 	// new version.
