@@ -20,7 +20,6 @@ package ssh
 import (
 	"crypto/tls"
 	"errors"
-	"io"
 	"net"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -79,43 +78,4 @@ func stripCallbackPort(hostname string) string {
 		return hostname
 	}
 	return host
-}
-
-// SignWithAlgorithm signs data with signer in the named SSH signature
-// algorithm. An empty algorithm, or one equal to the key type, signs in the
-// key's default format. For an ssh-rsa key, rsa-sha2-256 and rsa-sha2-512
-// require signer to be an ssh.AlgorithmSigner. Any other combination
-// returns *UnsupportedSignatureAlgorithmError; it never falls back to
-// legacy ssh-rsa (SHA-1).
-func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	if signer == nil {
-		return nil, &NilInputError{Field: "signer"}
-	}
-	keyType := signer.PublicKey().Type()
-	if algorithm == "" || algorithm == keyType {
-		return signer.Sign(rand, data)
-	}
-	if keyType == gossh.KeyAlgoRSA &&
-		(algorithm == gossh.KeyAlgoRSASHA256 || algorithm == gossh.KeyAlgoRSASHA512) {
-		if as, ok := signer.(gossh.AlgorithmSigner); ok {
-			return as.SignWithAlgorithm(rand, data, algorithm)
-		}
-	}
-	return nil, &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: keyType}
-}
-
-// checkRemoteSignature verifies a signature a remote signer (REST, gRPC or
-// MCP) received: when an algorithm was requested, the server must have
-// signed with exactly that algorithm. A server that answers an rsa-sha2-256
-// request with an ssh-rsa (SHA-1) signature is refused with
-// *UnsupportedSignatureAlgorithmError rather than handed to the SSH client.
-func checkRemoteSignature(pub gossh.PublicKey, algorithm string, sig *gossh.Signature) (*gossh.Signature, error) {
-	if algorithm == "" || sig.Format == algorithm {
-		return sig, nil
-	}
-	keyType := ""
-	if pub != nil {
-		keyType = pub.Type()
-	}
-	return nil, &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: keyType}
 }

@@ -26,14 +26,10 @@ type ctxBlockingSigner struct {
 }
 
 func (s *ctxBlockingSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignWithAlgorithm(rand, data, "")
+	return s.SignContext(context.Background(), rand, data)
 }
 
-func (s *ctxBlockingSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	return s.SignWithAlgorithmContext(context.Background(), rand, data, algorithm)
-}
-
-func (s *ctxBlockingSigner) SignWithAlgorithmContext(ctx context.Context, _ io.Reader, _ []byte, _ string) (*gossh.Signature, error) {
+func (s *ctxBlockingSigner) SignContext(ctx context.Context, _ io.Reader, _ []byte) (*gossh.Signature, error) {
 	s.once.Do(func() { close(s.started) })
 	<-ctx.Done()
 	return nil, ctx.Err()

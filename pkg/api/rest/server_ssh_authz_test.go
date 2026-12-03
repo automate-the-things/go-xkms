@@ -51,7 +51,6 @@ var sshRoutePermissions = []struct {
 	{"sign", http.MethodPost, "/xkms/v1/ssh/keys/user/alice/k/sign", "write"},
 	{"get caller key", http.MethodGet, "/xkms/v1/ssh/caller/keys/user/k", "read"},
 	{"export caller public", http.MethodGet, "/xkms/v1/ssh/caller/keys/user/k/public", "read"},
-	{"get caller authorized", http.MethodGet, "/xkms/v1/ssh/caller/authorized-keys/user/k", "read"},
 	{"sign caller key", http.MethodPost, "/xkms/v1/ssh/caller/keys/user/k/sign", "write"},
 	{"add known host", http.MethodPost, "/xkms/v1/ssh/known-hosts", "write"},
 	{"list known hosts", http.MethodGet, "/xkms/v1/ssh/known-hosts", "read"},

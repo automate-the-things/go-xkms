@@ -235,8 +235,8 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 // contextSigner is a remote signer whose signatures can run under a
 // caller's context (the REST, gRPC and MCP signers).
 type contextSigner interface {
-	gossh.AlgorithmSigner
-	SignWithAlgorithmContext(ctx context.Context, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error)
+	gossh.Signer
+	SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error)
 }
 
 // setupBoundSigner runs every signature of a remote signer under ctx, so a
@@ -247,11 +247,7 @@ func setupBoundSigner(ctx context.Context, s gossh.Signer) gossh.Signer {
 	if !ok {
 		return s
 	}
-	b := &ctxSigner{ctx: ctx, s: cs}
-	if ms, ok := s.(gossh.MultiAlgorithmSigner); ok {
-		return &ctxMultiSigner{ctxSigner: b, algorithms: ms.Algorithms()}
-	}
-	return b
+	return &ctxSigner{ctx: ctx, s: cs}
 }
 
 type ctxSigner struct {
@@ -262,19 +258,8 @@ type ctxSigner struct {
 func (b *ctxSigner) PublicKey() gossh.PublicKey { return b.s.PublicKey() }
 
 func (b *ctxSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return b.SignWithAlgorithm(rand, data, "")
+	return b.s.SignContext(b.ctx, rand, data)
 }
-
-func (b *ctxSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	return b.s.SignWithAlgorithmContext(b.ctx, rand, data, algorithm)
-}
-
-type ctxMultiSigner struct {
-	*ctxSigner
-	algorithms []string
-}
-
-func (b *ctxMultiSigner) Algorithms() []string { return b.algorithms }
 
 // closingConsole runs release once after the wrapped session closes, so the
 // client the session signs through outlives it.

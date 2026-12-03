@@ -223,7 +223,6 @@ var goldenRESTPermissions = map[string]string{
 	"POST /xkms/v1/ssh/caller/keys/{scope}/{name}/sign":          "ssh:write",
 	"GET /xkms/v1/ssh/caller/keys/{scope}/{name}":                "ssh:read",
 	"GET /xkms/v1/ssh/caller/keys/{scope}/{name}/public":         "ssh:read",
-	"GET /xkms/v1/ssh/caller/authorized-keys/{scope}/{name}":     "ssh:read",
 	"POST /xkms/v1/ssh/known-hosts":                              "ssh:write",
 	"POST /xkms/v1/ssh/known-hosts/{host}/verify":                "ssh:read",
 	"PUT /api/v1/passwords/{id}":                                 "passwords:write",
