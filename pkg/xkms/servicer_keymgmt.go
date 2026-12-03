@@ -328,6 +328,15 @@ func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPol
 		if rec.Policy != nil {
 			version = rec.Policy.Version + 1
 		}
+		// A new usage limit counts from now; one that replaces a limit keeps
+		// counting from where that limit started.
+		usageBase := rec.Usage.Uses
+		if rec.Policy != nil && rec.Policy.MaxUsageCount > 0 {
+			usageBase = rec.Policy.UsageBase
+		}
+		if req.Policy.MaxUsageCount == 0 {
+			usageBase = 0
+		}
 		rec.Policy = &keypolicy.Policy{
 			Version:           version,
 			AllowedOperations: operations,
@@ -336,6 +345,7 @@ func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPol
 			ExpiresAt:         req.Policy.ExpiresAt,
 			RotationRequired:  req.Policy.RotationRequired,
 			MaxUsageCount:     req.Policy.MaxUsageCount,
+			UsageBase:         usageBase,
 			UpdatedAt:         now.Unix(),
 		}
 		return nil
