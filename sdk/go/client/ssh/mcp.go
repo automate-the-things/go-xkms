@@ -229,9 +229,6 @@ func classifyMCPError(err error) error {
 		// wire; Expected has no source.
 		return &MismatchError{}
 	case qrdbsdk.MCPCodeInvalidArgument:
-		if refusal, ok := unsupportedAlgorithmFromMessage(rpcErr.Message); ok {
-			return refusal
-		}
 		return &InvalidRequestError{Message: rpcErr.Message}
 	default:
 		return err
@@ -459,6 +456,9 @@ func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string
 		Digest:    data,
 		Algorithm: algorithm,
 	}, &result); err != nil {
+		if refusal, ok := signRefusalFromError(err, algorithm, s.pub.Type()); ok {
+			return nil, refusal
+		}
 		return nil, err
 	}
 	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{
