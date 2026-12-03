@@ -314,6 +314,14 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return err
 	}
 
+	// Never import a new version over a key another owner holds at this
+	// name, such as one stored under it before the tenant encoding.
+	if exists, owned, err := b.vaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
+		return err
+	} else if exists && !owned {
+		return &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: attrs.CN + ": another owner holds this key name"}
+	}
+
 	// Take the token: this call owns it whether or not the rest of the
 	// ceremony succeeds, so a completed or failed import can never be
 	// replayed.

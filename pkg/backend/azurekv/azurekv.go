@@ -416,6 +416,10 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
+	if err := b.requireVaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
+		return err
+	}
+
 	// Remove metadata. A missing entry is not an error here (Delete is
 	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
 	// like the Key Vault client's DeleteKey error below.
@@ -1082,6 +1086,41 @@ func (b *Backend) resolveKeyVersion(ctx context.Context, name string) (string, e
 	return parseKeyVersion(*resp.Key.KID)
 }
 
+// vaultKeyOwned reports whether Key Vault holds a key at name (exists) and,
+// if so, whether it carries the owner mark of the tenant name encodes
+// (owned), as resolveKeyVersion requires before using it. A key stored under
+// that literal name before the tenant encoding carries no mark: it is never
+// imported over, rotated or deleted on the tenant's behalf. A failure other
+// than 404 is returned, never read as "no key".
+func (b *Backend) vaultKeyOwned(ctx context.Context, name string) (exists, owned bool, err error) {
+	resp, err := b.client.GetKey(ctx, name, "", nil)
+	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return false, false, nil
+		}
+		return false, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	}
+	var owner string
+	if tag := resp.Tags[backend.ProviderOwnerLabel]; tag != nil {
+		owner = *tag
+	}
+	return true, backend.ProviderKeyMarkMatches(name, owner), nil
+}
+
+// requireVaultKeyOwned refuses to change the vault key at name when another
+// owner holds it; a missing key is left to the caller.
+func (b *Backend) requireVaultKeyOwned(ctx context.Context, name string) error {
+	exists, owned, err := b.vaultKeyOwned(ctx, name)
+	if err != nil {
+		return err
+	}
+	if exists && !owned {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: name + ": key carries no owner mark of its tenant"}
+	}
+	return nil
+}
+
 // ownerTags returns the Key Vault tags recording the owner mark of
 // tenantID: the mark, not the key's name, makes a key a tenant's. System
 // keys carry no mark.
@@ -1194,6 +1233,10 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+
+	if err := b.requireVaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
 		return err
 	}
 
