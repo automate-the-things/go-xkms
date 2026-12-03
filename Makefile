@@ -1219,7 +1219,11 @@ test-noui:
 # rest (scripts/unit-shards.sh). unit-test-shards-check proves the shards'
 # union equals `go list ./...` with no package twice. unit-coverage-gate merges
 # the numbered shards' profiles over test-go's scope (unit-test-pkgs) and fails
-# below COVERAGE_THRESHOLD, as make coverage does.
+# below COVERAGE_THRESHOLD, as make coverage does. Its advisory per-package
+# report reads that merged profile and runs no test: UNIT_TAGS already carry
+# tpm_simulator and pkcs11, the configurations coverage-packages re-ran. The
+# one configuration no shard covers, FIPS mode (GODEBUG=fips140=on over
+# pkg/crypto/fips), stays out of this report; make coverage-fips measures it.
 #
 # The named shards run what `make test` ran beside test-go: nofrost and noui
 # (their own tag sets), web (test-scripts, test-web, check-wailsjs). test-pkcs11
@@ -1299,12 +1303,13 @@ unit-test-shard-stubs:
 unit-coverage-gate:
 	@mkdir -p $(UNIT_SHARD_DIR)
 	@for n in $(UNIT_SHARDS); do [ -s $(UNIT_SHARD_DIR)/unit-$$n.out ] || { echo "no profile for unit shard $$n ($(UNIT_SHARD_DIR)/unit-$$n.out)"; exit 1; }; done
-	@$(MAKE) --no-print-directory -s unit-test-pkgs > $(UNIT_SHARD_DIR)/scope.pkgs
+	@mkdir -p $(UNIT_SHARD_DIR) && $(MAKE) --no-print-directory -s unit-test-pkgs > $(UNIT_SHARD_DIR)/scope.pkgs
 	@bash scripts/unit-shards.sh merge $(COVERAGE_FILE) $(UNIT_SHARD_DIR)/scope.pkgs $(foreach n,$(UNIT_SHARDS),$(UNIT_SHARD_DIR)/unit-$(n).out)
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
-	@$(MAKE) --no-print-directory coverage-threshold-report || echo "per-package report is non-blocking (#704)"
+	@echo "$(CYAN)→ Per-package coverage report (90% threshold, merged unit shard profile)...$(RESET)"
+	@bash scripts/check-coverage.sh 90 "$(COVERAGE_FILE)" || echo "per-package report is non-blocking (#704)"
 
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
