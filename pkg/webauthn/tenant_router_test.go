@@ -18,10 +18,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/descope/virtualwebauthn"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -313,6 +315,33 @@ func TestTenantRouter_HostMismatchDecoyHidesTenantExistence(t *testing.T) {
 		require.Error(t, err, "tenant %q: host-mismatch session found on the unmapped route", tenant)
 		_, err = mismatchSvc.sessions.Get(ctx, unmappedSession)
 		require.Error(t, err, "tenant %q: unmapped session found on the host-mismatch route", tenant)
+	}
+}
+
+// An unknown-tenant decoy session must not retain the caller's tenant
+// string: an unauthenticated login can name one near the request-size
+// limit, and the session cap alone would then let probes pin gigabytes.
+// The unknown-tenant answer itself is unchanged: stable per tenant.
+func TestTenantRouter_DecoySessionKeyIsBounded(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	huge := strings.Repeat("t", 64<<10)
+	for _, route := range []struct{ host, tenant string }{
+		{"example.com", huge},
+		{routerTestHostB, huge},
+	} {
+		svc, err := f.router.ForRequest(ctx, route.host, route.tenant)
+		require.NoError(t, err)
+		_, sessionID, err := svc.BeginLoginForEmail(ctx, "nobody@example.com")
+		require.NoError(t, err)
+		_, err = svc.sessions.Get(ctx, sessionID)
+		require.NoError(t, err, "the decoy session is still found on its route")
+	}
+	f.router.decoySessions.mu.RLock()
+	defer f.router.decoySessions.mu.RUnlock()
+	require.Len(t, f.router.decoySessions.sessions, 2)
+	for key := range f.router.decoySessions.sessions {
+		assert.LessOrEqual(t, len(key), 256, "decoy session key retains the caller's tenant string")
 	}
 }
 
