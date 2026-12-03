@@ -202,5 +202,14 @@ func TestMapAttestationAppraisalError_StoreWithheld(t *testing.T) {
 	assert.Equal(t, appraisal.ErrStoreUnavailable.Error(), st.Message())
 }
 
+func TestMapAttestationAppraisalError_SignerRefusalHidesKeyID(t *testing.T) {
+	refused := &appraisal.SignerRefusedError{Repository: "acme/app", KeyID: "app-signing-key", Cause: errors.New("signature does not verify")}
+	err := &appraisal.ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused}
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.InvalidArgument, st.Code())
+	assert.NotContains(t, st.Message(), "app-signing-key")
+	assert.Contains(t, st.Message(), "acme/app")
+}
+
 // errDAOBackend stands for a storage backend's own failure text.
 var errDAOBackend = errors.New("dao: bucket page 4711 checksum mismatch")

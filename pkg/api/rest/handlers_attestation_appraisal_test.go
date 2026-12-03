@@ -324,6 +324,17 @@ func TestAttestationAppraisalREST_StoreErrorWithheld(t *testing.T) {
 	}
 }
 
+func TestAttestationAppraisalREST_SignerRefusalHidesKeyID(t *testing.T) {
+	refused := &appraisal.SignerRefusedError{Repository: "acme/app", KeyID: "app-signing-key", Cause: errors.New("signature does not verify")}
+	err := &appraisal.ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused}
+	rec := httptest.NewRecorder()
+	respondAppraisal[any](rec, nil, err, http.StatusOK)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, "app-signing-key")
+	assert.Contains(t, body, "acme/app")
+}
+
 // TestAttestationAppraisalREST_EvidenceAboveTheDefaultBound proves the
 // appraise route takes the bulk body bound on the server's mount
 // (BindRoute, which the unified REST and QUIC listeners share): a valid
