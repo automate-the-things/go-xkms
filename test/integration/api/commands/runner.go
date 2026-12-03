@@ -184,7 +184,7 @@ func (r *TestRunner) RequireCLI(t *testing.T) {
 }
 
 // RunCommand executes a CLI command and returns stdout, stderr, and error
-func (r *TestRunner) RunCommand(t *testing.T, args ...string) (string, string, error) {
+func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, error) {
 	t.Helper()
 
 	cmd := exec.Command(r.CLIBinPath, args...)
@@ -196,12 +196,37 @@ func (r *TestRunner) RunCommand(t *testing.T, args ...string) (string, string, e
 	err := cmd.Run()
 
 	if r.Verbose {
-		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(args, " "))
+		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
 		t.Logf("Stdout: %s", stdout.String())
 		t.Logf("Stderr: %s", stderr.String())
 	}
 
 	return stdout.String(), stderr.String(), err
+}
+
+// secretFlags are the CLI flags whose values are credentials; verbose logs
+// show the flag name and a placeholder instead of the value.
+var secretFlags = []string{"--token", "--password", "--pin", "--so-pin", "--secret"}
+
+// redactArgs returns a copy of args with every credential flag value
+// replaced, in both the "--flag value" and the "--flag=value" form.
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out); i++ {
+		for _, flag := range secretFlags {
+			if out[i] == flag && i+1 < len(out) {
+				out[i+1] = "[REDACTED]"
+				i++
+				break
+			}
+			if strings.HasPrefix(out[i], flag+"=") {
+				out[i] = flag + "=[REDACTED]"
+				break
+			}
+		}
+	}
+	return out
 }
 
 // RunCommandWithProtocol executes a CLI command with a specific protocol
