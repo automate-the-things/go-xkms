@@ -2064,7 +2064,8 @@ jobs:
   # under -race the password-vault packages (pkg/api/mcp, pkg/api/rest) each
   # peak near 7 GB (#1389), so they sit in shards 1 and 2. The named shards run
   # what make test ran beside the Go suite (test-nofrost, test-noui; web:
-  # test-scripts, test-web, check-wailsjs). The matrix lists UNIT_SHARDS and
+  # test-scripts, test-web, check-wailsjs; stubs: the negated-tag fail-closed
+  # tests, UNIT_STUB_PKGS). The matrix lists UNIT_SHARDS and
   # UNIT_NAMED_SHARDS (pinned by internal/buildgates/unit_shards_test.go).
   # PR tier, as the image job: on a docs-only PR its steps skip.
   # Routing: the image job's (ruling 1024), since the steps run in the
@@ -2074,7 +2075,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, nofrost, noui, web]
+        shard: [1, 2, 3, 4, 5, nofrost, noui, web, stubs]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
     needs: [preflight, ci-images]
     if: ${{ needs.preflight.outputs.verdict == 'run' }}
@@ -2138,7 +2139,7 @@ jobs:
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make unit-test-shard-$SHARD GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Keep the shard's coverage profile
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && !contains(fromJSON('["nofrost","noui","web"]'), matrix.shard) }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && !contains(fromJSON('["nofrost","noui","web","stubs"]'), matrix.shard) }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: unit-coverage-${{ matrix.shard }}
