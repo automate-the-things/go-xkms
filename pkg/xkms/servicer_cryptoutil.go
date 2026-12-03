@@ -152,6 +152,9 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	// and keeps its error in its result, even when every item is refused.
 	results := make([]transport.DecryptBatchResult, len(req.Items))
 	var firstDenial error
+	// charged marks the items the run admitted once any item is refused:
+	// only those are charged to the key's usage count.
+	var charged []bool
 	run := func() (string, error) {
 		used := make([]uint32, 0, len(req.Items))
 		denials := make([]error, len(req.Items))
@@ -195,6 +198,12 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		}
 		for i, r := range results {
 			if denials[i] != nil {
+				if charged == nil {
+					charged = make([]bool, len(results))
+					for j := range charged {
+						charged[j] = denials[j] == nil
+					}
+				}
 				outcome, reason, _ := keyUseDecision(denials[i])
 				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
 					return "", err
@@ -207,7 +216,8 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		}
 		return keyVersionList(used...), nil
 	}
-	if err := s.gateKeyUse(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, make([]uint64, len(req.Items))...); err != nil {
+	admitted := func() []bool { return charged }
+	if err := s.gateKeyUses(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
 		// Only the run's own denial, returned by the gate as is, is kept.
 		if firstDenial == nil || err != firstDenial {
 			return nil, err

@@ -263,6 +263,14 @@ func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypo
 // event is written, under the record's lock, so a failed audit write neither
 // charges the key nor returns a result.
 func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, known *keyUse, run keyUseRun, sizes ...uint64) error {
+	return s.gateKeyUses(ctx, k, op, selected, known, run, nil, sizes...)
+}
+
+// gateKeyUses is gateKeyUse for a run of several uses, one per size, some
+// of which the run itself may refuse: admitted, called once the run is
+// done, reports which uses ran (nil: every use did). A refused use is
+// audited by the run as a denial of its own and is not charged.
+func (s *XKMSService) gateKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, known *keyUse, run keyUseRun, admitted func() []bool, sizes ...uint64) error {
 	// No backend operation, not even a trial one, runs while no audit sink
 	// is configured: its use could never be recorded.
 	if s.keyUseAudit.load() == nil {
@@ -319,7 +327,7 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 	if store := s.keyPolicies.load(); store == nil {
 		_, err = finish(nil)
 	} else {
-		err = s.admitKeyDecision(ctx, store, k, op, finish, sizes...)
+		err = s.admitKeyDecision(ctx, store, k, op, finish, admitted, sizes...)
 	}
 	if err != nil || after == nil {
 		return err
@@ -331,7 +339,7 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 // admitKeyDecision is the per-key policy gate's decision for one use of k;
 // finish audits the decision (running the use when allowed) and reports
 // whether the use may be charged.
-func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, finish func(decision error) (bool, error), sizes ...uint64) error {
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, finish func(decision error) (bool, error), admitted func() []bool, sizes ...uint64) error {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -381,6 +389,23 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 	charge, err := finish(decision)
 	if !charge {
 		return err
+	}
+	if admitted != nil {
+		if mask := admitted(); mask != nil {
+			// Some uses were refused inside the run: each is a denial of
+			// its own and is not charged, so the record is charged again,
+			// from its stored state, with the admitted uses only.
+			var loadErr error
+			if rec, _, loadErr = store.Load(ctx, k.tenant, k.backendName, k.keyID); loadErr != nil {
+				return loadErr
+			}
+			rec.Material(k.record.Current)
+			for i, n := range sizes {
+				if i < len(mask) && mask[i] {
+					rec.Use(op, n, now)
+				}
+			}
+		}
 	}
 	if putErr := store.Put(ctx, k.tenant, rec); putErr != nil {
 		return putErr
