@@ -99,6 +99,10 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		// Only this process reaches the embedded servicer, so a key use
 		// that binds no identity is the local service's.
 		LocalService: true,
+		// The host's sink is part of the construction, so the singleton is
+		// never visible without it; with none, every key use fails closed
+		// with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: cfg.KeyUseAudit,
 	}); err != nil {
 		return nil, err
 	}
@@ -107,11 +111,6 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	svc, err := pkgxkms.Get()
 	if err != nil {
 		return nil, err
-	}
-	// The host's sink is installed as given; with none, every key use fails
-	// closed with ErrKeyUseAuditNotConfigured.
-	if cfg.KeyUseAudit != nil {
-		svc.SetKeyUseAuditLogger(cfg.KeyUseAudit)
 	}
 	return svc, nil
 }
