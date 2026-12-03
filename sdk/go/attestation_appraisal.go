@@ -140,12 +140,10 @@ type (
 	SignReleaseCoRIMResponse = pkgxkms.SignReleaseCoRIMResponse
 )
 
-// SignCoRIM signs an unsigned CoRIM (CBOR) with any crypto.Signer under a
-// COSE algorithm; the result verifies with refvalue.VerifySigned.
-var SignCoRIM = refvalue.Sign
-
+// A release CoRIM is signed by the server with the repository's key through
+// Client.SignReleaseCoRIM; the SDK exports no local signer.
 var (
-	// ErrCoRIMNilSigner reports a SignCoRIM call without a signer.
+	// ErrCoRIMNilSigner reports a CoRIM signing call without a signer.
 	ErrCoRIMNilSigner = refvalue.ErrNilSigner
 	// ErrCoRIMUnsupportedKey reports a signer key COSE cannot sign with.
 	ErrCoRIMUnsupportedKey = refvalue.ErrUnsupportedKey
