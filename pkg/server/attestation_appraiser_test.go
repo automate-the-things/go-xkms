@@ -60,6 +60,20 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 	require.NotNil(t, svc)
 	ctx := context.Background()
 
+	// Before the tenant has its release key, a repository-signed CoRIM is a
+	// stable failed-precondition answer, not an internal error.
+	early, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	earlySigned, err := appraisaltest.SignCoRIM(appraisaltest.PCRValues(0, 7), early, nil)
+	require.NoError(t, err)
+	_, err = svc.PutAttestationReferenceValues(ctx, &appraisal.PutReferenceValuesRequest{
+		Name: "no-release-key", Repository: "acme/app", SignedCoRIM: earlySigned,
+	})
+	require.Error(t, err)
+	class, ok := apierrors.AttestationAppraisalClassOf(err)
+	require.True(t, ok, "%v must classify", err)
+	assert.Equal(t, apierrors.ClassFailedPrecondition, class)
+
 	resp, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
@@ -96,29 +110,6 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.
-func TestServer_RepositoryCoRIMWithoutReleaseKey(t *testing.T) {
-	cfg := createMinimalConfig(t)
-	cfg.CA = testFirstBootCAConfig()
-	srv, err := New(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
-	svc := srv.XKMSService()
-	require.NotNil(t, svc)
-	ctx := context.Background()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	signed, err := appraisaltest.SignCoRIM(appraisaltest.PCRValues(0, 7), key, nil)
-	require.NoError(t, err)
-	_, err = svc.PutAttestationReferenceValues(ctx, &appraisal.PutReferenceValuesRequest{
-		Name: "baseline", Repository: "acme/app", SignedCoRIM: signed,
-	})
-	require.Error(t, err)
-	class, ok := apierrors.AttestationAppraisalClassOf(err)
-	require.True(t, ok, "%v must classify", err)
-	assert.Equal(t, apierrors.ClassFailedPrecondition, class)
-}
-
 // TestServer_AppraisesAnAllowedAndroidApplication drives server.New's
 // composed Appraiser: the configured per-tenant Android application
 // allow-list admits the fixture application, and a server without one
