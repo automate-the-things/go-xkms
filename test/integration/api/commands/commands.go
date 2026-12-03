@@ -134,6 +134,11 @@ type CommandDefinition struct {
 	// material); an error fails the cell.
 	VerifyOutput func(workDir string) error
 
+	// VerifyStdout, when set, checks a passing command's stdout against the
+	// files of the run's work dir (e.g. tls get prints the seeded
+	// certificate); an error fails the cell.
+	VerifyStdout func(workDir, stdout string) error
+
 	// ExpectedOutputContains are strings that should be in successful output
 	ExpectedOutputContains []string
 
@@ -557,19 +562,33 @@ func CertCommands() []CommandDefinition {
 
 // TLSCommands returns TLS-related commands
 func TLSCommands() []CommandDefinition {
-	return []CommandDefinition{
-		{
-			Name:            "tls-cert",
-			Category:        CategoryTLS,
-			Command:         []string{"tls", "cert"},
-			Description:     "Get TLS certificate bundle",
+	leaf := MatrixWorkDir + "/" + matrixTLSLeafFile
+	ca := MatrixWorkDir + "/" + matrixTLSCAFile
+	server := func(name, desc string, command []string, setup []string, args ...ArgDefinition) CommandDefinition {
+		return CommandDefinition{
+			Name: name, Category: CategoryTLS,
+			Command:         command,
+			Description:     desc,
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
 			RequiresServer:  true,
-			RequiredArgs: []ArgDefinition{
-				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
-			},
-		},
+			RequiresSetup:   len(setup) > 0,
+			SetupSteps:      setup,
+			RequiredArgs:    args,
+		}
+	}
+	return []CommandDefinition{
+		// The runner seeds a CA and a leaf it signed; the TLS key stores
+		// both, and tls get must return exactly them.
+		server("tls-cert-save", "Store the seeded TLS leaf certificate", []string{"cert", "save"}, nil,
+			keyIDArg(matrixTLSKey), fileArg(leaf, "TLS leaf certificate file")),
+		server("tls-chain-save", "Store the seeded TLS chain (leaf, CA)", []string{"cert", "save-chain"},
+			[]string{"tls-cert-save"},
+			keyIDArg(matrixTLSKey), fileArg(leaf, "TLS chain leaf file"), fileArg(ca, "TLS chain CA file")),
+		withVerifyStdout(server("tls-get", "Get the TLS certificate and chain", []string{"tls", "get"},
+			[]string{"tls-cert-save", "tls-chain-save"}, keyIDArg(matrixTLSKey)), VerifyTLSGetOutput),
+		server("tls-cert-delete", "Delete the seeded TLS certificate", []string{"cert", "delete"},
+			[]string{"tls-cert-save"}, keyIDArg(matrixTLSKey)),
 	}
 }
 
