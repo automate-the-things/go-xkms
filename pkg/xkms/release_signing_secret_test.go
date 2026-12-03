@@ -60,7 +60,7 @@ func TestRepositorySigner_HoldsNoPrivateKey(t *testing.T) {
 	b, name, err := svc.resolveTenantBackendWithName("software", "tenant-a")
 	require.NoError(t, err)
 	owner := recordTenant("tenant-a")
-	k, err := svc.resolveKeyOf(ctx, b, name, appraisal.ReleaseSigningKeyID, &owner)
+	k, err := svc.resolveKeyOf(ctx, b, name, appraisal.ReleaseSigningKeyID, owner)
 	require.NoError(t, err)
 	cur, err := k.current()
 	require.NoError(t, err)
