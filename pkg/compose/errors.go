@@ -61,6 +61,11 @@ const (
 	// each rotated key has and which one is current (pkg/keyversion).
 	FeatureKeyVersions Feature = "key-versions"
 
+	// FeatureAttestationAppraisal is the attestation appraiser and its
+	// store: the signing-key verbs and release-CoRIM signing resolve their
+	// keys through it (pkg/attestation/appraisal).
+	FeatureAttestationAppraisal Feature = "attestation-appraisal"
+
 	// FeatureKeyPolicies is the key-policy record store: each key's status,
 	// metadata, access and rotation policies and AEAD usage limits
 	// (pkg/keypolicy).
