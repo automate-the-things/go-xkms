@@ -2134,11 +2134,12 @@ func TestParseKeyAttestation_UserAuthenticationAbsent(t *testing.T) {
 	}
 }
 
-// TestParseKeyAttestation_MalformedAuthTimeoutStillPresent checks that an
-// authTimeout whose content is not an INTEGER still reads as a timeout claim:
-// treating it as absent would read a timed key as one that needs a fresh
-// authentication on every use.
-func TestParseKeyAttestation_MalformedAuthTimeoutStillPresent(t *testing.T) {
+// TestParseKeyAttestation_MalformedAuthTimeoutRefused checks that an
+// authTimeout whose content is not an INTEGER fails the parse: reading it as
+// absent would make a timed key look per-use, and reading it as a zero
+// would report a timeout the evidence never supplied. A valid, explicitly
+// encoded zero still parses as a present zero-second timeout.
+func TestParseKeyAttestation_MalformedAuthTimeoutRefused(t *testing.T) {
 	body, err := asn1.Marshal([]byte("not-an-integer"))
 	if err != nil {
 		t.Fatalf("marshal body: %v", err)
@@ -2155,13 +2156,27 @@ func TestParseKeyAttestation_MalformedAuthTimeoutStillPresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build extension: %v", err)
 	}
-
 	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
-	if err != nil {
-		t.Fatalf("parse extension: %v", err)
+	if !errors.Is(err, ErrExtensionParseFailed) {
+		t.Fatalf("malformed authTimeout: err = %v (desc %+v), want ErrExtensionParseFailed", err, desc)
 	}
-	if !desc.TeeEnforced.HasAuthTimeout {
-		t.Error("teeEnforced authTimeout read as absent, want present")
+
+	zero, err := marshalExplicitInt(tagAuthTimeout, 0)
+	if err != nil {
+		t.Fatalf("marshal zero authTimeout: %v", err)
+	}
+	extBytes, err = buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("zero-timeout"), []byte("unique-id"), nil, zero)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err = ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("valid zero authTimeout: %v", err)
+	}
+	if !desc.TeeEnforced.HasAuthTimeout || desc.TeeEnforced.AuthTimeout != 0 {
+		t.Errorf("valid zero authTimeout = %d (present %v), want 0 (present)",
+			desc.TeeEnforced.AuthTimeout, desc.TeeEnforced.HasAuthTimeout)
 	}
 }
 
