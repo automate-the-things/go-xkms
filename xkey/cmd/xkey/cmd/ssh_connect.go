@@ -208,7 +208,8 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 		if p.KeyScope != "" {
 			r.KeyScope = p.KeyScope
 		}
-		if p.KeyOwner != "" {
+		// An explicit --key-owner wins over the profile's owner.
+		if r.KeyOwner == "" && p.KeyOwner != "" {
 			r.KeyOwner = p.KeyOwner
 		}
 	}
