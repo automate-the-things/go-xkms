@@ -1483,7 +1483,7 @@ func (s *Server) handleAsymmetricDecrypt(ctx context.Context, req *JSONRPCReques
 // handleCopyKey handles copying a key from one backend to another
 func (s *Server) handleCopyKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	var params CopyKeyParams
-	if err := decodeParams(req, &params); err != nil {
+	if err := decodeTenantlessParams(req, &params); err != nil {
 		return nil, err
 	}
 
@@ -1518,10 +1518,7 @@ func (s *Server) handleCopyKey(ctx context.Context, req *JSONRPCRequest) (interf
 	// name a key ID that resolves in another tenant's store. Both ends are the
 	// caller's own tenant -- there are no cross-tenant copies on this
 	// transport, so a request naming a tenant of its own is refused rather
-	// than acted on (go-xkms#222).
-	if err := rejectSuppliedTenant(params.TenantID); err != nil {
-		return nil, err
-	}
+	// than acted on (go-xkms#222); decodeTenantlessParams does that above.
 
 	resp, err := s.xkmsService.CopyKey(ctx, &transport.CopyKeyRequest{
 		SourceBackend: params.SourceBackend,
