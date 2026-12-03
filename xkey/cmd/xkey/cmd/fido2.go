@@ -1979,7 +1979,7 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 
 	xkms.Reset()
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity),
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity),
 		Datastore:      keyStorage,
 		DefaultBackend: "software",
 	}); err != nil {

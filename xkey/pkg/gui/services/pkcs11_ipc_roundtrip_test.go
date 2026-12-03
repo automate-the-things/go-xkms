@@ -73,7 +73,7 @@ func newIPCRoundTrip(t *testing.T) *ipcRoundTrip {
 	t.Helper()
 
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity)}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(1024)}))
 	t.Cleanup(xkms.Reset)
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)

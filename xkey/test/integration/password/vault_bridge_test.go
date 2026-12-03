@@ -158,7 +158,7 @@ func registerCertificateKey(t *testing.T, keyID string) {
 	t.Helper()
 	ctx := context.Background()
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity), Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(1024), Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend}))
 	t.Cleanup(xkms.Reset)
 	b, err := xkms.GetBackend(bridgeBackend)
 	require.NoError(t, err)
