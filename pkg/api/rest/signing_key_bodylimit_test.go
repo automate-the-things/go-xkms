@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -30,7 +32,7 @@ import (
 
 const signReleaseCoRIMPath = "/api/v1/attestation/signing-keys/sign"
 
-func signingKeyServer(t *testing.T, rbac auth.RBACClient) *Server {
+func signingKeyServer(t *testing.T, rbac qrdbtransport.RBACClient) *Server {
 	t.Helper()
 	server, err := NewServer(&Config{
 		Authenticator:  auth.NewNoOpAuthenticator(),
