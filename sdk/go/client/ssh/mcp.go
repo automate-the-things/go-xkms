@@ -457,11 +457,11 @@ func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string
 	}, &result); err != nil {
 		return nil, err
 	}
-	return &gossh.Signature{
+	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{
 		Format: result.Format,
 		Blob:   result.Blob,
 		Rest:   result.Rest,
-	}, nil
+	})
 }
 
 // ----------------------------------------------------------------------------

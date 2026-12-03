@@ -103,3 +103,19 @@ func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorit
 	}
 	return nil, &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: keyType}
 }
+
+// checkRemoteSignature verifies a signature a remote signer (REST, gRPC or
+// MCP) received: when an algorithm was requested, the server must have
+// signed with exactly that algorithm. A server that answers an rsa-sha2-256
+// request with an ssh-rsa (SHA-1) signature is refused with
+// *UnsupportedSignatureAlgorithmError rather than handed to the SSH client.
+func checkRemoteSignature(pub gossh.PublicKey, algorithm string, sig *gossh.Signature) (*gossh.Signature, error) {
+	if algorithm == "" || sig.Format == algorithm {
+		return sig, nil
+	}
+	keyType := ""
+	if pub != nil {
+		keyType = pub.Type()
+	}
+	return nil, &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: keyType}
+}
