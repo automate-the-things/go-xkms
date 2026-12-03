@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -66,4 +67,22 @@ func TestKeyUseAudit_FailedWriteLeavesNoSavedSignature(t *testing.T) {
 	_, _, err = software.SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: "unaudited-blob"})
 	var notFound *store.ErrSignatureNotFound
 	assert.ErrorAs(t, err, &notFound, "a signature without an audit event was saved")
+}
+
+// TestKeyUseHelpers_CBCDecryptAfterRotationIsRefused checks that the
+// Decrypt helper never tries unauthenticated CBC ciphertext against several
+// versions: after a rotation leaves two versions enabled, the decrypt is
+// refused with a typed error instead of decrypting under a guessed version.
+func TestKeyUseHelpers_CBCDecryptAfterRotationIsRefused(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	genKey(t, svc, "", "helper-cbc", "aes-256-gcm", 0)
+	sealed, err := Encrypt(ctx, "software:::helper-cbc", []byte("block cipher text"), &types.EncryptOptions{Mode: types.CipherModeCBCPad})
+	require.NoError(t, err)
+	rotate(t, svc, "", "helper-cbc")
+
+	pt, err := Decrypt(ctx, "software:::helper-cbc", sealed, &types.DecryptOptions{Mode: types.CipherModeCBCPad})
+	var required *keyversion.KeyVersionRequiredError
+	require.ErrorAs(t, err, &required)
+	assert.Empty(t, pt)
 }
