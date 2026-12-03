@@ -1345,10 +1345,10 @@ func (b *Backend) Client() KMSClient {
 // call this method again after construction; they hold the resolved name
 // directly instead.
 func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (string, error) {
-	if cached, ok := b.versionCache.Load(keyID); ok {
-		return cached.(string), nil
-	}
-
+	// The owner label is read on every call, even when the version name is
+	// cached: an operator may remove or correct it, and a new handle must not
+	// outlive that change.
+	//
 	// Only a gRPC NotFound status -- Cloud KMS's signal that the crypto key
 	// resource genuinely does not exist -- is reported as ErrKeyNotFound.
 	// Any other failure (throttling, a transport fault, an IAM/authorization
@@ -1365,6 +1365,9 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 	}
 	if err := checkOwner(keyID, cryptoKey); err != nil {
 		return "", err
+	}
+	if cached, ok := b.versionCache.Load(keyID); ok {
+		return cached.(string), nil
 	}
 
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
