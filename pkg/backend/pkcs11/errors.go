@@ -19,6 +19,9 @@ import (
 	"errors"
 
 	"github.com/miekg/pkcs11"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 var (
@@ -121,4 +124,16 @@ var (
 func isCKR(err error, code uint) bool {
 	var ckErr pkcs11.Error
 	return errors.As(err, &ckErr) && ckErr == pkcs11.Error(code)
+}
+
+// signInitError wraps a C_SignInit failure. A token that does not support
+// the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
+// algorithm, not failed to sign, so that result also matches
+// backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
+func signInitError(msg string, err error) error {
+	wrapped := &errs.Wrapped{Msg: msg, Err: err}
+	if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {
+		return &errs.Joined{Lead: wrapped, Cause: backend.ErrInvalidAlgorithm}
+	}
+	return wrapped
 }
