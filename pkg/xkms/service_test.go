@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
@@ -306,6 +307,7 @@ func setupService(t *testing.T) (*mockKeyStore, *mockKeyStore) {
 	pkcs11 := newMockKeyStore("pkcs11")
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"pkcs11":   pkcs11,
@@ -350,6 +352,7 @@ func TestInitialize_Success(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -373,6 +376,7 @@ func TestInitialize_EmptyBackends(t *testing.T) {
 	Reset()
 
 	config := &ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{},
 		DefaultBackend: "software",
 	}
@@ -387,6 +391,7 @@ func TestInitialize_InvalidDefaultBackend(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -404,6 +409,7 @@ func TestInitialize_DefaultToFirstBackend(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -438,7 +444,7 @@ func TestInitialize_DefaultBackendPrefersSoftware(t *testing.T) {
 			backends[name] = newMockKeyStore(name)
 		}
 
-		require.NoError(t, Initialize(&ServiceConfig{Backends: backends}))
+		require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: backends}))
 		require.Equal(t, "software", service.DefaultBackendName(),
 			"restart %d resolved a different default backend", i)
 	}
@@ -461,7 +467,7 @@ func TestInitialize_DefaultBackendFallsBackToFirstNameSorted(t *testing.T) {
 			backends[name] = newMockKeyStore(name)
 		}
 
-		require.NoError(t, Initialize(&ServiceConfig{Backends: backends}))
+		require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: backends}))
 		require.Equal(t, "aws-kms", service.DefaultBackendName(),
 			"restart %d resolved a different default backend", i)
 	}
@@ -475,6 +481,7 @@ func TestInitialize_ConfiguredDefaultBackendWins(t *testing.T) {
 	Reset()
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"aws-kms":  newMockKeyStore("aws-kms"),
 			"software": newMockKeyStore("software"),
@@ -495,6 +502,7 @@ func TestInitialize_MissingConfiguredDefaultFailsClosed(t *testing.T) {
 	Reset()
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"aws-kms":  newMockKeyStore("aws-kms"),
 			"software": newMockKeyStore("software"),
@@ -513,6 +521,7 @@ func TestInitialize_OnlyOnce(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	config1 := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -525,6 +534,7 @@ func TestInitialize_OnlyOnce(t *testing.T) {
 	// Second initialization should succeed (idempotent)
 	pkcs11 := newMockKeyStore("pkcs11")
 	config2 := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"pkcs11": pkcs11,
 		},
@@ -610,6 +620,7 @@ func TestKeyProviders_Success(t *testing.T) {
 
 	mockProvider := newMockKeyStore("pkcs8")
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newMockKeyStore("software"),
 		},
@@ -646,6 +657,7 @@ func TestKeyProviders_NilMap(t *testing.T) {
 	t.Cleanup(func() { Reset() })
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newMockKeyStore("software"),
 		},
@@ -664,6 +676,7 @@ func TestGetKeyProvider_Success(t *testing.T) {
 
 	mockProvider := newMockKeyStore("pkcs8")
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newMockKeyStore("software"),
 		},
@@ -685,6 +698,7 @@ func TestGetKeyProvider_NotFound(t *testing.T) {
 	t.Cleanup(func() { Reset() })
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newMockKeyStore("software"),
 		},
@@ -1196,6 +1210,7 @@ func setupSealerService(t *testing.T) (*mockKeyStore, *mockKeyStore) {
 	pkcs11 := newMockKeyStoreWithSealer("pkcs11", types.BackendTypePKCS11)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"pkcs11":   pkcs11,
@@ -1814,6 +1829,7 @@ func setupExtendedService(t *testing.T) (*mockExtendedKeyStore, *mockExtendedKey
 	pkcs11 := newMockExtendedKeyStore(t, "pkcs11", types.BackendTypePKCS11)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"pkcs11":   pkcs11,

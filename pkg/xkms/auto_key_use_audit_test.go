@@ -24,20 +24,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 )
 
-// withoutDefaultKeyUseAudit clears the TestMain default sink for one test so
-// it sees what a host binary (no TestMain) sees.
-func withoutDefaultKeyUseAudit(t *testing.T) {
-	t.Helper()
-	SetDefaultKeyUseAuditLogger(nil)
-	t.Cleanup(func() { SetDefaultKeyUseAuditLogger(audittest.Discard{}) })
-}
-
 // TestAutoInitialize_NoKeyUseAuditFailsClosed pins that an AutoInitialize
 // host that names no key-use audit sink gets none: the library never swaps
 // in a private sink the host cannot read, so each key use fails closed with
 // ErrKeyUseAuditNotConfigured until the host wires its own.
 func TestAutoInitialize_NoKeyUseAuditFailsClosed(t *testing.T) {
-	withoutDefaultKeyUseAudit(t)
 	Reset()
 	t.Cleanup(func() { Reset() })
 
@@ -54,7 +45,6 @@ func TestAutoInitialize_NoKeyUseAuditFailsClosed(t *testing.T) {
 // TestAutoInitialize_KeyUseAuditSinkReceivesEvents pins that a sink named in
 // AutoConfig receives the key-use decisions.
 func TestAutoInitialize_KeyUseAuditSinkReceivesEvents(t *testing.T) {
-	withoutDefaultKeyUseAudit(t)
 	Reset()
 	t.Cleanup(func() { Reset() })
 
@@ -73,7 +63,6 @@ func TestAutoInitialize_KeyUseAuditSinkReceivesEvents(t *testing.T) {
 // AutoInitialize with another sink neither redirects nor duplicates the
 // running service's key-use audit trail.
 func TestAutoInitialize_RepeatedCallKeepsFirstSink(t *testing.T) {
-	withoutDefaultKeyUseAudit(t)
 	Reset()
 	t.Cleanup(func() { Reset() })
 

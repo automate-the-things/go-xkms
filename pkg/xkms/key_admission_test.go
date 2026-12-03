@@ -339,7 +339,7 @@ func nonExtractableService(t *testing.T, wrapper *nonExtractableBackend) *XKMSSe
 	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
 	wrapper.Backend = b
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)
