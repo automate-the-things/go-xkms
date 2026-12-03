@@ -59,7 +59,7 @@ RUN . /tmp/tool-pins.sh && \
 # every module cmd/gosec imports.
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/gosec && cd /tmp/gosec && go mod init gosec-build && \
-    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} && \
+    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
