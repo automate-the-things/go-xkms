@@ -44,7 +44,7 @@ the sdk/go client method named below; `-o json` prints the response as JSON.
 
 | Verb | Usage | Client call | Permission |
 |---|---|---|---|
-| sign | `xkmsctl key signing-key sign <repository> <corim-file> [--out <file>]` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
+| sign | `xkmsctl key signing-key sign <repository> <corim-file>` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
 | set | `xkmsctl key signing-key set <repository> <key-id> [--key-backend <b>]` | `SetSigningKeyBinding` | `attestation_signing_keys:bind` |
 | get | `xkmsctl key signing-key get <repository>` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
 | list | `xkmsctl key signing-key list` | `ListSigningKeyBindings` | `attestation_signing_keys:list` |
