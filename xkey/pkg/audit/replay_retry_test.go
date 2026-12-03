@@ -2,6 +2,8 @@ package audit
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,6 +39,40 @@ func TestQRDBStore_RefusesWritesBeyondThePendingBound(t *testing.T) {
 	store.KeepInMemory()
 	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k4", true, nil, 1))
 	require.Empty(t, store.pending)
+}
+
+// A persistent file sink holds every event it accepts, so the store keeps no
+// replay copy for it: writes beyond the pending bound succeed, whether the
+// file sink is the first sink or the one the startup ring moved into.
+func TestQRDBStore_FileSinkWritesBeyondThePendingBound(t *testing.T) {
+	newFile := func(t *testing.T) xkms.QRDBNodeAuditLogger {
+		t.Helper()
+		file, err := xkms.NewQRDBAuditFileLogger(filepath.Join(t.TempDir(), "audit.log"))
+		require.NoError(t, err)
+		return file
+	}
+	writeBeyond := func(t *testing.T, store *QRDBStore) {
+		t.Helper()
+		store.pendingLimit = 3
+		for i := 0; i < 2*store.pendingLimit; i++ {
+			require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", fmt.Sprintf("k%d", i), true, nil, 1))
+		}
+		require.Empty(t, store.pending, "a file sink needs no replay copy")
+	}
+
+	t.Run("first sink", func(t *testing.T) {
+		store, err := NewQRDBStore(newFile(t))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		writeBeyond(t, store)
+	})
+	t.Run("moved from the startup ring", func(t *testing.T) {
+		store := startupStore(t)
+		require.NotEmpty(t, store.pending, "the startup ring tracks its events")
+		require.NoError(t, store.MoveTo(newFile(t)))
+		t.Cleanup(func() { _ = store.Close() })
+		writeBeyond(t, store)
+	})
 }
 
 // countByResource walks the whole sink and counts the events per resource.
