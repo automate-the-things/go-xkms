@@ -1785,7 +1785,7 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		}
 		sealed, err = encrypter.Encrypt(data, opts)
 		return err
-	})
+	}, uint64(len(data)))
 	if err != nil {
 		return nil, err
 	}
