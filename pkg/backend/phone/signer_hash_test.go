@@ -107,7 +107,15 @@ func TestPhoneSigner_RefusesOtherPadding(t *testing.T) {
 	sender := &mockSender{
 		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
 			sent = append(sent, "request")
-			return mockSuccessResponse(pairingproto.LocalSignResult{Signature: []byte("sig")}), nil
+			raw, err := json.Marshal(req.Params)
+			if err != nil {
+				return nil, err
+			}
+			var params pairingproto.LocalSignParams
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, err
+			}
+			return mockSuccessResponse(pairingproto.LocalSignResult{Signature: []byte("sig"), Algorithm: params.Algorithm}), nil
 		},
 	}
 	b := newTestBackend(t, sender)
