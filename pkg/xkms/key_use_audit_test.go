@@ -269,6 +269,23 @@ func TestKeyUseAudit_NoPolicyStoreNoSinkFailsTheUse(t *testing.T) {
 	require.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
 }
 
+// TestKeyUseAudit_NoProcessWideSink pins that a service is audited only by
+// the sink it was built or set with: a service constructed without one fails
+// closed even while another service in the process has a sink.
+func TestKeyUseAudit_NoProcessWideSink(t *testing.T) {
+	base := setupDeriveService(t)
+	backend, err := base.LookupBackend("software")
+	require.NoError(t, err)
+	base.SetKeyUseAuditLogger(&audittest.Recorder{})
+
+	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": backend}, DefaultBackend: "software"})
+	require.NoError(t, err)
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
+	require.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
+	require.Nil(t, resp)
+}
+
 // TestKeyUseAudit_BatchRecordsTheItemVersions pins that a batch decryption
 // records only the versions its items were decrypted with.
 func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
