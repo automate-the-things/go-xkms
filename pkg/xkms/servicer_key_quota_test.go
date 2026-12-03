@@ -2,10 +2,10 @@ package xkms
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -13,107 +13,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	errFakeKeyQuotaFull    = errors.New("fake key quota full")
-	errFakeKeyQuotaRelease = errors.New("fake key quota release failed")
-)
-
-// fakeKeyQuota is an in-memory KeyQuota with a per-tenant key limit.
-type fakeKeyQuota struct {
-	mu         sync.Mutex
-	limit      int64
-	used       map[string]int64
-	reserves   int
-	releases   int
-	releaseErr error
-}
-
-func newFakeKeyQuota(limit int64) *fakeKeyQuota {
-	return &fakeKeyQuota{limit: limit, used: map[string]int64{}}
-}
-
-func (q *fakeKeyQuota) ReserveKey(_ context.Context, tenantID string) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.used[tenantID] >= q.limit {
-		return errFakeKeyQuotaFull
-	}
-	q.used[tenantID]++
-	q.reserves++
-	return nil
-}
-
-func (q *fakeKeyQuota) ReleaseKey(_ context.Context, tenantID string) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.releaseErr != nil {
-		return q.releaseErr
-	}
-	if q.used[tenantID] > 0 {
-		q.used[tenantID]--
-	}
-	q.releases++
-	return nil
-}
-
-func (q *fakeKeyQuota) setLimit(limit int64) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.limit = limit
-}
-
-func (q *fakeKeyQuota) setReleaseErr(err error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.releaseErr = err
-}
-
-func (q *fakeKeyQuota) usage(tenantID string) int64 {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.used[tenantID]
-}
-
-func keyQuotaService(t *testing.T, limit int64) (*XKMSService, *fakeKeyQuota) {
+// keyQuotaService returns a service whose tenant service sets MaxKeys to the
+// keys held now plus extra; extra must be positive (0 means no limit).
+func keyQuotaService(t *testing.T, extra int64) (*XKMSService, *qrdbsdk.Quotas) {
 	t.Helper()
+	require.Positive(t, extra)
 	svc := setupDeriveService(t)
-	q := newFakeKeyQuota(limit)
-	svc.SetKeyQuota(q)
+	q := &qrdbsdk.Quotas{MaxKeys: -1}
+	svc.SetTenantService(&fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "quota", Name: "quota", Quotas: q}})
+	q.MaxKeys = keyUsage(t, svc, "") + extra
 	return svc, q
 }
 
-func TestKeyQuota_GenerateKeyReservesOneKey(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
-	genKey(t, svc, "", "quota-signer", "ecdsa", 0)
-	assert.Equal(t, int64(1), q.usage(""))
-	assert.Equal(t, 1, q.reserves)
-	assert.Equal(t, 0, q.releases)
+// keyUsage returns the keys the tenant holds in the service's backends.
+func keyUsage(t *testing.T, svc *XKMSService, tenant string) int64 {
+	t.Helper()
+	n, err := svc.tenantKeyCount(context.Background(), recordTenant(tenant))
+	require.NoError(t, err)
+	return n
 }
 
-func TestKeyQuota_GenerateKeyRefusedIsTypedAndCreatesNoKey(t *testing.T) {
-	svc, q := keyQuotaService(t, 0)
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "quota-refused", Algorithm: "ecdsa",
-	})
+func requireKeyQuotaRefusal(t *testing.T, err error) {
+	t.Helper()
 	require.Error(t, err)
 	var qerr *ErrKeyQuota
 	require.ErrorAs(t, err, &qerr)
-	assert.ErrorIs(t, err, errFakeKeyQuotaFull)
-	assert.Equal(t, int64(0), q.usage(""))
+	var exceeded *quota.ExceededError
+	require.ErrorAs(t, err, &exceeded, "the refusal must carry go-qrdb's quota error")
+	assert.Equal(t, quota.ResourceKeys, exceeded.Resource)
+}
+
+func TestKeyQuota_GenerateKeyCountsOneKey(t *testing.T) {
+	svc, _ := keyQuotaService(t, 10)
+	before := keyUsage(t, svc, "")
+	genKey(t, svc, "", "quota-signer", "ecdsa", 0)
+	assert.Equal(t, before+1, keyUsage(t, svc, ""))
+}
+
+func TestKeyQuota_GenerateKeyRefusedIsTypedAndCreatesNoKey(t *testing.T) {
+	svc, q := keyQuotaService(t, 1)
+	genKey(t, svc, "", "quota-first", "ecdsa", 0)
+	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-refused", Algorithm: "ecdsa",
+	})
+	requireKeyQuotaRefusal(t, err)
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 
 	_, err = svc.GetKeyMetadata(context.Background(), keyRequest("quota-refused"))
 	assert.Error(t, err, "a refused generate must not create the key")
 }
 
-func TestKeyQuota_GenerateKeyFailureReleasesReservation(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
+func TestKeyQuota_GenerateKeyFailureTakesNoSlot(t *testing.T) {
+	svc, q := keyQuotaService(t, 2)
 	genKey(t, svc, "", "quota-dup", "ecdsa", 0)
 	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: "quota-dup", Algorithm: "ecdsa",
 	})
 	require.Error(t, err)
-	assert.Equal(t, int64(1), q.usage(""), "a failed generate must leave usage unchanged")
-	assert.Equal(t, q.reserves-1, q.releases)
+	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""), "a failed generate must leave usage unchanged")
+	genKey(t, svc, "", "quota-after-dup", "ecdsa", 0)
 }
 
 func TestKeyQuota_RotateKeyDoesNotCount(t *testing.T) {
@@ -121,16 +79,63 @@ func TestKeyQuota_RotateKeyDoesNotCount(t *testing.T) {
 	genKey(t, svc, "", "quota-rotate", "aes-256-gcm", 0)
 	_, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "quota-rotate"})
 	require.NoError(t, err, "rotation must succeed at a full quota")
-	assert.Equal(t, int64(1), q.usage(""))
-	assert.Equal(t, 1, q.reserves)
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 }
 
-func TestKeyQuota_DeleteKeyReleasesReservation(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
+func TestKeyQuota_DeleteKeyFreesSlot(t *testing.T) {
+	svc, q := keyQuotaService(t, 1)
 	genKey(t, svc, "", "quota-purge", "ecdsa", 0)
 	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-purge"))
-	assert.Equal(t, int64(0), q.usage(""))
-	assert.Equal(t, 1, q.releases)
+	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""))
+	genKey(t, svc, "", "quota-after-purge", "ecdsa", 0)
+}
+
+func TestKeyQuota_DeleteKeyFreesOwnerTenantSlot(t *testing.T) {
+	svc, q := keyQuotaService(t, 10)
+	q.MaxKeys = 1
+	genKey(t, svc, "tenant-a", "quota-owned", "ecdsa", 0)
+	require.Equal(t, int64(1), keyUsage(t, svc, "tenant-a"))
+
+	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-owned"))
+	assert.Equal(t, int64(0), keyUsage(t, svc, "tenant-a"), "the owner's slot must be free")
+	genKey(t, svc, "tenant-a", "quota-owned-next", "ecdsa", 0)
+}
+
+func TestKeyQuota_EnforcedFromStoredKeysAcrossServiceState(t *testing.T) {
+	svc, q := keyQuotaService(t, 10)
+	q.MaxKeys = 1
+	genKey(t, svc, "tenant-a", "quota-durable", "ecdsa", 0)
+
+	svc.keyQuota = keyQuota{}
+	_, err := svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-durable-refused", KeyType: "signing", Algorithm: "ecdsa", TenantID: "tenant-a",
+	})
+	requireKeyQuotaRefusal(t, err)
+
+	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-durable"))
+	svc.keyQuota = keyQuota{}
+	genKey(t, svc, "tenant-a", "quota-durable-next", "ecdsa", 0)
+}
+
+func TestKeyQuota_InFlightReservationCounts(t *testing.T) {
+	svc, q := keyQuotaService(t, 10)
+	q.MaxKeys = 1
+	ctx := context.Background()
+	done, err := svc.reserveKey(ctx, "tenant-a")
+	require.NoError(t, err)
+	_, err = svc.reserveKey(ctx, "tenant-a")
+	requireKeyQuotaRefusal(t, err)
+	done()
+	done2, err := svc.reserveKey(ctx, "tenant-a")
+	require.NoError(t, err, "a finished reservation must free its slot")
+	done2()
+}
+
+func TestKeyQuota_UnlimitedWithoutTenantService(t *testing.T) {
+	svc := setupDeriveService(t)
+	done, err := svc.reserveKey(context.Background(), "tenant-a")
+	require.NoError(t, err)
+	done()
 }
 
 func TestKeyQuota_CopyKeyRefusedIsTyped(t *testing.T) {
@@ -140,14 +145,12 @@ func TestKeyQuota_CopyKeyRefusedIsTyped(t *testing.T) {
 		SourceBackend: "software", SourceKeyID: "quota-copy-src",
 		DestBackend: "software", DestKeyID: "quota-copy-dst",
 	})
-	require.Error(t, err)
-	var qerr *ErrKeyQuota
-	require.ErrorAs(t, err, &qerr)
-	assert.Equal(t, int64(1), q.usage(""))
+	requireKeyQuotaRefusal(t, err)
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 }
 
-func TestKeyQuota_CopyKeyFailureReleasesReservation(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
+func TestKeyQuota_CopyKeyFailureTakesNoSlot(t *testing.T) {
+	svc, q := keyQuotaService(t, 2)
 	genKey(t, svc, "", "quota-copy-fail-src", "ecdsa", 0)
 	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
 		SourceBackend: "software", SourceKeyID: "quota-copy-fail-src",
@@ -155,13 +158,12 @@ func TestKeyQuota_CopyKeyFailureReleasesReservation(t *testing.T) {
 		Algorithm: "not-a-wrapping-algorithm",
 	})
 	require.Error(t, err)
-	assert.Equal(t, 2, q.reserves, "the copy must reserve before it fails")
-	assert.Equal(t, 1, q.releases, "the failed copy must release its reservation")
-	assert.Equal(t, int64(1), q.usage(""))
+	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""))
+	genKey(t, svc, "", "quota-after-copy-fail", "ecdsa", 0)
 }
 
-func TestKeyQuota_ImportKeyFailureReleasesReservation(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
+func TestKeyQuota_ImportKeyFailureTakesNoSlot(t *testing.T) {
+	svc, q := keyQuotaService(t, 1)
 	_, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
 		Backend: "software", KeyID: "quota-import", KeyType: "aes", KeySize: 256,
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -169,22 +171,11 @@ func TestKeyQuota_ImportKeyFailureReleasesReservation(t *testing.T) {
 		ImportToken:        []byte("unknown import token"),
 	})
 	require.Error(t, err)
-	assert.Equal(t, 1, q.reserves, "the import must reserve before it fails")
-	assert.Equal(t, 1, q.releases, "the failed import must release its reservation")
-	assert.Equal(t, int64(0), q.usage(""))
+	assert.Equal(t, q.MaxKeys-1, keyUsage(t, svc, ""))
+	genKey(t, svc, "", "quota-after-import-fail", "ecdsa", 0)
 }
 
-func TestKeyQuota_DeleteKeyReleasesOwnerTenant(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
-	genKey(t, svc, "tenant-a", "quota-owned", "ecdsa", 0)
-	require.Equal(t, int64(1), q.usage("tenant-a"))
-
-	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-owned"))
-	assert.Equal(t, int64(0), q.usage("tenant-a"), "the owner's slot must be released")
-	assert.Equal(t, 1, q.releases)
-}
-
-func TestKeyQuota_UnwrapKeyByIDReservesOneKey(t *testing.T) {
+func TestKeyQuota_UnwrapKeyByIDCountsOneKey(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
 	ctx := context.Background()
 	kek := storeSymmetricKey(t, svc, "quota-kek")
@@ -193,22 +184,20 @@ func TestKeyQuota_UnwrapKeyByIDReservesOneKey(t *testing.T) {
 		WrappingKeyID: kek, WrappingKeyBackend: "software", TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
 	})
 	require.NoError(t, err)
-	before := q.reserves
+	before := keyUsage(t, svc, "")
 
 	_, err = svc.UnwrapKeyByID(ctx, unwrapQuotaRequest(wrapped.WrappedKey, kek, "quota-unwrapped"))
 	require.NoError(t, err)
-	assert.Equal(t, before+1, q.reserves, "an unwrapped key must reserve one key")
+	assert.Equal(t, before+1, keyUsage(t, svc, ""), "an unwrapped key must count as one key")
 
-	q.setLimit(int64(q.reserves))
+	q.MaxKeys = before + 1
 	_, err = svc.UnwrapKeyByID(ctx, unwrapQuotaRequest(wrapped.WrappedKey, kek, "quota-unwrapped-refused"))
-	require.Error(t, err)
-	var qerr *ErrKeyQuota
-	require.ErrorAs(t, err, &qerr)
+	requireKeyQuotaRefusal(t, err)
 	_, err = svc.GetKeyMetadata(ctx, keyRequest("quota-unwrapped-refused"))
 	assert.Error(t, err, "a refused unwrap must not create the key")
 }
 
-func TestKeyQuota_UnwrapKeyByIDFailureReleasesReservation(t *testing.T) {
+func TestKeyQuota_UnwrapKeyByIDFailureTakesNoSlot(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
 	ctx := context.Background()
 	kek := storeSymmetricKey(t, svc, "quota-kek-fail")
@@ -217,49 +206,31 @@ func TestKeyQuota_UnwrapKeyByIDFailureReleasesReservation(t *testing.T) {
 		WrappingKeyID: kek, WrappingKeyBackend: "software", TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
 	})
 	require.NoError(t, err)
+	q.MaxKeys = keyUsage(t, svc, "") + 1
 
 	_, err = svc.UnwrapKeyByID(ctx, unwrapQuotaRequest(wrapped.WrappedKey, kek, target))
 	require.Error(t, err, "unwrapping onto an existing key ID must fail in the import")
-	assert.Equal(t, 1, q.reserves, "the unwrap must reserve before the import fails")
-	assert.Equal(t, 1, q.releases, "a failed unwrap must release what it reserved")
+	genKey(t, svc, "", "quota-after-unwrap-fail", "ecdsa", 0)
 }
 
-func TestKeyQuota_DeleteKeyReleaseFailureIsSurfacedAndRetried(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
-	genKey(t, svc, "", "quota-release-fail", "ecdsa", 0)
-	q.setReleaseErr(errFakeKeyQuotaRelease)
-
-	err := svc.DeleteKey(context.Background(), "software", "quota-release-fail")
-	require.Error(t, err)
-	var rerr *ErrKeyQuotaRelease
-	require.ErrorAs(t, err, &rerr)
-	assert.ErrorIs(t, err, errFakeKeyQuotaRelease)
-	assert.Equal(t, 1, svc.PendingKeyQuotaReleases())
-	assert.Equal(t, int64(1), q.usage(""))
-
-	q.setReleaseErr(nil)
-	require.NoError(t, svc.RetryKeyQuotaReleases(context.Background()))
-	assert.Equal(t, 0, svc.PendingKeyQuotaReleases())
-	assert.Equal(t, int64(0), q.usage(""))
-}
-
-func TestKeyQuota_RollbackReleaseFailureIsSurfacedAndRetried(t *testing.T) {
-	svc, q := keyQuotaService(t, 10)
-	genKey(t, svc, "", "quota-rollback-dup", "ecdsa", 0)
-	q.setReleaseErr(errFakeKeyQuotaRelease)
-
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "quota-rollback-dup", KeyType: "signing", Algorithm: "ecdsa",
+func TestKeyQuota_EnforcesTenantServiceMaxKeys(t *testing.T) {
+	svc := setupDeriveService(t)
+	// The go-qrdb tenant service registers tenant-a and tenant-b.
+	svc.SetTenantService(newBindingTestService(t).tenantService)
+	_, err := svc.UpdateTenantQuotas(systemCtx(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "tenant-a", Quotas: transport.TenantQuotas{MaxKeys: 1},
 	})
-	require.Error(t, err)
-	var rerr *ErrKeyQuotaRelease
-	require.ErrorAs(t, err, &rerr)
-	assert.Equal(t, 1, svc.PendingKeyQuotaReleases())
+	require.NoError(t, err)
 
-	q.setReleaseErr(nil)
-	genKey(t, svc, "", "quota-rollback-next", "ecdsa", 0)
-	assert.Equal(t, 0, svc.PendingKeyQuotaReleases(), "the next reservation must retry the pending release")
-	assert.Equal(t, int64(2), q.usage(""))
+	genKey(t, svc, "tenant-a", "quota-qrdb-first", "ecdsa", 0)
+	_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-qrdb-refused", KeyType: "signing", Algorithm: "ecdsa", TenantID: "tenant-a",
+	})
+	requireKeyQuotaRefusal(t, err)
+
+	genKey(t, svc, "tenant-unregistered", "quota-qrdb-free-1", "ecdsa", 0)
+	genKey(t, svc, "tenant-unregistered", "quota-qrdb-free-2", "ecdsa", 0)
+	genKey(t, svc, "", "quota-qrdb-system", "ecdsa", 0)
 }
 
 func unwrapQuotaRequest(wrappedKey []byte, kek, targetID string) *transport.UnwrapKeyByIDRequest {

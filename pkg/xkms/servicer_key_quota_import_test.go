@@ -18,18 +18,14 @@ func TestKeyQuota_ImportKeyRefusedIsTypedAndCreatesNoKey(t *testing.T) {
 	_, err := rand.Read(first)
 	require.NoError(t, err)
 	require.NoError(t, runImportCeremony(t, svc, "", "quota-import-ok", "aes", 256, "", wrapAlg, first))
-	assert.Equal(t, int64(1), q.usage(""))
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 
 	second := make([]byte, 32)
 	_, err = rand.Read(second)
 	require.NoError(t, err)
 	err = runImportCeremony(t, svc, "", "quota-import-refused", "aes", 256, "", wrapAlg, second)
-	require.Error(t, err)
-	var qerr *ErrKeyQuota
-	require.ErrorAs(t, err, &qerr)
-	assert.ErrorIs(t, err, errFakeKeyQuotaFull)
-	assert.Equal(t, int64(1), q.usage(""))
-	assert.Equal(t, 1, q.reserves)
+	requireKeyQuotaRefusal(t, err)
+	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 
 	_, err = svc.GetKeyMetadata(context.Background(), keyRequest("quota-import-refused"))
 	assert.Error(t, err, "a refused import must not create the key")
