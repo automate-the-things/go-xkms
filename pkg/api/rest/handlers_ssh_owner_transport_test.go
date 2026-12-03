@@ -113,16 +113,25 @@ func TestSSHREST_OmittedOwnerThroughSDKTransport(t *testing.T) {
 	_, err = alice.Keys().Signer(ctx, sdkssh.GetKeyRequest{Scope: "user", Name: "bob-key"})
 	assert.Error(t, err, "alice with no owner must not sign with bob's key")
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/xkms/v1/ssh/keys/user//bob-key/sign",
-		strings.NewReader(`{"digest":"AAAA"}`))
-	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer alice-token")
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := srv.Client().Do(req)
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-	assert.False(t, resp.StatusCode >= 200 && resp.StatusCode < 300,
-		"raw sign of bob's key as alice answered %d", resp.StatusCode)
+	// The caller route refuses another caller's key exactly as it refuses a
+	// key that does not exist, so the answer reveals nothing about bob's keys.
+	rawSign := func(name string) int {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/xkms/v1/ssh/caller/keys/user/"+name+"/sign",
+			strings.NewReader(`{"digest":"AAAA"}`))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer alice-token")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	bobStatus := rawSign("bob-key")
+	missingStatus := rawSign("no-such-key")
+	assert.False(t, bobStatus >= 200 && bobStatus < 300,
+		"raw sign of bob's key as alice answered %d", bobStatus)
+	assert.Equal(t, missingStatus, bobStatus,
+		"bob's key must be refused as a missing key is")
 
 	_, err = sdkAs("bob-token").Keys().ExportPublic(ctx, sdkssh.ExportRequest{Scope: "user", Name: "laptop"})
 	assert.Error(t, err, "bob with no owner must not export alice's laptop key")
