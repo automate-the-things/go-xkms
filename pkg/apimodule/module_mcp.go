@@ -99,6 +99,9 @@ func (m *Module) mcpToolHandler(spec xkmsmcp.MethodSpec) mcpserver.ToolHandlerFu
 			return mcpgo.NewToolResultError(
 				"xkms mcp surface is not yet available (server still composing)"), nil
 		}
+		// An MCP-first request composes the host's key-use sink as the
+		// gRPC and REST surfaces do, before any key use runs.
+		m.composeHostStores()
 
 		paramsJSON := mcpgo.ParseString(req, "params_json", "")
 		var params json.RawMessage
