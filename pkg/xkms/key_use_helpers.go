@@ -119,6 +119,18 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 		// written, and CopyKey creates the copy only afterwards.
 		use.inDecision = true
 	}
+	if op == keypolicy.OpEncrypt && requested != 0 {
+		// A key's AEAD allowance counts its current version only, so an
+		// encryption is enforced against the material it uses only when
+		// that is the current version: one pinned to another is refused,
+		// inside the decision, as an unavailable version.
+		use.check = func(v keyVersion) error {
+			if v.number != k.record.Current {
+				return &KeyVersionNotCurrentError{KeyID: k.keyID, Version: v.number, Current: k.record.Current}
+			}
+			return nil
+		}
+	}
 	return svc.admitKeyRun(ctx, k, op, use, func() (string, error) {
 		versions, err := pick.versions(k, requested)
 		if err != nil {
@@ -145,6 +157,19 @@ func kidSelector(attrs *types.KeyAttributes) *types.KeyAttributes {
 		KeyAlgorithm:       attrs.KeyAlgorithm,
 		SymmetricAlgorithm: attrs.SymmetricAlgorithm,
 	}
+}
+
+// KeyVersionNotCurrentError refuses an encryption pinned to a version other
+// than the key's current one: new ciphertext is made under the current
+// version only, whose allowance is the one counted.
+type KeyVersionNotCurrentError struct {
+	KeyID   string
+	Version uint32
+	Current uint32
+}
+
+func (e *KeyVersionNotCurrentError) Error() string {
+	return fmt.Sprintf("key %q version %d: encryption uses the current version %d only", e.KeyID, e.Version, e.Current)
 }
 
 // AmbiguousKeyError reports a Key ID whose selectors match more than one
