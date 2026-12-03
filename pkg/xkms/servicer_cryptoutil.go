@@ -146,28 +146,39 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	for i, item := range req.Items {
 		uses[i] = keyUse{requested: item.KeyVersion, trial: decryptionAuthenticated(k.representative(), &transport.DecryptRequest{})}
 	}
-	if err := s.admitKeyUses(ctx, k, keypolicy.OpDecrypt, uses, make([]uint64, len(req.Items))...); err != nil {
-		return nil, err
-	}
-
+	// The audit event names the versions the ciphertexts were decrypted with;
+	// an item no version opens records the versions it selected.
 	results := make([]transport.DecryptBatchResult, len(req.Items))
-	for i, item := range req.Items {
-		opened, err := decryptVersioned(ctx, k, &transport.DecryptRequest{
-			Backend:        req.Backend,
-			KeyID:          req.KeyID,
-			Ciphertext:     item.Ciphertext,
-			AdditionalData: item.AdditionalData,
-			Nonce:          item.Nonce,
-			Tag:            item.Tag,
-			GCMNonceMode:   item.GCMNonceMode,
-			KeyVersion:     item.KeyVersion,
-			TenantID:       req.TenantID,
-		})
-		if err != nil {
-			results[i].Error = err.Error()
-			continue
+	run := func() (string, error) {
+		used := make([]uint32, 0, len(req.Items))
+		for i, item := range req.Items {
+			opened, err := decryptVersioned(ctx, k, &transport.DecryptRequest{
+				Backend:        req.Backend,
+				KeyID:          req.KeyID,
+				Ciphertext:     item.Ciphertext,
+				AdditionalData: item.AdditionalData,
+				Nonce:          item.Nonce,
+				Tag:            item.Tag,
+				GCMNonceMode:   item.GCMNonceMode,
+				KeyVersion:     item.KeyVersion,
+				TenantID:       req.TenantID,
+			})
+			if err != nil {
+				results[i].Error = err.Error()
+				continue
+			}
+			results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
+			used = append(used, opened.KeyVersion)
 		}
-		results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
+		for i, r := range results {
+			if r.Error != "" {
+				used = append(used, uses[i].selected(k)...)
+			}
+		}
+		return keyVersionList(used...), nil
+	}
+	if err := s.gateKeyUse(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, run, make([]uint64, len(req.Items))...); err != nil {
+		return nil, err
 	}
 	return &transport.DecryptBatchResponse{Results: results}, nil
 }
@@ -308,24 +319,28 @@ func (s *XKMSService) VerifyHMAC(ctx context.Context, req *transport.VerifyHMACR
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpVerifyMAC, keyUse{requested: req.KeyVersion, trial: true}); err != nil {
-		return nil, err
-	}
-	versions, err := k.selectVersions(req.KeyVersion, true)
+	resp = &transport.VerifyHMACResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerifyMAC, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.selectVersions(req.KeyVersion, true)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			mac, err := computeHMAC(ctx, k.backend, v.attrs, h, req.Data)
+			if err != nil {
+				return "", err
+			}
+			if hmac.Equal(mac, req.MAC) {
+				resp = &transport.VerifyHMACResponse{Valid: true, KeyVersion: v.number}
+				return keyVersionList(v.number), nil
+			}
+		}
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	for _, v := range versions {
-		mac, err := computeHMAC(ctx, k.backend, v.attrs, h, req.Data)
-		if err != nil {
-			return nil, err
-		}
-		if hmac.Equal(mac, req.MAC) {
-			return &transport.VerifyHMACResponse{Valid: true, KeyVersion: v.number}, nil
-		}
-	}
-	return &transport.VerifyHMACResponse{}, nil
+	return resp, nil
 }
 
 // computeHMAC computes an HMAC with a symmetric key version's raw material,

@@ -545,29 +545,33 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}); err != nil {
-		return nil, err
-	}
-	versions, err := k.trialVersions(req.KeyVersion)
+	// The audit event names the version that verified the signature; a
+	// signature no version verifies records every version tried.
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.trialVersions(req.KeyVersion)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			result, err := verifyWith(ctx, k.backend, v.attrs, req)
+			if err != nil {
+				return "", err
+			}
+			if result.Valid {
+				result.KeyVersion = v.number
+				resp = result
+				return keyVersionList(v.number), nil
+			}
+			if resp == nil {
+				resp = result
+			}
+		}
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var first *transport.VerifyResponse
-	for _, v := range versions {
-		result, err := verifyWith(ctx, k.backend, v.attrs, req)
-		if err != nil {
-			return nil, err
-		}
-		if result.Valid {
-			result.KeyVersion = v.number
-			return result, nil
-		}
-		if first == nil {
-			first = result
-		}
-	}
-	return first, nil
+	return resp, nil
 }
 
 // verifyWith verifies req's signature with the key attrs describes in b. See
@@ -883,10 +887,18 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: decryptionAuthenticated(k.representative(), req)}); err != nil {
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: decryptionAuthenticated(k.representative(), req)}, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req)
+		if err != nil {
+			return "", err
+		}
+		resp = opened
+		return keyVersionList(opened.KeyVersion), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return decryptVersioned(ctx, k, req)
+	return resp, nil
 }
 
 // decryptVersioned decrypts req with the resolved key's selected versions and
