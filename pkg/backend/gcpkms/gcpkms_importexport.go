@@ -192,6 +192,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Construct the crypto key name
+	if err := b.checkTenantOwner(ctx, attrs); err != nil {
+		return err
+	}
 	cryptoKeyName := b.cryptoKeyName(providerKeyID(attrs))
 
 	// Build import request based on wrapping algorithm
