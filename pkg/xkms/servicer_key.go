@@ -423,6 +423,9 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 	if err := s.refuseProtectedDeletion(ctx, k); err != nil {
 		return err
 	}
+	if testHookBeforeKeyMaterialDelete != nil {
+		testHookBeforeKeyMaterialDelete()
+	}
 
 	if err := s.deleteAllVersions(ctx, k); err != nil {
 		return err

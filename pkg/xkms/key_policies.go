@@ -132,6 +132,10 @@ func (e *KeyDeletionProtectedError) Is(target error) bool { return target == Err
 
 // refuseProtectedDeletion refuses to delete k while its policy record has
 // deletion protection set. It runs before any backend call.
+// testHookBeforeKeyMaterialDelete, when set by a test, runs after a
+// deletion passed its protection guard and before the key material goes.
+var testHookBeforeKeyMaterialDelete func()
+
 func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) error {
 	if s.keyPolicies.load() == nil {
 		return nil
