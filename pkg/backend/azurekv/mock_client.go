@@ -27,7 +27,10 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net/http"
 	"sync"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -272,7 +275,8 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	mock, exists := m.keys[name]
 	if !exists {
-		return azkeys.GetKeyResponse{}, &errs.Message{Msg: fmt.Sprintf("key not found: %s", name)}
+		// Key Vault answers a missing key with 404 KeyNotFound.
+		return azkeys.GetKeyResponse{}, &azcore.ResponseError{ErrorCode: "KeyNotFound", StatusCode: http.StatusNotFound}
 	}
 
 	resolvedVersion := mock.version
