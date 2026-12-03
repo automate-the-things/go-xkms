@@ -3199,11 +3199,12 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	// repair above resolved a missing strategy after NewApp construction.
 	a.appLockService.SetBarrierStrategy(a.config.BarrierStrategy)
 
-	// Auto-unseal barrier if configured.
+	// Auto-unseal barrier if configured. The app unlocks only after the
+	// data directory services (the durable audit store first) start below.
+	autoUnsealed := false
 	if a.config.StorageType == "barrier" && a.config.BarrierInitialized && a.config.BarrierAutoUnsealEnabled {
 		if a.autoUnsealBarrier(ctx) {
-			a.EmitEvent(events.NewEvent(events.EventBarrierUnlocked, nil))
-			a.appLockService.AutoUnlock()
+			autoUnsealed = true
 		} else {
 			a.log.Info("barrier locked, waiting for password")
 			a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
@@ -3258,7 +3259,23 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		return
 	}
 
-	a.startDataDirServices()
+	if !a.startDataDirServices() {
+		// The audit store did not start: never leave an auto-unsealed
+		// barrier open behind an unlocked app with in-memory auditing
+		// only. Seal it again, as a failed post-unseal hook does, and
+		// keep the app locked.
+		if autoUnsealed && a.barrierService.IsUnsealed() {
+			if err := a.barrierService.Seal(); err != nil {
+				a.log.Error("failed to seal the barrier after audit start failed", "error", err)
+			}
+			a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
+		}
+		return
+	}
+	if autoUnsealed {
+		a.EmitEvent(events.NewEvent(events.EventBarrierUnlocked, nil))
+		a.appLockService.AutoUnlock()
+	}
 }
 
 // startDataDirServices is the returning user's data-dir start: it
