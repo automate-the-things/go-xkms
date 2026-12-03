@@ -21,24 +21,30 @@ import (
 )
 
 // skewRSAKey returns an RSA public key and its authorized_keys line.
-func skewRSAKey(t *testing.T) (gossh.PublicKey, string) {
+func skewRSAKey(t *testing.T) (gossh.PublicKey, string, *gossh.Signature) {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
 	}
-	pub, err := gossh.NewPublicKey(&priv.PublicKey)
+	signer, err := gossh.NewSignerFromSigner(priv)
 	if err != nil {
-		t.Fatalf("NewPublicKey: %v", err)
+		t.Fatalf("NewSignerFromSigner: %v", err)
 	}
-	return pub, strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pub)))
+	// The server's default: ssh-rsa over the test message "data".
+	sig, err := signer.(gossh.AlgorithmSigner).SignWithAlgorithm(rand.Reader, []byte("data"), gossh.KeyAlgoRSA)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	pub := signer.PublicKey()
+	return pub, strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pub))), sig
 }
 
 // algorithmIgnoringSigners builds one signer per transport, each backed by a
 // fake server that ignores the requested algorithm and answers ssh-rsa.
 func algorithmIgnoringSigners(t *testing.T) map[string]gossh.Signer {
 	t.Helper()
-	pub, line := skewRSAKey(t)
+	pub, line, sig := skewRSAKey(t)
 	ref := sdkssh.GetKeyRequest{Scope: "user", Owner: "a", Name: "n"}
 	ctx := context.Background()
 	out := map[string]gossh.Signer{}
@@ -50,7 +56,7 @@ func algorithmIgnoringSigners(t *testing.T) map[string]gossh.Signer {
 	})
 	mux.HandleFunc("/xkms/v1/ssh/keys/user/a/n/sign", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"format": gossh.KeyAlgoRSA, "blob": []byte("sig")})
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"format": sig.Format, "blob": sig.Blob})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -62,12 +68,12 @@ func algorithmIgnoringSigners(t *testing.T) map[string]gossh.Signer {
 
 	gc := newGRPCFixture(t, &fakeKeystore{
 		pubResp:  &pb.SSHPublicKeyResponse{Algorithm: pub.Type(), Line: line},
-		signResp: &pb.SSHSignResponse{Format: gossh.KeyAlgoRSA, Blob: []byte("sig")},
+		signResp: &pb.SSHSignResponse{Format: sig.Format, Blob: sig.Blob},
 	})
 
 	ms := newFakeMCPServer(t)
 	ms.ok("ssh.keys.export", map[string]interface{}{"line": line, "algorithm": pub.Type()})
-	ms.ok("ssh.keys.sign", map[string]interface{}{"format": gossh.KeyAlgoRSA, "blob": []byte("sig")})
+	ms.ok("ssh.keys.sign", map[string]interface{}{"format": sig.Format, "blob": sig.Blob})
 	mc := newMCPFixture(t, ms)
 
 	for name, c := range map[string]sdkssh.Client{"rest": rc, "grpc": gc, "mcp": mc} {

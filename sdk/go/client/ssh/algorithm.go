@@ -118,9 +118,15 @@ func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorit
 
 // checkRemoteSignature refuses a remote signature whose format differs from
 // a nonempty requested algorithm.
-func checkRemoteSignature(pub gossh.PublicKey, algorithm string, sig *gossh.Signature) (*gossh.Signature, error) {
+func checkRemoteSignature(pub gossh.PublicKey, data []byte, algorithm string, sig *gossh.Signature) (*gossh.Signature, error) {
 	if algorithm != "" && sig.Format != algorithm {
 		return nil, &UnsupportedSignatureAlgorithmError{Algorithm: algorithm, KeyType: pub.Type()}
+	}
+	// The signer signs by name; a key replaced under that name signs with
+	// another key, so bind the result to the public key cached at
+	// construction.
+	if err := pub.Verify(data, sig); err != nil {
+		return nil, &ProtocolError{Message: "signature does not verify against the signer's public key", Err: err}
 	}
 	return sig, nil
 }
