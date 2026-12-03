@@ -511,10 +511,15 @@ func (a *restAuthorizedKeysClient) Add(ctx context.Context, req AddAuthorizedKey
 	return err
 }
 
-// Get calls GET /authorized-keys/{scope}/{owner}/{name}.
+// Get calls GET /authorized-keys/{scope}/{owner}/{name}, or
+// GET /caller/authorized-keys/{scope}/{name} when owner is omitted: an
+// empty owner segment would not survive a front end that merges "//".
 func (a *restAuthorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*AuthorizedEntry, error) {
 	path := fmt.Sprintf("/authorized-keys/%s/%s/%s",
 		url.PathEscape(scope), url.PathEscape(owner), url.PathEscape(name))
+	if owner == "" {
+		path = fmt.Sprintf("/caller/authorized-keys/%s/%s", url.PathEscape(scope), url.PathEscape(name))
+	}
 	body, err := a.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
