@@ -7,6 +7,9 @@ package grpc
 
 import (
 	"context"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"net"
 	"testing"
 
@@ -131,6 +134,33 @@ func TestUnwrapForwardsWrappingKey(t *testing.T) {
 	assert.Equal(t, "AES_256", rec.unwrapReq.KeySpec)
 	assert.Equal(t, map[string]string{"k": "v"}, rec.unwrapReq.Metadata)
 	assert.Equal(t, []byte("token"), rec.unwrapReq.ImportToken)
+}
+
+var importExpiry = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func (s *recordingKeystoreServer) GetImportParameters(_ context.Context, _ *pb.GetImportParametersRequest) (*pb.GetImportParametersResponse, error) {
+	return &pb.GetImportParametersResponse{
+		WrappingPublicKey: []byte("der-public-key"),
+		ImportToken:       []byte("token"),
+		Algorithm:         "RSAES_OAEP_SHA_256",
+		ExpiresAt:         timestamppb.New(importExpiry),
+		KeySpec:           "AES_256",
+	}, nil
+}
+
+// TestImportParametersKeepExpiryAndKeySpec: the adapter writes the expiry in
+// RFC 3339, which the CLI parses, and forwards the server's key spec
+// (Codex P1, PR #2324 round 9).
+func TestImportParametersKeepExpiryAndKeySpec(t *testing.T) {
+	tr, _, cleanup := newRecordingTransport(t)
+	defer cleanup()
+
+	resp, err := tr.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{Backend: "software"})
+	require.NoError(t, err)
+	assert.Equal(t, "AES_256", resp.KeySpec)
+	got, err := time.Parse(time.RFC3339, resp.ExpiresAt)
+	require.NoError(t, err, "ExpiresAt %q is not RFC 3339", resp.ExpiresAt)
+	assert.True(t, got.Equal(importExpiry), "ExpiresAt = %v, want %v", got, importExpiry)
 }
 
 // TestWrapUnwrapForwardEmptyBackend is the bad-input companion: a request that
