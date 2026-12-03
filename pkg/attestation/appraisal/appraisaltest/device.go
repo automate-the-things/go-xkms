@@ -119,6 +119,22 @@ func LockedVerifiedBoot() *android.RootOfTrust {
 // returns its DER. withEKU controls whether it carries the
 // tcg-kp-EKCertificate extended key usage a Verifier requires.
 func EKCertificate(ca *Authority, withEKU bool) ([]byte, error) {
+	return ekCertificate(ca, func(tmpl *x509.Certificate) {
+		if withEKU {
+			tmpl.UnknownExtKeyUsage = []asn1.ObjectIdentifier{evidence.OIDTCGKpEKCertificate}
+		}
+	})
+}
+
+// EKCertificateAnyUsage issues an endorsement key certificate under ca
+// whose only extended key usage is anyExtendedKeyUsage, and returns its DER.
+func EKCertificateAnyUsage(ca *Authority) ([]byte, error) {
+	return ekCertificate(ca, func(tmpl *x509.Certificate) {
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	})
+}
+
+func ekCertificate(ca *Authority, usage func(*x509.Certificate)) ([]byte, error) {
 	// local-keygen-ok: stands in for a TPM-resident endorsement key, which no keystore of this stack holds.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -131,9 +147,7 @@ func EKCertificate(ca *Authority, withEKU bool) ([]byte, error) {
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment,
 	}
-	if withEKU {
-		tmpl.UnknownExtKeyUsage = []asn1.ObjectIdentifier{evidence.OIDTCGKpEKCertificate}
-	}
+	usage(tmpl)
 	cert, err := createCertificate(tmpl, ca.Certificate, &key.PublicKey, ca.Key)
 	if err != nil {
 		return nil, err
