@@ -42,6 +42,7 @@ func TestAttestationAppraisalClassOf(t *testing.T) {
 		{&appraisal.EvidenceRefusedError{Check: appraisal.AppraisalCheckEKCertificate, Cause: errors.New("no anchor")}, ClassInvalidArgument},
 		{fmt.Errorf("get: %w", appraisal.ErrRecordNotFound), ClassNotFound},
 		{appraisal.ErrStoreUnavailable, ClassUnavailable},
+		{fmt.Errorf("release key: %w", xkms.ErrKeyNotFound), ClassFailedPrecondition},
 	}
 	for _, tt := range tests {
 		got, ok := AttestationAppraisalClassOf(tt.err)
@@ -53,7 +54,7 @@ func TestAttestationAppraisalClassOf(t *testing.T) {
 // TestAttestationAppraisalClassOf_Unclassified proves an error outside the
 // table is left for the caller's Internal fallback.
 func TestAttestationAppraisalClassOf_Unclassified(t *testing.T) {
-	for _, err := range []error{nil, errors.New("disk full"), xkms.ErrKeyNotFound} {
+	for _, err := range []error{nil, errors.New("disk full")} {
 		_, ok := AttestationAppraisalClassOf(err)
 		assert.False(t, ok, "%v", err)
 	}
