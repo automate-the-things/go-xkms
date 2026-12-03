@@ -367,6 +367,13 @@ func newHandshakeServer(t *testing.T) handshakeServer {
 	signer, err := gossh.NewSignerFromKey(priv)
 	require.NoError(t, err)
 	cfg := &gossh.ServerConfig{
+		// Approved algorithms only, so the handshake also completes when the
+		// tests run with GODEBUG=fips140=only.
+		Config: gossh.Config{
+			KeyExchanges: []string{"ecdh-sha2-nistp256"},
+			Ciphers:      []string{"aes128-ctr"},
+			MACs:         []string{"hmac-sha2-256-etm@openssh.com"},
+		},
 		PublicKeyCallback: func(gossh.ConnMetadata, gossh.PublicKey) (*gossh.Permissions, error) { return nil, nil },
 	}
 	cfg.AddHostKey(signer)
