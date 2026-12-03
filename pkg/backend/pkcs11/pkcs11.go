@@ -2103,7 +2103,7 @@ func (s *pkcs11Ed25519Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOp
 		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(CKM_EDDSA, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: "pkcs11: Ed25519 SignInit", Err: err}
+			return signInitError("pkcs11: Ed25519 SignInit", err)
 		}
 
 		var err error
@@ -2183,7 +2183,7 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(s.family.operation, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s SignInit", s.algorithm), Err: err}
+			return signInitError(fmt.Sprintf("pkcs11: %s SignInit", s.algorithm), err)
 		}
 
 		var err error
