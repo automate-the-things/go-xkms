@@ -216,6 +216,13 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if !ok || !pub.Equal(pinned) {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
+		// The digest is held to XKMSService.Sign's rules before the use is
+		// charged: a weak named digest is refused unless the policy admits
+		// it, and a raw PKCS#1 v1.5 RSA signature is refused under FIPS
+		// 140-only mode with the typed error.
+		if err := checkRepositorySignDigest(backendSigner, opts); err != nil {
+			return nil, err
+		}
 		if err := s.admitKeyAt(signCtx, use, keypolicy.OpSign, version); err != nil {
 			return nil, err
 		}
@@ -225,6 +232,26 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		return backendSigner.Sign(rand, digest, opts)
 	}
 	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, sign: sign}, nil
+}
+
+// checkRepositorySignDigest refuses the digests XKMSService.Sign refuses: a
+// weak named digest while the weak-hash policy is off, and a PKCS#1 v1.5 RSA
+// signature with no named digest under FIPS 140-only mode.
+func checkRepositorySignDigest(signer crypto.Signer, opts crypto.SignerOpts) error {
+	h := crypto.Hash(0)
+	if opts != nil {
+		h = opts.HashFunc()
+	}
+	if types.IsWeakHash(h) && !types.AllowWeakHashes() {
+		return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "weak hash algorithm refused: " + h.String()}
+	}
+	if _, pss := opts.(*rsa.PSSOptions); pss {
+		return nil
+	}
+	if err := types.CheckRawPKCS1v15(signer, h); err != nil {
+		return wrapOperationError(ErrSigningFailed, "", err)
+	}
+	return nil
 }
 
 // opaqueSigner exposes only Public and Sign of a backend signer. A software
