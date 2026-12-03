@@ -87,7 +87,7 @@ func TestTenantRouter_SystemAndEmptyTenantUseSystemService(t *testing.T) {
 		require.Same(t, f.system, svc)
 	}
 	require.Zero(t, f.builds.Load())
-	require.Zero(t, f.router.CachedTenants())
+	require.Zero(t, f.router.cachedTenants())
 }
 
 func TestTenantRouter_BuildsKnownTenantOnce(t *testing.T) {
@@ -100,7 +100,7 @@ func TestTenantRouter_BuildsKnownTenantOnce(t *testing.T) {
 	require.Same(t, first, second)
 	require.NotSame(t, f.system, first)
 	require.Equal(t, int32(1), f.builds.Load())
-	require.Equal(t, 1, f.router.CachedTenants())
+	require.Equal(t, 1, f.router.cachedTenants())
 }
 
 // A tenant deleted after its first access is answered as an unknown tenant:
@@ -217,7 +217,7 @@ func TestTenantRouter_UnknownTenantIsNeverBuiltOrCached(t *testing.T) {
 		require.NotSame(t, f.system, svc)
 	}
 	require.Zero(t, f.builds.Load())
-	require.Zero(t, f.router.CachedTenants())
+	require.Zero(t, f.router.cachedTenants())
 }
 
 func TestTenantRouter_DecoyNeverResolvesARealAccount(t *testing.T) {
@@ -284,7 +284,7 @@ func TestTenantRouter_ForRequestHostRule(t *testing.T) {
 	got, err = f.router.ForRequest(ctx, "example.com", "")
 	require.NoError(t, err)
 	require.Same(t, f.system, got)
-	require.Equal(t, 1, f.router.CachedTenants())
+	require.Equal(t, 1, f.router.cachedTenants())
 }
 
 // A host-mismatch decoy must not match what the same tenant gets on an

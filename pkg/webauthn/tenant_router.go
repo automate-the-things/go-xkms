@@ -143,8 +143,8 @@ func (r *TenantRouter) ForRequest(ctx context.Context, host, tenantID string) (*
 	return r.For(ctx, tenantID)
 }
 
-// CachedTenants returns how many non-system tenant services are cached.
-func (r *TenantRouter) CachedTenants() int {
+// cachedTenants returns how many non-system tenant services are cached.
+func (r *TenantRouter) cachedTenants() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tenants)
