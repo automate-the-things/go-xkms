@@ -23,8 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
 // TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded checks the gate's
@@ -79,4 +81,27 @@ func TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded(t *testing.T) {
 		return "", nil
 	}))
 	assert.True(t, ran)
+}
+
+// TestKeyUseHelpers_DeniedVersionIsTheOneRequested checks that a helper call
+// naming a disabled older version is audited as a denial of that version,
+// not of the versions it would otherwise have used.
+func TestKeyUseHelpers_DeniedVersionIsTheOneRequested(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	genKey(t, svc, "", "helper-old", "ecdsa", 0)
+	sig, err := Sign(ctx, "software:::helper-old", []byte("data"), nil)
+	require.NoError(t, err)
+	rotate(t, svc, "", "helper-old")
+	_, err = svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "helper-old", Version: 1})
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	require.Error(t, Verify(ctx, "software:::"+keyversion.Name("helper-old", 1), []byte("data"), sig, nil))
+	events := keyUseEvents(rec, "helper-old")
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+	assert.Equal(t, "1", events[0].Details["version"], "the event names the version the call requested")
 }
