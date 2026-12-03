@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -111,6 +112,12 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 
 	resp, err := s.backend.sendLocalRequest(ctx, pairingproto.MethodLocalSign, params)
 	if err != nil {
+		// The phone's own algorithm refusal is a capability refusal, not a
+		// signing failure: keep its cause and add the shared sentinel the
+		// callers map to an unsupported-algorithm reply.
+		if errors.Is(err, ErrUnsupportedAlgorithm) {
+			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
+		}
 		return nil, ErrSigningFailed
 	}
 
