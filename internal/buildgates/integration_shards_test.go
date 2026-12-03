@@ -588,9 +588,9 @@ func callExprFunc(name string, args []any) (any, error) {
 	return nil, fmt.Errorf("unknown function %s", name)
 }
 
-// pushEventProblems lists why a push to main would not build the
+// imageHandoffPushProblems lists why a push to main would not build the
 // integration images once and hand them to every shard.
-func pushEventProblems(wf shardWorkflow) []string {
+func imageHandoffPushProblems(wf shardWorkflow) []string {
 	var problems []string
 	holds := func(what, cond string, ctx map[string]any) {
 		ok, err := evalCondition(cond, ctx)
@@ -669,7 +669,7 @@ func readShardWorkflow(t *testing.T) shardWorkflow {
 // conditions for a push to main: the images are built once, published, and
 // every shard waits for them and pulls the handed refs.
 func TestIntegrationImagesHandoffHoldsOnPush(t *testing.T) {
-	if p := pushEventProblems(readShardWorkflow(t)); len(p) != 0 {
+	if p := imageHandoffPushProblems(readShardWorkflow(t)); len(p) != 0 {
 		t.Fatalf("push to main: %q", p)
 	}
 }
@@ -756,7 +756,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 	} {
 		c := clone()
 		tc.mutate(c)
-		p := pushEventProblems(c)
+		p := imageHandoffPushProblems(c)
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
 			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
 		}
