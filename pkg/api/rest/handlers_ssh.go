@@ -550,6 +550,12 @@ type sshErrorEnvelope struct {
 	Host     string `json:"host,omitempty"`
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
+	// Code, Algorithm and KeyType carry a signature-algorithm refusal
+	// (sdkssh.UnsupportedSignatureAlgorithmCode) so the client can rebuild
+	// *sdkssh.UnsupportedSignatureAlgorithmError.
+	Code      string `json:"code,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+	KeyType   string `json:"key_type,omitempty"`
 }
 
 // SSHBadBodyError is returned when a request body cannot be decoded.
@@ -584,6 +590,12 @@ func writeSSHError(w http.ResponseWriter, err error) {
 		env.Host = mm.Host
 		env.Expected = mm.Expected
 		env.Received = mm.Received
+	}
+	var refusal *sdkssh.UnsupportedSignatureAlgorithmError
+	if errors.As(err, &refusal) {
+		env.Code = sdkssh.UnsupportedSignatureAlgorithmCode
+		env.Algorithm = refusal.Algorithm
+		env.KeyType = refusal.KeyType
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
