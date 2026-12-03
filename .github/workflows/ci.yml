@@ -2116,6 +2116,9 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms.
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2145,7 +2148,9 @@ jobs:
       # scan alone, which moved to scans.yml, so this job no longer takes it
       # (nor reads the Alpine package index its tag hashes).
       - name: Take the toolchain image
+        timeout-minutes: 30
         env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -2210,7 +2215,7 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
     # needs image-build and no status function in if:, so a failed build skips the shards.
     needs: [preflight, ci-images, image-build]
-    if: ${{ needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     timeout-minutes: 100      # CUSTOMIZE (go-xkms, DS-8139, ruling 661(4)): one tenth of the unit suite under -race; a ceiling above the lint and image-build bounds
     permissions:
       contents: read
@@ -2290,7 +2295,7 @@ jobs:
       - name: make coverage-shard
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.server_url == 'https://github.com' }}
         # CUSTOMIZE (go-xkms, #2183): the toolchain build takes up to ~14 min on
-        # hosted runners and the job bound is 60, so a stalled shard is cut here
+        # hosted runners and the job bound is 100, so a stalled shard is cut here
         # at 40; the step fails and the always() diagnostics upload below still
         # runs inside the job bound, which a job-level timeout would skip.
         timeout-minutes: 40
@@ -2336,7 +2341,7 @@ jobs:
       # pass, a failure or the shard's own go test -timeout panic. A job-level
       # timeout-minutes kills the job without running later steps, always() or
       # not, which is why the step above writes both files incrementally and is
-      # cut at its own 40-minute bound inside the 60-minute one. The name is outside
+      # cut at its own 40-minute bound inside the 100-minute one. The name is outside
       # coverage-threshold's coverage-shard-* download pattern.
       - name: Upload the shard log and resource samples (GitHub)
         if: ${{ always() && needs.preflight.outputs.docs_only != 'true' && github.server_url == 'https://github.com' }}
@@ -2362,7 +2367,7 @@ jobs:
     name: Coverage threshold
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, coverage]
-    if: ${{ needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     timeout-minutes: 240      # CUSTOMIZE (go-xkms, DS-8139, DS-8194): on github.com the merge, threshold and per-package report need minutes; elsewhere the whole suite needs the image job's bound
     permissions:
       contents: read
@@ -4209,7 +4214,7 @@ jobs:
           check image-build "${{ needs.image-build.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
-          check coverage-threshold "${{ needs.coverage-threshold.result }}" pr
+          check coverage-threshold "${{ needs.coverage-threshold.result }}" code
           check integration "${{ needs.integration.result }}" full
           check soak        "${{ needs.soak.result }}" nightly
           # >>> CUSTOMIZE (go-xkms)
