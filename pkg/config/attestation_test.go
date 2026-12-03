@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,5 +185,22 @@ func TestAttestationConfigValidateAndroidApplications(t *testing.T) {
 	}
 	if err := (*AttestationConfig)(nil).ValidateAndroidApplications(); err != nil {
 		t.Fatalf("nil config: %v", err)
+	}
+}
+
+// Android package names are case-sensitive: config loading keeps the
+// allow-list's package keys as the operator wrote them.
+func TestLoad_AndroidApplicationsKeepPackageCase(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	cfg, err := Load(writeConfigBody(t, "", "\nattestation:\n  android_applications:\n    acme:\n      com.Example.WalletApp:\n        - "+digest+"\n"))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Attestation == nil {
+		t.Fatal("attestation section not loaded")
+	}
+	got := cfg.Attestation.AndroidApplications["acme"]
+	if digests, ok := got["com.Example.WalletApp"]; !ok || len(digests) != 1 || digests[0] != digest {
+		t.Fatalf("android_applications[acme] = %v, want com.Example.WalletApp -> [%s]", got, digest)
 	}
 }
