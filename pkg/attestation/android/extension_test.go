@@ -2180,6 +2180,76 @@ func TestParseKeyAttestation_MalformedAuthTimeoutRefused(t *testing.T) {
 	}
 }
 
+// TestParseKeyAttestation_MalformedNullTagsRefused pins Codex round 14 P1:
+// noAuthRequired (503) and allowWhileOnBody (506) are EXPLICIT NULL, so a
+// primitive wrapper, a wrapper around a non-NULL value or a wrapper with
+// trailing bytes is a parse failure, never an affirmative claim.
+func TestParseKeyAttestation_MalformedNullTagsRefused(t *testing.T) {
+	integerBody, err := asn1.Marshal(1)
+	if err != nil {
+		t.Fatalf("marshal integer: %v", err)
+	}
+	twoNulls := append(append([]byte{}, asn1.NullBytes...), asn1.NullBytes...)
+	nonEmptyNull := []byte{0x05, 0x01, 0x00}
+	bodies := []struct {
+		name     string
+		compound bool
+		body     []byte
+	}{
+		{name: "primitive", compound: false, body: nil},
+		{name: "primitive with NULL bytes", compound: false, body: asn1.NullBytes},
+		{name: "empty wrapper", compound: true, body: nil},
+		{name: "INTEGER inside", compound: true, body: integerBody},
+		{name: "two NULLs", compound: true, body: twoNulls},
+		{name: "NULL with content", compound: true, body: nonEmptyNull},
+	}
+	for _, tag := range []int{tagNoAuthRequired, tagAllowWhileOnBody} {
+		for _, bc := range bodies {
+			tagged, err := asn1.Marshal(asn1.RawValue{
+				Class: asn1.ClassContextSpecific, Tag: tag, IsCompound: bc.compound, Bytes: bc.body,
+			})
+			if err != nil {
+				t.Fatalf("tag %d %s: marshal: %v", tag, bc.name, err)
+			}
+			for _, list := range []string{"software", "tee"} {
+				var software, tee []byte
+				if list == "software" {
+					software = tagged
+				} else {
+					tee = tagged
+				}
+				extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+					SecurityLevelTrustedEnvironment, []byte("bad-null"), []byte("unique-id"), software, tee)
+				if err != nil {
+					t.Fatalf("tag %d %s: build extension: %v", tag, bc.name, err)
+				}
+				if _, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes)); !errors.Is(err, ErrExtensionParseFailed) {
+					t.Errorf("tag %d %s in %s list: err = %v, want ErrExtensionParseFailed",
+						tag, bc.name, list, err)
+				}
+			}
+		}
+
+		valid := mustMarshalExplicitNull(t, tag)
+		extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+			SecurityLevelTrustedEnvironment, []byte("good-null"), []byte("unique-id"), nil, valid)
+		if err != nil {
+			t.Fatalf("tag %d: build extension: %v", tag, err)
+		}
+		desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+		if err != nil {
+			t.Fatalf("tag %d valid EXPLICIT NULL refused: %v", tag, err)
+		}
+		got := desc.TeeEnforced.NoAuthRequired
+		if tag == tagAllowWhileOnBody {
+			got = desc.TeeEnforced.AllowWhileOnBody
+		}
+		if !got {
+			t.Errorf("tag %d valid EXPLICIT NULL not read as its claim", tag)
+		}
+	}
+}
+
 // perUseVerdict builds a key description whose softwareEnforced and
 // teeEnforced SEQUENCEs hold exactly the given content bytes, parses it, and
 // returns the parse error or, when parsing succeeds, RequirePerUseUserAuth's
