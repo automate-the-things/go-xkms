@@ -411,6 +411,30 @@ func TestTenantBinding_PlatformCreatesRoleInAnotherTenant(t *testing.T) {
 	assert.Equal(t, "platform-made", got.Name)
 }
 
+// A platform caller may grant in another tenant only the permissions its own
+// system-tenant roles hold: one holding none is refused, and the target
+// tenant gains no role.
+func TestTenantBinding_PlatformCannotGrantPermissionItLacks(t *testing.T) {
+	f := newBindingFixture(t)
+	svc := f.svc
+	ctx := withUser(context.Background(), &AuthenticatedUser{
+		UserID:   "operator@" + qrdbsdk.SystemTenantID,
+		Username: "operator@" + qrdbsdk.SystemTenantID,
+		TenantID: qrdbsdk.SystemTenantID,
+	})
+
+	role, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "over-grant", Permissions: []string{"acme_orders:read"}})
+	require.Error(t, err)
+	assert.Nil(t, role)
+	assert.ErrorIs(t, err, ErrForbidden)
+
+	roles, err := svc.ListTenantRoles(platformCtx(), boundTenantB, &db.ListRolesRequest{})
+	require.NoError(t, err)
+	for _, r := range roles.Roles {
+		assert.NotEqual(t, "over-grant", r.Name)
+	}
+}
+
 // acmeScopeFixture is an admin service over real ACME storage holding one
 // account, order and issued certificate per tenant, plus a tenant-less
 // (platform) account.
