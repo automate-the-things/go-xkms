@@ -185,3 +185,48 @@ func TestNewRepositorySigner_RefusesAFixedPSSKey(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrUnsupportedKey, "an RSA key that cannot sign PKCS#1 v1.5 publishes no unverifiable image")
 }
+
+// fixedHashSigner is an RSA key that signs PKCS#1 v1.5 only over one hash,
+// as a Cloud KMS RSA_SIGN_PKCS1_4096_SHA512 key does.
+type fixedHashSigner struct {
+	key  *rsa.PrivateKey
+	hash crypto.Hash
+}
+
+func (s *fixedHashSigner) Public() crypto.PublicKey { return &s.key.PublicKey }
+
+func (s *fixedHashSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+	return rsa.SignPKCS1v15(r, s.key, s.hash, digest)
+}
+
+func (s *fixedHashSigner) SignsPKCS1v15() bool { return true }
+
+func (s *fixedHashSigner) SignsPKCS1v15With(h crypto.Hash) bool { return h == s.hash }
+
+func TestNewRepositorySigner_RefusesAFixedHashKeyOfAnotherHash(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	sha512Key := &fixedHashSigner{key: key, hash: crypto.SHA512}
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": sha512Key}}
+
+	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, sha512Key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	var unsupported *UnsupportedRSAKeyError
+	require.ErrorAs(t, err, &unsupported, "an RSA key fixed to another hash publishes no unverifiable image")
+	assert.Equal(t, crypto.SHA256, unsupported.Hash)
+	require.ErrorIs(t, err, ErrUnsupportedKey)
+
+	// The same key fixed to SHA-256 signs.
+	sha256Key := &fixedHashSigner{key: key, hash: crypto.SHA256}
+	source.signers["team/app"] = sha256Key
+	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+		Certificate: f.pki.codeSigning(t, sha256Key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+}

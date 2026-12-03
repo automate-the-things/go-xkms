@@ -121,6 +121,36 @@ func TestOpaqueSigner_SignsPKCS1v15(t *testing.T) {
 	}
 }
 
+// A backend that fixes a key's algorithm fixes its hash too: a Cloud KMS
+// RSA_SIGN_PKCS1_4096_SHA512 key signs PKCS#1 v1.5 only over SHA-512.
+func TestOpaqueSigner_SignsPKCS1v15With(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tests := map[string]struct {
+		pub    crypto.PublicKey
+		sigAlg x509.SignatureAlgorithm
+		store  types.StoreType
+		hash   crypto.Hash
+		want   bool
+	}{
+		"fixed SHA-512 asked SHA-256":    {rsaKey.Public(), x509.SHA512WithRSA, types.StoreGCPKMS, crypto.SHA256, false},
+		"fixed SHA-512 asked SHA-512":    {rsaKey.Public(), x509.SHA512WithRSA, types.StoreGCPKMS, crypto.SHA512, true},
+		"fixed SHA-256 asked SHA-256":    {rsaKey.Public(), x509.SHA256WithRSA, types.StoreGCPKMS, crypto.SHA256, true},
+		"fixed PSS":                      {rsaKey.Public(), x509.SHA256WithRSAPSS, types.StoreGCPKMS, crypto.SHA256, false},
+		"per-operation hash on software": {rsaKey.Public(), x509.SHA512WithRSA, types.StoreSoftware, crypto.SHA256, true},
+		"per-operation hash on AWS KMS":  {rsaKey.Public(), x509.SHA384WithRSA, types.StoreAWSKMS, crypto.SHA256, true},
+		"non-RSA key":                    {ecKey.Public(), x509.ECDSAWithSHA512, types.StoreGCPKMS, crypto.SHA256, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			o := opaqueSigner{pub: tt.pub, sigAlg: tt.sigAlg, store: tt.store}
+			assert.Equal(t, tt.want, o.SignsPKCS1v15With(tt.hash))
+		})
+	}
+}
+
 // TestRepositorySigner_IsOpaque checks that the signer exposes only Public
 // and Sign: a caller cannot type-assert it back to the backend's private key
 // (a software backend's signer is the *ecdsa.PrivateKey itself).
