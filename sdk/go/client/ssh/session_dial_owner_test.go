@@ -82,7 +82,8 @@ func TestDialNetworkSession_HostOwnerAcrossScopes(t *testing.T) {
 		wantScope string
 		wantOwner string
 	}{
-		{"tenant key, user pins", SessionDialRequest{KeyScope: "tenant", KeyOwner: "acme", KeyName: "k", HostKeyScope: "user"}, "user", ""},
+		{"tenant key, user pins reuse the explicit key owner", SessionDialRequest{KeyScope: "tenant", KeyOwner: "acme", KeyName: "k", HostKeyScope: "user"}, "user", "acme"},
+		{"omitted tenant key owner, user pins default to the caller", SessionDialRequest{KeyScope: "tenant", KeyName: "k", HostKeyScope: "user"}, "user", ""},
 		{"same scope inherits the key owner", SessionDialRequest{KeyScope: "user", KeyOwner: "alice", KeyName: "k"}, "user", "alice"},
 		{"explicit host-key owner", SessionDialRequest{KeyScope: "tenant", KeyOwner: "acme", KeyName: "k", HostKeyScope: "user", HostKeyOwner: "bob"}, "user", "bob"},
 	}
