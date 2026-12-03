@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -256,8 +257,13 @@ func (h *Handler) BeginLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req BeginLoginRequest
+	// Only an empty body means a discoverable login; a malformed one is
+	// refused so a garbled tenant or user never falls through to another.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		// Allow empty body for discoverable credentials
+		if !errors.Is(err, io.EOF) {
+			h.writeError(w, http.StatusBadRequest, ErrorCodeInvalidRequest, "invalid request body")
+			return
+		}
 		req = BeginLoginRequest{}
 	}
 	svc, err := h.loginService(r, req.TenantID)
