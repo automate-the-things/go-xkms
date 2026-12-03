@@ -127,3 +127,30 @@ func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 	assert.Empty(t, stats.Operations)
 	assert.Empty(t, stats.SafetyLevel, "a key without a safety limit has no safety level")
 }
+
+// Uses counted while the key had no usage limit do not consume a limit set
+// afterwards: the limit counts from the moment it is set.
+func TestKeyPolicy_UsageLimitCountsFromWhenItIsSet(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	encrypt := func() error {
+		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		require.NoError(t, encrypt())
+	}
+	_, err := svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 3}})
+	require.NoError(t, err)
+
+	for i := 0; i < 3; i++ {
+		require.NoError(t, encrypt(), "use %d of 3", i+1)
+	}
+	require.Error(t, encrypt(), "the fourth use under the limit")
+
+	// Replacing the policy keeps the limit's count.
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 4}})
+	require.NoError(t, err)
+	require.NoError(t, encrypt())
+	require.Error(t, encrypt())
+}
