@@ -240,9 +240,10 @@ func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	_, err = c.Keys().Signer(context.Background(), own)
 	require.Error(t, err)
 
-	// Known-host pins follow the same rule.
+	// Known-host pins are written under an explicit owner (an ownerless
+	// Add is refused: TestAdd_OmittedOwnerRefused) and listed under it.
 	line, _ := publicLine(t)
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Host: "h.example.com", PublicKey: line}))
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
 	pins, err := c.KnownHosts().List(as(aliceA), sdkssh.ListKnownHostsRequest{Scope: "user", Owner: "alice"})
 	require.NoError(t, err)
 	require.Len(t, pins, 1)
@@ -347,7 +348,7 @@ func TestSession_OmittedKeyOwnerIsCaller(t *testing.T) {
 	}
 
 	line, pub := publicLine(t)
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Host: "h.example.com", PublicKey: line}))
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
 	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "", "h.example.com", pub))
 	require.NoError(t, c.KnownHosts().Callback(as(aliceA), "user", "")("h.example.com:22", &net.TCPAddr{}, pub))
 }
