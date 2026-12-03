@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // The attestation.endorsement.*, attestation.reference_values.* and
@@ -102,5 +104,12 @@ func (s *Server) handleAttestationReferenceValuesDelete(ctx context.Context, req
 // handleAttestationAppraise appraises a TPM quote and returns the attestation
 // result.
 func (s *Server) handleAttestationAppraise(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	// JSON null (or absent params) is no request: decoding it would leave
+	// an empty evidence object and appraise that.
+	if s.xkmsService != nil {
+		if trimmed := bytes.TrimSpace(req.Params); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil, &KeyOpError{Code: ErrCodeInvalidParams, Err: &errs.Wrapped{Msg: "invalid params", Err: appraisal.ErrNilRequest}}
+		}
+	}
 	return attestationAppraisalCall(s, ctx, req, "attestation appraise", s.xkmsService.AppraiseAttestationQuote)
 }

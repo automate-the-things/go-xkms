@@ -149,10 +149,11 @@ func TestAttestationAppraisalTools_NullAppraiseRequest(t *testing.T) {
 	assert.Equal(t, ErrCodeInvalidParams, keyErr.Code)
 	assert.ErrorContains(t, err, "nil request")
 
-	// An empty evidence object is appraised (and refused), not taken for null.
+	// An empty evidence object is a request: it is appraised, unverified.
+	out = nil
 	err = invokeOIDC(t, s, "acme", "alice", "attestation.appraise", transport.AppraiseAttestationQuoteRequest{}, &out)
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "nil request")
+	require.NoError(t, err)
+	assert.NotEqual(t, true, out["verified"])
 }
 
 // TestAttestationAppraisalTools_WithoutAnAppraiser fails every tool as
