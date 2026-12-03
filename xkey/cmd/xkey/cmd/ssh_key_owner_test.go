@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -251,5 +252,32 @@ func TestResolveSSH_KeyOwnerFlagOverridesProfile(t *testing.T) {
 	}
 	if c := resolveSSHConsole(console, "owned-local"); c.keyOwner != "alice" {
 		t.Fatalf("console keyOwner = %q, want alice", c.keyOwner)
+	}
+}
+
+// With no xkmsd server configured, a profile saved without --key-owner
+// stores the local store's default owner, so profile get shows it.
+func TestRunSSHProfileAdd_NoServerStoresLocalOwner(t *testing.T) {
+	withCLIHome(t)
+	isolateXKMSdEndpoint(t)
+
+	add := sshProfileAddTestCmd()
+	for k, v := range map[string]string{"name": "p", "host": "h.example.com", "key": "laptop"} {
+		if err := add.Flags().Set(k, v); err != nil {
+			t.Fatalf("set %s: %v", k, err)
+		}
+	}
+	if err := runSSHProfileAdd(add, nil); err != nil {
+		t.Fatalf("runSSHProfileAdd: %v", err)
+	}
+
+	get := &cobra.Command{Use: "get"}
+	var out strings.Builder
+	get.SetOut(&out)
+	if err := runSSHProfileGet(get, []string{"p"}); err != nil {
+		t.Fatalf("runSSHProfileGet: %v", err)
+	}
+	if !strings.Contains(out.String(), "Key: user/local/laptop") {
+		t.Fatalf("profile get = %q, want Key: user/local/laptop", out.String())
 	}
 }
