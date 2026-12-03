@@ -151,6 +151,15 @@ func Load(path string) (*Config, error) {
 	}); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse config file", Err: err}
 	}
+	if cfg.Attestation != nil {
+		apps, ok, err := androidApplicationsFromYAML(data)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "failed to parse config file", Err: err}
+		}
+		if ok {
+			cfg.Attestation.AndroidApplications = apps
+		}
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "invalid configuration", Err: err}

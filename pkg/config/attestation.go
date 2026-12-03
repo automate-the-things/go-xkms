@@ -23,7 +23,27 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"gopkg.in/yaml.v3"
 )
+
+// androidApplicationsFromYAML returns attestation.android_applications as
+// the config file data writes it, every key in its original case. Viper
+// folds map keys to lower case, which would rename case-sensitive Android
+// package names; ok is false when the file does not set the allow-list.
+func androidApplicationsFromYAML(data []byte) (apps map[string]map[string][]string, ok bool, err error) {
+	var file struct {
+		Attestation *struct {
+			AndroidApplications map[string]map[string][]string `yaml:"android_applications"`
+		} `yaml:"attestation"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return nil, false, err
+	}
+	if file.Attestation == nil || file.Attestation.AndroidApplications == nil {
+		return nil, false, nil
+	}
+	return file.Attestation.AndroidApplications, true, nil
+}
 
 // Attestation configuration errors.
 var (
