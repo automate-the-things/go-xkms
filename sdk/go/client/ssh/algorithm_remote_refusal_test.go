@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
@@ -158,7 +159,12 @@ func TestGRPCSigner_BackendAlgorithmRefusalIsTyped(t *testing.T) {
 	as := signer.(gossh.AlgorithmSigner)
 
 	// The status the server's sshStatus sends for the refusal.
-	fake.err = status.Error(sdkssh.GRPCCodeForError(refusal), refusal.Error())
+	st, err := status.New(sdkssh.GRPCCodeForError(refusal), refusal.Error()).
+		WithDetails(sshwire.RefusalErrorInfo(refusal.Algorithm, refusal.KeyType))
+	if err != nil {
+		t.Fatalf("WithDetails: %v", err)
+	}
+	fake.err = st.Err()
 	_, err = as.SignWithAlgorithm(rand.Reader, []byte("digest"), remoteRefusalAlgorithm)
 	assertRemoteRefusal(t, err)
 

@@ -456,7 +456,7 @@ func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string
 		Digest:    data,
 		Algorithm: algorithm,
 	}, &result); err != nil {
-		if refusal, ok := signRefusalFromError(err, algorithm, s.pub.Type()); ok {
+		if refusal, ok := mcpSignRefusal(err, algorithm); ok {
 			return nil, refusal
 		}
 		return nil, err
