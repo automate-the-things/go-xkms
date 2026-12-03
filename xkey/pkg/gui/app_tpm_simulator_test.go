@@ -19,7 +19,9 @@ package gui
 // by the tpm_simulator build tag.
 
 import (
+	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +29,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
+	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
 )
 
@@ -97,6 +100,41 @@ func TestApp_StartupReturningUser_TPM2BarrierAutoUnseals(t *testing.T) {
 	assert.Contains(t, window.Events(), string(events.EventBarrierUnlocked))
 	assert.NotContains(t, window.Events(), string(events.EventBarrierLocked))
 	assert.False(t, app.appLockService.IsLocked(), "an auto-unsealed barrier must unlock the app")
+}
+
+// When the barrier auto-unseals at startup but the audit store cannot start
+// (another writer holds the data directory's audit lock), startup must not
+// leave the app unlocked on an unsealed barrier with in-memory auditing only:
+// the app stays locked, the barrier is sealed again, and a barrier operation
+// is refused.
+func TestApp_StartupReturningUser_AuditFailureAfterAutoUnsealStaysLocked(t *testing.T) {
+	app := fakeTPMApp(t, nil)
+	app.newTPM = provisionedSimulatorTPM
+	window := &recordingWindow{}
+	app.ui = window
+	app.ctx = t.Context()
+	app.config.StorageType = "barrier"
+	app.config.BarrierInitialized = true
+	app.config.BarrierStrategy = string(xkmssdk.StrategyTPM2)
+	app.config.BarrierAutoUnsealEnabled = true
+	require.NoError(t, app.barrierService.Initialize("", string(xkmssdk.StrategyTPM2)))
+	require.NoError(t, app.barrierService.Seal())
+	t.Cleanup(func() { app.shutdown(app.ctx) })
+
+	mem, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mem.Close() })
+	holder, err := audit.OpenBarrierSink(context.Background(), mem, auditRingCapacity,
+		audit.WithWriterLock(filepath.Join(app.dataDir, auditWriterLockFile)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Close() })
+
+	app.startupReturningUser(app.ctx)
+
+	assert.True(t, app.appLockService.IsLocked(), "a failed audit start must leave the app locked")
+	assert.False(t, app.barrierService.IsUnsealed(), "a failed audit start must seal the barrier again")
+	assert.Error(t, app.barrierService.ChangePassword("new-password"), "a sealed barrier must refuse ChangePassword")
+	assert.NotContains(t, window.Events(), string(events.EventBarrierUnlocked))
 }
 
 // The setup wizard's environment probe reports the TPM NewApp wires into it:
