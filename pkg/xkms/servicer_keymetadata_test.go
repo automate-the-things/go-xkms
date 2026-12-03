@@ -117,6 +117,29 @@ func TestKeyMetadata_ClearingSafetyKeepsUsageCounters(t *testing.T) {
 	assert.Equal(t, map[string]uint64{string(keypolicy.OpEncrypt): 2}, stats.Operations)
 }
 
+// Setting a safety limit starts the limit's count, but the version's usage
+// history stays reported.
+func TestKeyMetadata_SettingSafetyKeepsUsageHistory(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 4096)})
+	require.NoError(t, err)
+	_, err = svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxBytes: 8192})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(4096), stats.Bytes)
+	assert.Equal(t, uint64(1), stats.SafetyOperations)
+	assert.Zero(t, stats.UsagePercent, "the limit counts from when it is set")
+
+	// The limit itself still counts from when it was set: 8 KiB more fits.
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 8000)})
+	require.NoError(t, err)
+}
+
 func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 	svc := keyManagementService(t)
 	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("signer"))
