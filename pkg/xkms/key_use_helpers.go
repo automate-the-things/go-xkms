@@ -103,7 +103,13 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	if err != nil {
 		return err
 	}
-	return svc.admitKeyRun(ctx, k, op, keyUse{trial: pick == helperTrial, single: pick == helperSingle}, func() (string, error) {
+	return svc.admitKeyRun(ctx, k, op, keyUse{
+		// A pinned version is the one the use names, audited and refused
+		// as that version; only an unpinned use tries or picks one.
+		requested: requested,
+		trial:     pick == helperTrial && requested == 0,
+		single:    pick == helperSingle,
+	}, func() (string, error) {
 		versions, err := pick.versions(k, requested)
 		if err != nil {
 			return "", err
