@@ -14,12 +14,14 @@
 package xkms
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
@@ -186,6 +188,23 @@ func TestKeyMetadata_NoPolicyStoreOmitsUsageStats(t *testing.T) {
 	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
 	require.NoError(t, err)
 	assert.Nil(t, got.Metadata.UsageStats)
+}
+
+// The subject whose metadata update creates a key's policy record is the
+// owner metadata reports.
+func TestKeyMetadata_UpdateBySubjectRecordsOwner(t *testing.T) {
+	svc := keyManagementService(t)
+	alice := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice"})
+
+	_, err := svc.UpdateKeyMetadata(alice, &transport.UpdateKeyMetadataRequest{
+		Backend: "software", KeyID: "aead", Description: "payments",
+	})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Equal(t, "alice", got.Metadata.Owner)
+	assert.Equal(t, "payments", got.Metadata.Description)
 }
 
 func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
