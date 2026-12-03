@@ -504,16 +504,18 @@ func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err err
 	// can protect them: the same deletion guard as DeleteKey applies here,
 	// before the backend is touched, and the policy record goes with the key.
 	var k *versionedKey
+	release := func() {}
 	if s.keyPolicies.load() != nil {
 		k, err = s.resolveKeyIn(ctx, "FrostDeleteKey", name, scopedTenantIDFromContext(ctx), keyID)
 		if err != nil {
 			return frostKeyError(err)
 		}
-		if err := s.refuseProtectedDeletion(ctx, k); err != nil {
+		if release, err = s.refuseProtectedDeletion(ctx, k); err != nil {
 			return err
 		}
 	}
 	if err := be.DeleteKey(ctx, attrs); err != nil {
+		release()
 		return frostKeyError(err)
 	}
 	if k != nil {
