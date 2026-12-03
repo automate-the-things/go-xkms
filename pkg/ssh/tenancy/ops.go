@@ -96,7 +96,8 @@ func (k *keysClient) List(ctx context.Context, req sdkssh.ListKeysRequest) ([]*s
 
 // Delete implements sdkssh.KeysClient.
 func (k *keysClient) Delete(ctx context.Context, req sdkssh.DeleteKeyRequest) error {
-	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
+	// A removal needs an explicit owner: the caller default (ownerOf) is
+	// for lookup and signing only.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -190,7 +191,7 @@ func (h *knownHostsClient) List(ctx context.Context, req sdkssh.ListKnownHostsRe
 
 // Remove implements sdkssh.KnownHostsClient.
 func (h *knownHostsClient) Remove(ctx context.Context, req sdkssh.RemoveKnownHostRequest) error {
-	req.Owner = h.c.ownerOf(ctx, req.Scope, req.Owner)
+	// A removal needs an explicit owner (see keysClient.Delete).
 	p, err := h.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -293,7 +294,7 @@ func (a *authorizedKeysClient) List(ctx context.Context, req sdkssh.ListAuthoriz
 
 // Remove implements sdkssh.AuthorizedKeysClient.
 func (a *authorizedKeysClient) Remove(ctx context.Context, scope, owner, name string) error {
-	owner = a.c.ownerOf(ctx, scope, owner)
+	// A removal needs an explicit owner (see keysClient.Delete).
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return err
