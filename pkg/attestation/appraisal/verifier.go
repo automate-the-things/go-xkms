@@ -658,15 +658,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
-	if len(req.PCRs) > maxQuotedPCRs {
-		return nil, nil, &EvidenceRefusedError{Check: AppraisalCheckQuote,
-			Cause: fmt.Errorf("%d PCR values exceed the %d a TPM bank holds", len(req.PCRs), maxQuotedPCRs)}
-	}
-	for idx := range req.PCRs {
-		if idx >= maxQuotedPCRs {
-			return nil, nil, &EvidenceRefusedError{Check: AppraisalCheckQuote,
-				Cause: fmt.Errorf("PCR index %d is outside the bank [0,%d]", idx, maxQuotedPCRs-1)}
-		}
+	// An invalid set is a forged quote: the checks already run keep their
+	// verdicts in the result.
+	if reason := invalidPCRSet(req.PCRs); reason != "" {
+		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		finishVerdict(result)
+		return result, nil, nil
 	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
@@ -698,6 +695,28 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 	result.Checks = append(result.Checks, baseline)
 
+	finishVerdict(result)
+	return result, divergences, nil
+}
+
+// invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
+// registers than a bank holds, or an index outside it), or "" when it can.
+// The reason is bounded: it names at most one index.
+func invalidPCRSet(pcrs map[uint32][]byte) string {
+	if len(pcrs) > maxQuotedPCRs {
+		return fmt.Sprintf("%d PCR values exceed the %d a TPM bank holds", len(pcrs), maxQuotedPCRs)
+	}
+	for idx := range pcrs {
+		if idx >= maxQuotedPCRs {
+			return fmt.Sprintf("PCR index %d is outside the bank [0,%d]", idx, maxQuotedPCRs-1)
+		}
+	}
+	return ""
+}
+
+// finishVerdict sets Verified and CryptographicFailure from the checks: the
+// result is verified only when no check is forged or absent.
+func finishVerdict(result *AttestationResult) {
 	result.Verified = true
 	for _, check := range result.Checks {
 		switch check.Outcome {
@@ -708,7 +727,6 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			result.Verified = false
 		}
 	}
-	return result, divergences, nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root

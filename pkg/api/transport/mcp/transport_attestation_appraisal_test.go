@@ -131,7 +131,7 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	assert.True(t, appraised.Load())
 }
 
-// A quote the server refuses (a PCR outside the bank) reaches the caller
+// Evidence the server refuses reaches the caller
 // as appraisal.ErrEvidenceRefused, as on the REST and QUIC transports.
 func TestAttestationAppraisal_EvidenceRefusal(t *testing.T) {
 	refusal := &appraisal.EvidenceRefusedError{Check: appraisal.AppraisalCheckQuote, Cause: errors.New("PCR 31 is outside the 24-register bank")}
