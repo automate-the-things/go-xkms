@@ -288,7 +288,7 @@ func (s *XKMSService) resolveKeyInTenant(ctx context.Context, backendName, tenan
 		return nil, err
 	}
 	only := recordTenant(tenantID)
-	return s.resolveKeyOf(ctx, b, resolvedName, keyID, &only)
+	return s.resolveKeyOf(ctx, b, resolvedName, keyID, only)
 }
 
 // attrsOf returns the backend key of version n, which the record holds.

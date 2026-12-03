@@ -36,7 +36,7 @@ func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, te
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
+	k, err := s.resolveKeyIn(ctx, "ScheduleKeyDeletion", backendName, tenantID, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tena
 	if err != nil {
 		return nil, err
 	}
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
+	k, err := s.resolveKeyIn(ctx, "CancelKeyDeletion", backendName, tenantID, keyID)
 	if err != nil {
 		return nil, err
 	}
