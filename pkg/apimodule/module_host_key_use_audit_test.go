@@ -5,11 +5,15 @@ package apimodule
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -18,26 +22,54 @@ import (
 // TestModule_HostStores_KeyUseAuditReachesHostSink proves the module's
 // composition root routes key-use events to the host node's audit sink.
 func TestModule_HostStores_KeyUseAuditReachesHostSink(t *testing.T) {
-	ctx := context.Background()
-	sink := qrdbsdk.NewAuditRingBuffer(8)
+	sink := qrdbsdk.NewAuditRingBuffer(64)
 	node, err := testutil.NewFirstBootNode(t, qrdbsdk.WithAuditLogger(sink))
 	require.NoError(t, err)
 	svc := hostdeps.NewService(t)
 	m, err := NewModule(func() *xkms.XKMSService { return svc },
 		WithQRDBClient(node.Client))
 	require.NoError(t, err)
+	require.NotNil(t, m.hostStores(svc).KeyUseAudit)
 
-	stores := m.hostStores(svc)
-	require.NotNil(t, stores.KeyUseAudit)
-	require.NoError(t, stores.KeyUseAudit.Emit(ctx, qrdbsdk.NodeAuditEvent{
-		Actor:    "alice",
-		Resource: "keys",
-		Action:   xkms.KeyUseAuditAction,
-		Outcome:  "allow",
-	}))
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+	})
+	require.NoError(t, err)
+	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	require.NoError(t, err)
 
 	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
 	require.NoError(t, err)
-	require.Len(t, page.Events, 1)
-	require.Equal(t, "alice", page.Events[0].Actor)
+	require.Len(t, page.Events, 1, "one event for the one key use")
+	ev := page.Events[0]
+	require.Equal(t, "alice", ev.Actor)
+	require.Equal(t, "acme", ev.TenantID)
+	require.Equal(t, "allow", ev.Outcome)
+	require.Equal(t, "acme", ev.Attributes["tenant"])
+	require.Equal(t, "1", ev.Attributes["version"])
+	require.Equal(t, "sign", ev.Attributes["operation"])
+}
+
+// TestModule_HostStores_KeyUseAuditFailureReachesCaller pins that a host
+// sink that cannot record the decision fails the key use routed through the
+// composed module: the caller gets the error and no signature.
+func TestModule_HostStores_KeyUseAuditFailureReachesCaller(t *testing.T) {
+	node, err := testutil.NewFirstBootNode(t,
+		qrdbsdk.WithAuditLogger(&audittest.Failing{Err: errors.New("audit store down")}))
+	require.NoError(t, err)
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc },
+		WithQRDBClient(node.Client))
+	require.NoError(t, err)
+	require.NotNil(t, m.hostStores(svc).KeyUseAudit)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+	})
+	require.NoError(t, err)
+	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	require.Error(t, err, "a sink failure reaches the caller")
+	require.Nil(t, resp, "no signature without an audit record")
 }
