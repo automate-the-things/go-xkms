@@ -155,10 +155,10 @@ type AuthorizationList struct {
 	// 503): the key may be used without any user authentication.
 	NoAuthRequired bool
 
-	// UserAuthType is the userAuthType bit mask (tag 504), UserAuthType*
-	// values OR-ed together. UserAuthTypeNone when the list carries no
-	// claim; HasUserAuthType tells an absent tag from a zero mask
-	// (go-xkms#132).
+	// UserAuthType is the userAuthType bit mask (tag 504): the
+	// HardwareAuthenticatorType values OR-ed together (UserAuthBiometric
+	// is the biometric bit); zero when the list carries no claim.
+	// HasUserAuthType tells an absent tag from a zero mask (go-xkms#132).
 	UserAuthType    int
 	HasUserAuthType bool
 
@@ -415,10 +415,10 @@ const (
 	tagAttestationApplicationID = 709
 )
 
-// UserAuthBiometric is the FINGERPRINT bit of userAuthType: the key needs a
-// biometric (class 3) authentication. It is UserAuthTypeFingerprint by the
-// name the phone-verify-user policy uses.
-const UserAuthBiometric = UserAuthTypeFingerprint
+// UserAuthBiometric is the FINGERPRINT bit of userAuthType (tag 504,
+// HardwareAuthenticatorType): the key needs a Class 3 biometric
+// (AUTH_BIOMETRIC_STRONG) authentication.
+const UserAuthBiometric = userAuthTypeFingerprint
 
 // Well-known key-origin values (KeyMint tag ORIGIN / keymaster_key_origin_t).
 // Origin records how the key came to exist inside the enforcement domain
@@ -449,16 +449,16 @@ const (
 // userAuthType (tag 504) carries: which kinds of user authentication may
 // unlock the key.
 const (
-	// UserAuthTypeNone is the value an AuthorizationList reads as when it
+	// userAuthTypeNone is the value an AuthorizationList reads as when it
 	// carries no userAuthType claim: no authenticator is bound to the key.
-	UserAuthTypeNone = 0
+	userAuthTypeNone = 0
 
-	// UserAuthTypePassword is the device credential: PIN, pattern or
+	// userAuthTypePassword is the device credential: PIN, pattern or
 	// password (AUTH_DEVICE_CREDENTIAL).
-	UserAuthTypePassword = 1
+	userAuthTypePassword = 1
 
-	// UserAuthTypeFingerprint is a Class 3 biometric (AUTH_BIOMETRIC_STRONG).
-	UserAuthTypeFingerprint = 2
+	// userAuthTypeFingerprint is a Class 3 biometric (AUTH_BIOMETRIC_STRONG).
+	userAuthTypeFingerprint = 2
 )
 
 // Well-known key-purpose values (KeyMint tag PURPOSE / keymaster_purpose_t).
@@ -819,24 +819,6 @@ type AttestationExtensionOptions struct {
 	// non-empty. A nil or empty slice omits the tag.
 	Purpose []int
 
-	// NoAuthRequired encodes teeEnforced's noAuthRequired (tag 503) when
-	// true; SoftwareNoAuthRequired encodes it in softwareEnforced.
-	NoAuthRequired         bool
-	SoftwareNoAuthRequired bool
-
-	// UserAuthType is teeEnforced's userAuthType (tag 504), encoded when
-	// non-zero.
-	UserAuthType int
-
-	// AuthTimeout is teeEnforced's authTimeout (tag 505) in seconds, encoded
-	// only when HasAuthTimeout is true.
-	AuthTimeout    int
-	HasAuthTimeout bool
-
-	// AllowWhileOnBody encodes teeEnforced's allowWhileOnBody (tag 506) when
-	// true.
-	AllowWhileOnBody bool
-
 	// ApplicationID is the attestationApplicationId, encoded as tag 709 in
 	// softwareEnforced -- where the Keystore daemon writes it -- when
 	// non-nil. Nil omits the tag, which is how a fixture presents evidence
@@ -958,6 +940,47 @@ func BuildAttestationExtensionWithOptions(
 	uniqueID []byte,
 	opts *AttestationExtensionOptions,
 ) ([]byte, error) {
+	return buildAttestationExtensionWithUserAuth(version, attestSecLevel, kmVersion, kmSecLevel,
+		challenge, uniqueID, opts, userAuthOptions{})
+}
+
+// userAuthOptions are the user-authentication tags (503 to 506) a fixture
+// encodes. They are kept out of AttestationExtensionOptions so the
+// package's exported surface carries only the parsed tags; the package's
+// own tests build user-auth evidence through
+// buildAttestationExtensionWithUserAuth.
+type userAuthOptions struct {
+	// noAuthRequired encodes teeEnforced's noAuthRequired (tag 503) when
+	// true; softwareNoAuthRequired encodes it in softwareEnforced.
+	noAuthRequired         bool
+	softwareNoAuthRequired bool
+
+	// userAuthType is teeEnforced's userAuthType (tag 504), encoded when
+	// non-zero.
+	userAuthType int
+
+	// authTimeout is teeEnforced's authTimeout (tag 505) in seconds,
+	// encoded only when hasAuthTimeout is true.
+	authTimeout    int
+	hasAuthTimeout bool
+
+	// allowWhileOnBody encodes teeEnforced's allowWhileOnBody (tag 506)
+	// when true.
+	allowWhileOnBody bool
+}
+
+// buildAttestationExtensionWithUserAuth is BuildAttestationExtensionWithOptions
+// with the user-authentication tags of ua encoded as well.
+func buildAttestationExtensionWithUserAuth(
+	version int,
+	attestSecLevel SecurityLevel,
+	kmVersion int,
+	kmSecLevel SecurityLevel,
+	challenge []byte,
+	uniqueID []byte,
+	opts *AttestationExtensionOptions,
+	ua userAuthOptions,
+) ([]byte, error) {
 	if opts == nil {
 		opts = &AttestationExtensionOptions{}
 	}
@@ -975,7 +998,7 @@ func BuildAttestationExtensionWithOptions(
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.NoAuthRequired {
+	if ua.noAuthRequired {
 		tagged, err := marshalExplicitNull(tagNoAuthRequired)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal noAuthRequired", Err: err}
@@ -983,23 +1006,23 @@ func BuildAttestationExtensionWithOptions(
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.UserAuthType != UserAuthTypeNone {
-		tagged, err := marshalExplicitInt(tagUserAuthType, opts.UserAuthType)
+	if ua.userAuthType != userAuthTypeNone {
+		tagged, err := marshalExplicitInt(tagUserAuthType, ua.userAuthType)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal userAuthType", Err: err}
 		}
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.HasAuthTimeout {
-		tagged, err := marshalExplicitInt(tagAuthTimeout, opts.AuthTimeout)
+	if ua.hasAuthTimeout {
+		tagged, err := marshalExplicitInt(tagAuthTimeout, ua.authTimeout)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal authTimeout", Err: err}
 		}
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.AllowWhileOnBody {
+	if ua.allowWhileOnBody {
 		tagged, err := marshalExplicitNull(tagAllowWhileOnBody)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal allowWhileOnBody", Err: err}
@@ -1041,7 +1064,7 @@ func BuildAttestationExtensionWithOptions(
 	}
 
 	var softwareEnforced bytes.Buffer
-	if opts.SoftwareNoAuthRequired {
+	if ua.softwareNoAuthRequired {
 		tagged, err := marshalExplicitNull(tagNoAuthRequired)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal software noAuthRequired", Err: err}

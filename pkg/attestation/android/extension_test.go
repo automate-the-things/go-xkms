@@ -2067,16 +2067,17 @@ func TestBuildAttestationExtensionWithOptions_NoApplicationID(t *testing.T) {
 // user-authentication tags 503-506 through the builder and the parser, in
 // the list each was encoded into and no other.
 func TestParseKeyAttestation_UserAuthenticationFields(t *testing.T) {
-	extBytes, err := BuildAttestationExtensionWithOptions(
+	extBytes, err := buildAttestationExtensionWithUserAuth(
 		3, SecurityLevelTrustedEnvironment, 4, SecurityLevelTrustedEnvironment,
 		[]byte("user-auth"), []byte("unique-id"),
-		&AttestationExtensionOptions{
-			NoAuthRequired:         true,
-			SoftwareNoAuthRequired: true,
-			UserAuthType:           UserAuthTypePassword | UserAuthTypeFingerprint,
-			HasAuthTimeout:         true,
-			AuthTimeout:            30,
-			AllowWhileOnBody:       true,
+		nil,
+		userAuthOptions{
+			noAuthRequired:         true,
+			softwareNoAuthRequired: true,
+			userAuthType:           userAuthTypePassword | userAuthTypeFingerprint,
+			hasAuthTimeout:         true,
+			authTimeout:            30,
+			allowWhileOnBody:       true,
 		},
 	)
 	if err != nil {
@@ -2092,8 +2093,8 @@ func TestParseKeyAttestation_UserAuthenticationFields(t *testing.T) {
 	if !tee.NoAuthRequired {
 		t.Error("teeEnforced noAuthRequired = false, want true")
 	}
-	if tee.UserAuthType != UserAuthTypePassword|UserAuthTypeFingerprint {
-		t.Errorf("teeEnforced userAuthType = %d, want %d", tee.UserAuthType, UserAuthTypePassword|UserAuthTypeFingerprint)
+	if tee.UserAuthType != userAuthTypePassword|userAuthTypeFingerprint {
+		t.Errorf("teeEnforced userAuthType = %d, want %d", tee.UserAuthType, userAuthTypePassword|userAuthTypeFingerprint)
 	}
 	if !tee.HasAuthTimeout || tee.AuthTimeout != 30 {
 		t.Errorf("teeEnforced authTimeout = %d (present %v), want 30 (present)", tee.AuthTimeout, tee.HasAuthTimeout)
@@ -2106,7 +2107,7 @@ func TestParseKeyAttestation_UserAuthenticationFields(t *testing.T) {
 	if !sw.NoAuthRequired {
 		t.Error("softwareEnforced noAuthRequired = false, want true")
 	}
-	if sw.UserAuthType != UserAuthTypeNone || sw.HasAuthTimeout || sw.AllowWhileOnBody {
+	if sw.UserAuthType != userAuthTypeNone || sw.HasAuthTimeout || sw.AllowWhileOnBody {
 		t.Errorf("softwareEnforced carries claims it was not given: %+v", sw)
 	}
 }
@@ -2128,7 +2129,7 @@ func TestParseKeyAttestation_UserAuthenticationAbsent(t *testing.T) {
 		t.Fatalf("parse extension: %v", err)
 	}
 	tee := desc.TeeEnforced
-	if tee.NoAuthRequired || tee.UserAuthType != UserAuthTypeNone || tee.HasAuthTimeout || tee.AllowWhileOnBody {
+	if tee.NoAuthRequired || tee.UserAuthType != userAuthTypeNone || tee.HasAuthTimeout || tee.AllowWhileOnBody {
 		t.Errorf("teeEnforced reads user-authentication claims it does not carry: %+v", tee)
 	}
 }
