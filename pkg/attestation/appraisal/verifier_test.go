@@ -468,6 +468,52 @@ func TestVerifier_ListEndorsementsRedactsLegacyPrivateMaterial(t *testing.T) {
 	}
 }
 
+// A legacy endorsement lists only the object appraisal uses: the first PEM
+// block, or the whole value read as DER when it holds no PEM.
+func TestVerifier_ListEndorsementsListsTheEffectiveLegacyObject(t *testing.T) {
+	w := newVerifierWorld(t)
+	akBlock, _ := pem.Decode(w.akCA.CertificatePEM())
+	wantAK := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: akBlock.Bytes})
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBlock, _ := pem.Decode(pub)
+	wantKey := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: keyBlock.Bytes})
+	trailing := append(append([]byte{}, w.akCA.CertificatePEM()...), w.rvCA.CertificatePEM()...)
+	trailingKey := append(append([]byte{}, pub...), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("not a key")})...)
+	legacy := []*Endorsement{
+		{Name: "raw-der", Kind: EndorsementAKRoot, CertificatePEM: akBlock.Bytes},
+		{Name: "trailing", Kind: EndorsementAKRoot, CertificatePEM: trailing},
+		{Name: "raw-der-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: keyBlock.Bytes},
+		{Name: "trailing-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: trailingKey},
+	}
+	for _, e := range legacy {
+		if err := w.app.store.PutEndorsement(w.ctx, w.tenant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Endorsements) != len(legacy) {
+		t.Fatalf("listed %d endorsements, want %d", len(list.Endorsements), len(legacy))
+	}
+	for _, e := range list.Endorsements {
+		switch e.Name {
+		case "raw-der", "trailing":
+			if !bytes.Equal(e.CertificatePEM, wantAK) {
+				t.Fatalf("%s certificate = %q, want only the effective certificate", e.Name, e.CertificatePEM)
+			}
+		case "raw-der-key", "trailing-key":
+			if !bytes.Equal(e.PublicKeyPEM, wantKey) {
+				t.Fatalf("%s public key = %q, want only the effective key", e.Name, e.PublicKeyPEM)
+			}
+		}
+	}
+}
+
 // TestVerifier_AppraiseQuoteBoundsPCRSet checks that the shared appraisal
 // path refuses a PCR set larger than a TPM's bank or naming an index outside
 // it, before any copy or diagnostic is built from it.
