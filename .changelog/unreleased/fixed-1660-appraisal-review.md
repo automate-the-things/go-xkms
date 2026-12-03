@@ -1,1 +1,1 @@
-- **EK issuer chain and QUIC refusals in device appraisal.** `xkey tpm ek show --issuer-chain <pem>` sends the EK certificate's intermediate CA certificates with the server appraisal, so an EK issued by an intermediate verifies against a tenant `ek-root` endorsement. The QUIC client restores `appraisal.ErrEvidenceRefused` from the REST `EVIDENCE_REFUSED` reason (go-xkms#1660).
+- **QUIC refusals in appraisal.** The QUIC client restores `appraisal.ErrEvidenceRefused` from the REST `EVIDENCE_REFUSED` reason (go-xkms#1660).
