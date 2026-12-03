@@ -130,6 +130,19 @@ func (m *Module) restServer() (*rest.Server, error) {
 // (xkmsd) serves what that host composed and never composes stores itself.
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
+// composeHostStores composes the host stores, and with them the host's
+// key-use sink, before a transport serves its first request. Every surface
+// calls it, so whichever transport a request arrives on first, no key use
+// runs before the sink is wired.
+func (m *Module) composeHostStores() {
+	if !m.selfBuilds() {
+		return
+	}
+	if x := m.resolve(); x != nil {
+		m.hostStores(x)
+	}
+}
+
 // hostStores composes the module's store-backed features from the host's
 // inputs through pkg/compose -- the construction path xkmsd uses -- and
 // wires them into x, exactly once. Every transport's first use (REST
