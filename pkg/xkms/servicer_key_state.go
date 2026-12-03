@@ -143,6 +143,9 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	if !found || !rec.PurgeDue(now) {
 		return false, nil
 	}
+	if s.purgeDueHook != nil {
+		s.purgeDueHook(keyID)
+	}
 	k, err := s.resolveKeyIn(ctx, backend, tenant, keyID)
 	if errors.Is(err, ErrKeyNotFound) {
 		return true, store.Delete(ctx, tenant, backend, keyID)
