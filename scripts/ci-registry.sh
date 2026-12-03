@@ -737,15 +737,18 @@ handoff() {
         [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
         check_ref "$ref"
         [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
+        # Pull and tag as one step: another consumer on this daemon can untag
+        # the shared digest reference between this pull and this tag, so a
+        # failed tag pulls again.
         for ((try = 1; ; try++)); do
-          docker pull --quiet "$ref" >/dev/null && break
-          [ "$try" -lt "$attempts" ] || die "cannot pull $ref after $attempts attempts"
-          echo "==> pull of $ref failed (attempt $try of $attempts); retrying" >&2
+          docker pull --quiet "$ref" >/dev/null && docker tag "$ref" "$image:$tag" && break
+          [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
+          echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
           sleep $((try * backoff))
         done
-        docker tag "$ref" "$image:$tag" || die "cannot tag $ref as $image:$tag"
-        # Untag the digest reference, or pruning cannot reclaim the image.
-        docker rmi "$ref" >/dev/null || warn "cannot untag $ref; it stays on this runner"
+        # Untag the digest reference, or pruning cannot reclaim the image. A
+        # concurrent consumer may have untagged it already.
+        docker rmi "$ref" >/dev/null 2>&1 || true
         echo "==> $image:$tag is $ref" >&2
       done
       ;;
