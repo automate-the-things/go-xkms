@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -237,11 +238,15 @@ func TestKeyUseAudit_ECDHVersionDenialIsAudited(t *testing.T) {
 	der, err := x509.MarshalPKIXPublicKey(&peer.PublicKey)
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKeyECDH(ctx, &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "ecdh-versions", PeerPublicKey: der, KeyVersion: 1})
+	alice := auth.WithIdentity(ctx, &auth.Identity{Subject: "alice"})
+	_, err = svc.DeriveKeyECDH(alice, &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "ecdh-versions", PeerPublicKey: der, KeyVersion: 1})
 	var unavailable *keyversion.VersionUnavailableError
 	require.ErrorAs(t, err, &unavailable)
 
 	events := keyUseEvents(rec, "ecdh-versions")
 	require.Len(t, events, 1)
-	assertKeyUseEvent(t, events[0], audit.OutcomeDeny, KeyUseReasonVersionUnavailable)
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+	assert.Equal(t, string(keypolicy.OpDeriveKey), events[0].Details["operation"])
+	assert.Equal(t, "1", events[0].Details["version"])
 }
