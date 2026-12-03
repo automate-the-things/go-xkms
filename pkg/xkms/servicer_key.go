@@ -535,31 +535,40 @@ func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyReq
 	if err != nil {
 		return nil, err
 	}
-	cur, err := k.current()
-	if err != nil {
-		return nil, err
-	}
-	keyAttrs := cur.attrs
-	if err := s.admitKey(ctx, k, keypolicy.OpExportKey); err != nil {
+	if _, err := k.current(); err != nil {
 		return nil, err
 	}
 
+	// The version exported is the one selected under the gate, so a rotation
+	// between resolution and admission exports, and audits, the new version.
 	algorithm := backend.WrappingAlgorithm(req.Algorithm)
-	wrapped, err := exporter.ExportKey(ctx, keyAttrs, algorithm)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+		cur, err := k.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(cur.number)
+		wrapped, err := exporter.ExportKey(ctx, cur.attrs, algorithm)
+		if err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		}
+		// The import token names the wrapping key the backend wrapped under,
+		// and the metadata describes the blob; both travel with it to
+		// ImportKey. A response that dropped them returned material nothing
+		// could import.
+		resp = &transport.ExportKeyResponse{
+			KeyID:              req.KeyID,
+			WrappedKeyMaterial: wrapped.WrappedKey,
+			Algorithm:          string(wrapped.Algorithm),
+			ImportToken:        wrapped.ImportToken,
+			Metadata:           wrapped.Metadata,
+		}
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		return nil, err
 	}
-
-	// The import token names the wrapping key the backend wrapped under, and
-	// the metadata describes the blob; both travel with it to ImportKey. A
-	// response that dropped them returned material nothing could import.
-	return &transport.ExportKeyResponse{
-		KeyID:              req.KeyID,
-		WrappedKeyMaterial: wrapped.WrappedKey,
-		Algorithm:          string(wrapped.Algorithm),
-		ImportToken:        wrapped.ImportToken,
-		Metadata:           wrapped.Metadata,
-	}, nil
+	return resp, nil
 }
 
 // RotateKey creates the key's next version and makes it current.
@@ -785,17 +794,19 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// addressed the way the source was. The tenant is deliberately not set
 	// here -- dstB is the caller's tenant-scoped view and its ImportKey stamps
 	// it, which is the one place the stamping belongs (go-xkms#222).
-	dstAttrs := &types.KeyAttributes{
-		CN:                 req.DestKeyID,
-		KeyAlgorithm:       srcAttrs.KeyAlgorithm,
-		KeyType:            srcAttrs.KeyType,
-		Backend:            destBackend,
-		StoreType:          dstB.Type(),
-		Hash:               srcAttrs.Hash,
-		Partition:          srcAttrs.Partition,
-		RSAAttributes:      srcAttrs.RSAAttributes,
-		ECCAttributes:      srcAttrs.ECCAttributes,
-		SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
+	destAttrs := func(srcAttrs *types.KeyAttributes) *types.KeyAttributes {
+		return &types.KeyAttributes{
+			CN:                 req.DestKeyID,
+			KeyAlgorithm:       srcAttrs.KeyAlgorithm,
+			KeyType:            srcAttrs.KeyType,
+			Backend:            destBackend,
+			StoreType:          dstB.Type(),
+			Hash:               srcAttrs.Hash,
+			Partition:          srcAttrs.Partition,
+			RSAAttributes:      srcAttrs.RSAAttributes,
+			ECCAttributes:      srcAttrs.ECCAttributes,
+			SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
+		}
 	}
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	if req.Algorithm != "" {
@@ -814,21 +825,31 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// names by ITS OWN token -- meaningless to any other backend instance's
 	// ImportKey, which looks the token up in its own state and finds nothing
 	// (go-xkms#154, go-xkms#222).
-	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
+	//
+	// The version copied is the one selected under the gate, so a rotation
+	// between resolution and admission copies, and audits, the new version.
+	err = s.admitKeyRun(ctx, srcKey, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+		v, err := srcKey.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(v.number)
+		dstAttrs := destAttrs(v.attrs)
+		dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
+		if err != nil {
+			return used, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
+		}
+		wrappedKey, err := srcExporter.ExportKeyTo(ctx, v.attrs, dstParams)
+		if err != nil {
+			return used, &ErrKeyOperation{Operation: "export key", Err: err}
+		}
+		if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
+			return used, &ErrKeyOperation{Operation: "import key", Err: err}
+		}
+		return used, nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
-	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
-	}
-
-	wrappedKey, err := srcExporter.ExportKeyTo(ctx, srcAttrs, dstParams)
-	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "export key", Err: err}
-	}
-
-	if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
-		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
 	incrementKeysTotal(destBackend)
@@ -904,13 +925,27 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 			Err:      ErrKeySensitive,
 		}
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpExportKey); err != nil {
-		return nil, err
-	}
-
-	keyMaterial, err := exporter.ExportKeyMaterial(ctx, attrs)
+	// The material released is the version selected under the gate, so a
+	// rotation between resolution and admission releases, and audits, the
+	// new version.
+	var keyMaterial []byte
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+		cur, err := k.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(cur.number)
+		attrs = cur.attrs
+		if attrs.Sensitive {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: ErrKeySensitive}
+		}
+		if keyMaterial, err = exporter.ExportKeyMaterial(ctx, attrs); err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: err}
+		}
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: err}
+		return nil, err
 	}
 
 	// The response's KeyMaterial is caller-owned: a caller seals and wipes it
@@ -1219,13 +1254,22 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 	if !targetVersion.attrs.IsSymmetric() {
 		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
 	}
-	// The wrapped key's material leaves the keystore under the wrapping key.
-	if err := s.admitKey(ctx, targetKey, keypolicy.OpExportKey); err != nil {
-		return nil, err
-	}
-	keyMaterial, err := targetExporter.ExportKeyMaterial(ctx, targetVersion.attrs)
+	// The wrapped key's material leaves the keystore under the wrapping key:
+	// the version released is the one selected under the gate.
+	var keyMaterial []byte
+	err = s.admitKeyRun(ctx, targetKey, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+		v, err := targetKey.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(v.number)
+		if keyMaterial, err = targetExporter.ExportKeyMaterial(ctx, v.attrs); err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Detail: "target key", Err: err}
+		}
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Detail: "target key", Err: err}
+		return nil, err
 	}
 	return keyMaterial, nil
 }
