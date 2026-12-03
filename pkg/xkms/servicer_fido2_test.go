@@ -268,6 +268,22 @@ func TestBeginAuthentication_UnknownUser(t *testing.T) {
 	assert.Contains(t, resp.OptionsJSON, "allowCredentials")
 }
 
+// Without a tenant router (the exported adapter, or a router that failed to
+// build) an explicitly named tenant other than the installed relying
+// party's must fail closed, never fall to the default service; an omitted
+// tenant keeps the default.
+func TestAuthentication_NoRouterRefusesOtherTenant(t *testing.T) {
+	fido := NewFIDO2Servicer(newConfiguredWebAuthnService(t))
+	ctx := context.Background()
+
+	_, err := fido.BeginAuthentication(ctx, &transport.BeginAuthenticationRequest{Email: "a@example.com", TenantID: "acme"})
+	require.ErrorIs(t, err, ErrWebAuthnTenantNotRouted)
+
+	resp, err := fido.BeginAuthentication(ctx, &transport.BeginAuthenticationRequest{Email: "a@example.com"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.SessionID)
+}
+
 // TestBeginAuthentication_EmptyEmail is a malformed request, refused with a
 // wrapped ceremony error.
 func TestBeginAuthentication_EmptyEmail(t *testing.T) {
