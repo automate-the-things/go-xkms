@@ -90,3 +90,36 @@ func TestQRDBStore_MoveToRetryAfterPartialReplayIsIdempotent(t *testing.T) {
 		})
 	}
 }
+
+// A retried replay checks the whole persisted chain, not the destination's
+// bounded ring: events persisted before the failure that the reopened ring
+// no longer holds are not appended again.
+func TestQRDBStore_MoveToRetryChecksChainBeyondTheRing(t *testing.T) {
+	ctx := context.Background()
+	store := startupStore(t)
+	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k3", true, nil, 1))
+	want := countByResource(t, store.sink)
+	require.Len(t, want, 4)
+
+	be := newSinkBackend(t)
+	// The ring holds two events; the fourth record put fails, so three
+	// events reach the chain and only the last two of them are in the ring.
+	dst, err := OpenBarrierSink(ctx, &faultBackend{StorageBackend: be, failPut: 4}, 2)
+	require.NoError(t, err)
+	require.Error(t, store.MoveTo(dst), "the replay fails part way")
+	require.NoError(t, dst.Close())
+
+	dst, err = OpenBarrierSink(ctx, be, 2)
+	require.NoError(t, err)
+	require.NoError(t, store.MoveTo(dst), "the retry replays into the reopened chain")
+	defer func() { _ = store.Close() }()
+	require.NoError(t, dst.VerifyChain(ctx))
+
+	got := map[string]int{}
+	_, _, err = dst.walk(ctx, func(ev xkms.QRDBNodeAuditEvent) error {
+		got[ev.Resource+"/"+ev.Action]++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the durable chain holds each event exactly once")
+}
