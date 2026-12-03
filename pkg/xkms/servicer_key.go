@@ -535,14 +535,15 @@ func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyReq
 	if err != nil {
 		return nil, err
 	}
-	if _, err := k.current(); err != nil {
-		return nil, err
-	}
-
 	// The version exported is the one selected under the gate, so a rotation
 	// between resolution and admission exports, and audits, the new version.
+	// The export runs inside the audited decision: the version's material
+	// is resolved there and the backend decides whether the key is
+	// exportable, so a missing version or the backend's refusal is one
+	// denial, never an allow. The wrapped material is discarded when the
+	// event cannot be written.
 	algorithm := backend.WrappingAlgorithm(req.Algorithm)
-	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
 		cur, err := k.current()
 		if err != nil {
 			return "", err
@@ -760,12 +761,6 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
 	}
-	srcVersion, err := srcKey.current()
-	if err != nil {
-		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
-	}
-	srcAttrs := srcVersion.attrs
-
 	if err := keyversion.CheckKeyID(req.DestKeyID); err != nil {
 		return nil, err
 	}
@@ -781,10 +776,15 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// floor existed, or copied in from a backend that never enforced it, is
 	// refused here rather than propagated to a new backend under a new name.
 	// A caller-named size of zero is left alone -- the copy always sets one
-	// from the source's own attributes.
-	if srcAttrs.RSAAttributes != nil && srcAttrs.RSAAttributes.KeySize != 0 {
-		if err := types.ValidateRSAKeySize(srcAttrs.RSAAttributes.KeySize); err != nil {
-			return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+	// from the source's own attributes. A source whose current version has
+	// no material is left to the gate, which refuses it as an audited
+	// denial.
+	if srcVersion, err := srcKey.current(); err == nil {
+		srcAttrs := srcVersion.attrs
+		if srcAttrs.RSAAttributes != nil && srcAttrs.RSAAttributes.KeySize != 0 {
+			if err := types.ValidateRSAKeySize(srcAttrs.RSAAttributes.KeySize); err != nil {
+				return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: err.Error()}
+			}
 		}
 	}
 
@@ -835,7 +835,7 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		copyAttrs   *types.KeyAttributes
 		copyWrapped *backend.WrappedKeyMaterial
 	)
-	err = s.admitKeyRun(ctx, srcKey, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+	err = s.admitKeyRun(ctx, srcKey, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
 		v, err := srcKey.current()
 		if err != nil {
 			return "", err
