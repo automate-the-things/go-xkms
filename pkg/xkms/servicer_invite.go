@@ -278,8 +278,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	// expensive, failure-prone work must not burn a single-use token when it
 	// fails, and a caller whose attestation is rejected can retry with a
 	// working authenticator instead of needing to be re-invited.
-	if _, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token); err != nil {
+	entity, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token)
+	if err != nil {
 		return nil, classifyInviteError(err)
+	}
+	invitedID, err := inviteUserID(entity)
+	if err != nil {
+		return nil, err
 	}
 
 	parsed, err := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON))
@@ -291,7 +296,17 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
-	user, err := rp.FinishInviteRegistration(ctx, req.SessionID, parsed)
+	// The session must be the invitation's own account, checked before the
+	// credential is persisted: otherwise a session begun with one account's
+	// token, finished with another's, would enrol the first and spend the
+	// second's invitation.
+	user, err := rp.FinishInviteRegistrationBound(ctx, req.SessionID, parsed, func(u xkmswebauthn.User) error {
+		id, err := xkmswebauthn.UserIDFromHandle(u.WebAuthnID())
+		if err != nil || id != invitedID {
+			return xkmswebauthn.ErrRegistrationRefused
+		}
+		return nil
+	})
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable

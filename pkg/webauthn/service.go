@@ -443,9 +443,20 @@ func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, 
 // retryable rather than a redeemed invite pointing at a still-pending
 // account with no way back in.
 func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
+	return s.FinishInviteRegistrationBound(ctx, sessionID, response, nil)
+}
+
+// FinishInviteRegistrationBound is FinishInviteRegistration with bind run
+// on the session's account before the credential is created or persisted,
+// so a caller can refuse a session begun for another account than the
+// invitation it redeems (bind's error is returned as is; nil binds none).
+func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error) {
 	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
 		if user.Lifecycle() != qrdbsdk.LifecyclePending {
 			return ErrRegistrationRefused
+		}
+		if bind != nil {
+			return bind(user)
 		}
 		return nil
 	})
