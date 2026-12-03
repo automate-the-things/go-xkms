@@ -565,14 +565,40 @@ func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
 	}
 
 	remaining := outer.Bytes
+	userAuthTypes := 0
 	for len(remaining) > 0 {
 		var elem asn1.RawValue
 		remaining, err = asn1.Unmarshal(remaining, &elem)
 		if err != nil {
 			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list element: %v", name, err)}
 		}
+		if elem.Class != asn1.ClassContextSpecific || elem.Tag != tagUserAuthType {
+			continue
+		}
+		// userAuthType decides whether a key is biometric-only, so it is
+		// read only in its exact form: once, [504] EXPLICIT INTEGER.
+		userAuthTypes++
+		if userAuthTypes > 1 {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: userAuthType repeated"}
+		}
+		if _, ok := decodeExplicitInt(elem); !ok {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: userAuthType is not one [504] EXPLICIT INTEGER"}
+		}
 	}
 	return nil
+}
+
+// decodeExplicitInt reads a context-specific [tag] EXPLICIT INTEGER: a
+// constructed wrapper holding exactly one INTEGER and nothing after it.
+func decodeExplicitInt(elem asn1.RawValue) (value int, ok bool) {
+	if !elem.IsCompound {
+		return 0, false
+	}
+	rest, err := asn1.Unmarshal(elem.Bytes, &value)
+	if err != nil || len(rest) > 0 {
+		return 0, false
+	}
+	return value, true
 }
 
 func parseAuthorizationList(rawVal asn1.RawValue) AuthorizationList {
@@ -660,10 +686,7 @@ func findInt(data []byte, tag int) (value int, ok bool) {
 	if !found {
 		return 0, false
 	}
-	if _, err := asn1.Unmarshal(elem.Bytes, &value); err != nil {
-		return 0, false
-	}
-	return value, true
+	return decodeExplicitInt(elem)
 }
 
 // hasTag reports whether an AuthorizationList carries the tag at all. It
