@@ -484,18 +484,50 @@ func TestVerifier_AppraiseQuoteBoundsPCRSet(t *testing.T) {
 		"out of range": {0: value, 1 << 30: value},
 	}
 	for name, pcrs := range cases {
-		_, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
 			AKCertificatePEM: w.ak.CertificatePEM(),
 			Nonce:            []byte("n"),
 			PCRs:             pcrs,
 			ReferenceValues:  "golden",
 		})
-		if !errors.Is(err, ErrEvidenceRefused) {
-			t.Fatalf("%s: %v, want %v", name, err, ErrEvidenceRefused)
+		if err != nil {
+			t.Fatalf("%s: %v, want an attestation result", name, err)
 		}
-		if len(err.Error()) > 512 {
-			t.Fatalf("%s: diagnostic is %d bytes", name, len(err.Error()))
+		if result.Verified || !result.CryptographicFailure || outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+			t.Fatalf("%s: result = %+v, want a forged quote check", name, result)
 		}
+		if outcomeOf(result, AppraisalCheckAKCertificate) != AppraisalPass {
+			t.Fatalf("%s: the AK certificate verdict is kept", name)
+		}
+		for _, check := range result.Checks {
+			if len(check.Reason) > 512 {
+				t.Fatalf("%s: %s diagnostic is %d bytes", name, check.Name, len(check.Reason))
+			}
+		}
+	}
+}
+
+func TestVerifier_OutOfRangePCRKeepsEarlierVerdicts(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	value := make([]byte, sha256.Size)
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+		AKCertificatePEM: []byte("-----BEGIN CERTIFICATE-----\nZm9yZ2Vk\n-----END CERTIFICATE-----\n"),
+		Nonce:            []byte("n"),
+		PCRs:             map[uint32][]byte{0: value, 99: value},
+		ReferenceValues:  "golden",
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v, want an attestation result", err)
+	}
+	if result.Verified || !result.CryptographicFailure {
+		t.Fatalf("result = %+v, want a cryptographic failure", result)
+	}
+	if outcomeOf(result, AppraisalCheckAKCertificate) != AppraisalForged {
+		t.Fatalf("result = %+v, want the forged AK certificate verdict kept", result)
+	}
+	if outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+		t.Fatalf("result = %+v, want the out-of-range PCR set reported as a failed quote check", result)
 	}
 }
 
