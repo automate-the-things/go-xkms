@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -76,4 +77,48 @@ func TestWebAuthnTenantExists_PropagatesLookupFailure(t *testing.T) {
 			assert.False(t, ok)
 		})
 	}
+}
+
+// recordsFake answers TenantRecord with a fixed record or error.
+type recordsFake struct {
+	TenantRecords
+	record *transport.TenantRecord
+	err    error
+}
+
+func (f *recordsFake) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return f.record, f.err
+}
+
+// A tenant still present in go-qrdb whose local record is marked deleted
+// must read as unknown, as GetTenantDetail does, so login falls to a decoy.
+func TestWebAuthnTenantExists_DeletedRecordIsUnknown(t *testing.T) {
+	svc := &XKMSService{}
+	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusDeleted}})
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestWebAuthnTenantExists_ActiveRecordIsFound(t *testing.T) {
+	svc := &XKMSService{}
+	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusActive}})
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+func TestWebAuthnTenantExists_RecordReadFailurePropagates(t *testing.T) {
+	failure := errors.New("records unavailable")
+	svc := &XKMSService{}
+	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantRecords(&recordsFake{err: failure})
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.ErrorIs(t, err, failure)
+	assert.False(t, ok)
 }
