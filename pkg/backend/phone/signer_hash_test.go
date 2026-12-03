@@ -92,3 +92,56 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 		t.Fatalf("rsa-sha2-256 signature does not verify: %v", err)
 	}
 }
+
+// TestPhoneSigner_RefusesOtherPadding checks that the padding a caller asks
+// for (*rsa.PSSOptions or PKCS#1 v1.5) must match the phone key's
+// algorithm: a PS256 key refuses a PKCS#1 v1.5 SHA-256 request and an RS256
+// key refuses a PSS SHA-256 request, both with backend.ErrInvalidAlgorithm
+// and before any request reaches the phone.
+func TestPhoneSigner_RefusesOtherPadding(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+	var sent []string
+	sender := &mockSender{
+		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			sent = append(sent, "request")
+			return mockSuccessResponse(pairingproto.LocalSignResult{Signature: []byte("sig")}), nil
+		},
+	}
+	b := newTestBackend(t, sender)
+	digest := make([]byte, 32)
+	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+
+	cases := []struct {
+		name      string
+		algorithm string
+		opts      crypto.SignerOpts
+		refused   bool
+	}{
+		{name: "PS256 key, PKCS#1 v1.5 request", algorithm: "PS256", opts: crypto.SHA256, refused: true},
+		{name: "RS256 key, PSS request", algorithm: "RS256", opts: pss, refused: true},
+		{name: "PS256 key, PSS request", algorithm: "PS256", opts: pss},
+		{name: "RS256 key, PKCS#1 v1.5 request", algorithm: "RS256", opts: crypto.SHA256},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sent = nil
+			signer := newPhoneSigner(b, "test-key", tc.algorithm, &key.PublicKey)
+			_, err := signer.Sign(rand.Reader, digest, tc.opts)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("matching padding: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+				t.Fatalf("err = %v, want backend.ErrInvalidAlgorithm", err)
+			}
+			if len(sent) != 0 {
+				t.Fatalf("a refused padding reached the phone (%d requests)", len(sent))
+			}
+		})
+	}
+}
