@@ -802,7 +802,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		var rejected *ReferenceValuesRejectedError
 		if errors.As(err, &rejected) {
-			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejected.Reason), nil, nil
+			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejectionReason(rejected)), nil, nil
 		}
 		return AppraisalCheck{}, nil, err
 	}
