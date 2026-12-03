@@ -815,16 +815,26 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 		return err
 	}
 	_, err = s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
-		// The counters move to the new version only if an admission has not
-		// already moved them there: Material never zeroes the counters of
-		// the version they count (see admitKey).
-		rec.Material(k.record.Current)
-		if rec.Rotation != nil && rec.Rotation.Enabled {
-			rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		// Reconciliation is idempotent against the committed version: the
+		// counters move to it only if nothing has already moved them there
+		// (Material never zeroes the counters of the version they count,
+		// see admitKey), and a record already past it is left alone.
+		if rec.Usage.Version >= k.record.Current {
+			return nil
 		}
+		rec.Material(k.record.Current)
+		rotationReconciled(rec, now)
 		return nil
 	})
 	return err
+}
+
+// rotationReconciled moves the next scheduled rotation of a record whose
+// counters just moved to a new key version on by an interval.
+func rotationReconciled(rec *keypolicy.Record, now time.Time) {
+	if rec.Rotation != nil && rec.Rotation.Enabled {
+		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+	}
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.

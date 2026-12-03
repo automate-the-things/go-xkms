@@ -167,6 +167,7 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 			read.OperationCounts = maps.Clone(rec.OperationCounts)
 			expected = &read
 		}
+		counted := rec.Usage.Version
 		if !rec.Material(k.record.Current) {
 			// k was resolved before a rotation the counters have already moved
 			// past (keyRotated runs after the new version is recorded), so the
@@ -184,6 +185,11 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		// Each attempt checks the policy at its own time, after its read: a
 		// retry that waited past a deadline is refused.
 		now := time.Now()
+		if counted != 0 && rec.Usage.Version != counted {
+			// The counters moved to a version a rotation published, which
+			// keyRotated did not reconcile: its schedule moves on here.
+			rotationReconciled(rec, now)
+		}
 		for _, n := range sizes {
 			if err := rec.Check(principal, op, n, now); err != nil {
 				return err
