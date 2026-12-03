@@ -450,13 +450,13 @@ const claimReleaseTimeout = 30 * time.Second
 // -- for TPM2, the same tenant scope and TPM policy -- so a rotation never
 // touches an existing version's key material.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string) (*rotation, error) {
-	return s.rotateKeyOf(ctx, b, backendName, keyID, nil)
+	return s.rotateKeyOf(ctx, b, backendName, keyID, viewTenant(b))
 }
 
-// rotateKeyOf is rotateKey restricted, when only is non-nil, to the key of
-// that tenant ("" is the system tenant), as resolveKeyOf.
-func (s *XKMSService) rotateKeyOf(ctx context.Context, b Backend, backendName, keyID string, only *string) (*rotation, error) {
-	k, err := s.resolveKeyOf(ctx, b, backendName, keyID, only)
+// rotateKeyOf is rotateKey for the key of tenant ("" is the system tenant),
+// as resolveKeyOf.
+func (s *XKMSService) rotateKeyOf(ctx context.Context, b Backend, backendName, keyID, tenant string) (*rotation, error) {
+	k, err := s.resolveKeyOf(ctx, b, backendName, keyID, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ func (s *XKMSService) rotateKeyOf(ctx context.Context, b Backend, backendName, k
 	// one key never create the same version.
 	unlock := store.Lock(k.tenant, backendName, keyID)
 	defer unlock()
-	if k, err = s.resolveKeyOf(ctx, b, backendName, keyID, only); err != nil {
+	if k, err = s.resolveKeyOf(ctx, b, backendName, keyID, tenant); err != nil {
 		return nil, err
 	}
 

@@ -177,7 +177,7 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRotationClaimed
 		return result
 	}
-	rotated, err := r.svc.rotateKeyOf(ctx, b, backendName, rec.KeyID, &tenant)
+	rotated, err := r.svc.rotateKeyOf(ctx, b, backendName, rec.KeyID, tenant)
 	if err != nil {
 		return fail(errors.Join(err, claimed.release(ctx, store, tenant, rec)))
 	}
@@ -263,7 +263,7 @@ func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, 
 func (s *XKMSService) retireBeyond(ctx context.Context, backendName, tenant, keyID string, retain int) ([]uint32, error) {
 	var retired []uint32
 	var deleteErr error
-	_, err := s.updateVersionsOf(ctx, backendName, tenant, keyID, &tenant, func(k *versionedKey) (bool, error) {
+	_, err := s.updateVersionsOf(ctx, backendName, tenant, keyID, func(k *versionedKey) (bool, error) {
 		for _, n := range retirable(k.record, retain) {
 			// The key material goes before the record says so, as RetireKeyVersion does.
 			if attrs, ok := k.present[n]; ok {
