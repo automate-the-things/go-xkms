@@ -119,11 +119,14 @@ func (s *Store) SaveVerdict(ctx context.Context, v Verdict) error {
 	return s.advanceHead(ctx, prefix, seq)
 }
 
-// maxSequenceAttempts bounds the probe for a free verdict sequence and the
-// retries of the head's compare-and-swap; each lost attempt means another
-// writer stored a verdict or moved the head, so only that many concurrent
-// writers on one device can exhaust it.
+// maxSequenceAttempts bounds the retries of the head's compare-and-swap; each
+// lost attempt means another writer moved the head.
 const maxSequenceAttempts = 64
+
+// maxClaimAttempts bounds the probe for a free verdict sequence; each lost
+// claim means another writer stored a verdict on the device during this save,
+// so a save fails only after that many verdicts by other writers land first.
+const maxClaimAttempts = 1024
 
 // claimSequence stores v under a free sequence from seq on and returns
 // it, re-reading the head after each lost claim. The verdict write
@@ -133,7 +136,7 @@ const maxSequenceAttempts = 64
 // head that names it, so a reader never follows the head to a missing
 // verdict; a claim whose head write was lost is skipped by the next probe.
 func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v Verdict) (uint64, error) {
-	for range maxSequenceAttempts {
+	for range maxClaimAttempts {
 		key := verdictKey(prefix, seq)
 		stored, err := s.records.SaveIfAbsent(ctx, &verdictEntity{Key: key, Device: prefix, Verdict: v, Seq: seq})
 		if err != nil {
@@ -152,7 +155,7 @@ func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v 
 		seq = max(seq+1, head.Count+1)
 	}
 	return 0, &StoreError{Op: "save", Key: verdictKey(prefix, seq),
-		Err: fmt.Errorf("no free verdict sequence in %d attempts", maxSequenceAttempts)}
+		Err: fmt.Errorf("no free verdict sequence in %d attempts", maxClaimAttempts)}
 }
 
 // reconcileHead advances the device's head over the stored run that starts
