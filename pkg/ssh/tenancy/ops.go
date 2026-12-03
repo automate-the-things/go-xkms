@@ -36,7 +36,9 @@ type keysClient struct {
 // owner the caller owns; otherwise nothing is generated -- not even on a
 // hardware backend -- and the refusal is the not-found answer for the key.
 func (k *keysClient) Generate(ctx context.Context, req sdkssh.GenerateRequest) (*sdkssh.Key, error) {
-	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
+	// A key write needs an explicit owner: the caller default (ownerOf)
+	// is for lookup and signing only, so an ownerless create can never
+	// replace a stored key.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -49,7 +51,7 @@ func (k *keysClient) Generate(ctx context.Context, req sdkssh.GenerateRequest) (
 
 // Import implements sdkssh.KeysClient, bound as Generate is.
 func (k *keysClient) Import(ctx context.Context, req sdkssh.ImportRequest, provider secure.PassphraseProvider) (*sdkssh.Key, error) {
-	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
+	// A key write needs an explicit owner, as Generate.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
