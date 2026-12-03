@@ -1626,56 +1626,56 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
-
-	b, attrs, err := getBackendForKID(kid)
-	if err != nil {
-		return nil, err
-	}
-
-	signer, err := b.Signer(ctx, attrs)
-	if err != nil {
-		return nil, &ErrCryptoOperation{Operation: "signer", Err: err}
-	}
-
 	if opts == nil {
 		opts = &SignOptions{}
 	}
 
-	var digest, signature []byte
-
-	// Ed25519 uses pure signing (no prehashing) by default. The signer
-	// expects the raw message and crypto.Hash(0) as SignerOpts; the digest
-	// persisted for BlobCN is the raw message itself in this case, matching
-	// how signing.SignerOpts.GetDigest treats a zero Hash.
-	if attrs.KeyAlgorithm == x509.Ed25519 {
-		digest = data
-		signature, err = signer.Sign(nil, data, crypto.Hash(0))
-	} else {
-		if opts.Hash == 0 {
-			opts.Hash = crypto.SHA256
+	var signature []byte
+	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, false, func(b Backend, attrs *types.KeyAttributes) error {
+		signer, err := b.Signer(ctx, attrs)
+		if err != nil {
+			return &ErrCryptoOperation{Operation: "signer", Err: err}
 		}
 
-		hasher := opts.Hash.New()
-		hasher.Write(data)
-		digest = hasher.Sum(nil)
+		var digest, sig []byte
+		// Ed25519 uses pure signing (no prehashing) by default. The signer
+		// expects the raw message and crypto.Hash(0) as SignerOpts; the
+		// digest persisted for BlobCN is the raw message itself in this
+		// case, matching how signing.SignerOpts.GetDigest treats a zero Hash.
+		if attrs.KeyAlgorithm == x509.Ed25519 {
+			digest = data
+			sig, err = signer.Sign(nil, data, crypto.Hash(0))
+		} else {
+			if opts.Hash == 0 {
+				opts.Hash = crypto.SHA256
+			}
 
-		var signerOpts crypto.SignerOpts = opts.Hash
-		if opts.PSSOptions != nil {
-			signerOpts = opts.PSSOptions
+			hasher := opts.Hash.New()
+			hasher.Write(data)
+			digest = hasher.Sum(nil)
+
+			var signerOpts crypto.SignerOpts = opts.Hash
+			if opts.PSSOptions != nil {
+				signerOpts = opts.PSSOptions
+			}
+
+			sig, err = signer.Sign(nil, digest, signerOpts)
+		}
+		if err != nil {
+			return err
 		}
 
-		signature, err = signer.Sign(nil, digest, signerOpts)
-	}
+		if opts.BlobCN != "" {
+			if saveErr := b.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN}, sig, digest); saveErr != nil {
+				return saveErr
+			}
+		}
+		signature = sig
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if opts.BlobCN != "" {
-		if saveErr := b.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN}, signature, digest); saveErr != nil {
-			return nil, saveErr
-		}
-	}
-
 	return signature, nil
 }
 
@@ -1752,22 +1752,31 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
-
-	symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
-	if !ok {
+	if _, ok := b.KeyProvider().(types.SymmetricKeyProvider); !ok {
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+	var sealed *types.EncryptedData
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpEncrypt, false, func(b Backend, attrs *types.KeyAttributes) error {
+		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+		if !ok {
+			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
+		}
+		encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+		if err != nil {
+			return &ErrOperationWrap{Sentinel: ErrEncryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		}
+		sealed, err = encrypter.Encrypt(data, opts)
+		return err
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrEncryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		return nil, err
 	}
-
-	return encrypter.Encrypt(data, opts)
+	return sealed, nil
 }
 
 // Decrypt decrypts data using a symmetric key.
@@ -1777,22 +1786,33 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
-
-	symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
-	if !ok {
+	if _, ok := b.KeyProvider().(types.SymmetricKeyProvider); !ok {
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+	// An EncryptedData names no key version, so every enabled version is
+	// tried, newest first, and the event names the one that decrypted.
+	var plaintext []byte
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, true, func(b Backend, attrs *types.KeyAttributes) error {
+		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+		if !ok {
+			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
+		}
+		encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
+		if err != nil {
+			return &ErrOperationWrap{Sentinel: ErrDecryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		}
+		plaintext, err = encrypter.Decrypt(data, opts)
+		return err
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrDecryptionFailed, Detail: "failed to get symmetric encrypter", Err: err}
+		return nil, err
 	}
-
-	return encrypter.Decrypt(data, opts)
+	return plaintext, nil
 }
 
 // ========================================================================
