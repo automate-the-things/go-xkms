@@ -199,13 +199,16 @@ type Record struct {
 	Status       Status            `json:"status,omitempty"`
 	RevokeReason string            `json:"revoke_reason,omitempty"`
 	Owner        string            `json:"owner,omitempty"`
-	CreatedAt    int64             `json:"created_at"`
-	UpdatedAt    int64             `json:"updated_at"`
-	LastUsedAt   int64             `json:"last_used_at,omitempty"`
-	Policy       *Policy           `json:"policy,omitempty"`
-	Rotation     *Rotation         `json:"rotation,omitempty"`
-	Safety       *Safety           `json:"safety,omitempty"`
-	Usage        Usage             `json:"usage"`
+	// DeletionProtection refuses deletion of the key, immediate or
+	// scheduled, until it is cleared.
+	DeletionProtection bool      `json:"deletion_protection,omitempty"`
+	CreatedAt          int64     `json:"created_at"`
+	UpdatedAt          int64     `json:"updated_at"`
+	LastUsedAt         int64     `json:"last_used_at,omitempty"`
+	Policy             *Policy   `json:"policy,omitempty"`
+	Rotation           *Rotation `json:"rotation,omitempty"`
+	Safety             *Safety   `json:"safety,omitempty"`
+	Usage              Usage     `json:"usage"`
 
 	// OperationCounts counts each operation across all key versions.
 	OperationCounts map[Operation]uint64 `json:"operation_counts,omitempty"`
@@ -236,7 +239,7 @@ func (r *Record) Tracks() bool {
 func (r *Record) Empty() bool {
 	return r.Status == "" && r.DisplayName == "" && r.Description == "" && len(r.Tags) == 0 &&
 		r.Policy == nil && r.Rotation == nil && r.Safety == nil &&
-		r.Usage.Uses == 0 && len(r.OperationCounts) == 0
+		r.Usage.Uses == 0 && len(r.OperationCounts) == 0 && !r.DeletionProtection
 }
 
 // Check returns why the record refuses op by principal at now, or nil. A

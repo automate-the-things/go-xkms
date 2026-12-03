@@ -6168,15 +6168,18 @@ func (x *GetKeyMetadataResponse) GetTimestamp() int64 {
 }
 
 type UpdateKeyMetadataRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Tags          map[string]string      `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	RemoveTags    []string               `protobuf:"bytes,5,rep,name=remove_tags,json=removeTags,proto3" json:"remove_tags,omitempty"`
-	Backend       string                 `protobuf:"bytes,6,opt,name=backend,proto3" json:"backend,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	KeyId       string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Name        string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Tags        map[string]string      `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	RemoveTags  []string               `protobuf:"bytes,5,rep,name=remove_tags,json=removeTags,proto3" json:"remove_tags,omitempty"`
+	Backend     string                 `protobuf:"bytes,6,opt,name=backend,proto3" json:"backend,omitempty"`
+	// Sets (true) or clears (false) the key's deletion protection; absent
+	// leaves it unchanged.
+	DeletionProtection *bool `protobuf:"varint,7,opt,name=deletion_protection,json=deletionProtection,proto3,oneof" json:"deletion_protection,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UpdateKeyMetadataRequest) Reset() {
@@ -6249,6 +6252,13 @@ func (x *UpdateKeyMetadataRequest) GetBackend() string {
 		return x.Backend
 	}
 	return ""
+}
+
+func (x *UpdateKeyMetadataRequest) GetDeletionProtection() bool {
+	if x != nil && x.DeletionProtection != nil {
+		return *x.DeletionProtection
+	}
+	return false
 }
 
 type UpdateKeyMetadataResponse struct {
@@ -27689,7 +27699,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\abackend\x18\x02 \x01(\tR\abackend\"h\n" +
 	"\x16GetKeyMetadataResponse\x120\n" +
 	"\bmetadata\x18\x01 \x01(\v2\x14.xkms.v1.KeyMetadataR\bmetadata\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\x9c\x02\n" +
+	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\xea\x02\n" +
 	"\x18UpdateKeyMetadataRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -27697,10 +27707,12 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x04tags\x18\x04 \x03(\v2+.xkms.v1.UpdateKeyMetadataRequest.TagsEntryR\x04tags\x12\x1f\n" +
 	"\vremove_tags\x18\x05 \x03(\tR\n" +
 	"removeTags\x12\x18\n" +
-	"\abackend\x18\x06 \x01(\tR\abackend\x1a7\n" +
+	"\abackend\x18\x06 \x01(\tR\abackend\x124\n" +
+	"\x13deletion_protection\x18\a \x01(\bH\x00R\x12deletionProtection\x88\x01\x01\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"k\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x16\n" +
+	"\x14_deletion_protection\"k\n" +
 	"\x19UpdateKeyMetadataResponse\x120\n" +
 	"\bmetadata\x18\x01 \x01(\v2\x14.xkms.v1.KeyMetadataR\bmetadata\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"r\n" +
@@ -30686,6 +30698,7 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_init() {
 	if File_pkg_api_grpc_proto_xkmsv1_xkms_proto != nil {
 		return
 	}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[89].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[166].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[272].OneofWrappers = []any{}
 	type x struct{}

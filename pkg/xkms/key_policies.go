@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
@@ -114,6 +115,38 @@ func (s *XKMSService) requirePolicyStore() (*keypolicy.Store, error) {
 
 // loadPolicyRecord returns the record of k: the stored one, or the implicit
 // one when the key has none or no store is wired.
+// ErrKeyDeletionProtected is the sentinel a KeyDeletionProtectedError matches.
+var ErrKeyDeletionProtected = errors.New("keystore: key is protected from deletion")
+
+// KeyDeletionProtectedError refuses the deletion, immediate or scheduled, of
+// a key whose deletion protection is set.
+type KeyDeletionProtectedError struct {
+	KeyID string
+}
+
+func (e *KeyDeletionProtectedError) Error() string {
+	return fmt.Sprintf("keystore: key %q is protected from deletion; clear its deletion protection first", e.KeyID)
+}
+
+// Is matches ErrKeyDeletionProtected.
+func (e *KeyDeletionProtectedError) Is(target error) bool { return target == ErrKeyDeletionProtected }
+
+// refuseProtectedDeletion refuses to delete k while its policy record has
+// deletion protection set. It runs before any backend call.
+func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) error {
+	if s.keyPolicies.load() == nil {
+		return nil
+	}
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return err
+	}
+	if rec != nil && rec.DeletionProtection {
+		return &KeyDeletionProtectedError{KeyID: k.keyID}
+	}
+	return nil
+}
+
 func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*keypolicy.Record, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
