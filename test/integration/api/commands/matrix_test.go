@@ -60,10 +60,11 @@ func TestCompiledTags(t *testing.T) {
 	}
 
 	// With fido2 compiled in, every FIDO2 verb that needs an authenticator
-	// names that gap; list-devices runs (it lists none).
+	// names that gap; list-devices runs on its embedded cell (it lists none).
 	for _, cmd := range FIDO2Commands() {
 		r, skip := MatrixSkipReason(cmd, ProtocolUnix, all)
 		if cmd.Name == "fido2-list-devices" {
+			r, skip = MatrixSkipReason(cmd, ProtocolEmbedded, all)
 			if skip {
 				t.Errorf("fido2-list-devices skipped with fido2 compiled: %s", r)
 			}
