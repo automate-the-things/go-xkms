@@ -344,17 +344,20 @@ type sessionClient struct {
 // the caller's, and must live in one partition: a session never combines one
 // tenant's key with another tenant's pins.
 func (s *sessionClient) Dial(ctx context.Context, req sdkssh.SessionDialRequest) (sdkssh.Session, error) {
+	// One rule with the network clients, applied to the request as sent:
+	// an explicit host-key owner wins, otherwise the concrete key owner is
+	// reused; only user-scope pins stay ownerless, and those are the
+	// caller's own. Resolving before the key owner binds to the caller
+	// keeps an ownerless non-user pin store refused here as it is there.
+	// An invalid key scope is reported before the pin-owner refusal.
+	hostScope, hostOwner, resolveErr := sdkssh.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
 	req.KeyOwner = s.c.ownerOf(ctx, req.KeyScope, req.KeyOwner)
 	key, err := s.c.serve(ctx, req.KeyScope, req.KeyOwner)
 	if err != nil {
 		return nil, err
 	}
-	// One rule with the network clients: an explicit host-key owner wins,
-	// otherwise the concrete key owner is reused; only user-scope pins
-	// across scopes stay ownerless, and those are the caller's own.
-	hostScope, hostOwner, err := sdkssh.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
-	if err != nil {
-		return nil, err
+	if resolveErr != nil {
+		return nil, resolveErr
 	}
 	if hostOwner == "" {
 		hostOwner = s.c.ownerOf(ctx, hostScope, "")
