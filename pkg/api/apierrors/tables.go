@@ -364,6 +364,10 @@ var AttestationAppraisalSentinelClasses = []SentinelClass{
 	{appraisal.ErrEvidenceRefused, ClassInvalidArgument},
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	// A repository-signed CoRIM needs the tenant's release signing key: a
+	// tenant without it must create the key first, a stable precondition
+	// rather than a server fault.
+	{xkms.ErrKeyNotFound, ClassFailedPrecondition},
 }
 
 // AttestationAppraisalClassOf classifies an error of the attestation
