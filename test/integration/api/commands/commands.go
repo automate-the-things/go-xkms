@@ -478,15 +478,6 @@ func keyVersionCommands() []CommandDefinition {
 			[]string{"key-version-disable-all"}, keyIDArg("test-key")),
 		keyServerCommand("key-version-retire", "Retire key version 1", []string{"key", "version", "retire"},
 			[]string{"key-version-enable-all"}, keyIDArg("test-key"), versionArg("1")),
-		{
-			Name:           "key-rotate-all",
-			Category:       CategoryKey,
-			Command:        []string{"key", "rotate-all"},
-			Description:    "Rotate every key of the caller's tenant",
-			RequiresServer: true,
-			RequiresSetup:  true,
-			SetupSteps:     []string{"key-generate-rsa"},
-		},
 	}
 	for i := range cmds {
 		cmds[i] = limitToServer(cmds[i], ReasonEmbeddedNoKeyVersions)
@@ -1095,6 +1086,19 @@ func TenantCommands() []CommandDefinition {
 			ArgDefinition{Flag: "isolation-modes", Value: "prefix,barrier", Description: "Permitted isolation modes"}),
 		chain("tenant-update-quotas", []string{"tenant", "update-quotas"}, "Update a tenant's quotas",
 			ArgDefinition{Flag: "max-keys", Value: "100", Description: "Max keys"}),
+		// key rotate-all advances every key of a tenant, so it never runs
+		// against the caller's own tenant: it names the disposable tenant
+		// tenant-create made, before tenant-delete removes it.
+		limitToServer(CommandDefinition{
+			Name:           "key-rotate-all",
+			Category:       CategoryKey,
+			Command:        []string{"key", "rotate-all"},
+			Description:    "Rotate every key of the disposable matrix tenant",
+			RequiresServer: true,
+			RequiresSetup:  true,
+			SetupSteps:     []string{"tenant-create"},
+			RequiredArgs:   []ArgDefinition{{Flag: "tenant", Value: id.Value, Description: "Disposable tenant to rotate"}},
+		}, ReasonEmbeddedNoKeyVersions),
 		chain("tenant-delete", []string{"tenant", "delete"}, "Delete a tenant"),
 	}
 }
