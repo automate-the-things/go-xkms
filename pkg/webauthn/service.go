@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -69,6 +70,12 @@ type Service struct {
 
 	// tenantID scopes the decoy subjects (decoy.go) to the tenant.
 	tenantID string
+
+	// credMu makes the credential ID lookup and Save one step within this
+	// service, whatever the store does on Save. Across services sharing one
+	// store, the store's Save refuses a duplicate ID atomically.
+	// It is a pointer so tenant-scoped copies (forTenant) share it.
+	credMu *sync.Mutex
 }
 
 // TenantID returns the tenant this relying party serves: the tenant of its
@@ -90,6 +97,22 @@ func (s *Service) forTenant(tenantID string) *Service {
 	c := *s
 	c.tenantID = tenantID
 	return &c
+}
+
+// createCredential saves cred through the store's Save only if no credential
+// with its ID exists, so every accepted registration passes through Save.
+func (s *Service) createCredential(ctx context.Context, cred *Credential) error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	if _, err := s.creds.GetByCredentialID(ctx, cred.ID); err == nil {
+		return WrapError("save credential", ErrCredentialAlreadyExists)
+	} else if !errors.Is(err, ErrCredentialNotFound) {
+		return WrapError("get credential", err)
+	}
+	if err := s.creds.Save(ctx, cred); err != nil {
+		return WrapError("save credential", err)
+	}
+	return nil
 }
 
 // ServiceParams contains dependencies for creating a WebAuthn service.
@@ -174,6 +197,7 @@ func NewService(params ServiceParams) (*Service, error) {
 		configured:  true,
 		decoyKey:    decoyKey,
 		tenantID:    params.TenantID,
+		credMu:      &sync.Mutex{},
 	}, nil
 }
 
@@ -465,8 +489,8 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 
 	// Convert and store credential
 	cred := FromWebAuthnCredential(user.WebAuthnID(), credential)
-	if err := s.creds.Save(ctx, cred); err != nil {
-		return nil, WrapError("save credential", err)
+	if err := s.createCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 
 	// Add credential to user
