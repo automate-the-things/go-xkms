@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gossh "golang.org/x/crypto/ssh"
 
-	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -96,15 +96,8 @@ func pinConsoleHost(t *testing.T, owner string, key gossh.PublicKey) {
 	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 	require.NoError(t, err)
 	defer closeHostKeys()
-	require.NoError(t, hostKeys.Add(context.Background(), &pkgknownhosts.Pin{
-		Host:        "127.0.0.1",
-		Fingerprint: gossh.FingerprintSHA256(key),
-		Algorithm:   key.Type(),
-		Scope:       "user",
-		Owner:       owner,
-		Source:      "test",
-		PublicKey:   key.Marshal(),
-	}))
+	require.NoError(t, hostKeys.Add(context.Background(),
+		xkmssdk.SSHPinFromPublicKey("127.0.0.1", "user", owner, key, "test")))
 }
 
 // standInSignerKey returns the public key of the stand-in xkmsd signer that
@@ -163,8 +156,8 @@ func TestSSHConsole_ServerBackedSignsThroughServerAndVerifiesLocalPins(t *testin
 		*owners = (*owners)[:0]
 		err := openServerBackedConsole(t, h2.port, "")
 		require.Error(t, err)
-		var notFound *pkgknownhosts.NotFoundError
-		var mismatch *pkgknownhosts.MismatchError
+		var notFound *xkmssdk.SSHKnownHostsNotFoundError
+		var mismatch *xkmssdk.SSHKnownHostsMismatchError
 		assert.True(t, errors.As(err, &notFound) || errors.As(err, &mismatch),
 			"want a host-key error, got %T: %v", err, err)
 	})
