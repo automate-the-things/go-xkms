@@ -53,6 +53,7 @@ import (
 	restapi "github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -236,6 +237,7 @@ func setupService(t *testing.T) (*xkms.XKMSService, *attestingProvider, *x509.Ce
 	require.NoError(t, err)
 
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			hardwareName: hardware,
 			softwareName: software,

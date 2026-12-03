@@ -30,6 +30,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -222,6 +223,7 @@ func setupWrappedProviderService(t *testing.T, wrap func(types.KeyProvider) type
 	b, err := New(&BackendConfig{Backend: wrap(provider), CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": b},
 		DefaultBackend: "software",
 	}))

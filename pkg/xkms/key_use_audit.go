@@ -55,19 +55,6 @@ func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
 	s.keyUseAudit.store(sink)
 }
 
-// defaultKeyUseAudit is the key-use audit sink NewService installs on each
-// service it builds. Its zero value installs none, so a production service
-// fails every key use until its composition root calls SetKeyUseAuditLogger.
-var defaultKeyUseAudit subsystem[qrdbsdk.NodeAuditLogger]
-
-// SetDefaultKeyUseAuditLogger sets the key-use audit sink NewService installs
-// on every service it builds afterwards; nil installs none. It is for test
-// binaries (TestMain) that build services without a composition root; a host
-// sets its sink with SetKeyUseAuditLogger.
-func SetDefaultKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
-	defaultKeyUseAudit.store(sink)
-}
-
 // keyUseDecision maps the gate's result to an audit outcome and reason; it
 // reports false for an error that is not a policy decision (a store or
 // resolution failure).

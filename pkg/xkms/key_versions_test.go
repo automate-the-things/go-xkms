@@ -36,6 +36,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -1093,6 +1094,7 @@ func twoProcesses(t *testing.T) (here, elsewhere *XKMSService, shared Backend) {
 	shared, err := here.LookupBackend("software")
 	require.NoError(t, err)
 	elsewhere, err = NewService(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": shared},
 		DefaultBackend: "software",
 	})

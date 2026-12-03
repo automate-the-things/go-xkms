@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -608,8 +609,6 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	}
 	if config.KeyUseAudit != nil {
 		svc.keyUseAudit.store(config.KeyUseAudit)
-	} else if sink := defaultKeyUseAudit.load(); sink != nil {
-		svc.keyUseAudit.store(sink)
 	}
 	return svc, nil
 }
