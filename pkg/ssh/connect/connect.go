@@ -193,7 +193,11 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 	workDir := req.WorkDir
 	ownsWorkDir := false
 	if workDir == "" {
-		dir, err := os.MkdirTemp(defaultWorkDirBase(), workDirPattern)
+		base, err := defaultWorkDirBase()
+		if err != nil {
+			return nil, &LaunchError{Op: "tempdir", Err: err}
+		}
+		dir, err := os.MkdirTemp(base, workDirPattern)
 		if err != nil {
 			return nil, &LaunchError{Op: "tempdir", Err: err}
 		}
@@ -620,25 +624,59 @@ const maxSocketPathLen = 103
 const workDirPattern = "xkey-ssh-"
 
 // shortWorkDirBase is the last-resort base for a default work dir: short
-// enough that the agent socket under it always fits sun_path.
-const shortWorkDirBase = "/tmp"
+// enough that the agent socket under it always fits sun_path. A variable
+// so tests can stand in an unsafe base.
+var shortWorkDirBase = "/tmp"
 
 // geteuid is os.Geteuid, a seam so tests can stand in for another user.
 var geteuid = os.Geteuid
 
+// errNoSafeWorkDirBase is returned when no default work dir base both fits
+// sun_path and is safe from other users.
+var errNoSafeWorkDirBase = errors.New("ssh connect: no temporary directory short enough for the agent socket is safe from other users; set TMPDIR or pass a work dir")
+
 // defaultWorkDirBase picks the base directory of a default work dir: the
 // usual temp dir when the agent socket under it fits sun_path, else
 // $XDG_RUNTIME_DIR when it is a usable private directory that fits, else
-// /tmp. MkdirTemp still makes the work dir itself 0700 and owned by this
-// process, so the choice of base never weakens the socket's protection.
-func defaultWorkDirBase() string {
-	if fitsSunPath(os.TempDir()) {
-		return ""
+// /tmp when only root or this user can rename entries in it and its
+// ancestors (a sticky /tmp qualifies). A relative TMPDIR is measured, and
+// returned, as the absolute path bind(2) will see. With no safe base it
+// fails closed. MkdirTemp still makes the work dir itself 0700 and owned by
+// this process.
+func defaultWorkDirBase() (string, error) {
+	if tmp := os.TempDir(); filepath.IsAbs(tmp) {
+		if fitsSunPath(tmp) {
+			return "", nil
+		}
+	} else if abs, err := filepath.Abs(tmp); err == nil && fitsSunPath(abs) {
+		return abs, nil
 	}
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) && fitsSunPath(xdg) && isPrivateDir(xdg) {
-		return xdg
+		return xdg, nil
 	}
-	return shortWorkDirBase
+	if isSafeBase(shortWorkDirBase) {
+		return shortWorkDirBase, nil
+	}
+	return "", errNoSafeWorkDirBase
+}
+
+// isSafeBase reports whether base, resolved through symlinks (macOS's /tmp
+// is one to /private/tmp, owned by root), is a directory in which, as in
+// each of its ancestors, only root or the effective user can rename
+// entries.
+func isSafeBase(base string) bool {
+	resolved, err := filepath.EvalSymlinks(base)
+	if err != nil || !filepath.IsAbs(resolved) {
+		return false
+	}
+	for dir := resolved; ; dir = filepath.Dir(dir) {
+		if !isSafeAncestor(dir) {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
 }
 
 // fitsSunPath reports whether an agent socket in a default work dir under
