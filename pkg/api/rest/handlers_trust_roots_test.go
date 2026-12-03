@@ -149,3 +149,21 @@ func TestTrustRootREST_NotConfigured(t *testing.T) {
 	w := serveTrustRoots(t, &xkms.XKMSService{}, qrdbsdk.SystemTenantID, http.MethodGet, "/api/v1/trust-roots", "")
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 }
+
+// The trust_roots capability follows the service's trust-root store, not the
+// presence of the handlers.
+func TestCapabilityFlags_TrustRootsFollowStore(t *testing.T) {
+	t.Run("service without a trust-root store", func(t *testing.T) {
+		svc := &xkms.XKMSService{}
+		server := &Server{xkmsService: svc, trustRootHandlers: NewTrustRootHandlers(svc)}
+		value, ok := server.capabilityFlags()["trust_roots"]
+		assert.True(t, ok, "trust_roots key must be present")
+		assert.False(t, value)
+	})
+
+	t.Run("service with a trust-root store", func(t *testing.T) {
+		svc := newTrustRootRESTService(t)
+		server := &Server{xkmsService: svc, trustRootHandlers: NewTrustRootHandlers(svc)}
+		assert.True(t, server.capabilityFlags()["trust_roots"])
+	})
+}

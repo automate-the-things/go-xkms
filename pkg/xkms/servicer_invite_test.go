@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -255,6 +257,138 @@ func TestFinishInviteRegistration_ActivatesAndRedeemsExactlyOnce(t *testing.T) {
 	require.ErrorIs(t, err, ErrInviteUnusable)
 }
 
+// An invite in a non-system tenant enrols its own account: the ceremony starts
+// from the invite's user ID, not an email lookup in the store's fixed tenant.
+func TestInviteRegistration_NonSystemTenant(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	const tenant = "acme"
+	invitee, err := f.users.GetUser(ctx, inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	invitee.TenantID = tenant
+	// The same email in the system tenant is a different account.
+	f.users.getUserByEmail = func(_ context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+		if tenantID == inviteFixtureTenant && email == inviteFixtureEmail {
+			return &qrdbtransport.User{
+				ID: inviteFixtureQRDBUserID + 100, Username: email, Email: email, Name: "System namesake",
+				TenantID: inviteFixtureTenant, Lifecycle: string(qrdbsdk.LifecyclePending),
+			}, nil
+		}
+		return nil, &qrdbtransport.UserNotFoundError{Lookup: qrdbtransport.UserLookupKey(tenantID, email)}
+	}
+	info, err := f.svc.createInvite(ctx, tenant, inviteFixtureQRDBUserID, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(tenant, info.Token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	result, err := f.finishRegistration(tenant, info.Token, begin.SessionID, attestation)
+	require.NoError(t, err)
+	assert.Equal(t, inviteFixtureQRDBUserID, result.UserID)
+	assert.Equal(t, string(qrdbsdk.LifecycleActive), invitee.Lifecycle)
+}
+
+// The follow-up login after a non-system tenant redemption, addressed by the
+// handle of the redeemed user ID, offers the credential the invitee enrolled.
+func TestInviteRegistration_NonSystemTenantFollowUpLoginByHandle(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	const tenant = "acme"
+	invitee, err := f.users.GetUser(ctx, inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	invitee.TenantID = tenant
+	info, err := f.svc.createInvite(ctx, tenant, inviteFixtureQRDBUserID, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(tenant, info.Token)
+	require.NoError(t, err)
+	credential := newInviteEC2Credential(t)
+	attestation := f.attestInvite(t, begin.OptionsJSON, credential)
+	result, err := f.finishRegistration(tenant, info.Token, begin.SessionID, attestation)
+	require.NoError(t, err)
+
+	options, _, err := f.svc.webauthnService.BeginLoginForHandle(ctx, webauthn.HandleFromUserID(result.UserID))
+	require.NoError(t, err)
+	require.Len(t, options.Response.AllowedCredentials, 1)
+	assert.Equal(t, credential.ID, []byte(options.Response.AllowedCredentials[0].CredentialID))
+}
+
+// A ceremony begun with one invite cannot be finished with another invite's
+// token: nothing is activated, no credential is saved, no token is spent.
+func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	tokenA := f.mintInvite(t)
+	other, err := f.svc.createInvite(ctx, inviteFixtureTenant, inviteFixtureQRDBUserID+1, f.inviteTTL)
+	require.NoError(t, err)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, tokenA)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	_, err = f.finishRegistration(inviteFixtureTenant, other.Token, begin.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	f.requireNothingRegistered(t)
+	_, err = f.svc.inviteStore.Lookup(ctx, inviteFixtureTenant, tokenA)
+	require.NoError(t, err, "the begun invite stays usable")
+	_, err = f.svc.inviteStore.Lookup(ctx, inviteFixtureTenant, other.Token)
+	require.NoError(t, err, "the presented invite is not consumed")
+}
+
+// An invite that expires between begin and finish is refused and activates
+// nobody.
+func TestFinishInviteRegistration_RefusesInviteExpiredAfterBegin(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	store := &expiringInviteStore{InviteStore: f.svc.inviteStore}
+	f.svc.SetInviteStore(store)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+
+	store.expired.Store(true)
+	_, err = f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	f.requireNothingRegistered(t)
+}
+
+// requireNothingRegistered asserts the fixture account is still pending and
+// holds no WebAuthn credential.
+func (f *inviteFixture) requireNothingRegistered(t *testing.T) {
+	t.Helper()
+	u, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	assert.Equal(t, string(qrdbsdk.LifecyclePending), u.Lifecycle)
+	creds, err := f.svc.webauthnService.GetCredentials(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	if err == nil {
+		assert.Empty(t, creds)
+	}
+}
+
+// expiringInviteStore answers every token as expired once expired is set.
+type expiringInviteStore struct {
+	InviteStore
+	expired atomic.Bool
+}
+
+func (s *expiringInviteStore) Lookup(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.expired.Load() {
+		return nil, qrdbsdk.ErrInviteExpired
+	}
+	return s.InviteStore.Lookup(ctx, tenantID, token)
+}
+
+func (s *expiringInviteStore) Redeem(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.expired.Load() {
+		return nil, qrdbsdk.ErrInviteExpired
+	}
+	return s.InviteStore.Redeem(ctx, tenantID, token)
+}
+
 func TestFinishInviteRegistration_RefusesUnknownToken(t *testing.T) {
 	f := newInviteFixture(t)
 	token := f.mintInvite(t)
@@ -291,6 +425,71 @@ func TestGetInvite_NotConfigured(t *testing.T) {
 
 	_, err = svc.GetInvite(context.Background(), &xkmstransport.GetInviteRequest{TenantID: inviteFixtureTenant, Token: "tok"})
 	require.ErrorIs(t, err, ErrNotConfigured)
+}
+
+// requireCallerIdentity makes the fixture's user client refuse a context with
+// no identity, the way the embedded qrdb client does on an auth-enabled node
+// (authorizeUserTarget), so the invite lookups must run under the invite call
+// context rather than the anonymous request context.
+func (f *inviteFixture) requireCallerIdentity() {
+	refuse := func(ctx context.Context) error {
+		if qrdbauth.IdentityFromContext(ctx) == nil {
+			return qrdbsdk.ErrUnauthenticated
+		}
+		return nil
+	}
+	getUser, getByEmail, update, addCert := f.users.getUser, f.users.getUserByEmail, f.users.updateUser, f.users.addCertBinding
+	f.users.getUser = func(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+		if err := refuse(ctx); err != nil {
+			return nil, err
+		}
+		return getUser(ctx, id)
+	}
+	f.users.getUserByEmail = func(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+		if err := refuse(ctx); err != nil {
+			return nil, err
+		}
+		return getByEmail(ctx, tenantID, email)
+	}
+	f.users.updateUser = func(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
+		if err := refuse(ctx); err != nil {
+			return nil, err
+		}
+		return update(ctx, req)
+	}
+	f.users.addCertBinding = func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+		if err := refuse(ctx); err != nil {
+			return nil, err
+		}
+		return addCert(ctx, userID, thumbprint, notAfterUnix)
+	}
+	f.svc.SetInviteCallContext(func(ctx context.Context) (context.Context, error) {
+		return qrdbauth.WithIdentity(ctx, qrdbauth.NewServicePrincipal("xkms-test", inviteFixtureTenant, nil)), nil
+	})
+}
+
+// TestInvite_ValidTokenWithoutCallerIdentity: the invite routes are public, so
+// the request context carries no identity; after the token is validated the
+// user lookup still succeeds on an auth-enabled node, and a bad token still
+// reads as unusable.
+func TestInvite_ValidTokenWithoutCallerIdentity(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	f.requireCallerIdentity()
+
+	got, err := f.getInvite(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	assert.Equal(t, inviteFixtureEmail, got.Email)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	assert.NotEmpty(t, begin.SessionID)
+	assert.Contains(t, begin.OptionsJSON, inviteFixtureEmail)
+
+	_, err = f.getInvite(inviteFixtureTenant, "unknown-invite-token-fixture")
+	assert.ErrorIs(t, err, ErrInviteUnusable)
+	_, err = f.beginRegistration(inviteFixtureTenant, "unknown-invite-token-fixture")
+	assert.ErrorIs(t, err, ErrInviteUnusable)
 }
 
 // ============================================================================

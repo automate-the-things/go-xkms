@@ -19,6 +19,7 @@ import (
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -168,6 +169,10 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
+	// Attestation is the attestation appraiser behind the verifier and
+	// signing-key services.
+	Attestation *appraisal.Appraiser
+
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off.
 	Disabled []error
@@ -178,7 +183,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName}
+	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, appraisal.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -286,6 +291,12 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
+	if b.need(FeatureAttestation, d.DAOs != nil, "DAO factory") {
+		st.Attestation = built(b, FeatureAttestation, func() (*appraisal.Appraiser, error) {
+			return BuildAttestationAppraiser(d.DAOs, d.Service)
+		})
+	}
+
 	if b.need(FeatureOIDCCredentials, d.BarrierRegistry != nil, "barrier registry") &&
 		b.need(FeatureOIDCCredentials, d.Leases != nil, "qrdb coordination") {
 		st.OIDCCredentials = built(b, FeatureOIDCCredentials, func() (*credential.Service, error) {
@@ -337,6 +348,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+	}
+	if st.Attestation != nil {
+		svc.SetAttestationAppraiser(st.Attestation)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)
