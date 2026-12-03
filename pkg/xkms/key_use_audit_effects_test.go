@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -85,4 +86,22 @@ func TestKeyUseHelpers_CBCDecryptAfterRotationIsRefused(t *testing.T) {
 	var required *keyversion.KeyVersionRequiredError
 	require.ErrorAs(t, err, &required)
 	assert.Empty(t, pt)
+}
+
+// TestKeyUseHelpers_EncryptChargesItsBytes checks that the Encrypt helper
+// charges its plaintext against the key's byte allowance: a request beyond
+// the remaining allowance is refused.
+func TestKeyUseHelpers_EncryptChargesItsBytes(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	storeSymmetricKey(t, svc, "helper-bytes")
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "helper-bytes", MaxBytes: 16})
+	require.NoError(t, err)
+
+	_, err = Encrypt(ctx, "software:::helper-bytes", make([]byte, 10), nil)
+	require.NoError(t, err)
+	ct, err := Encrypt(ctx, "software:::helper-bytes", make([]byte, 10), nil)
+	var limit *keypolicy.SafetyLimitError
+	require.ErrorAs(t, err, &limit, "the second request exceeds the remaining byte allowance")
+	assert.Nil(t, ct)
 }
