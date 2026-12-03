@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"log/slog"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -52,10 +53,14 @@ func attestationAppraisalCall[R any](s *Service, call func(*xkms.XKMSService) (R
 // mapAttestationAppraisalError converts an appraisal error into a gRPC
 // status error. Anything the table does not classify is an internal fault.
 func mapAttestationAppraisalError(err error) error {
-	if class, ok := apierrors.AttestationAppraisalClassOf(err); ok {
-		return pbconv.EvidenceRefusalStatus(grpcCodeForClass(class), err)
+	shown, withheld := apierrors.AttestationAppraisalClientError(err)
+	if withheld {
+		slog.Error("attestation appraisal error withheld from the client", slog.Any("error", err))
 	}
-	return status.Error(codes.Internal, err.Error())
+	if class, ok := apierrors.AttestationAppraisalClassOf(shown); ok {
+		return pbconv.EvidenceRefusalStatus(grpcCodeForClass(class), shown)
+	}
+	return status.Error(codes.Internal, shown.Error())
 }
 
 // PutAttestationEndorsement stores a trust anchor.
