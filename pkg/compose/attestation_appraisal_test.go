@@ -66,3 +66,26 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	}
 	assert.True(t, found, "the appraiser's reason for being off is recorded")
 }
+
+// An appraiser the host installed with SetAttestationAppraiser before the
+// composition ran stays installed: a repository binding made through it
+// still resolves after Wire.
+func TestWire_KeepsAnExplicitlySetAppraiser(t *testing.T) {
+	f := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
+	svc := f.Service
+	installed := svc.AttestationAppraiser()
+	require.NotNil(t, installed)
+
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	require.NotNil(t, st.Appraiser)
+	st.Wire(svc)
+
+	assert.Same(t, installed, svc.AttestationAppraiser())
+	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
+	signer, err := svc.RepositorySigner(ctx, releasesigningtest.Repository)
+	require.NoError(t, err, "the binding made before the composition still resolves")
+	pub, ok := signer.Public().(*ecdsa.PublicKey)
+	require.True(t, ok)
+	assert.True(t, pub.Equal(f.ReleaseKey))
+}
