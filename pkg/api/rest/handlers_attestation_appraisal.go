@@ -53,7 +53,11 @@ func respondAppraisal[R any](w http.ResponseWriter, resp R, err error, status in
 func appraisalClientError(w http.ResponseWriter, err error) error {
 	shown, withheld := apierrors.AttestationAppraisalClientError(err)
 	if withheld {
-		logWithheldError(w, err, http.StatusServiceUnavailable)
+		status := http.StatusServiceUnavailable
+		if !errors.Is(shown, appraisal.ErrStoreUnavailable) {
+			status = http.StatusBadRequest
+		}
+		logWithheldError(w, err, status)
 	}
 	return shown
 }

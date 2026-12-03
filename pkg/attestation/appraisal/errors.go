@@ -210,6 +210,23 @@ func (e *SignerRefusedError) Error() string {
 // Unwrap returns ErrSigningKeyRefused and the verification failure.
 func (e *SignerRefusedError) Unwrap() []error { return []error{ErrSigningKeyRefused, e.Cause} }
 
+// ClientReason is the refusal as a caller is shown it: the repository, but
+// neither the key ID it is bound to nor the verifier's text, which stay in
+// the server's log.
+func (e *SignerRefusedError) ClientReason() string {
+	return "reference values of " + e.Repository + " are not signed by the repository's signing key"
+}
+
+// rejectionReason is the reason a caller is shown for rejected reference
+// values: a signer refusal's ClientReason, otherwise the rejection's Reason.
+func rejectionReason(rejected *ReferenceValuesRejectedError) string {
+	var refused *SignerRefusedError
+	if errors.As(rejected.Cause, &refused) {
+		return refused.ClientReason()
+	}
+	return rejected.Reason
+}
+
 // NameError reports an invalid endorsement or reference-values name.
 type NameError struct {
 	Name string

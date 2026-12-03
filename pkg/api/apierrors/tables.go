@@ -379,11 +379,18 @@ func AttestationAppraisalClassOf(err error) (Class, bool) {
 // AttestationAppraisalClientError returns the error an appraisal client is
 // shown for err. A store failure keeps its retryable Unavailable class but
 // is shown as the bare appraisal.ErrStoreUnavailable, a fixed message: its
-// record key and the backend's text stay server-side. withheld reports that
+// record key and the backend's text stay server-side. A signer refusal is
+// shown without the key ID the repository is bound to. withheld reports that
 // err was replaced, so the caller logs the cause.
 func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
 	if errors.Is(err, appraisal.ErrStoreUnavailable) {
 		return appraisal.ErrStoreUnavailable, true
+	}
+	// A refused repository CoRIM names the key the repository is bound
+	// to: the caller is shown the refusal without it.
+	var refused *appraisal.SignerRefusedError
+	if errors.As(err, &refused) {
+		return &appraisal.ReferenceValuesRejectedError{Reason: refused.ClientReason()}, true
 	}
 	return err, false
 }
