@@ -81,7 +81,7 @@ func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick,
 		certified := map[string]map[string]struct{}{}
 		for _, rec := range records {
 			if !rotationDue(rec.Rotation, now) {
-				if result, ok := r.retainDue(ctx, tenant, rec); ok {
+				if result, ok := r.retainDue(ctx, tenant, rec, certified); ok {
 					tick.add(result)
 				}
 				continue
@@ -129,6 +129,27 @@ func rotationDue(rot *keypolicy.Rotation, now time.Time) bool {
 	return rot != nil && rot.Enabled && rot.AutoRotate && rot.IntervalSeconds > 0 && rot.NextRotation <= now.Unix()
 }
 
+// protectedKeyReason returns why the versions of keyID must be left alone by
+// the rotator -- pinned by exact name or certified -- or "" when they need
+// not. certified caches each backend's certified keys for one tick.
+func protectedKeyReason(ctx context.Context, b Backend, backendName, keyID string, certified map[string]map[string]struct{}) (string, error) {
+	if reason, pinned := pinnedKeyReason(b, keyID); pinned {
+		return reason, nil
+	}
+	certs, ok := certified[backendName]
+	if !ok {
+		var err error
+		if certs, err = certifiedKeys(ctx, b); err != nil {
+			return "", err
+		}
+		certified[backendName] = certs
+	}
+	if _, ok := certs[keyID]; ok {
+		return SkipReasonCertificate, nil
+	}
+	return "", nil
+}
+
 // rotateDue rotates the due key rec names in tenant. certified caches, per
 // backend, the keys holding a certificate.
 func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tenant string, rec *keypolicy.Record, now time.Time, certified map[string]map[string]struct{}) KeyRotatorResult {
@@ -141,19 +162,10 @@ func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tena
 	if err != nil {
 		return fail(err)
 	}
-	if reason, pinned := pinnedKeyReason(b, rec.KeyID); pinned {
+	if reason, err := protectedKeyReason(ctx, b, backendName, rec.KeyID, certified); err != nil {
+		return fail(err)
+	} else if reason != "" {
 		result.State, result.Reason = transport.KeyRotationSkipped, reason
-		return result
-	}
-	certs, ok := certified[backendName]
-	if !ok {
-		if certs, err = certifiedKeys(ctx, b); err != nil {
-			return fail(err)
-		}
-		certified[backendName] = certs
-	}
-	if _, ok := certs[rec.KeyID]; ok {
-		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonCertificate
 		return result
 	}
 
@@ -215,9 +227,9 @@ func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, d
 	return nil, 0, errors.Join(err, claim.release(ctx, store, tenant, due))
 }
 
-// KeyRotationLease is how long a rotation claim holds: a claim a node never
-// releases, because it stopped mid-rotation, lapses at the end of its lease
-// epoch and the next tick after it claims the rotation again.
+// KeyRotationLease is how long a rotation lease holds: a lease a node never
+// releases, because it stopped mid-rotation, expires this long after it was
+// taken and the next tick after that takes it over.
 const KeyRotationLease = 15 * time.Minute
 
 // release removes the claim from the shared store.
@@ -288,11 +300,13 @@ func retirable(rec *keyversion.Record, retain int) []uint32 {
 }
 
 // retainDue retires the versions of a key that is not due for rotation but
-// still holds more than its RetainVersions, as a failed retirement leaves it.
-// It returns false when the key has nothing to retire.
-func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolicy.Record) (KeyRotatorResult, bool) {
+// holds more than its RetainVersions, after a manual rotation or a failed
+// retirement, whether or not the policy rotates automatically. Pinned and
+// certified keys are skipped with their reason. It returns false when the
+// key has nothing to retire.
+func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolicy.Record, certified map[string]map[string]struct{}) (KeyRotatorResult, bool) {
 	rot := rec.Rotation
-	if rot == nil || !rot.Enabled || !rot.AutoRotate || rot.RetainVersions <= 0 {
+	if rot == nil || !rot.Enabled || rot.RetainVersions <= 0 {
 		return KeyRotatorResult{}, false
 	}
 	versions := r.svc.keyVersions.load()
@@ -300,13 +314,21 @@ func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolic
 		return KeyRotatorResult{}, false
 	}
 	result := KeyRotatorResult{TenantID: tenant, KeyRotationResult: transport.KeyRotationResult{Backend: rec.Backend, KeyID: rec.KeyID}}
-	_, backendName, err := r.svc.resolveTenantBackendWithName(rec.Backend, tenant)
+	b, backendName, err := r.svc.resolveTenantBackendWithName(rec.Backend, tenant)
 	if err == nil {
 		var vrec *keyversion.Record
 		var found bool
 		if vrec, found, err = versions.Load(ctx, tenant, backendName, rec.KeyID); err == nil && (!found || len(retirable(vrec, int(rot.RetainVersions))) == 0) {
 			return KeyRotatorResult{}, false
 		}
+	}
+	var reason string
+	if err == nil {
+		reason, err = protectedKeyReason(ctx, b, backendName, rec.KeyID, certified)
+	}
+	if err == nil && reason != "" {
+		result.State, result.Reason = transport.KeyRotationSkipped, reason
+		return result, true
 	}
 	if err == nil {
 		result.Retired, err = r.svc.retireBeyond(ctx, backendName, tenant, rec.KeyID, int(rot.RetainVersions))
