@@ -229,6 +229,9 @@ func classifyMCPError(err error) error {
 		// wire; Expected has no source.
 		return &MismatchError{}
 	case qrdbsdk.MCPCodeInvalidArgument:
+		if refusal, ok := unsupportedAlgorithmFromMessage(rpcErr.Message); ok {
+			return refusal
+		}
 		return &InvalidRequestError{Message: rpcErr.Message}
 	default:
 		return err

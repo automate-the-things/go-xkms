@@ -192,6 +192,9 @@ func decodeErrorResponse(status int, body []byte) error {
 		}
 		return &DuplicateError{Resource: env.Resource, Message: msg}
 	case http.StatusBadRequest:
+		if env.Code == UnsupportedSignatureAlgorithmCode {
+			return &UnsupportedSignatureAlgorithmError{Algorithm: env.Algorithm, KeyType: env.KeyType}
+		}
 		return &InvalidRequestError{Message: msg}
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return &AuthError{StatusCode: status, Message: msg}
@@ -213,6 +216,11 @@ type errorEnvelope struct {
 	Host     string `json:"host,omitempty"`
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
+	// Code, Algorithm and KeyType carry a signature-algorithm refusal
+	// (UnsupportedSignatureAlgorithmCode).
+	Code      string `json:"code,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+	KeyType   string `json:"key_type,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
