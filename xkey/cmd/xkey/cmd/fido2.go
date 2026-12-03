@@ -1997,6 +1997,11 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 	return adapter, nil
 }
 
+// newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
+// variable so tests can make the construction fail after the Platform SRK
+// PIN is loaded.
+var newFIDO2TPM2Backend = xkms.NewTPM2BackendWithTPM
+
 // createFIDO2TPM2KeyBackend creates a TPM2-backed FIDO2 key backend by wrapping
 // the go-xkms TPM2 backend with BackendAdapter.
 func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
@@ -2033,7 +2038,7 @@ func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacken
 		return nil, errors.Join(err, tpm.Close())
 	}
 
-	backend, err := xkms.NewTPM2BackendWithTPM(&xkms.TPM2BackendExternalConfig{
+	backend, err := newFIDO2TPM2Backend(&xkms.TPM2BackendExternalConfig{
 		TPM:        tpm,
 		KeyBackend: keyBackend,
 		Logger:     logger,
