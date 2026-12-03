@@ -416,6 +416,7 @@ func (k *mcpKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.Si
 		return nil, err
 	}
 	return &mcpSigner{
+		ctx:   ctx,
 		c:     k.c,
 		scope: req.Scope,
 		owner: req.Owner,
@@ -427,6 +428,10 @@ func (k *mcpKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.Si
 // mcpSigner forwards Sign calls to the MCP server's ssh.keys.sign
 // method. PublicKey is cached at construction time.
 type mcpSigner struct {
+	// ctx is the context the signer was opened with (Keys().Signer):
+	// every Sign runs under it, so a caller's bound or cancellation also
+	// ends a sign request the server never answers.
+	ctx   context.Context
 	c     *mcpClient
 	scope string
 	owner string
@@ -448,7 +453,7 @@ func (s *mcpSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) 
 // algorithm (empty for the key's default, rsa-sha2-256/512 for RSA keys).
 func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
 	var result mcpSignResult
-	if err := s.c.call(context.Background(), "ssh.keys.sign", mcpSignParams{
+	if err := s.c.call(s.ctx, "ssh.keys.sign", mcpSignParams{
 		Scope:     s.scope,
 		Owner:     s.owner,
 		Name:      s.name,

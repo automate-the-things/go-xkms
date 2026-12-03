@@ -228,12 +228,16 @@ func (k *grpcKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.S
 	if err != nil {
 		return nil, err
 	}
-	return &grpcSigner{svc: k.svc, scope: req.Scope, owner: req.Owner, name: req.Name, pub: sshPub}, nil
+	return &grpcSigner{ctx: ctx, svc: k.svc, scope: req.Scope, owner: req.Owner, name: req.Name, pub: sshPub}, nil
 }
 
 // grpcSigner is a forward-signing proxy: each Sign forwards the digest to the
 // server's SSHSign RPC (delegated to the backend for hardware-backed keys).
 type grpcSigner struct {
+	// ctx is the context the signer was opened with (Keys().Signer):
+	// every Sign runs under it, so a caller's bound or cancellation also
+	// ends a sign request the server never answers.
+	ctx   context.Context
 	svc   pb.KeystoreServiceClient
 	scope string
 	owner string
@@ -255,7 +259,7 @@ func (s *grpcSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error)
 // SignWithAlgorithm forwards the digest and the requested SSH signature
 // algorithm (empty for the key's default, rsa-sha2-256/512 for RSA keys).
 func (s *grpcSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	resp, err := s.svc.SSHSign(context.Background(), &pb.SSHSignRequest{
+	resp, err := s.svc.SSHSign(s.ctx, &pb.SSHSignRequest{
 		Key:       &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
 		Digest:    data,
 		Algorithm: algorithm,
