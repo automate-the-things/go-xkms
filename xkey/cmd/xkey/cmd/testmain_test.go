@@ -16,11 +16,20 @@ func TestMain(m *testing.M) { os.Exit(shortTMPDIR(m.Run)) }
 
 // shortTMPDIR is internal/testtmp.Short for this module, which requires a
 // go-xkms release without that package. It makes one short directory
-// (/tmp/xkNNNN, or under os.TempDir() when /tmp is unusable), sets TMPDIR and
-// GOTMPDIR to it while run executes, then restores both and removes the
+// (/tmp/xkNNNN, or under os.TempDir() when /tmp is unusable), sets TMPDIR to
+// it and GOTMPDIR to the runner's temp dir while run executes, then restores both and removes the
 // directory. It
 // returns run's exit code.
 func shortTMPDIR(run func() int) int {
+	// t.TempDir() makes its directories under GOTMPDIR when it is set
+	// (testing.go: os.MkdirTemp(os.Getenv("GOTMPDIR"), ...)). Pin it to the
+	// runner's own temp dir, taken before TMPDIR changes, so test fixtures
+	// that must execute never land on /tmp, which may be mounted noexec.
+	runnerTmp := os.Getenv("GOTMPDIR")
+	if runnerTmp == "" {
+		runnerTmp = os.TempDir()
+	}
+
 	dir, err := mkdirShortTMPDIR("/tmp")
 	if err != nil {
 		dir, err = os.MkdirTemp(os.TempDir(), "xk")
@@ -30,10 +39,9 @@ func shortTMPDIR(run func() int) int {
 		}
 	}
 
-	// t.TempDir() makes its directories under GOTMPDIR when it is set
-	// (testing.go: os.MkdirTemp(os.Getenv("GOTMPDIR"), ...)), so both
-	// variables point at the short directory.
-	restore := setShortEnv(map[string]string{"TMPDIR": dir, "GOTMPDIR": dir})
+	// Only TMPDIR (os.TempDir(), used for sockets) points at the short
+	// directory.
+	restore := setShortEnv(map[string]string{"TMPDIR": dir, "GOTMPDIR": runnerTmp})
 	defer func() {
 		restore()
 		if err := os.RemoveAll(dir); err != nil {
