@@ -1993,12 +1993,22 @@ integration-test: XKMS_SERVER_UP_BUILD :=
 integration-test: SUITE_BUILD :=
 
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
-INTEGRATION_SHARDS := 1 2 3 4 5
-integration-test-shard-1: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-2: clean-test-containers integration-images integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-4: clean-test-containers integration-images integration-test-api-all
-integration-test-shard-5: clean-test-containers integration-images integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+# DS-11234: no shard plans over ~15 min (the old shards 1 and 3 took 38 and 36);
+# api-all (shard 4) is one suite and the longest. INTEGRATION_SHARDS must list
+# exactly these rules (internal/buildgates checks it and the ci.yml matrix).
+# Each suite is followed by its it-elapsed-<suite> marker, which prints the
+# suite's elapsed seconds into the shard log.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10
+integration-test-shard-1: clean-test-containers integration-images it-clock integration-test-bootstrap it-elapsed-bootstrap integration-test-software it-elapsed-software integration-test-pkcs8 it-elapsed-pkcs8
+integration-test-shard-2: clean-test-containers integration-images it-clock integration-test-challenges it-elapsed-challenges
+integration-test-shard-3: clean-test-containers integration-images it-clock integration-test-awskms it-elapsed-awskms integration-test-gcpkms it-elapsed-gcpkms integration-test-azurekv it-elapsed-azurekv integration-test-vault it-elapsed-vault
+integration-test-shard-4: clean-test-containers integration-images it-clock integration-test-api-all it-elapsed-api-all
+integration-test-shard-5: clean-test-containers integration-images it-clock integration-test-sdk-go it-elapsed-sdk-go
+integration-test-shard-6: clean-test-containers integration-images it-clock integration-test-pkcs11 it-elapsed-pkcs11 integration-test-pkcs11-barrier it-elapsed-pkcs11-barrier integration-test-tpm2 it-elapsed-tpm2
+integration-test-shard-7: clean-test-containers integration-images it-clock integration-test-pkcs11-module-all it-elapsed-pkcs11-module-all
+integration-test-shard-8: clean-test-containers integration-images it-clock integration-test-storage it-elapsed-storage integration-test-utils it-elapsed-utils integration-test-quantum it-elapsed-quantum integration-test-frost it-elapsed-frost
+integration-test-shard-9: clean-test-containers integration-images it-clock integration-test-webauthn it-elapsed-webauthn integration-test-fido2 it-elapsed-fido2 integration-test-cli it-elapsed-cli
+integration-test-shard-10: clean-test-containers integration-images it-clock integration-test-sshagent it-elapsed-sshagent integration-test-initceremony it-elapsed-initceremony
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2009,6 +2019,26 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
+integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-6: SUITE_BUILD :=
+integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
+integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-9: SUITE_BUILD :=
+integration-test-shard-10: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-10: SUITE_BUILD :=
+
+# it-clock starts a shard's suite clock; it-elapsed-<suite> prints the time since
+# the previous marker as "elapsed integration-test-<suite>: <n>s" and restarts it.
+IT_CLOCK := $(BUILD_DIR)/it-clock
+.PHONY: it-clock
+it-clock:
+	@mkdir -p $(BUILD_DIR); date +%s > $(IT_CLOCK)
+it-elapsed-%:
+	@now=$$(date +%s); start=$$(cat $(IT_CLOCK) 2>/dev/null || echo $$now); \
+	echo "elapsed integration-test-$*: $$((now - start))s"; echo $$now > $(IT_CLOCK)
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"

@@ -20,6 +20,7 @@ import (
 
 var (
 	integrationShardRule = regexp.MustCompile(`(?m)^integration-test-shard-([A-Za-z0-9]+)[ \t]*:`)
+	integrationShardsVar = regexp.MustCompile(`(?m)^INTEGRATION_SHARDS := (.*)$`)
 	shardTargetVar       = regexp.MustCompile(`^[ \t]*([A-Za-z0-9_]+)[ \t]*(:=|\?=|\+=|=)(.*)$`)
 )
 
@@ -96,6 +97,13 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	}
 	if len(shards) == 0 {
 		problems = append(problems, "Makefile: no integration-test-shard-<n> target")
+	}
+	// INTEGRATION_SHARDS names the shards for .PHONY and the recipe; it must
+	// list exactly the shard rules (DS-11234).
+	if m := integrationShardsVar.FindStringSubmatch(mk); m == nil {
+		problems = append(problems, "Makefile: no INTEGRATION_SHARDS := line")
+	} else if a, b := strings.Fields(m[1]), slices.Clone(shards); !slices.Equal(a, b) {
+		problems = append(problems, fmt.Sprintf("Makefile: INTEGRATION_SHARDS %q, shard rules %q", a, b))
 	}
 	owner := map[string]string{}
 	for _, n := range shards {
@@ -185,7 +193,8 @@ func TestIntegrationShardsCoverIntegrationTest(t *testing.T) {
 
 func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	const full = "integration-test: clean-test-containers integration-images integration-test-a integration-test-challenges integration-test-b\n" +
-		"integration-test: SUITE_BUILD :=\n"
+		"integration-test: SUITE_BUILD :=\n" +
+		"INTEGRATION_SHARDS := 1 2\n"
 	shard := func(n, suites string) string {
 		return "integration-test-shard-" + n + ": clean-test-containers integration-images " + suites + "\n" +
 			"integration-test-shard-" + n + ": SUITE_BUILD :=\n"
@@ -198,18 +207,47 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		t.Fatalf("good layout: %q", p)
 	}
 	for name, tc := range map[string]struct{ mk, ci, want string }{
-		"suite in no shard":     {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
-		"suite in two shards":   {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
-		"challenges not alone":  {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
-		"suite not in full":     {full + shard("1", "integration-test-a integration-test-b integration-test-c") + shard("2", "integration-test-challenges"), ci, "does not run"},
-		"matrix misses a shard": {good, strings.Replace(ci, "[1, 2]", "[1]", 1), "matrix.shard"},
-		"full suite in ci":      {good, strings.Replace(ci, "make integration-test-shard-${{ matrix.shard }} ", "make integration-test ", 1), "no make integration-test-shard"},
-		"shared project":        {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
-		"shard lacks vars":      {full + "integration-test-shard-1: clean-test-containers integration-images integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
+		"suite in no shard":      {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
+		"suite in two shards":    {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
+		"challenges not alone":   {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
+		"suite not in full":      {full + shard("1", "integration-test-a integration-test-b integration-test-c") + shard("2", "integration-test-challenges"), ci, "does not run"},
+		"matrix misses a shard":  {good, strings.Replace(ci, "[1, 2]", "[1]", 1), "matrix.shard"},
+		"full suite in ci":       {good, strings.Replace(ci, "make integration-test-shard-${{ matrix.shard }} ", "make integration-test ", 1), "no make integration-test-shard"},
+		"shared project":         {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
+		"shard list out of sync": {strings.Replace(good, "INTEGRATION_SHARDS := 1 2", "INTEGRATION_SHARDS := 1", 1), ci, "INTEGRATION_SHARDS"},
+		"shard lacks vars":       {full + "integration-test-shard-1: clean-test-containers integration-images integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
 	} {
 		p := integrationShardProblems(tc.mk, []byte(tc.ci))
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
 			t.Errorf("%s: problems %q, want one containing %q", name, p, tc.want)
+		}
+	}
+}
+
+// TestIntegrationShardsTimeEachSuite: every suite in a shard is followed by
+// its it-elapsed-<suite> marker, so each shard log carries a per-suite
+// elapsed line to rebalance the shards from (DS-11234).
+func TestIntegrationShardsTimeEachSuite(t *testing.T) {
+	mk := readMakefile(t)
+	if !strings.Contains(mk, "\nit-elapsed-%:") || !strings.Contains(mk, "\nit-clock:") {
+		t.Fatal("Makefile lacks the it-clock and it-elapsed-% rules")
+	}
+	for _, m := range integrationShardsVar.FindAllStringSubmatch(mk, 1) {
+		for _, n := range strings.Fields(m[1]) {
+			target := "integration-test-shard-" + n
+			prereqs, ok := makePrerequisites(mk, target)
+			if !ok || !slices.Contains(prereqs, "it-clock") {
+				t.Errorf("%s: no it-clock prerequisite in %q", target, prereqs)
+			}
+			for i, p := range prereqs {
+				if !strings.HasPrefix(p, "integration-test-") {
+					continue
+				}
+				want := "it-elapsed-" + strings.TrimPrefix(p, "integration-test-")
+				if i+1 >= len(prereqs) || prereqs[i+1] != want {
+					t.Errorf("%s: %s is not followed by %s", target, p, want)
+				}
+			}
 		}
 	}
 }
