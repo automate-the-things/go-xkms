@@ -11,6 +11,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -49,6 +50,38 @@ func TestModule_HostStores_KeyUseAuditReachesHostSink(t *testing.T) {
 	require.Equal(t, "acme", ev.Attributes["tenant"])
 	require.Equal(t, "1", ev.Attributes["version"])
 	require.Equal(t, "sign", ev.Attributes["operation"])
+}
+
+// TestModule_MCPFirstKeyUseReachesHostSink proves a module whose first
+// request arrives over MCP has composed the host's key-use sink before the
+// key use runs: the event lands in the host node's audit log.
+func TestModule_MCPFirstKeyUseReachesHostSink(t *testing.T) {
+	sink := qrdbsdk.NewAuditRingBuffer(64)
+	node, err := testutil.NewFirstBootNode(t, qrdbsdk.WithAuditLogger(sink))
+	require.NoError(t, err)
+	svc := hostdeps.NewService(t)
+	mcpSrv, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
+	require.NoError(t, err)
+	m, err := NewModule(func() *xkms.XKMSService { return svc },
+		WithQRDBClient(node.Client),
+		WithMCPServer(func() *xkmsmcp.Server { return mcpSrv }))
+	require.NoError(t, err)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+	})
+	require.NoError(t, err)
+
+	handler := m.mcpToolHandler(xkmsmcp.MethodSpec{Method: "xkms.sign", Tool: "xkms_sign"})
+	res, err := handler(ctx, toolCallRequest(`{"key_id":"signer","backend":"`+hostdeps.BackendName+`","data":"ZGF0YQ=="}`))
+	require.NoError(t, err)
+	require.False(t, res.IsError, "the MCP-first key use must succeed: %+v", res.Content)
+
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1, "one event for the one key use")
+	require.Equal(t, "alice", page.Events[0].Actor)
 }
 
 // TestModule_HostStores_KeyUseAuditFailureReachesCaller pins that a host
