@@ -109,23 +109,27 @@ calling.
 `algorithm` is the SSH signature algorithm to sign with
 (`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
 When it is omitted or empty, the key signs with its type's default
-algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:80-82`).
+algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:82-84`).
 When it is set, the key must be able to sign with it: an RSA key accepts
 `rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
 own type, for example `ssh-ed25519` (`signatureAlgorithms`,
-`sdk/go/client/ssh/algorithm.go:45-53`). `ssh-rsa` signs over SHA-1, so it is
-refused when the FIPS 140-3 module is enabled (`CheckSignatureAlgorithm`,
-`sdk/go/client/ssh/algorithm.go:58-73`). A set algorithm is never replaced
+`sdk/go/client/ssh/algorithm.go:46-54`). `ssh-rsa` signs over SHA-1, so it is
+refused when the FIPS 140-3 module is enabled and, outside FIPS mode, unless
+`crypto.allow_weak_hashes` is true (`CheckSignatureAlgorithm`,
+`sdk/go/client/ssh/algorithm.go:59-75`). A set algorithm is never replaced
 by the default: a request the key or its backend cannot honour fails instead
-(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:79-107`).
+(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-109`).
 
 #### Recognising an algorithm refusal
 
 In Go, a refused algorithm is the typed
 `*ssh.UnsupportedSignatureAlgorithmError` (`sdk/go/client/ssh/errors.go:50-69`),
 on every transport; test for it with `errors.As`. Its `Algorithm` and
-`KeyType` fields name the request and the key, and `Unwrap` returns the
-backend's own refusal when a backend caused it. Its message is
+`KeyType` fields name the request and the key; a remote caller (REST, gRPC,
+MCP) reads those two fields and nothing more. `Unwrap` returns the backend's
+own refusal (for example `backend.ErrInvalidAlgorithm`) only in process, with
+the embedded or local client: the backend cause does not cross the wire, so
+a remote caller cannot match it with `errors.Is`. Its message is
 `sdk/ssh: signature algorithm <algorithm> is not usable with a <key type> key`.
 
 On the wire:
