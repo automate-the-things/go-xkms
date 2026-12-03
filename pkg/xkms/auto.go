@@ -56,9 +56,8 @@ type AutoConfig struct {
 	BackendConfigs map[BackendType]map[string]interface{}
 
 	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
-	// written to. When nil, an in-memory go-qrdb audit ring buffer is used,
-	// the same default the embedded SDK service takes; a key use never runs
-	// unaudited.
+	// written to. When nil, none is installed and every key use fails closed
+	// with ErrKeyUseAuditNotConfigured; a key use never runs unaudited.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
@@ -166,15 +165,21 @@ func AutoInitialize(config *AutoConfig) error {
 	if err != nil {
 		return err
 	}
-	// A sink the service already holds (a repeated AutoInitialize, or a
-	// test binary's default) is kept unless the config names one.
-	switch {
-	case config.KeyUseAudit != nil:
+	// The host's sink is installed as given. None is never replaced with a
+	// private sink the host cannot read: with none, every key use fails
+	// closed with ErrKeyUseAuditNotConfigured.
+	if config.KeyUseAudit != nil {
 		svc.SetKeyUseAuditLogger(config.KeyUseAudit)
-	case svc.keyUseAudit.load() == nil:
-		svc.SetKeyUseAuditLogger(qrdbsdk.NewAuditRingBuffer(DefaultKeyUseAuditRingCapacity))
 	}
 	return nil
+}
+
+// NewInMemoryKeyUseAudit returns an in-memory go-qrdb audit ring buffer of
+// DefaultKeyUseAuditRingCapacity events. It is for a host that chooses to
+// keep its key-use audit trail in process; the library never installs it on
+// its own.
+func NewInMemoryKeyUseAudit() qrdbsdk.NodeAuditLogger {
+	return qrdbsdk.NewAuditRingBuffer(DefaultKeyUseAuditRingCapacity)
 }
 
 // createCertStorage creates the certificate storage backend: a key-prefixed

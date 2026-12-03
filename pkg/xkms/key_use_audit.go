@@ -45,8 +45,8 @@ const (
 var ErrKeyUseAuditNotConfigured = errors.New("xkms: key-use audit sink not configured")
 
 // DefaultKeyUseAuditRingCapacity is the size of the in-memory go-qrdb audit
-// ring buffer AutoInitialize installs when its config names no key-use audit
-// sink; it matches the embedded node's default audit ring.
+// ring buffer NewInMemoryKeyUseAudit returns; it matches the embedded node's
+// default audit ring.
 const DefaultKeyUseAuditRingCapacity = 1024
 
 // SetKeyUseAuditLogger sets the go-qrdb audit sink every key-use decision is

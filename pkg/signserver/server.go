@@ -44,7 +44,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
-	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -106,8 +105,8 @@ type Config struct {
 	Logger *slog.Logger
 
 	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
-	// written to. When nil, an in-memory go-qrdb audit ring buffer is used;
-	// a key use never runs unaudited.
+	// written to, supplied by the host. Required: New refuses a config
+	// without one rather than install a private sink the host cannot read.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
@@ -147,11 +146,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, &Error{Op: "open token store", Err: err}
 	}
 	service.SetPKCS11StateStore(state)
-	keyUseAudit := cfg.KeyUseAudit
-	if keyUseAudit == nil {
-		keyUseAudit = qrdbsdk.NewAuditRingBuffer(embeddednode.DefaultEmbeddedAuditRingCapacity)
-	}
-	service.SetKeyUseAuditLogger(keyUseAudit)
+	service.SetKeyUseAuditLogger(cfg.KeyUseAudit)
 
 	client, err := embedded.New(service)
 	if err != nil {
@@ -195,6 +190,8 @@ func validateConfig(cfg *Config) (map[string]map[string]struct{}, error) {
 		return nil, &Error{Op: "config", Err: ErrStateStorageRequired}
 	case len(cfg.Slots) == 0:
 		return nil, &Error{Op: "config", Err: ErrSlotsRequired}
+	case cfg.KeyUseAudit == nil:
+		return nil, &Error{Op: "config", Err: xkms.ErrKeyUseAuditNotConfigured}
 	}
 	if cfg.SocketMode == 0 {
 		cfg.SocketMode = DefaultSocketMode
