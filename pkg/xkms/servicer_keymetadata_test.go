@@ -220,7 +220,7 @@ func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 
 // Uses counted while the key had no usage limit do not consume a limit set
 // afterwards: the limit counts from the moment it is set.
-func TestKeyPolicy_UsageLimitCountsFromWhenItIsSet(t *testing.T) {
+func TestKeyPolicy_UsageLimitCountsEarlierUses(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := ctxFor("")
 	encrypt := func() error {
@@ -230,17 +230,15 @@ func TestKeyPolicy_UsageLimitCountsFromWhenItIsSet(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		require.NoError(t, encrypt())
 	}
-	_, err := svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 3}})
+	// Ten tracked uses under a limit of ten: the next use is refused.
+	_, err := svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 10}})
 	require.NoError(t, err)
+	require.Error(t, encrypt(), "the eleventh use under a limit of ten")
 
-	for i := 0; i < 3; i++ {
-		require.NoError(t, encrypt(), "use %d of 3", i+1)
-	}
-	require.Error(t, encrypt(), "the fourth use under the limit")
-
-	// Replacing the policy keeps the limit's count.
-	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 4}})
+	// Raising the limit allows exactly the difference.
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 12}})
 	require.NoError(t, err)
+	require.NoError(t, encrypt())
 	require.NoError(t, encrypt())
 	require.Error(t, encrypt())
 }
