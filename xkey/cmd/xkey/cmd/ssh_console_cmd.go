@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	gossh "golang.org/x/crypto/ssh"
@@ -188,13 +189,26 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 // The returned session releases the client when it is closed.
 // The remote signer is an ssh.AlgorithmSigner, so a server-held RSA key
 // negotiates rsa-sha2-256/512 rather than ssh-rsa (Codex round 5 on #2360).
+// sshConsoleRemoteTimeout bounds the remote key lookup and handshake
+// signing of a server-backed console (a variable so tests can shorten it).
+var sshConsoleRemoteTimeout = 30 * time.Second
+
 func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.ConsoleConfig) (sshsdk.ConsoleSession, error) {
 	client, hostKeys, closer, err := sshConnectClient(cmd)
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
-	signer, err := client.Keys().Signer(ctx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// The public-key lookup and the remote signer it returns (which signs
+	// the handshake) run under a bounded context: a server that never
+	// answers fails the console instead of hanging it with the pin store
+	// held. The console session itself is not bound by it.
+	keyCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
+	defer cancel()
+	signer, err := client.Keys().Signer(keyCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
 	if err != nil {
 		closer()
 		return nil, err
