@@ -1645,13 +1645,8 @@ jobs:
           # is the ci:full label on a PR) whose changed files all miss
           # INTEGRATION_PATTERN; any doubt (the diff unread or empty) runs
           # Integration.
-          docs_only=false lint_gates=true full_paths=false integration_paths=true
-          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
-            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
-              printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
-              printf '%s\n' "$files"
-            fi
-          fi
+          full_paths=false
+          docs_only=false lint_gates=true integration_paths=true
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
             full_paths=true
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -1665,13 +1660,20 @@ jobs:
               printf '%s\n' "$files"
             fi
           fi
-          echo "docs only: $docs_only; lint-gates: $lint_gates; full-tier paths: $full_paths; integration paths: $integration_paths"
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
+              printf '%s\n' "$files"
+            fi
+          fi
+          echo "docs only: $docs_only; lint-gates: $lint_gates; full-tier paths: $full_paths"
           {
             echo "docs_only=$docs_only"
             echo "lint_gates=$lint_gates"
             echo "full_paths=$full_paths"
-            echo "integration_paths=$integration_paths"
           } >> "$GITHUB_OUTPUT"
+          echo "integration paths: $integration_paths"
+          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67

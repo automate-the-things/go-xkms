@@ -579,6 +579,7 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+		"needs.preflight.outputs.full_paths", outputs["full_paths"],
 	)
 
 	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
