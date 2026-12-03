@@ -1208,6 +1208,11 @@ func setupSealerService(t *testing.T) (*mockKeyStore, *mockKeyStore) {
 
 	software := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
 	pkcs11 := newMockKeyStoreWithSealer("pkcs11", types.BackendTypePKCS11)
+	// A keyed seal resolves its key as XKMSService.Seal does, so both
+	// backends hold the key the tests seal under.
+	for _, ks := range []*mockKeyStore{software, pkcs11} {
+		ks.keys["test-key"] = nil
+	}
 
 	err := Initialize(&ServiceConfig{
 		KeyUseAudit: audittest.Discard{},
