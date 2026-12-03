@@ -96,15 +96,15 @@ backend-backed one (`sdk/go/client/ssh/types.go:52-62`).
 Both the REST sign route and the MCP `ssh.keys.sign` method take a `digest`
 field and an optional `algorithm` field
 (`{"digest": "<base64 bytes>", "algorithm": "rsa-sha2-256"}`; `digest` is
-`[]byte` over JSON): `digest` holds the raw
-bytes handed to the resolved `ssh.Signer`'s `Sign` call
-(`pkg/api/rest/handlers_ssh.go:496`: "Digest is the raw bytes to sign"; the
-MCP handler additionally documents it as "a pre-hashed value; no additional
-hashing is performed server-side" — `pkg/api/mcp/handlers_ssh.go:198-199`).
-Neither endpoint hashes the input itself; a caller signing a message rather
-than a pre-computed digest must hash (or not, matching what `xkmsctl ssh
-keys sign --data` does — it passes the raw string through unhashed) before
-calling.
+`[]byte` over JSON): despite its name, `digest` holds the exact message
+bytes the peer will pass to `ssh.PublicKey.Verify`
+(`pkg/api/rest/handlers_ssh.go:496`: "Digest is the raw bytes to sign";
+`pkg/api/mcp/handlers_ssh.go:195-199`). Both endpoints hand those bytes to
+`sdkssh.SignWithAlgorithm` (`sdk/go/client/ssh`), and the SSH signer hashes them itself — SHA-256 for
+`rsa-sha2-256`, SHA-512 for `rsa-sha2-512`, the curve's hash for ECDSA — so a
+caller must **not** prehash them: a prehashed SSH authentication payload is
+signed as a double hash the peer cannot verify. `xkmsctl ssh keys sign
+--data` passes the raw string through unhashed in the same way.
 
 `algorithm` is the SSH signature algorithm to sign with
 (`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).

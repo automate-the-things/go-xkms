@@ -195,8 +195,10 @@ func (s *Server) handleSSHKeysExport(ctx context.Context, req *JSONRPCRequest) (
 
 // handleSSHKeysSign handles ssh.keys.sign. It acquires an
 // enclave-backed Signer via the SSH client and signs the digest
-// supplied by the caller. The digest MUST be a pre-hashed value; no
-// additional hashing is performed server-side.
+// supplied by the caller. Despite its name, the digest is the exact
+// message the peer will pass to ssh.PublicKey.Verify: the SSH signer
+// hashes it itself (SHA-256 or SHA-512 for rsa-sha2-*), so a caller must
+// not prehash it.
 func (s *Server) handleSSHKeysSign(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	if err := s.checkSSHClient(); err != nil {
 		return nil, mapSSHError(err)
