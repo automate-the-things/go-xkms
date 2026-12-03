@@ -250,3 +250,53 @@ func TestKeyUseAudit_ECDHVersionDenialIsAudited(t *testing.T) {
 	assert.Equal(t, string(keypolicy.OpDeriveKey), events[0].Details["operation"])
 	assert.Equal(t, "1", events[0].Details["version"])
 }
+
+// TestKeyUseAudit_MissingVersionIsADenialWithoutCharge checks that a
+// verify, a decrypt and a derivation naming a version the key never had are
+// audited as version denials and charge nothing against an AEAD key's
+// operation allowance: the one operation allowed still succeeds afterwards.
+func TestKeyUseAudit_MissingVersionIsADenialWithoutCharge(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	genKey(t, svc, "", "missing-verify", "ecdsa", 0)
+	storeSymmetricKey(t, svc, "missing-decrypt")
+	storeSymmetricKey(t, svc, "missing-derive")
+	sig, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "missing-verify", Data: []byte("d")})
+	require.NoError(t, err)
+	enc, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "missing-decrypt", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+	// Usage limits apply to symmetric AEAD keys only.
+	for _, keyID := range []string{"missing-decrypt", "missing-derive"} {
+		_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
+		require.NoError(t, err)
+	}
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	verify := func(version uint32) error {
+		_, err := svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "missing-verify", Data: []byte("d"), Signature: sig.Signature, KeyVersion: version})
+		return err
+	}
+	decrypt := func(version uint32) error {
+		_, err := svc.Decrypt(ctx, &transport.DecryptRequest{
+			Backend: "software", KeyID: "missing-decrypt", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode, KeyVersion: version,
+		})
+		return err
+	}
+	derive := func(version uint32) error {
+		_, err := svc.DeriveKey(ctx, &transport.DeriveKeyRequest{
+			Backend: "software", KeyID: "missing-derive", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"), KeyVersion: version,
+		})
+		return err
+	}
+	for keyID, use := range map[string]func(uint32) error{"missing-verify": verify, "missing-decrypt": decrypt, "missing-derive": derive} {
+		var notFound *keyversion.VersionNotFoundError
+		require.ErrorAs(t, use(9), &notFound, keyID)
+		events := keyUseEvents(rec, keyID)
+		require.Len(t, events, 1, keyID)
+		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome, keyID)
+		assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"], keyID)
+
+		require.NoError(t, use(0), "%s: the refused version charged the key's allowance", keyID)
+	}
+}
