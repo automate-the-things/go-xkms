@@ -1399,6 +1399,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
+		KeyUseAudit:    xkmssdk.NewInMemoryKeyUseAudit(),
 		Datastore:      ds,
 		DefaultBackend: "software",
 		BackendConfigs: backendConfigs,

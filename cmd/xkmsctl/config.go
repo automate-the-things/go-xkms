@@ -159,6 +159,9 @@ func (c *Config) createXKMSService() (client.XKMSServicer, error) {
 	return client.NewEmbeddedService(client.EmbeddedServiceConfig{
 		KeyDir:      c.KeyDir,
 		BackendName: c.Backend,
+		// The CLI in local mode is its own host and keeps the key-use audit
+		// trail in process for the life of the command.
+		KeyUseAudit: client.NewInMemoryKeyUseAudit(),
 	})
 }
 

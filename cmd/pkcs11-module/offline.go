@@ -181,7 +181,9 @@ func buildOfflineModule() (*module.Module, error) {
 	// the `none` strategy the key store is plain (cleartext), matching SoftHSM's
 	// unencrypted default.
 	moduleOpts := []module.ModuleOption{module.WithConfig(cfg)}
-	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir}
+	// The offline module is its own host: it keeps the key-use audit trail
+	// in process, as no audit store is reachable offline.
+	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir, KeyUseAudit: xkmssdk.NewInMemoryKeyUseAudit()}
 
 	if offlineSealStrategy() == sealStrategyPass {
 		base, err := filestorage.New(keyDir)
