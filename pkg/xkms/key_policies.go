@@ -177,6 +177,20 @@ func keyUseVersions(k *versionedKey, uses []keyUse) string {
 	return strings.Join(names, ",")
 }
 
+// keyVersionList is the audit record of the versions ns, each listed once in
+// first-listed order.
+func keyVersionList(ns ...uint32) string {
+	seen := make(map[uint32]bool, len(ns))
+	names := make([]string, 0, len(ns))
+	for _, n := range ns {
+		if n != 0 && !seen[n] {
+			seen[n] = true
+			names = append(names, fmt.Sprint(n))
+		}
+	}
+	return strings.Join(names, ",")
+}
+
 // admitKeyUse is admitKey for a use selecting its versions as use says, and
 // records those versions in the key-use audit event.
 func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, sizes ...uint64) error {
