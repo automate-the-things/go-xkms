@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -71,38 +70,6 @@ func TestKeySigningKeySignCmd(t *testing.T) {
 // another signer.
 func TestKeySigningKeySignCmd_HasNoSignerFlag(t *testing.T) {
 	assert.Nil(t, keySigningKeySignCmd.Flags().Lookup("signer"), "sign must not take a --signer name")
-}
-
-func TestKeySigningKeySignCmd_WritesOutFile(t *testing.T) {
-	mock := &mockReleaseSigningClient{}
-	corim := writeOTAImage(t, "corim")
-	outPath := filepath.Join(t.TempDir(), "signed.cbor")
-
-	out, _, code := runOTAImageCmd(t, mock, keySigningKeySignCmd, []string{"acme/app", corim}, map[string]string{"out": outPath})
-	assert.Equal(t, -1, code)
-	assert.Contains(t, out, "release-signing")
-	signed, err := os.ReadFile(outPath)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("signed:corim"), signed)
-}
-
-// --out replaces an existing file atomically with an owner-only one: a
-// world-readable file at the path does not keep its mode.
-func TestKeySigningKeySignCmd_ReplacesOutFileOwnerOnly(t *testing.T) {
-	mock := &mockReleaseSigningClient{}
-	corim := writeOTAImage(t, "corim")
-	outPath := filepath.Join(t.TempDir(), "signed.cbor")
-	require.NoError(t, os.WriteFile(outPath, []byte("old content"), 0o600))
-	require.NoError(t, os.Chmod(outPath, 0o644))
-
-	_, _, code := runOTAImageCmd(t, mock, keySigningKeySignCmd, []string{"acme/app", corim}, map[string]string{"out": outPath})
-	assert.Equal(t, -1, code)
-	signed, err := os.ReadFile(outPath)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("signed:corim"), signed)
-	info, err := os.Stat(outPath)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
 func TestKeySigningKeySignCmd_MissingCoRIMFile(t *testing.T) {

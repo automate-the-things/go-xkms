@@ -22,7 +22,6 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
 
 var keySigningKeyCmd = &cobra.Command{
@@ -38,19 +37,12 @@ var keySigningKeySignCmd = &cobra.Command{
 	Short: "Sign a release CoRIM with a repository's key",
 	Long: `Sign an unsigned CoRIM with the repository's signing key (the tenant's
 release key unless the repository names another) and print the base64 signed
-CoRIM and the key that signed it. With --out the signed CoRIM is written to
-the file instead.
+CoRIM and the key that signed it.
 
 Example:
-  xkmsctl key signing-key sign acme/app corim.cbor --out corim.signed.cbor`,
+  xkmsctl key signing-key sign acme/app corim.cbor`,
 	Args: cobra.ExactArgs(2),
-	Run: func(cmd *cobra.Command, args []string) {
-		fr := newFlagReader(cmd)
-		outPath := fr.String("out")
-		if err := fr.Err(); err != nil {
-			handleError(err)
-			return
-		}
+	Run: func(_ *cobra.Command, args []string) {
 		corim, err := os.ReadFile(filepath.Clean(args[1]))
 		if err != nil {
 			handleError(&WrappedError{Sentinel: ErrReadDataFileFailed, Err: err})
@@ -60,25 +52,15 @@ Example:
 		req := &client.SignReleaseCoRIMRequest{Repository: args[0], CoRIM: corim}
 		runClientCall(cfg, "Signing a release CoRIM for "+args[0], ErrSignReleaseCoRIMFailed, func(ctx context.Context, cl client.Client) (any, error) {
 			return cl.SignReleaseCoRIM(ctx, req)
-		}, func(p *Printer, result any) { printReleaseCoRIM(p, result, outPath) })
+		}, func(p *Printer, result any) { printReleaseCoRIM(p, result) })
 	},
 }
 
 // printReleaseCoRIM prints the signed CoRIM in base64 with its key, or
 // writes the CoRIM to outPath and prints the key.
-func printReleaseCoRIM(p *Printer, result any, outPath string) {
+func printReleaseCoRIM(p *Printer, result any) {
 	resp, ok := result.(*client.SignReleaseCoRIMResponse)
 	if !ok {
-		return
-	}
-	if outPath != "" {
-		if err := fsutil.WriteFileAtomic(filepath.Clean(outPath), resp.SignedCoRIM, 0o600); err != nil {
-			handleError(&WrappedError{Sentinel: ErrSignReleaseCoRIMFailed, Err: err})
-			return
-		}
-		if err := p.PrintMessage("Signed CoRIM written to " + outPath + " with key " + resp.KeyID); err != nil {
-			handleError(err)
-		}
 		return
 	}
 	if p.format == OutputFormatJSON {
@@ -254,5 +236,4 @@ func init() {
 	keySigningKeyCmd.AddCommand(keySigningKeySignCmd, keySigningKeySetCmd, keySigningKeyGetCmd,
 		keySigningKeyListCmd, keySigningKeyDeleteCmd, keySigningKeyResolveCmd)
 	keySigningKeySetCmd.Flags().String("key-backend", "", "Backend of the key (default: the tenant's default backend)")
-	keySigningKeySignCmd.Flags().String("out", "", "Write the signed CoRIM to this file instead of printing it")
 }
