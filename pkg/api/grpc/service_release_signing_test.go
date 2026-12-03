@@ -51,7 +51,7 @@ func TestReleaseSigningRPC_BindingErrors(t *testing.T) {
 	})
 	t.Run("reserved version name", func(t *testing.T) {
 		f := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
-		bind(t, f, appraisal.ReleaseSigningKeyID+"--v1")
+		bind(t, f, appraisal.ReleaseSigningKeyID+"--v2")
 		_, err := NewService(nil, nil, f.Service, WithLocalTrust()).SignReleaseCoRIM(ctx, signRequest(corim))
 		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
 	})
