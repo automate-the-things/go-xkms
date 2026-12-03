@@ -13,6 +13,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +76,42 @@ func TestRepositorySigner_RetainedSignerRefusesARebinding(t *testing.T) {
 	require.NoError(t, appraiser.DeleteSigningKeyBinding(ctx, "tenant-a", &appraisal.DeleteSigningKeyBindingRequest{Repository: "acme/app"}))
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.ErrorAs(t, err, &changed, "a retained signer refuses after the repository binding is deleted")
+}
+
+// A retained signer reaches its key through the backend registered under the
+// binding's name at each Sign: once that backend is removed it signs nothing,
+// and a backend registered in its place without the key does not sign either.
+func TestRepositorySigner_RetainedSignerFollowsTheRegisteredBackend(t *testing.T) {
+	svc, appraiser, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	generateSigningKey(t, svc, "tenant-a", "app-a")
+	_, err := appraiser.SetSigningKeyBinding(ctx, "tenant-a", &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-a", Backend: "software"})
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("image"))
+
+	signer, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+
+	original, err := svc.lookupBackend("software")
+	require.NoError(t, err)
+	UnregisterBackend("software")
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.ErrorIs(t, err, ErrBackendNotFound, "a removed backend signs nothing")
+
+	factory, ok := GetBackendFactory(BackendSoftware)
+	require.True(t, ok)
+	provider, err := factory(map[string]interface{}{"key_dir": "memory"})
+	require.NoError(t, err)
+	replacement, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	require.NoError(t, RegisterServiceBackend("software", replacement))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.Error(t, err, "a replacement backend without the key does not sign")
+
+	require.NoError(t, RegisterServiceBackend("software", original))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err, "the original backend registered again signs")
 }
 
 func TestRepositorySigner_RetainedSignerRefusesARevokedGrant(t *testing.T) {
