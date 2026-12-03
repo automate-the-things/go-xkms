@@ -143,7 +143,6 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		sizes = []uint64{0}
 	}
 	principal := callerSubject(ctx)
-	now := time.Now()
 
 	// Every admitted use is counted, whether or not a limit is enforced.
 	// Counting is one step under the record's lock: the counters are pointed
@@ -182,6 +181,9 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
 		}
+		// Each attempt checks the policy at its own time, after its read: a
+		// retry that waited past a deadline is refused.
+		now := time.Now()
 		for _, n := range sizes {
 			if err := rec.Check(principal, op, n, now); err != nil {
 				return err

@@ -268,7 +268,7 @@ func (r *Record) Use(op Operation, n uint64, now time.Time) {
 		r.Usage.Operations++
 		r.Usage.Bytes += n
 	}
-	r.LastUsedAt = now.Unix()
+	r.LastUsedAt = max(r.LastUsedAt, now.Unix())
 }
 
 // Material points the safety counters at version v of the key's material and
