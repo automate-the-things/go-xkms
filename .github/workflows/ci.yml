@@ -2133,6 +2133,8 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+          # The profile the next step uploads; the container is discarded.
+          IN_IMAGE_COPY_OUT: build/coverage/unit
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make unit-test-shard-$SHARD GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Keep the shard's coverage profile
