@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -712,6 +713,9 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	if err != nil {
 		return nil, nil, sessionClaimError("take login session", err)
 	}
+	if err := s.checkTenantOrigin(response); err != nil {
+		return nil, nil, err
+	}
 
 	var user User
 	var credential *webauthn.Credential
@@ -814,6 +818,27 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	}
 
 	return user, credential.ID, nil
+}
+
+// checkTenantOrigin refuses an assertion whose signed origin is a host that
+// TenantHosts maps to a tenant other than this service's (go-xkms#2319).
+// Every tenant's relying party carries the full RPOrigins list, and the
+// router picks the tenant from the API request host, which need not be the
+// origin the authenticator signed; without this an origin mapped only to
+// tenant A could vouch for a tenant B login. Unmapped origins stay shared.
+// The refusal is the bare verification failure, like a wrong assertion.
+func (s *Service) checkTenantOrigin(response *protocol.ParsedCredentialAssertionData) error {
+	if response == nil {
+		return nil // validation refuses it
+	}
+	origin, err := url.Parse(response.Response.CollectedClientData.Origin)
+	if err != nil {
+		return NewVerificationError("validate login origin", nil)
+	}
+	if tenant, ok := s.config.TenantForHost(origin.Hostname()); ok && tenant != s.tenantID {
+		return NewVerificationError("validate login origin", nil)
+	}
+	return nil
 }
 
 // logStandingRefusal records, for the operator, why a ceremony was refused
