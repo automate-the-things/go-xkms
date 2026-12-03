@@ -52,9 +52,9 @@ the sdk/go client method named below; `-o json` prints the response as JSON.
 | resolve | `xkmsctl key signing-key resolve <repository>` | `ResolveSigningKey` | `attestation_signing_keys:get` |
 
 `sign` sends the unsigned CoRIM to the server, which signs it (COSE_Sign1)
-with the key `resolve` names. With `--out` it writes the signed CoRIM to that
-file (mode 0600); without it, it prints the key id and the signed CoRIM in
-base64 (`printReleaseCoRIM`). The corim-meta signer name is always the
+with the key `resolve` names, and prints the key id, the backend and the
+signed CoRIM in base64 (`printReleaseCoRIM`); with `-o json` the signed CoRIM
+is the response's `signed_corim` field. The corim-meta signer name is always the
 repository; the caller cannot name another signer. `set` without `--key-backend` binds the key on the
 tenant's default backend. `resolve` marks the release key when the repository
 has no binding (`printSigningKeyResolution`).
