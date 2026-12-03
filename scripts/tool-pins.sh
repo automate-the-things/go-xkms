@@ -46,6 +46,9 @@ SHELLCHECK_SHA256_LINUX_ARM64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e2
 NODE_VERSION=v20.20.2
 NODE_SHA256_LINUX_AMD64=df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d
 NODE_SHA256_LINUX_ARM64=73093db209e4e9e09dd7d15a47aeaab1b74833830df03efa5f942a1122c5fa71
+# The npm the image installs over the one bundled with NODE_VERSION, whose
+# own dependencies lag (module registry integrity covers it).
+NPM_VERSION=11.21.3
 
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0
