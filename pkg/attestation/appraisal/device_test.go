@@ -277,4 +277,11 @@ func TestAppraiseEKCertificate(t *testing.T) {
 		result, err := app.AppraiseEKCertificate(ctx, "acme", &AppraiseEKCertificateRequest{CertificateDER: ekDER})
 		requireRefused(t, result, err)
 	})
+
+	t.Run("a trusted certificate with only anyExtendedKeyUsage is refused", func(t *testing.T) {
+		ekDER, err := appraisaltest.EKCertificateAnyUsage(acmeRoot)
+		require.NoError(t, err)
+		result, err := app.AppraiseEKCertificate(ctx, "acme", &AppraiseEKCertificateRequest{CertificateDER: ekDER})
+		requireRefused(t, result, err)
+	})
 }
