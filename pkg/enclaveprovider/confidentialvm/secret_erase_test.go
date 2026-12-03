@@ -25,20 +25,20 @@ const residueRounds = 64
 // secretKey is a random derived key in locked memory with its two schedule
 // probes: the key bytes as they are and with each 32-bit word byte-swapped.
 type secretKey struct {
-	key, exact, swapped *enclave.MemoryEnclave
+	key, exact, swapped enclave.ByteAccess
 }
 
 func newSecretKey(t *testing.T) *secretKey {
 	t.Helper()
 	s := &secretKey{}
 	var err error
-	for _, e := range []**enclave.MemoryEnclave{&s.key, &s.exact, &s.swapped} {
-		if *e, err = enclave.NewMemoryEnclaveSized(derivedKeySize); err != nil {
+	for _, e := range []*enclave.ByteAccess{&s.key, &s.exact, &s.swapped} {
+		if *e, err = enclave.NewMemorySized(derivedKeySize); err != nil {
 			t.Fatalf("NewMemoryEnclaveSized: %v", err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, e := range []*enclave.MemoryEnclave{s.key, s.exact, s.swapped} {
+		for _, e := range []enclave.ByteAccess{s.key, s.exact, s.swapped} {
 			_ = e.Destroy()
 		}
 	})
