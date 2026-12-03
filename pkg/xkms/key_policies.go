@@ -246,6 +246,9 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 		}
 		return true, opErr
 	}
+	if s.beforeKeyGate != nil {
+		s.beforeKeyGate(k)
+	}
 	store := s.keyPolicies.load()
 	if store == nil {
 		_, err := finish(nil)
