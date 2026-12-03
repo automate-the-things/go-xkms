@@ -185,6 +185,11 @@ type WebAuthnUserStore = webauthn.UserStore
 // does not hold.
 var ErrWebAuthnCredentialNotFound = webauthn.ErrCredentialNotFound
 
+// ErrWebAuthnUserNotFound is the error a WebAuthnUserStore lookup returns
+// (or wraps) for an account it does not hold. The service answers it with
+// a decoy login ceremony; any other lookup error is an internal failure.
+var ErrWebAuthnUserNotFound = webauthn.ErrUserNotFound
+
 // IsWebAuthnUserNotFound reports whether err means the user does not exist.
 var IsWebAuthnUserNotFound = webauthn.IsUserNotFound
 
@@ -209,7 +214,7 @@ type WebAuthnErrorResponse = webauthnhttp.ErrorResponse
 // WebAuthnHeaderSessionID is the header that carries the ceremony session ID.
 const WebAuthnHeaderSessionID = webauthnhttp.HeaderSessionID
 
-// WebAuthn ceremony HTTP error codes (WebAuthnErrorResponse.Code).
+// WebAuthn ceremony HTTP error codes (WebAuthnErrorResponse.Error).
 const (
 	WebAuthnErrorCodeInvalidRequest         = webauthnhttp.ErrorCodeInvalidRequest
 	WebAuthnErrorCodeInvalidSession         = webauthnhttp.ErrorCodeInvalidSession
