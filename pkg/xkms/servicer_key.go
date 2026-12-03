@@ -1379,7 +1379,14 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 		oaepLabel: req.OAEPLabel,
 	}
 	// The audit event records the version that unwrapped the blob.
+	//
+	// The recovered plaintext outlives nothing beyond the import below, so it
+	// is wiped on the way out rather than left for the garbage collector. The
+	// unwrap runs inside the audited decision, so the wipe is registered
+	// before it: a use refused by a failed audit write after the unwrap ran
+	// still wipes what the unwrap recovered.
 	var keyMaterial []byte
+	defer func() { secure.Wipe(keyMaterial) }()
 	err = s.admitKeyRun(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated()}, func() (string, error) {
 		versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
 		if err != nil {
@@ -1395,9 +1402,6 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err != nil {
 		return nil, err
 	}
-	// The recovered plaintext outlives nothing beyond the import below, so it
-	// is wiped on the way out rather than left for the garbage collector.
-	defer secure.Wipe(keyMaterial)
 
 	targetAttrs, err := unwrapTargetAttributes(req, len(keyMaterial), targetBackend.Type())
 	if err != nil {
