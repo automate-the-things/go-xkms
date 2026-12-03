@@ -65,7 +65,8 @@ func (c AttestationAppraisalClient) PutAttestationEndorsement(ctx context.Contex
 // ListAttestationEndorsements lists the trust anchors, optionally by kind.
 func (c AttestationAppraisalClient) ListAttestationEndorsements(ctx context.Context, req *transport.ListAttestationEndorsementsRequest) (*transport.ListAttestationEndorsementsResponse, error) {
 	if req == nil {
-		return nil, ErrNilRequest
+		// A nil filter is the empty filter, as for the embedded servicer.
+		req = &transport.ListAttestationEndorsementsRequest{}
 	}
 	path := AttestationEndorsementsPath
 	if req.Kind != "" {
