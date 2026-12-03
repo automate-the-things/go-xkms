@@ -1487,13 +1487,10 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	version, err := k.use(req.KeyVersion)
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := version.attrs
-
-	if attrs.KeyAlgorithm != x509.ECDSA {
+	// Every version of a key shares its algorithm, so the request is
+	// validated against any one of them; the version used is resolved in
+	// the audited decision below, so a version refusal is audited too.
+	if attrs := k.representative(); attrs.KeyAlgorithm != x509.ECDSA {
 		return nil, &ErrValidation{
 			Sentinel: ErrInvalidKeyAlgorithm,
 			Detail:   "key must be an ECDSA key for ECDH, got: " + attrs.KeyAlgorithm.String(),
@@ -1509,19 +1506,23 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: version.number}); err != nil {
+	resp = &transport.DeriveKeyECDHResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: req.KeyVersion}, func() (string, error) {
+		version, err := k.use(req.KeyVersion)
+		if err != nil {
+			return "", roleLookupError("key", req.KeyID, err)
+		}
+		derivedKey, err := agreement.DeriveKeyECDH(ctx, version.attrs, req.PeerPublicKey, params)
+		if err != nil {
+			return keyVersionList(version.number), &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
+		}
+		resp.DerivedKey, resp.KeyVersion = derivedKey, version.number
+		return keyVersionList(version.number), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	derivedKey, err := agreement.DeriveKeyECDH(ctx, attrs, req.PeerPublicKey, params)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
-	}
-
-	return &transport.DeriveKeyECDHResponse{
-		DerivedKey: derivedKey,
-		KeyVersion: version.number,
-	}, nil
+	return resp, nil
 }
 
 // AttestKey returns a cryptographic attestation proving a key resides in
