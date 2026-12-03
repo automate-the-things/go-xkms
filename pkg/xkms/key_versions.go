@@ -261,6 +261,10 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 			return nil, err
 		}
 		_, k.present = versionsIn(keys, keyID, &tenant)
+		// The key was deleted between the two listings.
+		if len(k.present) == 0 {
+			return nil, ErrKeyNotFound
+		}
 	}
 	return k, nil
 }
