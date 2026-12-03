@@ -259,7 +259,11 @@ func (s *grpcSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm strin
 		Algorithm: algorithm,
 	})
 	if err != nil {
-		return nil, mapGRPCError(err)
+		err = mapGRPCError(err)
+		if refusal, ok := signRefusalFromError(err, algorithm, s.pub.Type()); ok {
+			return nil, refusal
+		}
+		return nil, err
 	}
 	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()})
 }
@@ -481,9 +485,6 @@ func mapGRPCError(err error) error {
 	case codes.AlreadyExists:
 		return &DuplicateError{Resource: "ssh", Message: st.Message()}
 	case codes.InvalidArgument:
-		if refusal, ok := unsupportedAlgorithmFromMessage(st.Message()); ok {
-			return refusal
-		}
 		return &InvalidRequestError{Message: st.Message()}
 	case codes.FailedPrecondition, codes.Unavailable:
 		return &ServerError{Message: st.Message()}
