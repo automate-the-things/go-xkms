@@ -106,8 +106,10 @@ var (
 // for this test and removes it when the test ends.
 func deepTempDir(t *testing.T, prefix string, minLen int) string {
 	t.Helper()
-	deep := filepath.Join(os.TempDir(), prefix)
-	if err := os.MkdirAll(deep, 0o700); err != nil {
+	// MkdirTemp makes a fresh, uniquely named directory, so the cleanup
+	// removes only what this test created, even beside a concurrent run.
+	deep, err := os.MkdirTemp(os.TempDir(), prefix)
+	if err != nil {
 		t.Fatalf("creating deep directory: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(deep) })
