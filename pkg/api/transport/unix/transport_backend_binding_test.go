@@ -110,6 +110,30 @@ func TestWrapUnwrapForwardBackend(t *testing.T) {
 	assert.Equal(t, "prod-hsm", rec.unwrapReq.Backend)
 }
 
+// TestUnwrapForwardsWrappingKey: the shared gRPC service rejects an unwrap
+// without the wrapping public key, so the adapter forwards it with the key
+// spec and the wrap metadata (Codex P1, PR #2324 round 9).
+func TestUnwrapForwardsWrappingKey(t *testing.T) {
+	tr, rec, cleanup := newRecordingTransport(t)
+	defer cleanup()
+
+	_, err := tr.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+		Backend:            "software",
+		WrappedKeyMaterial: []byte("wrapped"),
+		Algorithm:          "RSAES_OAEP_SHA_256",
+		ImportToken:        []byte("token"),
+		WrappingPublicKey:  []byte("der-public-key"),
+		KeySpec:            "AES_256",
+		Metadata:           map[string]string{"k": "v"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, rec.unwrapReq)
+	assert.Equal(t, []byte("der-public-key"), rec.unwrapReq.WrappingPublicKey)
+	assert.Equal(t, "AES_256", rec.unwrapReq.KeySpec)
+	assert.Equal(t, map[string]string{"k": "v"}, rec.unwrapReq.Metadata)
+	assert.Equal(t, []byte("token"), rec.unwrapReq.ImportToken)
+}
+
 // TestWrapUnwrapForwardEmptyBackend is the bad-input companion: a request that
 // names no backend must travel as an empty field, not as some substituted
 // default the client invented.
