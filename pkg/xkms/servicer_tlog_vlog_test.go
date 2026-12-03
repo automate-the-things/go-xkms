@@ -25,6 +25,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net/url"
 	"testing"
@@ -160,6 +161,16 @@ func TestGetTransparencyLog_NotConfigured(t *testing.T) {
 // SANs are uris, the way a transport attaches the connection's TLS state.
 func callerContext(t *testing.T, ctx context.Context, uris ...string) context.Context {
 	t.Helper()
+	cert := callerCert(t, uris...)
+	return auth.WithTLSState(ctx, &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{cert},
+		VerifiedChains:   [][]*x509.Certificate{{cert}},
+	})
+}
+
+// callerCert is a self-signed client certificate carrying uris as URI SANs.
+func callerCert(t *testing.T, uris ...string) *x509.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
@@ -177,7 +188,34 @@ func callerContext(t *testing.T, ctx context.Context, uris ...string) context.Co
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	return auth.WithTLSState(ctx, &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}})
+	return cert
+}
+
+// poolVerifier stands in for the node trust pool (clienttrust.Pool): it
+// trusts exactly the certificates in trusted and counts its calls.
+type poolVerifier struct {
+	trusted map[*x509.Certificate]bool
+	calls   int
+}
+
+func (p *poolVerifier) VerifyPeerChain(_ context.Context, leaf *x509.Certificate, _ []*x509.Certificate) ([]*x509.Certificate, error) {
+	p.calls++
+	if !p.trusted[leaf] {
+		return nil, errors.New("untrusted client certificate")
+	}
+	return []*x509.Certificate{leaf}, nil
+}
+
+func (p *poolVerifier) IsClusterCA(context.Context, *x509.Certificate) bool { return false }
+
+func (p *poolVerifier) VerifyIssuer(context.Context, string, []*x509.Certificate) error {
+	return errors.New("not used by the transparency log")
+}
+
+// poolContext is a connection the node's trust pool admitted: Pool.Wire
+// leaves VerifiedChains empty, so only PeerCertificates is set.
+func poolContext(ctx context.Context, cert *x509.Certificate) context.Context {
+	return auth.WithTLSState(ctx, &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
 }
 
 func TestAppendTransparencyLogExternal_RecordsTheCallersSPIFFEID(t *testing.T) {
@@ -242,6 +280,51 @@ func TestAppendTransparencyLogExternal_RefusesACallerWithoutOneSPIFFEID(t *testi
 	head, err := svc.GetTransparencyLogHead(f.Ctx, &transport.GetTransparencyLogHeadRequest{})
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), head.Size, "a refused append records nothing")
+}
+
+// A connection the node's trust pool admitted carries PeerCertificates and no
+// VerifiedChains: the append resolves the chain through the pool verifier.
+func TestAppendTransparencyLogExternal_TrustPoolAdmittedCaller(t *testing.T) {
+	const caller = "spiffe://acme/svc/billing"
+	trusted := callerCert(t, caller)
+	untrusted := callerCert(t, caller)
+	req := &transport.AppendTransparencyLogExternalRequest{Payload: []byte("invoice 8")}
+
+	t.Run("pool verifies the chain", func(t *testing.T) {
+		svc, f, _ := newTLogService(t)
+		pool := &poolVerifier{trusted: map[*x509.Certificate]bool{trusted: true}}
+		svc.SetPeerChainVerifier(pool)
+
+		appended, err := svc.AppendTransparencyLogExternal(poolContext(f.Ctx, trusted), req)
+		require.NoError(t, err)
+		require.Equal(t, 1, pool.calls, "the pool verified the presented chain")
+
+		entry, err := svc.GetTransparencyLogEntry(f.Ctx, &transport.GetTransparencyLogEntryRequest{Index: appended.Index})
+		require.NoError(t, err)
+		decoded, err := tlog.Unmarshal(entry.Entry)
+		require.NoError(t, err)
+		require.Equal(t, tlog.External{SPIFFEID: caller, Payload: req.Payload}, decoded)
+	})
+
+	t.Run("pool refuses the chain", func(t *testing.T) {
+		svc, f, _ := newTLogService(t)
+		pool := &poolVerifier{trusted: map[*x509.Certificate]bool{trusted: true}}
+		svc.SetPeerChainVerifier(pool)
+
+		_, err := svc.AppendTransparencyLogExternal(poolContext(f.Ctx, untrusted), req)
+		require.ErrorIs(t, err, xkms.ErrTransparencyLogNoCallerSPIFFEID)
+		require.Equal(t, 1, pool.calls)
+
+		head, err := svc.GetTransparencyLogHead(f.Ctx, &transport.GetTransparencyLogHeadRequest{})
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), head.Size, "a refused append records nothing")
+	})
+
+	t.Run("no pool trusts no unverified chain", func(t *testing.T) {
+		svc, f, _ := newTLogService(t)
+		_, err := svc.AppendTransparencyLogExternal(poolContext(f.Ctx, trusted), req)
+		require.ErrorIs(t, err, xkms.ErrTransparencyLogNoCallerSPIFFEID)
+	})
 }
 
 func TestAppendTransparencyLogExternal_RefusesAnInvalidPayload(t *testing.T) {
