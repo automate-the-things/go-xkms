@@ -69,7 +69,7 @@ func newMinimalApp(t *testing.T) *App {
 	// configDirPath: use a subdir inside xkeyHome so nothing escapes.
 	cfgDir := filepath.Join(xkeyHome, "config")
 
-	auditStore, err := audit.NewQRDBStore(xkmssdk.NewQRDBAuditRingBuffer(100))
+	auditStore, err := audit.NewQRDBStartupStore(100)
 	require.NoError(t, err, "audit.NewQRDBStore")
 
 	barrierSvc := services.NewBarrierService(cfgDir, log)

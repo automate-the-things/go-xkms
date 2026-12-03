@@ -14,7 +14,7 @@ import (
 // startupStore returns a ring-backed store holding three distinct events.
 func startupStore(t *testing.T) *QRDBStore {
 	t.Helper()
-	store, err := NewQRDBStore(xkms.NewQRDBAuditRingBuffer(16))
+	store, err := NewQRDBStartupStore(16)
 	require.NoError(t, err)
 	require.NoError(t, store.LogServiceEvent(OpServiceStarted, nil))
 	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k1", true, nil, 1))
@@ -26,7 +26,7 @@ func startupStore(t *testing.T) *QRDBStore {
 // each accepted event for replay and refuses a write past its bound rather
 // than lose an unpersisted event; KeepInMemory ends the bound.
 func TestQRDBStore_RefusesWritesBeyondThePendingBound(t *testing.T) {
-	store, err := NewQRDBStore(xkms.NewQRDBAuditRingBuffer(2))
+	store, err := NewQRDBStartupStore(2)
 	require.NoError(t, err)
 	store.pendingLimit = 3
 	for _, k := range []string{"k1", "k2", "k3"} {

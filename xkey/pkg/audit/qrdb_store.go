@@ -85,13 +85,33 @@ type QRDBStore struct {
 
 var _ Store = (*QRDBStore)(nil)
 
-// NewQRDBStore returns a Store that writes to and queries sink.
+// NewQRDBStore returns a Store that writes to and queries sink. The sink
+// keeps what it accepts (a file or barrier sink), so the store keeps no
+// replay copy; a start-up ring uses NewQRDBStartupStore.
 func NewQRDBStore(sink xkms.QRDBNodeAuditLogger) (*QRDBStore, error) {
 	if sink == nil {
 		return nil, ErrNilQRDBSink
 	}
-	_, durable := sink.(*BarrierSink)
-	return &QRDBStore{sink: sink, tracking: !durable, pendingLimit: maxPendingReplay}, nil
+	return &QRDBStore{sink: sink, pendingLimit: maxPendingReplay}, nil
+}
+
+// NewQRDBStartupStore returns a Store on a go-qrdb ring buffer of capacity
+// events that keeps every accepted event for replay: the ring evicts, so
+// MoveTo needs the copy to carry the whole start-up history into the
+// persistent sink. Tracking ends at MoveTo or KeepInMemory.
+func NewQRDBStartupStore(capacity int) (*QRDBStore, error) {
+	return newTrackingStore(xkms.NewQRDBAuditRingBuffer(capacity))
+}
+
+// newTrackingStore returns a Store on sink that keeps every accepted event
+// for replay until MoveTo or KeepInMemory.
+func newTrackingStore(sink xkms.QRDBNodeAuditLogger) (*QRDBStore, error) {
+	store, err := NewQRDBStore(sink)
+	if err != nil {
+		return nil, err
+	}
+	store.tracking = true
+	return store, nil
 }
 
 // KeepInMemory ends replay tracking: the current sink is the store's final
@@ -154,7 +174,7 @@ func (s *QRDBStore) eachUnpersisted(ctx context.Context, fn func(xkms.QRDBNodeAu
 // current sink and writes to next from then on. The desktop starts on a
 // go-qrdb ring buffer and moves to the go-qrdb file sink in its data
 // directory once that directory is open. On a replay error the store keeps
-// its current sink.
+// its current sink. A successful move ends replay tracking.
 func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	if next == nil {
 		return ErrNilQRDBSink
@@ -179,13 +199,11 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	if err != nil {
 		return err
 	}
-	if _, durable := next.(*BarrierSink); durable {
-		// Every pending event now sits in persistent storage.
-		s.emitMu.Lock()
-		s.tracking = false
-		s.pending = nil
-		s.emitMu.Unlock()
-	}
+	// Every pending event now sits in next, the store's persistent home.
+	s.emitMu.Lock()
+	s.tracking = false
+	s.pending = nil
+	s.emitMu.Unlock()
 	old := s.sink
 	s.sink = next
 	return old.Close()

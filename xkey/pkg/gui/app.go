@@ -1905,7 +1905,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// Create shared audit store for queryable logging across all services.
 	// go-qrdb's audit store: a go-qrdb ring buffer until initializeDataDir()
 	// moves it to go-qrdb's audit file in the data directory.
-	auditStore, auditStoreErr := audit.NewQRDBStore(xkmssdk.NewQRDBAuditRingBuffer(auditRingCapacity))
+	auditStore, auditStoreErr := audit.NewQRDBStartupStore(auditRingCapacity)
 	if auditStoreErr != nil {
 		log.Error("failed to create audit store", "error", auditStoreErr)
 		panic("audit store initialization failed: " + auditStoreErr.Error())
