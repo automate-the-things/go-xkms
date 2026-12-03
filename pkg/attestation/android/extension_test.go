@@ -2165,6 +2165,60 @@ func TestParseKeyAttestation_MalformedAuthTimeoutStillPresent(t *testing.T) {
 	}
 }
 
+// perUseVerdict builds a key description whose softwareEnforced and
+// teeEnforced SEQUENCEs hold exactly the given content bytes, parses it, and
+// returns the parse error or, when parsing succeeds, RequirePerUseUserAuth's
+// verdict on the parsed description.
+func perUseVerdict(t *testing.T, software, tee []byte) error {
+	t.Helper()
+	extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("per-use"), []byte("unique-id"), software, tee)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		return err
+	}
+	return RequirePerUseUserAuth(desc)
+}
+
+// TestParseKeyAttestation_IncompleteAuthorizationListRefused checks that an
+// authorization list the parser cannot read to its end is a parse error, not
+// a list whose unread tags count as absent: a TEE list with a biometric-only
+// userAuthType followed by a malformed element, and an unreadable software
+// list beside a valid TEE list, are both refused.
+func TestParseKeyAttestation_IncompleteAuthorizationListRefused(t *testing.T) {
+	biometric, err := marshalExplicitInt(tagUserAuthType, UserAuthBiometric)
+	if err != nil {
+		t.Fatalf("marshal tagged userAuthType: %v", err)
+	}
+	if err := perUseVerdict(t, nil, biometric); err != nil {
+		t.Fatalf("well-formed biometric-only list refused: %v", err)
+	}
+
+	// A SEQUENCE header claiming five content bytes, followed by one.
+	malformed := []byte{0x30, 0x05, 0x02}
+	teeWithMalformed := append(append([]byte{}, biometric...), malformed...)
+
+	cases := []struct {
+		name     string
+		software []byte
+		tee      []byte
+	}{
+		{name: "tee list malformed after userAuthType", tee: teeWithMalformed},
+		{name: "software list unreadable", software: malformed, tee: biometric},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := perUseVerdict(t, tc.software, tc.tee)
+			if !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("err = %v, want ErrExtensionParseFailed", err)
+			}
+		})
+	}
+}
+
 // makeCertWithExtension wraps extBytes in a self-signed certificate carrying
 // the Android key-attestation extension, for tests that only need to parse
 // the extension back out.
