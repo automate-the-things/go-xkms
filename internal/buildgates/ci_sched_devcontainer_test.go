@@ -480,6 +480,7 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 		{"workflow_dispatch", "refs/heads/feature", hosted, false},
 		{"schedule", "refs/heads/main", hosted, false},
 		{"push", "refs/heads/feature", hosted, false},
+		{"merge_group", "refs/heads/feature", hosted, false},
 	} {
 		t.Run(tc.event+" "+tc.ref, func(t *testing.T) {
 			out, calls, log := runRunnerSelectEvent(t, script, "false", tc.event, tc.ref, 12, 12)
