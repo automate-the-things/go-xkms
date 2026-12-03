@@ -34,6 +34,8 @@ type EmbeddedServiceConfig struct {
 	// that wants the key material encrypted at rest passes a barrier-backed
 	// storage.Backend here (e.g. from pkg/pkcs11/localseal), so the embedded
 	// service consumes go-qrdb's barrier rather than any bespoke sealer.
+	// The attestation Verifier's endorsements and reference values live
+	// under KeyDir/attestation.
 	KeyStorage StorageBackend
 }
 
@@ -86,7 +88,35 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		return nil, err
 	}
 
-	return pkgxkms.Get()
+	svc, err := pkgxkms.Get()
+	if err != nil {
+		return nil, err
+	}
+	appraiser, err := newEmbeddedAttestationAppraiser(cfg.KeyDir+"/attestation", svc)
+	if err != nil {
+		return nil, err
+	}
+	svc.SetAttestationAppraiser(appraiser)
+	return svc, nil
+}
+
+// newEmbeddedAttestationAppraiser builds the attestation Verifier's
+// Appraiser the way xkmsd does, over a persistent appraisal store under dir,
+// with the service as the source of each tenant's repository signing keys.
+func newEmbeddedAttestationAppraiser(dir string, svc *pkgxkms.XKMSService) (*AttestationAppraiser, error) {
+	backend, err := NewFileStorageBackend(dir)
+	if err != nil {
+		return nil, err
+	}
+	daos, err := NewBackendDAOFactory(backend)
+	if err != nil {
+		return nil, err
+	}
+	store, err := NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, err
+	}
+	return NewAttestationAppraiser(store, WithAttestationSigningKeySource(svc))
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service
