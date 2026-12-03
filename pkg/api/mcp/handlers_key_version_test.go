@@ -166,3 +166,32 @@ func TestKeyVersionTools_UseTheCallersTenant(t *testing.T) {
 	code, _ := ClientError(err)
 	assert.Equal(t, sdkssh.JSONRPCCodeNotFound, code, "acme does not see the platform's key")
 }
+
+// TestKeyVersionTools_RotateScopeKeysRefusesLegacyTenant: an older client
+// still sends tenant_id. A foreign value is refused as not found before any
+// rotation starts, so no key version changes; the caller's own tenant
+// proceeds.
+func TestKeyVersionTools_RotateScopeKeysRefusesLegacyTenant(t *testing.T) {
+	server := createTestServer(t)
+	_, err := mcpCall(t, server.handleGenerateKey, "xkms.generateKey", GenerateKeyParams{KeyID: "platform-key", Backend: "software", KeyType: "signing", Algorithm: "ecdsa"})
+	require.NoError(t, err)
+	versions := func() uint32 {
+		raw, err := invokeAs(t, server, "", "xkms.listKeyVersions", transport.ListKeyVersionsRequest{Backend: "software", KeyID: "platform-key"})
+		require.NoError(t, err)
+		var listed transport.ListKeyVersionsResponse
+		require.NoError(t, json.Unmarshal(raw, &listed))
+		return listed.CurrentVersion
+	}
+	before := versions()
+
+	for _, tc := range []struct{ caller, tenant string }{{"", "acme"}, {"acme", "globex"}} {
+		_, err = invokeAs(t, server, tc.caller, "xkms.rotateScopeKeys", map[string]string{"tenant_id": tc.tenant})
+		require.Error(t, err, "%s naming %s", tc.caller, tc.tenant)
+		code, _ := ClientError(err)
+		assert.Equal(t, sdkssh.JSONRPCCodeNotFound, code, "%s naming %s is refused as not found", tc.caller, tc.tenant)
+	}
+	assert.Equal(t, before, versions(), "a refused rotate-all changes no key version")
+
+	_, err = invokeAs(t, server, "acme", "xkms.rotateScopeKeys", map[string]string{"tenant_id": "acme"})
+	require.NoError(t, err, "the caller's own tenant proceeds")
+}
