@@ -67,8 +67,9 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 	var unavailable *keypolicy.KeyUnavailableError
 	var versionUnavailable *keyversion.VersionUnavailableError
 	var versionMissing *KeyVersionMissingError
+	var versionNotFound *keyversion.VersionNotFoundError
 	switch {
-	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing):
+	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing), errors.As(err, &versionNotFound):
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
 	case errors.As(err, &denied):
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
