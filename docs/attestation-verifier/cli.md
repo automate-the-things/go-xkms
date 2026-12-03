@@ -12,13 +12,19 @@ response as JSON. The CLI does not parse the PEM: xkmsd validates it.
 
 | Verb | Usage | Permission |
 |---|---|---|
-| put | `xkmsctl attestation endorsement put <name> --kind ak-root\|reference-signer (--cert <pem file> \| --public-key <pem file>)` | `attestation_endorsements:create` |
-| list | `xkmsctl attestation endorsement list [--kind ak-root\|reference-signer]` | `attestation_endorsements:list` |
+| put | `xkmsctl attestation endorsement put <name> --kind ak-root\|reference-signer\|android-root\|ek-root (--cert <pem file> \| --public-key <pem file>)` | `attestation_endorsements:create` |
+| list | `xkmsctl attestation endorsement list [--kind ak-root\|reference-signer\|android-root\|ek-root]` | `attestation_endorsements:list` |
 | delete | `xkmsctl attestation endorsement delete <name>` | `attestation_endorsements:delete` |
 
-- `--kind` is required on `put`: `ak-root` anchors attestation-key
-  certificates, `reference-signer` anchors the keys that sign CoRIM
-  reference values. Any other kind is refused before a call.
+- `--kind` is required on `put` (`checkEndorsementKind`): `ak-root`
+  anchors attestation-key certificates, `reference-signer` anchors the keys
+  that sign CoRIM reference values, `android-root` anchors Android key
+  attestation chains and `ek-root` anchors TPM endorsement-key
+  certificates. Any other kind is refused before a call.
+- `ak-root`, `android-root` and `ek-root` take only a CA certificate
+  (`--cert`); xkmsd refuses `--public-key` for them
+  (`certificateOnlyKinds`, `pkg/attestation/appraisal/verifier.go`).
+  `reference-signer` takes either a CA certificate or a pinned public key.
 - `put` takes exactly one of `--cert` and `--public-key`; both, neither or
   an unreadable file is refused before a call.
 - Failures carry `ErrPutAttestationEndorsementFailed`,
