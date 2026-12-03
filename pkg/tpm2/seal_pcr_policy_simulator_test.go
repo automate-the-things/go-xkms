@@ -256,6 +256,57 @@ func TestSeal_PlatformPolicy_BindsRequestedPCRSelection(t *testing.T) {
 	assert.Nil(t, out)
 }
 
+// TestSeal_PlatformPolicy_RequestedPCR11BindsBeyondPlatformSet is the
+// consumer shape of #2226 (go-trusted-platform #1897): the platform set is
+// {7} only and the caller asks for SHA-256 {7, 11}. PCR 11 must bind the
+// object even though the platform policy alone does not cover it.
+func TestSeal_PlatformPolicy_RequestedPCR11BindsBeyondPlatformSet(t *testing.T) {
+	const requestedPCR = 11
+	setup := func(t *testing.T) (*simHarness, func() *types.KeyAttributes) {
+		h := newSimHarness(t, func(c *Config) {
+			platformPolicySRKConfig()(c)
+			c.PlatformPCRs = PCRSet{7}
+		})
+		createPlatformPolicySRK(t, h, mustPassword(t, []byte("srk-recovery-pin")))
+		require.NotContains(t, h.TPM.config.PlatformPCRs, uint(requestedPCR),
+			"the test needs the requested PCR outside the platform set")
+		selection := PolicyPCRSelection(tpm2.TPMAlgSHA256, 7, requestedPCR)
+		return h, func() *types.KeyAttributes {
+			attrs := sealedKeyAttrsUnder(
+				platformPolicySRKAttrs(t, h, nil), "platform-policy-pcr-11", nil)
+			attrs.TPMAttributes.PCRSelection = selection
+			return attrs
+		}
+	}
+	secret := []byte("bound-to-pcr-7-and-11")
+
+	t.Run("unchanged PCRs open the object", func(t *testing.T) {
+		h, attrsFor := setup(t)
+		sealed, err := h.TPM.Seal(context.Background(), secret,
+			&types.SealOptions{KeyAttributes: attrsFor(), Backend: h.Backend})
+		require.NoError(t, err)
+
+		got, err := h.TPM.Unseal(context.Background(), sealed,
+			&types.UnsealOptions{KeyAttributes: attrsFor(), Backend: h.Backend})
+		require.NoError(t, err)
+		require.Equal(t, secret, got)
+	})
+
+	t.Run("extending PCR 11 closes the object", func(t *testing.T) {
+		h, attrsFor := setup(t)
+		sealed, err := h.TPM.Seal(context.Background(), secret,
+			&types.SealOptions{KeyAttributes: attrsFor(), Backend: h.Backend})
+		require.NoError(t, err)
+
+		h.extendPCR(t, requestedPCR, []byte("post-seal-measurement"))
+
+		out, err := h.TPM.Unseal(context.Background(), sealed,
+			&types.UnsealOptions{KeyAttributes: attrsFor(), Backend: h.Backend})
+		require.Error(t, err, "PCR 11 was requested, so extending it must close the object")
+		assert.Nil(t, out)
+	})
+}
+
 // A seal with a recovery PIN over a selection holding a PCR outside the
 // platform set must still open through the PCR branch without the PIN while
 // every selected PCR is unchanged, and refuse once that PCR is extended.
@@ -1486,7 +1537,7 @@ func TestSealKey_NilParent_Rejected(t *testing.T) {
 	assert.Nil(t, out)
 	assert.ErrorIs(t, err, store.ErrInvalidParentAttributes)
 
-	out, err = h.TPM.unsealFromBlobs(keyAttrs, nil, []byte{0x01}, []byte{0x02})
+	out, err = h.TPM.unsealFromBlobs(context.Background(), keyAttrs, nil, []byte{0x01}, []byte{0x02})
 	assert.Nil(t, out)
 	assert.ErrorIs(t, err, store.ErrInvalidParentAttributes)
 }
@@ -1560,7 +1611,7 @@ func TestUnsealFromBlobs_RoundTripAndTamper(t *testing.T) {
 	pub := resp.OutPublic.Bytes()
 	priv := resp.OutPrivate.Buffer
 
-	got, err := h.TPM.unsealFromBlobs(keyAttrs, nil, pub, priv)
+	got, err := h.TPM.unsealFromBlobs(context.Background(), keyAttrs, nil, pub, priv)
 	require.NoError(t, err, "unsealing from in-memory blobs must round-trip")
 	assert.Equal(t, secret, got)
 
@@ -1568,7 +1619,7 @@ func TestUnsealFromBlobs_RoundTripAndTamper(t *testing.T) {
 	tampered := make([]byte, len(priv))
 	copy(tampered, priv)
 	tampered[0] ^= 0x01
-	out, err := h.TPM.unsealFromBlobs(keyAttrs, nil, pub, tampered)
+	out, err := h.TPM.unsealFromBlobs(context.Background(), keyAttrs, nil, pub, tampered)
 	require.Error(t, err)
 	assert.Nil(t, out)
 
@@ -1578,7 +1629,7 @@ func TestUnsealFromBlobs_RoundTripAndTamper(t *testing.T) {
 	otherResp, err := h.TPM.SealKey(other, h.Backend, true)
 	require.NoError(t, err)
 
-	out, err = h.TPM.unsealFromBlobs(keyAttrs, nil, otherResp.OutPublic.Bytes(), priv)
+	out, err = h.TPM.unsealFromBlobs(context.Background(), keyAttrs, nil, otherResp.OutPublic.Bytes(), priv)
 	require.Error(t, err, "a mismatched public/private pair must not load")
 	assert.Nil(t, out)
 }

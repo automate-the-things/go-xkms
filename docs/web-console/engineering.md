@@ -25,9 +25,11 @@
 ### `web` package — the embed switch
 
 - `Assets() (fs.FS, bool)` — two build-tag-selected implementations.
-  `web/embed.go` (`//go:build ui`) embeds `web/dist` (`//go:embed all:dist`)
-  and returns `(sub, true)`. `web/embed_stub.go` (`//go:build !ui`) returns
-  `(nil, false)` so a plain build stays green with no `web/dist` present.
+  `web/embed.go` (`//go:build !noui`, every default build) embeds the
+  committed `web/dist` (`//go:embed all:dist`) and returns `(sub, true)`.
+  `web/embed_stub.go` (`//go:build noui`) returns `(nil, false)` for the
+  headless binary, which answers 404 at `/ui/`
+  (`pkg/api/rest/server_ui_embed_test.go`, `server_ui_embed_noui_test.go`).
   `cmd/xkmsd/main.go` calls `web.Assets()` and, when `ok`, calls
   `srv.SetUIAssets(assets)`.
 
@@ -163,7 +165,8 @@ table and `support/mockAuth.ts` seeds an authenticated session. A token in
 Live tier (`test/integration/web/`): `run-server.sh` stages the SPA with
 `make build-web` when `web/dist/index.html` is missing, builds `xkmsd` with
 `ui pkcs8 frost webauthn fido2 codec_cbor codec_json codec_msgpack`
-(`run-server.sh:23`), and runs it with `XKMS_CONFIG=config.yaml`
+(`run-server.sh:23`; the `ui` tag there is inert, the console is embedded
+by default), and runs it with `XKMS_CONFIG=config.yaml`
 (`run-server.sh:47`). Playwright waits on the REST port with a TCP-only
 readiness check (`playwright.config.ts:55`). Passkey login runs through
 Chrome's CDP virtual authenticator (`tests/support/virtualAuthenticator.ts`),
