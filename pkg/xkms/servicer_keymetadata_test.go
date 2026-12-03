@@ -140,6 +140,39 @@ func TestKeyMetadata_SettingSafetyKeepsUsageHistory(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Only AEAD encryptions count as safety operations: an RSA-OAEP or AES-CBC
+// encryption is a use of the key, not an AEAD invocation.
+func TestKeyMetadata_OnlyAEADEncryptionsAreSafetyOperations(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "oaep", KeyType: "encryption", Algorithm: "rsa", KeySize: 2048,
+	})
+	require.NoError(t, err)
+	_, err = svc.EncryptAsym(ctx, &transport.EncryptAsymRequest{Backend: "software", KeyID: "oaep", Plaintext: []byte("secret"), Hash: "SHA-256"})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("oaep"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(1), stats.Uses)
+	assert.Zero(t, stats.SafetyOperations, "RSA-OAEP")
+	assert.Zero(t, stats.Bytes, "RSA-OAEP")
+
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
+	require.NoError(t, err)
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+	got, err = svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats = got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(2), stats.Uses)
+	assert.Equal(t, uint64(1), stats.SafetyOperations, "only the AEAD encryption")
+	assert.Equal(t, uint64(6), stats.Bytes)
+}
+
 func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 	svc := keyManagementService(t)
 	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("signer"))
