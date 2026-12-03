@@ -29,6 +29,7 @@ import (
 	"hash/crc32"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -820,6 +821,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		keyName:   keyName,
 		publicKey: publicKey,
 		attrs:     attrs,
+		algorithm: pubKey.Algorithm,
 	}, nil
 }
 
@@ -1440,6 +1442,36 @@ type kmsSigner struct {
 	keyName   string
 	publicKey crypto.PublicKey
 	attrs     *types.KeyAttributes
+	// algorithm is the key version's signing algorithm; GCP KMS fixes the
+	// digest hash per version, so a digest of another hash is refused.
+	algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+}
+
+// checkHash refuses a digest whose hash differs from the one fixed by the
+// key version's algorithm. Algorithms that name no hash accept any digest.
+func (s *kmsSigner) checkHash(opts crypto.SignerOpts) error {
+	if opts == nil || opts.HashFunc() == 0 {
+		return nil
+	}
+	name := s.algorithm.String()
+	var fixed crypto.Hash
+	switch {
+	case strings.HasSuffix(name, "_SHA256"):
+		fixed = crypto.SHA256
+	case strings.HasSuffix(name, "_SHA384"):
+		fixed = crypto.SHA384
+	case strings.HasSuffix(name, "_SHA512"):
+		fixed = crypto.SHA512
+	default:
+		return nil
+	}
+	if opts.HashFunc() != fixed {
+		return &errs.Detail{
+			Err:    backend.ErrInvalidAlgorithm,
+			Detail: fmt.Sprintf("key version algorithm %s signs %s digests only, not %s", name, fixed, opts.HashFunc()),
+		}
+	}
+	return nil
 }
 
 // Public returns the public key for this signer.
@@ -1463,6 +1495,9 @@ func (s *kmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "digest is empty"}
 	}
 
+	if err := s.checkHash(opts); err != nil {
+		return nil, err
+	}
 	return s.backend.signWithVersion(context.Background(), s.keyName, digest, opts)
 }
 
