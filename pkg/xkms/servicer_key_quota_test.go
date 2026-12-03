@@ -96,7 +96,7 @@ func TestKeyQuota_DeleteKeyFreesOwnerTenantSlot(t *testing.T) {
 	genKey(t, svc, "tenant-a", "quota-owned", "ecdsa", 0)
 	require.Equal(t, int64(1), keyUsage(t, svc, "tenant-a"))
 
-	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-owned"))
+	require.NoError(t, svc.DeleteKey(ctxFor("tenant-a"), "software", "quota-owned"))
 	assert.Equal(t, int64(0), keyUsage(t, svc, "tenant-a"), "the owner's slot must be free")
 	genKey(t, svc, "tenant-a", "quota-owned-next", "ecdsa", 0)
 }
@@ -112,7 +112,7 @@ func TestKeyQuota_EnforcedFromStoredKeysAcrossServiceState(t *testing.T) {
 	})
 	requireKeyQuotaRefusal(t, err)
 
-	require.NoError(t, svc.DeleteKey(context.Background(), "software", "quota-durable"))
+	require.NoError(t, svc.DeleteKey(ctxFor("tenant-a"), "software", "quota-durable"))
 	svc.keyQuota = keyQuota{}
 	genKey(t, svc, "tenant-a", "quota-durable-next", "ecdsa", 0)
 }
