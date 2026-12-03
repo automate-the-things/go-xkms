@@ -269,6 +269,28 @@ func TestKeyLookup_TenantExact_OmittedTenantIsCaller(t *testing.T) {
 	assertTenantKeysUnchanged(t, svc, tenants)
 }
 
+// TestKeyLookup_TenantExact_SealRefusesForeignRequestTenant: SealService is
+// outside the kms-caller-identity row, so SealRequest and UnsealRequest still
+// carry TenantID. On the embedded path a context naming one tenant and a
+// request naming another is refused as a tenant-binding error before any key
+// is resolved.
+func TestKeyLookup_TenantExact_SealRefusesForeignRequestTenant(t *testing.T) {
+	svc, tenants := setupSameCNKeys(t)
+	acme := identityCtx("acme")
+
+	_, err := svc.Seal(acme, &transport.SealRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "globex"})
+	var refusal *TenantBindingError
+	require.ErrorAs(t, err, &refusal, "acme cannot seal under globex's key")
+	assert.Equal(t, "globex", refusal.TargetTenantID)
+
+	_, err = svc.Unseal(acme, &transport.UnsealRequest{Backend: "software", KeyID: "k", Ciphertext: []byte("ct"), TenantID: "globex"})
+	refusal = nil
+	require.ErrorAs(t, err, &refusal, "acme cannot unseal under globex's key")
+	assert.Equal(t, "globex", refusal.TargetTenantID)
+
+	assertTenantKeysUnchanged(t, svc, tenants)
+}
+
 // TestKeyLookup_TenantExact_ExportBindsCaller covers the export and key
 // version paths: an acme caller resolves acme's key, never the system key.
 func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
