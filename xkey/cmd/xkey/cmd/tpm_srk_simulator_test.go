@@ -368,6 +368,50 @@ func TestFIDO2TPM2BackendCloseDestroysSRKPassword(t *testing.T) {
 	assert.Equal(t, lockedBefore, alloc.InUse(), "Close releases every locked byte the backend allocated")
 }
 
+// TestFIDO2TPM2BackendFailureDestroysSRKPassword: when the TPM2 backend
+// constructor fails after the Platform SRK PIN was loaded into locked
+// memory, createFIDO2TPM2KeyBackend destroys that password copy, so the
+// process allocator's locked bytes return to their level before the call.
+func TestFIDO2TPM2BackendFailureDestroysSRKPassword(t *testing.T) {
+	sim := installTPMForSRK(t)
+	pinFile := writeSRKPINFile(t, testSRKUserPIN)
+	_, err := runSRKEnroll(t, "", "--pin-file", pinFile)
+	require.NoError(t, err)
+
+	openFreshSRKTPM(t, sim)
+	savedOpenForDevice := openTPMForDevice
+	t.Cleanup(func() { openTPMForDevice = savedOpenForDevice })
+	openTPMForDevice = func(string) (xkms.TrustedPlatformModule, error) {
+		return newSharedTPM(t, sim.tpm), nil
+	}
+	setViperForTest(t, "fido2.pin_file", pinFile)
+	setViperForTest(t, "fido2.pin_stdin", false)
+
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+	lockedBefore := alloc.InUse()
+
+	errConstruct := errors.New("tpm2 backend construction failed")
+	savedNewBackend := newFIDO2TPM2Backend
+	t.Cleanup(func() { newFIDO2TPM2Backend = savedNewBackend })
+	reached := false
+	newFIDO2TPM2Backend = func(*xkms.TPM2BackendExternalConfig) (*xkms.TPM2Backend, error) {
+		reached = true
+		assert.Greater(t, alloc.InUse(), lockedBefore, "the SRK password is in locked memory when the backend is constructed")
+		return nil, errConstruct
+	}
+
+	cfg := &FIDO2Config{TPMDevice: ""}
+	cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
+	backend, err := createFIDO2TPM2KeyBackend(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.ErrorIs(t, err, errConstruct)
+	require.ErrorIs(t, err, ErrFIDO2TPMBackendCreationFailed)
+	assert.Nil(t, backend)
+	require.True(t, reached, "the constructor runs after the PIN was loaded")
+	assert.NotContains(t, err.Error(), testSRKUserPIN)
+	assert.Equal(t, lockedBefore, alloc.InUse(), "a failed construction releases every locked byte the SRK password held")
+}
+
 // TestTPMSRKEnrollFreshOpenIdempotent: enrolling again from a fresh open of
 // an already-enrolled TPM (a second process) verifies the PIN and never
 // re-creates the SRK; another PIN is refused.
