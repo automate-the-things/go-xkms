@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build gcpkms
+
+package gcpkms
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"sync"
+	"testing"
+
+	"cloud.google.com/go/kms/apiv1/kmspb"
+	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// TestSigner_RefusesHashOtherThanKeyVersion checks that a signer for a key
+// version whose algorithm fixes SHA-256 (RSA_SIGN_PKCS1_2048_SHA256) signs a
+// SHA-256 digest and refuses a SHA-512 digest (rsa-sha2-512 through the SSH
+// signer bridge) with backend.ErrInvalidAlgorithm before any AsymmetricSign
+// request is sent.
+func TestSigner_RefusesHashOtherThanKeyVersion(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	var mu sync.Mutex
+	signCalls := 0
+	mockClient := &MockKMSClient{
+		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+			return &kmspb.CryptoKey{
+				Name:    req.Name,
+				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+				Primary: &kmspb.CryptoKeyVersion{
+					Name:      req.Name + "/cryptoKeyVersions/1",
+					State:     kmspb.CryptoKeyVersion_ENABLED,
+					Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+				},
+			}, nil
+		},
+		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+			return &kmspb.PublicKey{Pem: pubPEM, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256}, nil
+		},
+		AsymmetricSignFunc: func(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+			mu.Lock()
+			signCalls++
+			mu.Unlock()
+			d := req.GetDigest().GetSha256()
+			if d == nil {
+				return nil, errors.New("key version accepts SHA-256 digests only")
+			}
+			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, d)
+			if err != nil {
+				return nil, err
+			}
+			return &kmspb.AsymmetricSignResponse{Signature: sig}, nil
+		},
+	}
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, mockClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := b.Signer(context.Background(), &types.KeyAttributes{CN: "ssh-rsa-hash", KeyAlgorithm: x509.RSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshSigner, err := gossh.NewSignerFromSigner(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := sshSigner.(gossh.AlgorithmSigner)
+	data := []byte("ssh session data")
+
+	sig, err := as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA256)
+	if err != nil {
+		t.Fatalf("rsa-sha2-256: %v", err)
+	}
+	if err := sshSigner.PublicKey().Verify(data, sig); err != nil {
+		t.Fatalf("rsa-sha2-256 signature does not verify: %v", err)
+	}
+
+	mu.Lock()
+	signCalls = 0
+	mu.Unlock()
+	if _, err := as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA512); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("rsa-sha2-512: err = %v, want backend.ErrInvalidAlgorithm", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if signCalls != 0 {
+		t.Fatalf("a refused hash reached GCP KMS (%d AsymmetricSign calls)", signCalls)
+	}
+}
