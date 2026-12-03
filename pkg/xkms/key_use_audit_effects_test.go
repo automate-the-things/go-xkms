@@ -105,3 +105,33 @@ func TestKeyUseHelpers_EncryptChargesItsBytes(t *testing.T) {
 	require.ErrorAs(t, err, &limit, "the second request exceeds the remaining byte allowance")
 	assert.Nil(t, ct)
 }
+
+// TestKeyUseHelpers_SignAndEncryptUseTheCurrentVersionAfterRotation checks
+// that the Sign and Encrypt helpers keep working after a rotation that
+// leaves the earlier version enabled, and use the current version.
+func TestKeyUseHelpers_SignAndEncryptUseTheCurrentVersionAfterRotation(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "helper-rot-signer", "ecdsa", 0)
+	genKey(t, svc, "", "helper-rot-aead", "aes-256-gcm", 0)
+	rotate(t, svc, "", "helper-rot-signer")
+	rotate(t, svc, "", "helper-rot-aead")
+
+	_, err := Sign(ctx, "software:::helper-rot-signer", []byte("data"), nil)
+	require.NoError(t, err)
+	sealed, err := Encrypt(ctx, "software:::helper-rot-aead", []byte("secret"), nil)
+	require.NoError(t, err)
+	pt, err := Decrypt(ctx, "software:::helper-rot-aead", sealed, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("secret"), pt)
+
+	signs := keyUseEvents(rec, "helper-rot-signer")
+	require.NotEmpty(t, signs)
+	assert.Equal(t, "2", signs[len(signs)-1].Details["version"])
+	aead := keyUseEvents(rec, "helper-rot-aead")
+	require.Len(t, aead, 2)
+	assert.Equal(t, "2", aead[0].Details["version"], "the encrypt used the current version")
+	assert.Equal(t, "2", aead[1].Details["version"], "the decrypt found the current version")
+}
