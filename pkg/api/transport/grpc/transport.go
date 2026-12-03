@@ -29,7 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpcauth"
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/spki"
+	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -171,7 +171,7 @@ func transportCredentialsOption(cfg *transport.Config) (opt grpc.DialOption, pla
 	}
 
 	if cfg.SPKIPin != "" {
-		tlsConfig = spki.PinTLSConfig(tlsConfig, cfg.SPKIPin)
+		tlsConfig = bootstrap.PinTLSConfig(tlsConfig, cfg.SPKIPin)
 	}
 
 	return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), false, nil
