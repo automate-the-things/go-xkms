@@ -90,18 +90,19 @@ func TestKeyUseHelpers_DeniedVersionIsTheOneRequested(t *testing.T) {
 	ctx := context.Background()
 	svc := setupDeriveService(t)
 	genKey(t, svc, "", "helper-old", "ecdsa", 0)
+	rotate(t, svc, "", "helper-old")
 	sig, err := Sign(ctx, "software:::helper-old", []byte("data"), nil)
 	require.NoError(t, err)
 	rotate(t, svc, "", "helper-old")
-	_, err = svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "helper-old", Version: 1})
+	_, err = svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "helper-old", Version: 2})
 	require.NoError(t, err)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
 
-	require.Error(t, Verify(ctx, "software:::"+keyversion.Name("helper-old", 1), []byte("data"), sig, nil))
+	require.Error(t, Verify(ctx, "software:::"+keyversion.Name("helper-old", 2), []byte("data"), sig, nil))
 	events := keyUseEvents(rec, "helper-old")
 	require.Len(t, events, 1)
 	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
 	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
-	assert.Equal(t, "1", events[0].Details["version"], "the event names the version the call requested")
+	assert.Equal(t, "2", events[0].Details["version"], "the event names the version the call requested")
 }
