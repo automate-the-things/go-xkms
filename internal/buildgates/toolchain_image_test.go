@@ -1,0 +1,742 @@
+package buildgates
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// toolchainImageWorkflow is the part of toolchain-image.yml (ci-template
+// v1.77) this gate reads.
+type toolchainImageWorkflow struct {
+	On          map[string]yaml.Node `yaml:"on"`
+	Permissions map[string]string    `yaml:"permissions"`
+	Jobs        map[string]struct {
+		Permissions map[string]string `yaml:"permissions"`
+	} `yaml:"jobs"`
+}
+
+// toolchainImageProblems lists what breaks the v1.77 shape: the workflow runs
+// on a push to main and a dispatch only, and `packages: write` sits on its
+// one job alone.
+func toolchainImageProblems(data []byte) []string {
+	var wf toolchainImageWorkflow
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		return []string{"parse: " + err.Error()}
+	}
+	var problems []string
+	triggers := make([]string, 0, len(wf.On))
+	for k := range wf.On {
+		triggers = append(triggers, k)
+	}
+	slices.Sort(triggers)
+	if !slices.Equal(triggers, []string{"push", "workflow_dispatch"}) {
+		problems = append(problems, "triggers are "+strings.Join(triggers, ",")+", want push,workflow_dispatch")
+	}
+	if push, ok := wf.On["push"]; ok {
+		var p struct {
+			Branches []string `yaml:"branches"`
+		}
+		if err := push.Decode(&p); err != nil || !slices.Equal(p.Branches, []string{"main"}) {
+			problems = append(problems, "push is not limited to branches [main]")
+		}
+	}
+	if v, ok := wf.Permissions["packages"]; ok && v != "read" && v != "none" {
+		problems = append(problems, "workflow-level permissions grant packages: "+v)
+	}
+	if len(wf.Jobs) != 1 {
+		problems = append(problems, "toolchain-image.yml must have exactly one job")
+	}
+	for name, j := range wf.Jobs {
+		if j.Permissions["packages"] != "write" {
+			problems = append(problems, "job "+name+" lacks packages: write")
+		}
+	}
+	return problems
+}
+
+func TestToolchainImageWorkflowV177(t *testing.T) {
+	const path = "../../.github/workflows/toolchain-image.yml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	for _, p := range toolchainImageProblems(data) {
+		t.Errorf("%s: %s", path, p)
+	}
+}
+
+func TestToolchainImageWorkflowV177CanFail(t *testing.T) {
+	const good = `on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+`
+	cases := []struct{ name, old, new, want string }{
+		{"good", "", "", ""},
+		{"pull_request trigger", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "triggers are"},
+		{"push on any branch", "    branches: [main]\n", "    branches: [main, dev]\n", "push is not limited"},
+		{"workflow-level write", "permissions:\n  contents: read\njobs", "permissions:\n  contents: read\n  packages: write\njobs", "workflow-level permissions"},
+		{"job without write", "      packages: write\n", "      packages: read\n", "lacks packages: write"},
+		{"a second job", "jobs:\n", "jobs:\n  other:\n    permissions:\n      packages: write\n", "exactly one job"},
+	}
+	for _, c := range cases {
+		got := strings.Join(toolchainImageProblems([]byte(strings.Replace(good, c.old, c.new, 1))), "; ")
+		if c.want == "" && got != "" {
+			t.Errorf("%s: unexpected problems: %s", c.name, got)
+		}
+		if c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: problems %q lack %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestCIIntegrationPathsV176 pins ci-template v1.76 (a) in ci.yml: the
+// CUSTOMIZE pattern, preflight's integration_paths output, the integration
+// job's need of it and CI Gate's skip of a full job on a pull request.
+func TestCIIntegrationPathsV176(t *testing.T) {
+	const path = "../../.github/workflows/ci.yml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	ci := string(data)
+	for _, want := range []string{
+		"\n  INTEGRATION_PATTERN: '.'\n",
+		"      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76\n",
+		"          docs_only=false lint_gates=true integration_paths=true\n",
+		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
+		"grep -qE \"$INTEGRATION_PATTERN\" || integration_paths=false\n",
+		"          echo \"integration_paths=$integration_paths\" >> \"$GITHUB_OUTPUT\"\n",
+		"needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}\n",
+		"          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}\n",
+		"          PULL: ${{ github.event_name == 'pull_request' }}   # v1.76\n",
+		"elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n                  echo \"SKIP $1 (no changed file matches INTEGRATION_PATTERN)\"\n",
+		// v1.73: a draft's held PR run skips CI Gate under the merge queue.
+		"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}\n",
+		// v1.77: ci-images pulls the toolchain image from the cache first.
+		"      - name: Pull the toolchain image from the registry cache\n        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}\n",
+		"GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read\n",
+	} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("%s lacks %q", path, want)
+		}
+	}
+	if strings.Index(ci, "id: tcache") > strings.Index(ci, "      - name: Publish the CI images\n") {
+		t.Errorf("%s: the toolchain cache pull must come before Publish the CI images", path)
+	}
+}
+
+// pushWorkflow is the part of a workflow the push-event check reads.
+type pushWorkflow struct {
+	On   map[string]yaml.Node `yaml:"on"`
+	Env  map[string]string    `yaml:"env"`
+	Jobs map[string]struct {
+		If     string    `yaml:"if"`
+		RunsOn yaml.Node `yaml:"runs-on"`
+		Steps  []struct {
+			ID  string            `yaml:"id"`
+			If  string            `yaml:"if"`
+			Env map[string]string `yaml:"env"`
+			Run string            `yaml:"run"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+// pushPROnly are the fields that exist on a pull_request event alone: on a
+// push to main they are null or empty, so a step keyed on them misses.
+var pushPROnly = []string{"github.event.pull_request", "github.head_ref", "github.base_ref", "event_name == 'pull_request'", "GITHUB_HEAD_REF", "GITHUB_BASE_REF"}
+
+// pushEval evaluates a GitHub Actions expression (with or without ${{ }})
+// against ctx, the context of a push to main. A path under
+// github.event.pull_request is null, as on a push; any other path missing
+// from ctx is an error, so a condition never passes on an unknown value.
+func pushEval(expr string, ctx map[string]any) (any, error) {
+	expr = strings.TrimSpace(expr)
+	if strings.HasPrefix(expr, "${{") && strings.HasSuffix(expr, "}}") {
+		expr = strings.TrimSpace(expr[3 : len(expr)-2])
+	}
+	if expr == "" {
+		return true, nil
+	}
+	toks, err := pushTokens(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &pushParser{toks: toks, ctx: ctx}
+	v := p.or()
+	if p.err == nil && p.pos != len(p.toks) {
+		p.err = fmt.Errorf("unexpected %q", p.toks[p.pos])
+	}
+	return v, p.err
+}
+
+func pushTokens(s string) ([]string, error) {
+	var toks []string
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n':
+			i++
+		case c == '\'':
+			j := i + 1
+			for ; j < len(s); j++ {
+				if s[j] == '\'' {
+					if j+1 < len(s) && s[j+1] == '\'' {
+						j++
+						continue
+					}
+					break
+				}
+			}
+			if j >= len(s) {
+				return nil, errors.New("unterminated string")
+			}
+			toks = append(toks, s[i:j+1])
+			i = j + 1
+		case i+1 < len(s) && slices.Contains([]string{"==", "!=", "&&", "||"}, s[i:i+2]):
+			toks = append(toks, s[i:i+2])
+			i += 2
+		case strings.IndexByte("()!,", c) >= 0:
+			toks = append(toks, s[i:i+1])
+			i++
+		default:
+			j := i
+			for j < len(s) && (s[j] == '_' || s[j] == '-' || s[j] == '.' || s[j] == '*' ||
+				(s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')) {
+				j++
+			}
+			if j == i {
+				return nil, fmt.Errorf("unexpected character %q", c)
+			}
+			toks = append(toks, s[i:j])
+			i = j
+		}
+	}
+	return toks, nil
+}
+
+type pushParser struct {
+	toks []string
+	pos  int
+	ctx  map[string]any
+	err  error
+}
+
+func (p *pushParser) peek() string {
+	if p.pos < len(p.toks) {
+		return p.toks[p.pos]
+	}
+	return ""
+}
+
+func (p *pushParser) next() string {
+	t := p.peek()
+	p.pos++
+	return t
+}
+
+func (p *pushParser) fail(err error) any {
+	if p.err == nil {
+		p.err = err
+	}
+	return nil
+}
+
+// or and and return an operand, as GitHub does, not a coerced boolean.
+func (p *pushParser) or() any {
+	v := p.and()
+	for p.peek() == "||" {
+		p.next()
+		r := p.and()
+		if !pushTruthy(v) {
+			v = r
+		}
+	}
+	return v
+}
+
+func (p *pushParser) and() any {
+	v := p.cmp()
+	for p.peek() == "&&" {
+		p.next()
+		r := p.cmp()
+		if pushTruthy(v) {
+			v = r
+		}
+	}
+	return v
+}
+
+func (p *pushParser) cmp() any {
+	v := p.unary()
+	for op := p.peek(); op == "==" || op == "!="; op = p.peek() {
+		p.next()
+		eq := pushEq(v, p.unary())
+		v = eq == (op == "==")
+	}
+	return v
+}
+
+func (p *pushParser) unary() any {
+	if p.peek() == "!" {
+		p.next()
+		return !pushTruthy(p.unary())
+	}
+	return p.primary()
+}
+
+func (p *pushParser) primary() any {
+	t := p.next()
+	switch {
+	case t == "":
+		return p.fail(errors.New("unexpected end"))
+	case t == "(":
+		v := p.or()
+		if p.next() != ")" {
+			return p.fail(errors.New("missing )"))
+		}
+		return v
+	case strings.HasPrefix(t, "'"):
+		return strings.ReplaceAll(t[1:len(t)-1], "''", "'")
+	case t == "true" || t == "false":
+		return t == "true"
+	case t == "null":
+		return nil
+	case t[0] >= '0' && t[0] <= '9':
+		f, err := strconv.ParseFloat(t, 64)
+		if err != nil {
+			return p.fail(err)
+		}
+		return f
+	case p.peek() == "(":
+		p.next()
+		var args []any
+		for p.peek() != ")" && p.err == nil {
+			args = append(args, p.or())
+			if p.peek() == "," {
+				p.next()
+			} else if p.peek() != ")" {
+				return p.fail(fmt.Errorf("bad arguments to %s", t))
+			}
+		}
+		p.next()
+		return p.call(t, args)
+	}
+	if v, ok := p.ctx[t]; ok {
+		return v
+	}
+	if t == "github.event.pull_request" || strings.HasPrefix(t, "github.event.pull_request.") {
+		return nil
+	}
+	return p.fail(fmt.Errorf("unknown context %s", t))
+}
+
+func (p *pushParser) call(name string, args []any) any {
+	switch name {
+	case "always", "success":
+		return true
+	case "cancelled", "failure":
+		return false
+	case "contains", "startsWith", "endsWith":
+		if len(args) != 2 {
+			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
+		}
+		s, ok := args[0].(string)
+		if !ok {
+			return false // null (an absent array) contains nothing
+		}
+		s, sub := strings.ToLower(s), strings.ToLower(pushString(args[1]))
+		switch name {
+		case "contains":
+			return strings.Contains(s, sub)
+		case "startsWith":
+			return strings.HasPrefix(s, sub)
+		}
+		return strings.HasSuffix(s, sub)
+	}
+	return p.fail(fmt.Errorf("unknown function %s", name))
+}
+
+func pushTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case string:
+		return x != ""
+	}
+	return true
+}
+
+// pushEq compares as GitHub does: strings case-insensitively, other types
+// after a conversion to number (null and ” are 0, a non-number is NaN).
+func pushEq(a, b any) bool {
+	as, aok := a.(string)
+	bs, bok := b.(string)
+	if aok && bok {
+		return strings.EqualFold(as, bs)
+	}
+	return pushNum(a) == pushNum(b)
+}
+
+func pushNum(v any) float64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case bool:
+		if x {
+			return 1
+		}
+		return 0
+	case float64:
+		return x
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return 0
+		}
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+	}
+	return math.NaN()
+}
+
+func pushString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case bool:
+		return strconv.FormatBool(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case string:
+		return x
+	}
+	return fmt.Sprint(v)
+}
+
+// pushOnMain reports whether a workflow's on: push covers refs/heads/main.
+func pushOnMain(on map[string]yaml.Node) bool {
+	n, ok := on["push"]
+	if !ok {
+		return false
+	}
+	var p struct {
+		Branches       []string `yaml:"branches"`
+		BranchesIgnore []string `yaml:"branches-ignore"`
+	}
+	if err := n.Decode(&p); err != nil {
+		return false
+	}
+	return (len(p.Branches) == 0 || slices.Contains(p.Branches, "main")) && !slices.Contains(p.BranchesIgnore, "main")
+}
+
+// pushEventProblems checks that the v1.73, v1.76 and v1.77 changes hold on
+// a push to main (no pull request, preflight verdict `run`): ci is ci.yml,
+// ti toolchain-image.yml, script ci-image-cache.sh. It runs preflight's
+// diff step in bash (in dir) to learn integration_paths on that event.
+func pushEventProblems(ci, ti, script []byte, dir string) []string {
+	var problems []string
+	base := map[string]any{
+		"github.event_name": "push",
+		"github.ref":        "refs/heads/main",
+		"github.ref_name":   "main",
+		"github.head_ref":   "",
+		"github.base_ref":   "",
+		"github.server_url": "https://github.com",
+		"github.repository": "owner/repo",
+		"github.workflow":   "CI",
+	}
+	with := func(kv ...any) map[string]any {
+		m := maps.Clone(base)
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	holds := func(what, expr string, ctx map[string]any) {
+		v, err := pushEval(expr, ctx)
+		if err != nil {
+			problems = append(problems, what+": "+err.Error())
+		} else if !pushTruthy(v) {
+			problems = append(problems, what+" is false on a push to main: "+strings.TrimSpace(expr))
+		}
+	}
+	prOnly := func(what, text string) {
+		for _, f := range pushPROnly {
+			if strings.Contains(text, f) {
+				problems = append(problems, what+" reads the pull-request-only "+f)
+			}
+		}
+	}
+
+	// toolchain-image.yml: triggered by the push and its job runs on it.
+	var tw pushWorkflow
+	if err := yaml.Unmarshal(ti, &tw); err != nil {
+		return []string{"toolchain-image.yml: parse: " + err.Error()}
+	}
+	if !pushOnMain(tw.On) {
+		problems = append(problems, "toolchain-image.yml: on: push does not cover main")
+	}
+	for name, j := range tw.Jobs {
+		holds("toolchain-image.yml job "+name+" if:", j.If, base)
+	}
+	prOnly("ci-image-cache.sh", string(script))
+
+	var cw pushWorkflow
+	if err := yaml.Unmarshal(ci, &cw); err != nil {
+		return append(problems, "ci.yml: parse: "+err.Error())
+	}
+	if !pushOnMain(cw.On) {
+		problems = append(problems, "ci.yml: on: push does not cover main")
+	}
+	// Workflow env: an entry this context cannot evaluate is one no checked
+	// step reads; CI_FULL_TIER and CI_PUBLISH must be true on the push.
+	envCtx := with()
+	for k, v := range cw.Env {
+		if r, err := pushEval(v, base); err == nil {
+			envCtx["env."+k] = pushString(r)
+		}
+	}
+	for _, k := range []string{"CI_FULL_TIER", "CI_PUBLISH"} {
+		if envCtx["env."+k] != "true" {
+			problems = append(problems, "ci.yml: env "+k+" is not true on a push to main")
+		}
+	}
+
+	// v1.76: preflight on ubuntu-latest on every event; its diff step keeps
+	// integration_paths true off a pull request.
+	pre := cw.Jobs["preflight"]
+	if pre.RunsOn.Value != "ubuntu-latest" {
+		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest")
+	}
+	outputs := map[string]string{}
+	found := false
+	for _, s := range pre.Steps {
+		if s.ID != "diff" {
+			continue
+		}
+		found = true
+		ctx := with("steps.guard.outputs.verdict", "run")
+		holds("ci.yml preflight step diff if:", s.If, ctx)
+		out := filepath.Join(dir, "github_output")
+		env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
+		for k, v := range envCtx {
+			if name, ok := strings.CutPrefix(k, "env."); ok {
+				env = append(env, name+"="+v.(string))
+			}
+		}
+		for k, v := range s.Env {
+			r, err := pushEval(v, ctx)
+			if err != nil {
+				problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+			}
+			env = append(env, k+"="+pushString(r))
+		}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
+		cmd.Dir, cmd.Env = dir, env
+		if b, err := cmd.CombinedOutput(); err != nil {
+			problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
+		}
+		data, _ := os.ReadFile(out)
+		for _, line := range strings.Split(string(data), "\n") {
+			if k, v, ok := strings.Cut(line, "="); ok {
+				outputs[k] = v
+			}
+		}
+	}
+	if !found {
+		problems = append(problems, "ci.yml: preflight has no step id diff")
+	}
+	if outputs["integration_paths"] != "true" {
+		problems = append(problems, "ci.yml: preflight integration_paths is "+outputs["integration_paths"]+" on a push to main, want true")
+	}
+	needs := with(
+		"needs.preflight.result", "success",
+		"needs.preflight.outputs.verdict", "run",
+		"needs.preflight.outputs.hold", "",
+		"needs.preflight.outputs.docs_only", outputs["docs_only"],
+		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
+		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+	)
+
+	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
+	// and reads no pull-request-only field.
+	images := cw.Jobs["ci-images"]
+	holds("ci.yml job ci-images if:", images.If, needs)
+	found = false
+	for _, s := range images.Steps {
+		if s.ID != "tcache" {
+			continue
+		}
+		found = true
+		ctx := maps.Clone(envCtx)
+		maps.Copy(ctx, needs)
+		ctx["secrets.GITHUB_TOKEN"] = "token"
+		holds("ci.yml step tcache if:", s.If, ctx)
+		prOnly("ci.yml step tcache if:", s.If)
+		prOnly("ci.yml step tcache run", s.Run)
+		for k, v := range s.Env {
+			prOnly("ci.yml step tcache env "+k, v)
+			if r, err := pushEval(v, ctx); err != nil {
+				problems = append(problems, "ci.yml step tcache env "+k+": "+err.Error())
+			} else if pushString(r) == "" {
+				problems = append(problems, "ci.yml step tcache env "+k+" is empty on a push to main")
+			}
+		}
+	}
+	if !found {
+		problems = append(problems, "ci.yml: ci-images has no step id tcache")
+	}
+
+	// v1.76 Integration and v1.73 CI Gate, found by their clauses.
+	var integ, gate int
+	for name, j := range cw.Jobs {
+		if strings.Contains(j.If, "needs.preflight.outputs.integration_paths") {
+			integ++
+			holds("ci.yml integration job "+name+" if:", j.If, needs)
+		}
+		if strings.Contains(j.If, "startsWith(needs.preflight.outputs.hold, 'draft')") {
+			gate++
+			for _, mq := range []string{"", "true"} {
+				ctx := maps.Clone(needs)
+				ctx["vars.CI_MERGE_QUEUE"] = mq
+				holds("ci.yml CI Gate job "+name+" if: (CI_MERGE_QUEUE='"+mq+"')", j.If, ctx)
+			}
+		}
+	}
+	if integ != 1 {
+		problems = append(problems, fmt.Sprintf("ci.yml: %d integration jobs read integration_paths, want 1", integ))
+	}
+	if gate != 1 {
+		problems = append(problems, fmt.Sprintf("ci.yml: %d CI Gate jobs carry the v1.73 draft clause, want 1", gate))
+	}
+	slices.Sort(problems)
+	return problems
+}
+
+// TestPushEventMainV177 proves the PR #2528 rollout (ci-template v1.73
+// draft gate skip, v1.76 INTEGRATION_PATTERN and hosted preflight, v1.77
+// toolchain cache pull) holds on a push to main, not only on a pull request.
+func TestPushEventMainV177(t *testing.T) {
+	read := func(path string) []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return data
+	}
+	ci := read("../../.github/workflows/ci.yml")
+	ti := read("../../.github/workflows/toolchain-image.yml")
+	script := read("../../scripts/ci-image-cache.sh")
+	for _, p := range pushEventProblems(ci, ti, script, t.TempDir()) {
+		t.Error(p)
+	}
+}
+
+func TestPushEventMainV177CanFail(t *testing.T) {
+	for _, c := range []struct {
+		expr string
+		want bool
+	}{
+		{"${{ !github.event.pull_request.draft }}", true},
+		{"contains(github.event.pull_request.labels.*.name, 'ci:full')", false},
+		{"github.event_name == 'PUSH' && github.ref == 'refs/heads/main'", true},
+		{"github.event_name == 'pull_request' || github.head_ref != ''", false},
+		{"(github.event_name != 'pull_request' && 'x') || 'y'", true},
+		{"github.event.pull_request.draft == 'false'", false},
+	} {
+		v, err := pushEval(c.expr, map[string]any{"github.event_name": "push", "github.ref": "refs/heads/main", "github.head_ref": ""})
+		if err != nil || pushTruthy(v) != c.want {
+			t.Errorf("pushEval(%q) = %v, %v; want %v", c.expr, v, err, c.want)
+		}
+	}
+	if _, err := pushEval("vars.UNKNOWN == 'x'", nil); err == nil {
+		t.Error("pushEval accepted an unknown context")
+	}
+
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return string(data)
+	}
+	ci := read("../../.github/workflows/ci.yml")
+	ti := read("../../.github/workflows/toolchain-image.yml")
+	script := read("../../scripts/ci-image-cache.sh")
+	cases := []struct{ name, file, old, new, want string }{
+		{"tcache gated on pull_request", "ci",
+			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}",
+			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}",
+			"step tcache if:"},
+		{"tcache keyed on head_ref", "ci",
+			"          GHCR_TOKEN: ${{ github.server_url",
+			"          TCACHE_REF: ${{ github.head_ref }}\n          GHCR_TOKEN: ${{ github.server_url",
+			"tcache env TCACHE_REF reads the pull-request-only github.head_ref"},
+		{"toolchain-image job gated on pull_request", "ti",
+			"github.event_name == 'push' ||", "github.event_name == 'pull_request' ||",
+			"toolchain-image.yml job"},
+		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "",
+			"toolchain-image.yml: on: push does not cover main"},
+		{"script keyed on GITHUB_HEAD_REF", "script", "  pull)\n", "  pull)\n    : \"${GITHUB_HEAD_REF:?}\"\n",
+			"ci-image-cache.sh reads the pull-request-only GITHUB_HEAD_REF"},
+		{"CI_PUBLISH on pull_request", "ci",
+			"CI_PUBLISH: ${{ github.event_name == 'push' &&", "CI_PUBLISH: ${{ github.event_name == 'pull_request' &&",
+			"env CI_PUBLISH is not true"},
+		{"integration_paths false off a PR", "ci",
+			"docs_only=false lint_gates=true integration_paths=true\n", "docs_only=false lint_gates=true integration_paths=false\n",
+			"integration_paths is false on a push"},
+		{"integration limited to pull_request", "ci",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && github.event_name == 'pull_request' }}",
+			"integration job"},
+		{"ci-images draft gate needs a PR payload", "ci",
+			"    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
+			"    if: ${{ github.event.pull_request.draft == 'false' && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
+			"job ci-images if:"},
+		{"CI Gate draft skip without the PR test", "ci",
+			"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true'",
+			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
+			"CI Gate job"},
+		{"preflight placed by the pull request", "ci",
+			"    runs-on: ubuntu-latest   # v1.76\n",
+			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
+			"preflight runs-on is not ubuntu-latest"},
+	}
+	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
+		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))
+	}
+	for _, c := range cases {
+		files := map[string]string{"ci": ci, "ti": ti, "script": script}
+		if !strings.Contains(files[c.file], c.old) {
+			t.Fatalf("%s: %s lacks %q", c.name, c.file, c.old)
+		}
+		files[c.file] = strings.Replace(files[c.file], c.old, c.new, 1)
+		got := strings.Join(pushEventProblems([]byte(files["ci"]), []byte(files["ti"]), []byte(files["script"]), t.TempDir()), "; ")
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: problems %q lack %q", c.name, got, c.want)
+		}
+	}
+}
