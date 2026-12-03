@@ -317,5 +317,5 @@ type KeyPolicyConflictError struct {
 }
 
 func (e *KeyPolicyConflictError) Error() string {
-	return fmt.Sprintf("xkms: key %s/%s policy record changed concurrently; use not admitted", e.Backend, e.KeyID)
+	return fmt.Sprintf("xkms: key %s/%s policy record changed concurrently; retry the request", e.Backend, e.KeyID)
 }
