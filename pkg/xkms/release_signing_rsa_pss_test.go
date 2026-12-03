@@ -25,7 +25,7 @@ func TestReleaseAlgorithm_UnrecordedRSAOnPSSBackendSignsPS256(t *testing.T) {
 	for _, store := range []types.StoreType{
 		types.StoreSoftware, types.StorePKCS11, types.StoreAWSKMS, types.StoreAzureKV,
 	} {
-		s := opaqueSigner{signer: k, sigAlg: x509.UnknownSignatureAlgorithm, store: store, sign: k.Sign}
+		s := opaqueSigner{pub: k.Public(), sigAlg: x509.UnknownSignatureAlgorithm, store: store, sign: k.Sign}
 		got, err := releaseAlgorithm(s)
 		require.NoError(t, err, store)
 		assert.Equal(t, cose.AlgorithmPS256, got, store)
@@ -40,10 +40,10 @@ func TestReleaseAlgorithm_UnrecordedRSAOnPSSBackendSignsPS256(t *testing.T) {
 		require.NoError(t, msg.Verify(nil, verifier), store)
 	}
 	for _, store := range []types.StoreType{types.StoreGCPKMS, types.StoreUnknown, ""} {
-		_, err := releaseAlgorithm(opaqueSigner{signer: k, sigAlg: x509.UnknownSignatureAlgorithm, store: store, sign: k.Sign})
+		_, err := releaseAlgorithm(opaqueSigner{pub: k.Public(), sigAlg: x509.UnknownSignatureAlgorithm, store: store, sign: k.Sign})
 		require.ErrorIs(t, err, refvalue.ErrUnsupportedKey, store)
 	}
 	// A recorded PKCS#1 v1.5 algorithm is refused on every backend.
-	_, err = releaseAlgorithm(opaqueSigner{signer: k, sigAlg: x509.SHA256WithRSA, store: types.StoreSoftware, sign: k.Sign})
+	_, err = releaseAlgorithm(opaqueSigner{pub: k.Public(), sigAlg: x509.SHA256WithRSA, store: types.StoreSoftware, sign: k.Sign})
 	require.ErrorIs(t, err, refvalue.ErrUnsupportedKey)
 }

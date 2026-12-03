@@ -437,7 +437,7 @@ func TestReleaseSigning_TPMRSAKeysFollowTheirScheme(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := opaqueSigner{signer: key, sigAlg: tt.sigAlg, store: types.StoreTPM2}
+			o := opaqueSigner{pub: key.Public(), sigAlg: tt.sigAlg, store: types.StoreTPM2}
 			assert.Equal(t, tt.pkcs1v5, o.SignsPKCS1v15())
 			alg, err := releaseAlgorithm(o)
 			if tt.cose == 0 {
@@ -456,9 +456,9 @@ func TestReleaseSigning_TPMRSAKeysFollowTheirScheme(t *testing.T) {
 func TestRepositorySigner_CarriesTheKeySignatureAlgorithm(t *testing.T) {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	_, err = releaseAlgorithm(opaqueSigner{signer: k, sigAlg: x509.SHA256WithRSA})
+	_, err = releaseAlgorithm(opaqueSigner{pub: k.Public(), sigAlg: x509.SHA256WithRSA})
 	require.ErrorIs(t, err, refvalue.ErrUnsupportedKey)
-	got, err := releaseAlgorithm(opaqueSigner{signer: k, sigAlg: x509.SHA256WithRSAPSS})
+	got, err := releaseAlgorithm(opaqueSigner{pub: k.Public(), sigAlg: x509.SHA256WithRSAPSS})
 	require.NoError(t, err)
 	assert.Equal(t, cose.AlgorithmPS256, got)
 }
