@@ -135,6 +135,24 @@ func TestApp_StartupReturningUser_AuditFailureAfterAutoUnsealStaysLocked(t *test
 	assert.False(t, app.barrierService.IsUnsealed(), "a failed audit start must seal the barrier again")
 	assert.Error(t, app.barrierService.ChangePassword("new-password"), "a sealed barrier must refuse ChangePassword")
 	assert.NotContains(t, window.Events(), string(events.EventBarrierUnlocked))
+
+	// A manual unlock retries the data directory and audit start. While the
+	// audit lock is still held, the unlock is refused: the app stays locked
+	// and the barrier sealed.
+	err = app.appLockService.Unlock("1234")
+	require.Error(t, err, "a manual unlock must retry the audit start and fail while the lock is held")
+	assert.True(t, app.appLockService.IsLocked(), "a failed retry must leave the app locked")
+	assert.False(t, app.barrierService.IsUnsealed(), "a failed retry must leave the barrier sealed")
+	assert.False(t, app.auditStore.SealedAtRest(), "auditing must not be durable while the lock is held")
+
+	// Once the other writer releases the lock, the unlock succeeds and
+	// auditing is durable behind the barrier.
+	require.NoError(t, holder.Close())
+	require.NoError(t, app.appLockService.Unlock("1234"))
+	assert.False(t, app.appLockService.IsLocked(), "the retried unlock must open the app")
+	assert.True(t, app.barrierService.IsUnsealed(), "the retried unlock must unseal the barrier")
+	assert.True(t, app.auditStore.SealedAtRest(), "the retried unlock must make auditing durable")
+	assert.True(t, app.dataReady.Load(), "the retried unlock must finish the data directory startup")
 }
 
 // The setup wizard's environment probe reports the TPM NewApp wires into it:
