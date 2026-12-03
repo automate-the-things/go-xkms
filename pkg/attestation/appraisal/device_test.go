@@ -28,7 +28,7 @@ import (
 )
 
 // androidAppraiser is an Appraiser for tenant acme, whose android-root
-// endorsement is the returned authority, under the application policies.
+// endorsement is the returned authority.
 func androidAppraiser(t *testing.T, opts ...Option) (*Appraiser, *appraisaltest.Authority) {
 	t.Helper()
 	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(newFaultKV())})
@@ -44,79 +44,35 @@ func androidAppraiser(t *testing.T, opts ...Option) (*Appraiser, *appraisaltest.
 	return app, root
 }
 
-func TestAppraiseAndroidKeyAttestation_ApplicationAllowList(t *testing.T) {
+func TestAppraiseAndroidKeyAttestation_AttestedApplication(t *testing.T) {
 	ctx := context.Background()
-	policies := AndroidApplicationPolicies{"acme": {
-		appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest},
-	}}
-	app, root := androidAppraiser(t, WithAndroidApplications(policies))
-	appraise := func(t *testing.T, a *Appraiser, appID *android.AttestationApplicationID) (*AttestationResult, error) {
+	app, root := androidAppraiser(t)
+	appraise := func(t *testing.T, appID *android.AttestationApplicationID) (*AttestationResult, error) {
 		t.Helper()
 		chain, err := appraisaltest.AndroidKeyAttestationFor(root, appraisaltest.LockedVerifiedBoot(), appID)
 		require.NoError(t, err)
-		return a.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
-	}
-	refused := func(t *testing.T, result *AttestationResult, err error, cause error) {
-		t.Helper()
-		assert.Nil(t, result)
-		var refusal *EvidenceRefusedError
-		require.ErrorAs(t, err, &refusal)
-		assert.Equal(t, AppraisalCheckAndroidKey, refusal.Check)
-		assert.ErrorIs(t, err, cause)
+		return app.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
 	}
 
-	t.Run("allow-listed application verifies", func(t *testing.T) {
-		result, err := appraise(t, app, appraisaltest.FixtureApplication())
+	t.Run("a named application verifies", func(t *testing.T) {
+		result, err := appraise(t, appraisaltest.FixtureApplication())
 		require.NoError(t, err)
 		assert.True(t, result.Verified)
 	})
 
-	t.Run("unlisted application is refused", func(t *testing.T) {
-		other := appraisaltest.FixtureApplication()
-		other.Packages[0].Name = "com.example.unlisted"
-		result, err := appraise(t, app, other)
-		refused(t, result, err, ErrApplicationNotAllowed)
-		assert.ErrorIs(t, err, android.ErrApplicationRefused)
-	})
-
-	t.Run("listed package with another signing digest is refused", func(t *testing.T) {
-		resigned := appraisaltest.FixtureApplication()
-		resigned.SignatureDigests = [][]byte{make([]byte, 32)}
-		result, err := appraise(t, app, resigned)
-		refused(t, result, err, ErrApplicationNotAllowed)
-	})
-
 	t.Run("no attested application identity is refused", func(t *testing.T) {
-		result, err := appraise(t, app, nil)
-		refused(t, result, err, ErrNoAttestedApplication)
-	})
-
-	t.Run("tenant without an allow-list is refused", func(t *testing.T) {
-		chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
-		require.NoError(t, err)
-		_, err = app.PutEndorsement(ctx, "globex", &PutEndorsementRequest{
-			Name: "handset-root", Kind: EndorsementAndroidRoot, CertificatePEM: root.CertificatePEM(),
-		})
-		require.NoError(t, err)
-		result, err := app.AppraiseAndroidKeyAttestation(ctx, "globex", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
-		refused(t, result, err, ErrNoApplicationAllowList)
-	})
-
-	t.Run("appraiser without an application source is refused", func(t *testing.T) {
-		bare, bareRoot := androidAppraiser(t)
-		chain, err := appraisaltest.AndroidKeyAttestation(bareRoot, appraisaltest.LockedVerifiedBoot())
-		require.NoError(t, err)
-		result, err := bare.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
-		refused(t, result, err, ErrNoApplicationAllowList)
+		result, err := appraise(t, nil)
+		assert.Nil(t, result)
+		var refusal *EvidenceRefusedError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, AppraisalCheckAndroidKey, refusal.Check)
+		assert.ErrorIs(t, err, ErrNoAttestedApplication)
 	})
 }
 
 func TestAppraiseAndroidKeyAttestation_KeymasterSecurityLevel(t *testing.T) {
 	ctx := context.Background()
-	policies := AndroidApplicationPolicies{"acme": {
-		appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest},
-	}}
-	app, root := androidAppraiser(t, WithAndroidApplications(policies))
+	app, root := androidAppraiser(t)
 	appraise := func(t *testing.T, attestLevel, keymasterLevel android.SecurityLevel) (*AttestationResult, error) {
 		t.Helper()
 		chain, err := appraisaltest.AndroidKeyAttestationAt(root, appraisaltest.LockedVerifiedBoot(),
@@ -148,14 +104,11 @@ func TestAppraiseAndroidKeyAttestation_KeymasterSecurityLevel(t *testing.T) {
 // that the result is stamped with that same time.
 func TestAppraiseAndroidKeyAttestation_AppraiserClock(t *testing.T) {
 	ctx := context.Background()
-	policies := AndroidApplicationPolicies{"acme": {
-		appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest},
-	}}
 	wall := time.Now()
 
 	t.Run("a leaf expired at the injected time is refused", func(t *testing.T) {
 		injected := wall.Add(72 * time.Hour)
-		app, root := androidAppraiser(t, WithAndroidApplications(policies), WithClock(func() time.Time { return injected }))
+		app, root := androidAppraiser(t, WithClock(func() time.Time { return injected }))
 		chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
 		require.NoError(t, err)
 		result, err := app.AppraiseAndroidKeyAttestation(ctx, "acme", &AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
@@ -170,7 +123,7 @@ func TestAppraiseAndroidKeyAttestation_AppraiserClock(t *testing.T) {
 		injected := wall.Add(-60 * time.Hour)
 		store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(newFaultKV())})
 		require.NoError(t, err)
-		app, err := NewAppraiser(store, WithAndroidApplications(policies), WithClock(func() time.Time { return injected }))
+		app, err := NewAppraiser(store, WithClock(func() time.Time { return injected }))
 		require.NoError(t, err)
 		root, err := appraisaltest.NewAuthorityValid("past-handset-root", notBefore, notAfter)
 		require.NoError(t, err)

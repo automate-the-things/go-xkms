@@ -110,11 +110,10 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
 // CoRIM for a tenant without its release key is a stable failed-precondition
 // answer, not an internal error.
-// TestServer_AppraisesAnAllowedAndroidApplication drives server.New's
-// composed Appraiser: the configured per-tenant Android application
-// allow-list admits the fixture application, and a server without one
-// refuses the same evidence.
-func TestServer_AppraisesAnAllowedAndroidApplication(t *testing.T) {
+// TestServer_AppraisesAnAndroidKeyAttestation drives server.New's composed
+// Appraiser: a locked device's key attestation naming an application is
+// verified under the tenant's android-root endorsement.
+func TestServer_AppraisesAnAndroidKeyAttestation(t *testing.T) {
 	appraiseWith := func(t *testing.T, attestationCfg *config.AttestationConfig) error {
 		t.Helper()
 		cfg := createMinimalConfig(t)
@@ -147,19 +146,7 @@ func TestServer_AppraisesAnAllowedAndroidApplication(t *testing.T) {
 		return nil
 	}
 
-	t.Run("allowed application is verified", func(t *testing.T) {
-		err := appraiseWith(t, &config.AttestationConfig{
-			AndroidApplications: map[string]map[string][]string{
-				scope.SystemTenant: {appraisaltest.FixtureApplicationPackage: {appraisaltest.FixtureApplicationDigest}},
-			},
-		})
-		require.NoError(t, err)
-	})
-
-	t.Run("no allow-list refuses", func(t *testing.T) {
-		err := appraiseWith(t, nil)
-		var refused *appraisal.EvidenceRefusedError
-		require.ErrorAs(t, err, &refused)
-		assert.ErrorIs(t, err, appraisal.ErrNoApplicationAllowList)
+	t.Run("a named application is verified", func(t *testing.T) {
+		require.NoError(t, appraiseWith(t, nil))
 	})
 }

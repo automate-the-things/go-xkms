@@ -121,14 +121,10 @@ of the 8 verbs returns `ErrNotSupported`
 
 The library method `Appraiser.AppraiseAndroidKeyAttestation`
 (`pkg/attestation/appraisal/device.go:139`) admits only an attested
-application on the tenant's allow-list; no remote verb exposes it. The allow-list is server configuration,
-`attestation.android_applications` (`pkg/config/attestation.go:79`): tenant
-ID -> package name -> hex SHA-256 signing-certificate digests. `server.New`
-composes it into the Appraiser
-(`pkg/server/attestation_appraiser.go:55-71`); a blank tenant or package key,
-or a digest that is not 64 hex characters, fails startup. A tenant absent
-from it keeps every Android appraisal refused with
-`ErrNoApplicationAllowList`, even with an `android-root` endorsement stored.
+application named in the attestation (a chain naming none is refused with
+`ErrNoAttestedApplication`, `pkg/attestation/appraisal/device.go`); no remote
+verb exposes it. Which application may use the key is the relying party's
+policy; there is no per-tenant application allow-list setting.
 
 ```yaml
 attestation:
