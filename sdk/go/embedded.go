@@ -46,6 +46,11 @@ type EmbeddedServiceConfig struct {
 	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
+// embeddedPublished runs the moment NewEmbeddedService has published the
+// package singleton, where another goroutine's pkgxkms.Get can first see
+// it; tests replace it to make a first use there.
+var embeddedPublished = func() {}
+
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
 // file-backed software backend, returning the servicer. Pass the result to
 // NewEmbedded to obtain a Client, or use NewEmbeddedClient for the one-call
@@ -97,6 +102,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	}); err != nil {
 		return nil, err
 	}
+	embeddedPublished()
 
 	svc, err := pkgxkms.Get()
 	if err != nil {

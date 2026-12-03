@@ -134,3 +134,45 @@ func TestEmbeddedKeyUseAudit_NoSinkFailsClosed(t *testing.T) {
 		t.Errorf("Sign returned a response without an audit sink")
 	}
 }
+
+// TestEmbeddedKeyUseAudit_ConcurrentFirstUseHasTheSink proves the embedded
+// singleton is never published without the host's sink: a caller that picks
+// it up the moment it appears gets a service whose key uses are audited, not
+// one that fails closed with ErrKeyUseAuditNotConfigured.
+func TestEmbeddedKeyUseAudit_ConcurrentFirstUseHasTheSink(t *testing.T) {
+	dir := t.TempDir()
+	rec := &audittest.Recorder{}
+	svc, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: dir, KeyUseAudit: rec})
+	if err != nil {
+		t.Fatalf("NewEmbeddedService: %v", err)
+	}
+	t.Cleanup(pkgxkms.Reset)
+	ctx := context.Background()
+	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	// Another goroutine's first use lands the moment the singleton is
+	// published, before NewEmbeddedService returns.
+	var firstErr error
+	called := false
+	embeddedPublished = func() {
+		called = true
+		s, err := pkgxkms.Get()
+		if err != nil {
+			firstErr = err
+			return
+		}
+		_, firstErr = s.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "embedded-signer", Data: []byte("data")})
+	}
+	t.Cleanup(func() { embeddedPublished = func() {} })
+	if _, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: dir, KeyUseAudit: rec}); err != nil {
+		t.Fatalf("NewEmbeddedService: %v", err)
+	}
+	if !called {
+		t.Fatal("the publication hook did not run")
+	}
+	if firstErr != nil {
+		t.Fatalf("first use of the published singleton: %v", firstErr)
+	}
+}
