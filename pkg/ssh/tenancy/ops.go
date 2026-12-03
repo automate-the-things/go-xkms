@@ -159,7 +159,8 @@ type knownHostsClient struct {
 // owner the caller owns; otherwise the refusal is the not-found answer for
 // the pin.
 func (h *knownHostsClient) Add(ctx context.Context, req sdkssh.AddKnownHostRequest) error {
-	req.Owner = h.c.ownerOf(ctx, req.Scope, req.Owner)
+	// A pin write needs an explicit owner, like every other write: the
+	// caller default (ownerOf) is for lookup and signing only.
 	p, err := h.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -248,7 +249,8 @@ type authorizedKeysClient struct {
 // its own key login to another tenant's or user's account -- and the refusal
 // is the not-found answer for the entry.
 func (a *authorizedKeysClient) Add(ctx context.Context, req sdkssh.AddAuthorizedKeyRequest) error {
-	req.Owner = a.c.ownerOf(ctx, req.Scope, req.Owner)
+	// An authorized-key write needs an explicit owner, like every other
+	// write: the caller default (ownerOf) is for lookup and signing only.
 	p, err := a.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
