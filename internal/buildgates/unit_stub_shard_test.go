@@ -5,6 +5,7 @@ import (
 	"go/build/constraint"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -175,6 +176,30 @@ func TestUnitShardsRunNegatedTagTests(t *testing.T) {
 		}
 		if !ok {
 			t.Errorf("%s (//go:build %s) runs in no unit shard: add ./%s to UNIT_STUB_PKGS", f, expr, dir)
+		}
+	}
+}
+
+// TestUnitCoverageGateRunsNoTests pins the coverage job to merging and
+// reporting: every suite already ran in a unit shard, and a second run (the
+// former coverage-threshold-report -> coverage-packages chain) outlived the
+// job's timeout. `make -n` still expands recursive $(MAKE) calls, so a test
+// run reached through one shows up here too.
+func TestUnitCoverageGateRunsNoTests(t *testing.T) {
+	// The recursive scope listing writes into the shard dir even under -n.
+	covDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(covDir, "unit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("make", "-n", "--no-print-directory", "COVERAGE_DIR="+covDir, "unit-coverage-gate")
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n unit-coverage-gate: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if regexp.MustCompile(`(^|[\s;&|(/])go test\s`).MatchString(line) {
+			t.Errorf("unit-coverage-gate runs a test suite: %s", line)
 		}
 	}
 }
