@@ -18,6 +18,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -144,12 +146,50 @@ func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRe
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RotateScopeKeysResponse, error) {
+		// An older client still sends the former tenant_id (field 1, now
+		// reserved); a foreign one is refused before any rotation starts.
+		if err := xkms.RefuseLegacyTenant(ctx, "rotate scope keys", legacyTenantField(req)); err != nil {
+			return nil, err
+		}
 		resp, err := x.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 		if err != nil {
 			return nil, err
 		}
 		return pbconv.RotateScopeKeysResponseToProto(resp), nil
 	})
+}
+
+// legacyTenantField returns the string an older client sent in field 1 of a
+// message whose tenant_id field is now reserved. The field arrives among the
+// unknown fields; the last occurrence wins, as protobuf decoding does.
+func legacyTenantField(m proto.Message) string {
+	if m == nil || !m.ProtoReflect().IsValid() {
+		return ""
+	}
+	raw := m.ProtoReflect().GetUnknown()
+	tenant := ""
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return tenant
+		}
+		raw = raw[n:]
+		if num == 1 && typ == protowire.BytesType {
+			v, used := protowire.ConsumeString(raw)
+			if used < 0 {
+				return tenant
+			}
+			tenant = v
+			raw = raw[used:]
+			continue
+		}
+		used := protowire.ConsumeFieldValue(num, typ, raw)
+		if used < 0 {
+			return tenant
+		}
+		raw = raw[used:]
+	}
+	return tenant
 }
 
 // keyVersionRequest builds the service request naming one version of a key

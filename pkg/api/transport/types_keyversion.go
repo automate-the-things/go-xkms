@@ -107,6 +107,10 @@ type AllKeyVersionsResponse struct {
 }
 
 // RotateScopeKeysRequest asks RotateScopeKeys to rotate the caller's tenant keys.
+// It carries no tenant: the tenant comes from the caller's identity. An older
+// client may still send tenant_id; every wire boundary (REST, QUIC, MCP, gRPC
+// field 1) passes it to xkms.RefuseLegacyTenant, so a foreign tenant is
+// refused as not found before any rotation starts.
 type RotateScopeKeysRequest struct {
 }
 

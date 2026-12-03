@@ -89,13 +89,20 @@ func (s *Server) handleRotateScopeKeys(ctx context.Context, req *JSONRPCRequest)
 	if s.xkmsService == nil {
 		return nil, mapKeyOpError(xkms.ErrNotInitialized)
 	}
-	var params transport.RotateScopeKeysRequest
+	// An older client still sends tenant_id; a foreign one is refused before
+	// any rotation starts, as it was when the request carried the field.
+	var legacy struct {
+		TenantID string `json:"tenant_id"`
+	}
 	if len(req.Params) > 0 {
-		if err := decodeParams(req, &params); err != nil {
+		if err := decodeParams(req, &legacy); err != nil {
 			return nil, err
 		}
 	}
-	resp, err := s.xkmsService.RotateScopeKeys(ctx, &params)
+	if err := xkms.RefuseLegacyTenant(ctx, "rotate scope keys", legacy.TenantID); err != nil {
+		return nil, mapKeyOpError(err)
+	}
+	resp, err := s.xkmsService.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 	if err != nil {
 		return nil, mapKeyOpError(err)
 	}
