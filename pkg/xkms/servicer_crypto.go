@@ -705,7 +705,8 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, uint64(len(req.Plaintext))); err != nil {
+	// Only the key's native AEAD mode is an AEAD invocation; AES-CBC is not.
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpEncrypt, aeadKey(k) && req.Mode == "", uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
