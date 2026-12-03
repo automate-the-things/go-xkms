@@ -121,10 +121,7 @@ type Policy struct {
 	ExpiresAt         int64       `json:"expires_at,omitempty"`
 	RotationRequired  bool        `json:"rotation_required,omitempty"`
 	MaxUsageCount     uint64      `json:"max_usage_count,omitempty"`
-	// UsageBase is the key's use count when MaxUsageCount was set: the
-	// limit counts the uses made after it, not those made without a limit.
-	UsageBase uint64 `json:"usage_base,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	UpdatedAt         int64       `json:"updated_at"`
 }
 
 // Rotation is a key's automatic rotation policy.
@@ -286,7 +283,7 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 		return "the principal is not allowed"
 	case len(p.AllowedOperations) > 0 && !slices.Contains(p.AllowedOperations, op.permission()):
 		return "the operation is not allowed"
-	case p.MaxUsageCount > 0 && r.Usage.Uses >= p.UsageBase && r.Usage.Uses-p.UsageBase >= p.MaxUsageCount:
+	case p.MaxUsageCount > 0 && r.Usage.Uses >= p.MaxUsageCount:
 		return "the usage count is exhausted"
 	case p.RotationRequired && r.Rotation != nil && r.Rotation.NextRotation > 0 && now.Unix() >= r.Rotation.NextRotation:
 		return "the key is overdue for rotation"

@@ -523,8 +523,13 @@ func TestBackendTest_AdmitsTheSealingKey(t *testing.T) {
 func TestBackendTest_CountsTowardTheUsageLimit(t *testing.T) {
 	svc := backendTestService(t)
 	keyID := softwareSealingKeyID(t)
+	// A usage limit counts the key's earlier uses too: leave room for two.
+	var used uint64
+	if md, err := svc.GetKeyMetadata(ctxFor(""), &transport.KeyManagementRequest{Backend: "software", KeyID: keyID}); err == nil && md.Metadata.UsageStats != nil {
+		used = md.Metadata.UsageStats.Uses
+	}
 	_, err := svc.SetKeyPolicy(ctxFor(""), &transport.SetKeyPolicyRequest{
-		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 2},
+		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: used + 2},
 	})
 	require.NoError(t, err)
 
