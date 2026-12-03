@@ -1986,6 +1986,9 @@ message UpdateKeyMetadataRequest {
   map<string, string> tags = 4;
   repeated string remove_tags = 5;
   string backend = 6;
+  // Sets (true) or clears (false) the key's deletion protection; absent
+  // leaves it unchanged.
+  optional bool deletion_protection = 7;
 }
 
 message UpdateKeyMetadataResponse {

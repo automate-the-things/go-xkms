@@ -470,6 +470,7 @@ var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
 	{As[*xkms.KeyStatusTransitionError], ClassFailedPrecondition},
+	{As[*xkms.KeyDeletionProtectedError], ClassFailedPrecondition},
 	{As[*keypolicy.KeyUnavailableError], ClassFailedPrecondition},
 	{As[*keypolicy.PolicyDeniedError], ClassPermissionDenied},
 	{As[*keypolicy.SafetyLimitError], ClassResourceExhausted},

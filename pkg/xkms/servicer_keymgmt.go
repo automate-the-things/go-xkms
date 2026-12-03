@@ -323,6 +323,9 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 		for _, name := range req.RemoveTags {
 			delete(rec.Tags, name)
 		}
+		if req.DeletionProtection != nil {
+			rec.DeletionProtection = *req.DeletionProtection
+		}
 		return nil
 	})
 	if err != nil {
@@ -889,6 +892,8 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,
 		UsageStats:     keyUsageStatsOf(rec),
+
+		DeletionProtection: rec.DeletionProtection,
 	}
 }
 

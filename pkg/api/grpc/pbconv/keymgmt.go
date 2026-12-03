@@ -327,6 +327,8 @@ func UpdateKeyMetadataRequestToProto(r *transport.UpdateKeyMetadataRequest) *pb.
 		Tags:        r.Tags,
 		RemoveTags:  r.RemoveTags,
 		Backend:     r.Backend,
+
+		DeletionProtection: r.DeletionProtection,
 	}
 }
 
@@ -339,6 +341,8 @@ func UpdateKeyMetadataRequestFromProto(r *pb.UpdateKeyMetadataRequest) *transpor
 		Tags:        r.GetTags(),
 		RemoveTags:  r.GetRemoveTags(),
 		Backend:     r.GetBackend(),
+
+		DeletionProtection: r.DeletionProtection,
 	}
 }
 
