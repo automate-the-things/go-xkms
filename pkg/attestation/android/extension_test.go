@@ -2336,8 +2336,42 @@ func TestParseKeyAttestation_KeyMintWireValues(t *testing.T) {
 		t.Error("wire tag 506 not read as allowWhileOnBody")
 	}
 
+	// 503 and 506 are both NULL tags, so each is pinned on its own: a fixture
+	// holding both cannot tell the two constants apart if they are swapped.
+	for _, tc := range []struct {
+		tag                    int
+		wantNoAuth, wantOnBody bool
+	}{
+		{tag: 503, wantNoAuth: true},
+		{tag: 506, wantOnBody: true},
+	} {
+		extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+			SecurityLevelTrustedEnvironment, []byte("wire-null"), []byte("unique-id"), nil, explicit(tc.tag, asn1.NullBytes))
+		if err != nil {
+			t.Fatalf("build extension [%d]: %v", tc.tag, err)
+		}
+		desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+		if err != nil {
+			t.Fatalf("parse extension [%d]: %v", tc.tag, err)
+		}
+		got := desc.TeeEnforced
+		if got.NoAuthRequired != tc.wantNoAuth || got.AllowWhileOnBody != tc.wantOnBody {
+			t.Errorf("wire tag %d alone: noAuthRequired %v, allowWhileOnBody %v; want %v, %v",
+				tc.tag, got.NoAuthRequired, got.AllowWhileOnBody, tc.wantNoAuth, tc.wantOnBody)
+		}
+	}
+
 	if err := perUseVerdict(t, nil, explicit(504, integer(2))); err != nil {
 		t.Errorf("wire userAuthType 2 alone refused: %v", err)
+	}
+	// softwareEnforced noAuthRequired refuses a biometric TEE key; the
+	// policy reads allowWhileOnBody only from teeEnforced, so a
+	// softwareEnforced 506 beside the same TEE claim does not.
+	if err := perUseVerdict(t, explicit(503, asn1.NullBytes), explicit(504, integer(2))); !errors.Is(err, ErrUserAuthNotPerUse) {
+		t.Errorf("software wire 503 beside TEE userAuthType 2: err = %v, want ErrUserAuthNotPerUse", err)
+	}
+	if err := perUseVerdict(t, explicit(506, asn1.NullBytes), explicit(504, integer(2))); err != nil {
+		t.Errorf("software wire 506 beside TEE userAuthType 2 refused: %v", err)
 	}
 	if err := perUseVerdict(t, nil, explicit(504, integer(3))); !errors.Is(err, ErrUserAuthNotPerUse) {
 		t.Errorf("wire userAuthType 3 (fingerprint | password): err = %v, want ErrUserAuthNotPerUse", err)
