@@ -480,10 +480,18 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 // doc comment in go-qrdb/sdk/go/proto/qrdb/v1/permission.proto) — the
 // Unix-socket transport never hit this because it grants local callers
 // WithLocalTrust() instead of going through the reflection interceptor.
+//
+// BeginAuthentication and FinishAuthentication are the passkey login
+// ceremony, mirroring the public POST /api/v1/webauthn/login/{begin,finish}
+// routes: they are how a caller without a token obtains one, so they are
+// unannotated too and must be admitted here or login is unreachable on the
+// unified listener.
 func (m *Module) PublicGRPCMethods() []string {
 	return []string{
 		"/xkms.v1.KeystoreService/Health",
 		"/xkms.v1.KeystoreService/Algorithms",
+		"/xkms.v1.KeystoreService/BeginAuthentication",
+		"/xkms.v1.KeystoreService/FinishAuthentication",
 	}
 }
 
