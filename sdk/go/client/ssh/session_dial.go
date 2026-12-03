@@ -15,6 +15,7 @@ package ssh
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	pkgsession "github.com/jeremyhahn/go-xkms/pkg/ssh/session"
@@ -40,23 +41,40 @@ import (
 // The returned Session owns no local key enclave — the signer is a
 // stateless proxy — so it carries no closers; Close only tears down the
 // TCP/SSH connection.
+// ResolveHostKeyOwner returns the pin store a session dial reads host
+// keys from. Scopes are normalised as the scope parser accepts them; an
+// omitted host scope is the key's. An explicit host-key owner wins.
+// Otherwise the concrete key owner is reused, except for user-scope pins
+// across scopes (a tenant key with user pins), where the key owner names
+// another principal: the owner stays omitted so it resolves to the
+// caller. Any other pin scope without an owner is refused, because an
+// ownerless read would list every visible owner's pins.
+func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope, owner string, err error) {
+	ks := normalizeScope(keyScope)
+	hs := normalizeScope(hostScope)
+	if hs == "" {
+		hs = ks
+	}
+	if hostOwner != "" {
+		return hs, hostOwner, nil
+	}
+	if hs == ks || hs != "user" {
+		hostOwner = keyOwner
+	}
+	if hostOwner == "" && hs != "" && hs != "user" {
+		return "", "", &InvalidRequestError{Message: "host_key_owner is required for " + hs + "-scope host-key pins"}
+	}
+	return hs, hostOwner, nil
+}
+
+func normalizeScope(scope string) string {
+	return strings.ToLower(strings.TrimSpace(scope))
+}
+
 func dialNetworkSession(ctx context.Context, keys KeysClient, hosts KnownHostsClient, req SessionDialRequest) (Session, error) {
-	hostScope := req.HostKeyScope
-	if hostScope == "" {
-		hostScope = req.KeyScope
-	}
-	// An omitted host-key owner inherits the key owner only within the
-	// key's scope. Across scopes (a tenant key with user pins) the key
-	// owner names another principal: for user-scope pins send no owner,
-	// so the server resolves it to the caller, as the tenancy client
-	// does. Any other pin scope needs an explicit owner: an ownerless
-	// service-scope read would match every visible service owner's pins.
-	hostOwner := req.HostKeyOwner
-	if hostOwner == "" && hostScope == req.KeyScope {
-		hostOwner = req.KeyOwner
-	}
-	if hostOwner == "" && hostScope != "" && hostScope != "user" {
-		return nil, &InvalidRequestError{Message: "host_key_owner is required for " + hostScope + "-scope host-key pins"}
+	hostScope, hostOwner, err := ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
+	if err != nil {
+		return nil, err
 	}
 
 	signer, err := keys.Signer(ctx, GetKeyRequest{Scope: req.KeyScope, Owner: req.KeyOwner, Name: req.KeyName})

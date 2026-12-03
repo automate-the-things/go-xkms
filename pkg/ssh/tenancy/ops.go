@@ -347,21 +347,17 @@ func (s *sessionClient) Dial(ctx context.Context, req sdkssh.SessionDialRequest)
 	if err != nil {
 		return nil, err
 	}
-	hostScope, hostOwner := req.KeyScope, req.KeyOwner
-	if req.HostKeyScope != "" {
-		hostScope = req.HostKeyScope
+	// One rule with the network clients: an explicit host-key owner wins,
+	// otherwise the concrete key owner is reused; only user-scope pins
+	// across scopes stay ownerless, and those are the caller's own.
+	hostScope, hostOwner, err := sdkssh.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
+	if err != nil {
+		return nil, err
 	}
-	switch {
-	case req.HostKeyOwner != "":
-		hostOwner = req.HostKeyOwner
-	case hostScope != req.KeyScope:
-		// The key owner names a principal of another scope: an omitted
-		// host-key owner is the caller's own pin store for hostScope.
-		if owner := s.c.ownerOf(ctx, hostScope, ""); owner != "" {
-			hostOwner = owner
-			req.HostKeyOwner = owner
-		}
+	if hostOwner == "" {
+		hostOwner = s.c.ownerOf(ctx, hostScope, "")
 	}
+	req.HostKeyScope, req.HostKeyOwner = hostScope, hostOwner
 	pins, err := s.c.serve(ctx, hostScope, hostOwner)
 	if err != nil {
 		return nil, err
