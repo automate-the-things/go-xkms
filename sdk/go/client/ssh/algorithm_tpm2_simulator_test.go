@@ -54,7 +54,7 @@ func TestSignWithAlgorithm_TPMRefusesSSHRSAIsTyped(t *testing.T) {
 	setWeakHashPolicy(t, true)
 
 	host := localtpmtest.OpenSimulator(t, t.TempDir(), localtpmtest.MemoryStores)
-	tpm, keys := host.Device.TPM(), host.Device.Keys()
+	tpm, keys := host.TPM(), host.Keys()
 	srkAttrs, err := tpm.SSRKAttributes()
 	if err != nil {
 		t.Fatalf("SSRKAttributes: %v", err)
