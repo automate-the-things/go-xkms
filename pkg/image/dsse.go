@@ -135,7 +135,8 @@ func signatureInput(publicKey crypto.PublicKey, message []byte) ([]byte, crypto.
 		return sha256Sum(message), crypto.SHA256, nil
 	case *ecdsa.PublicKey:
 		switch key.Curve {
-		case elliptic.P256():
+		case elliptic.P224(), elliptic.P256():
+			// P-224 has always been signed and verified over SHA-256.
 			return sha256Sum(message), crypto.SHA256, nil
 		case elliptic.P384():
 			sum := sha512.Sum384(message)
@@ -171,11 +172,9 @@ func signEnvelope(signer crypto.Signer, payloadType string, payload []byte) (*En
 	}, nil
 }
 
-// verificationInput is signatureInput plus P-224, which verifies with SHA-256 as envelopes on that curve were signed.
+// verificationInput returns what verifies a signature over message: the
+// input signatureInput signed.
 func verificationInput(publicKey crypto.PublicKey, message []byte) ([]byte, crypto.Hash, error) {
-	if key, ok := publicKey.(*ecdsa.PublicKey); ok && key.Curve == elliptic.P224() {
-		return sha256Sum(message), crypto.SHA256, nil
-	}
 	return signatureInput(publicKey, message)
 }
 

@@ -66,8 +66,13 @@ func TestSignatureInput_ECDSAHashFollowsCurve(t *testing.T) {
 
 	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
 	require.NoError(t, err)
-	_, _, err = signatureInput(p224.Public(), message)
-	require.ErrorIs(t, err, ErrUnsupportedKey)
+	digest, hash, err = signatureInput(p224.Public(), message)
+	require.NoError(t, err)
+	assert.Equal(t, crypto.SHA256, hash, "P-224 keeps SHA-256")
+	assert.Len(t, digest, crypto.SHA256.Size())
+
+	_, _, err = signatureInput(&ecdsa.PublicKey{}, message)
+	require.ErrorIs(t, err, ErrUnsupportedKey, "an unknown curve is refused")
 }
 
 func TestSignEnvelope(t *testing.T) {
