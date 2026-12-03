@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,19 +74,19 @@ func TestDefaultWorkDirBase_PrefersAPrivateXDGRuntimeDir(t *testing.T) {
 	xdg := shortTempDir(t)
 	t.Setenv("TMPDIR", longTempDir(t))
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	if got := defaultWorkDirBase(); got != xdg {
+	if got, _ := defaultWorkDirBase(); got != xdg {
 		t.Errorf("defaultWorkDirBase() = %q, want the private XDG_RUNTIME_DIR %q", got, xdg)
 	}
 
 	if err := os.Chmod(xdg, 0o755); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	if got := defaultWorkDirBase(); got != shortWorkDirBase {
+	if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 		t.Errorf("defaultWorkDirBase() with a 0755 XDG_RUNTIME_DIR = %q, want %q", got, shortWorkDirBase)
 	}
 
 	t.Setenv("TMPDIR", shortTmp)
-	if got := defaultWorkDirBase(); got != "" {
+	if got, _ := defaultWorkDirBase(); got != "" {
 		t.Errorf("defaultWorkDirBase() with a short TMPDIR = %q, want the default temp dir", got)
 	}
 }
@@ -103,7 +104,7 @@ func TestDefaultWorkDirBase_RefusesAnXDGRuntimeDirOwnedByAnotherUser(t *testing.
 	geteuid = func() int { return otherUID }
 	t.Cleanup(func() { geteuid = orig })
 
-	if got := defaultWorkDirBase(); got != shortWorkDirBase {
+	if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 		t.Errorf("defaultWorkDirBase() with an XDG_RUNTIME_DIR owned by another user = %q, want %q", got, shortWorkDirBase)
 	}
 }
@@ -139,7 +140,7 @@ func TestDefaultWorkDirBase_RefusesASymlinkedXDGRuntimeDir(t *testing.T) {
 
 	// The target alone is acceptable, so only the symlink can refuse it.
 	t.Setenv("XDG_RUNTIME_DIR", target)
-	if got := defaultWorkDirBase(); got != target {
+	if got, _ := defaultWorkDirBase(); got != target {
 		t.Fatalf("defaultWorkDirBase() with the real dir = %q, want %q", got, target)
 	}
 
@@ -151,7 +152,7 @@ func TestDefaultWorkDirBase_RefusesASymlinkedXDGRuntimeDir(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", leaf)
-	if got := defaultWorkDirBase(); got != shortWorkDirBase {
+	if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 		t.Errorf("defaultWorkDirBase() with a symlinked XDG_RUNTIME_DIR = %q, want %q", got, shortWorkDirBase)
 	}
 
@@ -160,7 +161,7 @@ func TestDefaultWorkDirBase_RefusesASymlinkedXDGRuntimeDir(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(leaf, "x"))
-	if got := defaultWorkDirBase(); got != shortWorkDirBase {
+	if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 		t.Errorf("defaultWorkDirBase() with a symlinked ancestor = %q, want %q", got, shortWorkDirBase)
 	}
 }
@@ -183,7 +184,7 @@ func TestDefaultWorkDirBase_RefusesAnUncleanXDGRuntimeDirThroughASymlink(t *test
 	// Lexically <root>/l/../p is the trusted <root>/p, but the kernel
 	// follows l first and lands in <root>/o/p, inside the other tree.
 	t.Setenv("XDG_RUNTIME_DIR", link+"/../p")
-	if got := defaultWorkDirBase(); got != shortWorkDirBase {
+	if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 		t.Errorf("defaultWorkDirBase() with an unclean XDG_RUNTIME_DIR through a symlink = %q, want %q", got, shortWorkDirBase)
 	}
 }
@@ -203,7 +204,7 @@ func TestDefaultWorkDirBase_RefusesAnXDGRuntimeDirUnderAWritableParent(t *testin
 		if err := os.Chmod(parent, mode); err != nil {
 			t.Fatalf("chmod: %v", err)
 		}
-		if got := defaultWorkDirBase(); got != shortWorkDirBase {
+		if got, _ := defaultWorkDirBase(); got != shortWorkDirBase {
 			t.Errorf("defaultWorkDirBase() under a %o parent = %q, want %q", mode, got, shortWorkDirBase)
 		}
 	}
@@ -212,7 +213,91 @@ func TestDefaultWorkDirBase_RefusesAnXDGRuntimeDirUnderAWritableParent(t *testin
 	if err := os.Chmod(parent, 0o777|os.ModeSticky); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	if got := defaultWorkDirBase(); got != xdg {
+	if got, _ := defaultWorkDirBase(); got != xdg {
 		t.Errorf("defaultWorkDirBase() under a sticky parent = %q, want %q", got, xdg)
+	}
+}
+
+// TestDefaultWorkDirBase_RefusesAnUnsafeFallback: when neither TMPDIR nor
+// XDG_RUNTIME_DIR is usable, the fallback base must be one only root or
+// this user can rename entries in. A world-writable base without the sticky
+// bit lets another user rename the session dir despite its 0700 mode, so
+// Start fails closed instead.
+func TestDefaultWorkDirBase_RefusesAnUnsafeFallback(t *testing.T) {
+	t.Setenv("TMPDIR", longTempDir(t))
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	orig := shortWorkDirBase
+	shortWorkDirBase = shared
+	t.Cleanup(func() { shortWorkDirBase = orig })
+
+	if got, err := defaultWorkDirBase(); err == nil {
+		t.Fatalf("defaultWorkDirBase() with a world-writable non-sticky fallback = %q, want an error", got)
+	}
+	store, _ := known_hosts.NewDAOStore(testutil.NewMemoryDAOFactory())
+	sess, err := Start(context.Background(), Request{
+		Host:            "host.example.com",
+		User:            "root",
+		Signer:          testSigner(t),
+		KnownHostsStore: store,
+		Scope:           scope.User,
+		Owner:           "alice",
+		SkipStore:       true,
+	})
+	var launchErr *LaunchError
+	if !errors.As(err, &launchErr) || launchErr.Op != "tempdir" {
+		if sess != nil {
+			sess.Stop(context.Background())
+		}
+		t.Fatalf("Start with no safe work dir base = %v, want a tempdir LaunchError", err)
+	}
+
+	// The same directory with the sticky bit, as /tmp is, is safe.
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatalf("chmod sticky: %v", err)
+	}
+	if got, err := defaultWorkDirBase(); err != nil || got != shared {
+		t.Errorf("defaultWorkDirBase() with a sticky fallback = %q, %v; want %q", got, err, shared)
+	}
+}
+
+// TestDefaultWorkDirBase_MeasuresARelativeTMPDIRAbsolutely: a short relative
+// TMPDIR resolves against the working directory, so its spelling says
+// nothing about the socket path bind(2) gets. The base is measured, and
+// handed back, as an absolute path.
+func TestDefaultWorkDirBase_MeasuresARelativeTMPDIRAbsolutely(t *testing.T) {
+	deep := longTempDir(t)
+	if err := os.Mkdir(filepath.Join(deep, "tmp"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	t.Chdir(deep)
+	t.Setenv("TMPDIR", "tmp")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	base, err := defaultWorkDirBase()
+	if err != nil {
+		t.Fatalf("defaultWorkDirBase(): %v", err)
+	}
+	if !filepath.IsAbs(base) {
+		t.Fatalf("defaultWorkDirBase() = %q, want an absolute path", base)
+	}
+	dir, err := os.MkdirTemp(base, workDirPattern)
+	if err != nil {
+		t.Fatalf("mkdir work dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	if n := len(sshagent.SocketPath(abs)); n > maxSocketPathLen {
+		t.Errorf("agent socket under the default work dir is %d bytes, want at most %d", n, maxSocketPathLen)
 	}
 }
