@@ -148,12 +148,20 @@ On the wire:
 
   The SDK REST client rebuilds the typed error from `code` alone
   (`sdk/go/client/ssh/rest.go:196-198`).
-- **gRPC and MCP**: an invalid-argument error whose whole message is the
-  refusal text above; there is no structured code. The SDK rebuilds the
-  typed error only from the reply to its own sign call, and only when the
-  message is exactly the refusal for the algorithm it asked for and the
-  key's type (`signRefusalFromError`, `sdk/go/client/ssh/algorithm_wire.go:5-21`).
-  Any other invalid-argument message stays an `*ssh.InvalidRequestError`.
+- **gRPC**: an invalid-argument status with the refusal text above and a
+  `google.rpc.ErrorInfo` detail: reason `unsupported_signature_algorithm`,
+  domain `xkms.ssh`, metadata `algorithm` and `key_type`
+  (`sshStatus`, `pkg/api/grpc/service_ssh.go:360-379`;
+  `internal/sshwire/sshwire.go`). The SDK rebuilds the typed error from that
+  detail when its algorithm is the one it asked for, with the key type the
+  server reports (`grpcSignRefusal`, `sdk/go/client/ssh/algorithm_wire.go:18-28`).
+- **MCP**: the error envelope carries only a code and a message, so the
+  refusal is an invalid-argument error whose whole message is the refusal
+  text above. The SDK reads the key type from that message when the
+  algorithm is the one it asked for (`mcpSignRefusal`,
+  `sdk/go/client/ssh/algorithm_wire.go:36-52`).
+
+  Any other invalid-argument reply stays an `*ssh.InvalidRequestError`.
 
 ### `Pin` (known-hosts)
 
