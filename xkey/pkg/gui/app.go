@@ -3259,25 +3259,34 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		return
 	}
 
-	if !a.startDataDirServices() {
-		// The audit store did not start: never leave an auto-unsealed
-		// barrier open behind an unlocked app with in-memory auditing
-		// only. Seal and drop it, as a failed post-unseal hook does, so
-		// a later manual unlock takes the full unseal path and retries
-		// the data directory start; keep the app locked.
-		if autoUnsealed && a.barrierService.IsUnsealed() {
-			if err := a.barrierService.Release(); err != nil {
-				a.log.Error("failed to seal the barrier after audit start failed", "error", err)
-			}
-			a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
-		}
+	if !autoUnsealed {
+		a.startDataDirServices()
 		return
 	}
-	if autoUnsealed {
-		a.EmitEvent(events.NewEvent(events.EventBarrierUnlocked, nil))
-		a.appLockService.AutoUnlock()
+	// The auto-unseal ran before the post-unseal hook was set, so the data
+	// directory start is this barrier's binding pass. If the audit store does
+	// not start, never leave the barrier open behind an unlocked app with
+	// in-memory auditing only: the barrier service seals and drops it, as
+	// for a failed post-unseal hook, so a later manual unlock takes the full
+	// unseal path and retries the start; keep the app locked.
+	if err := a.barrierService.CompleteAutoUnseal(func() error {
+		if !a.startDataDirServices() {
+			return errDataDirStartFailed
+		}
+		return nil
+	}); err != nil {
+		a.log.Error("data directory start after auto-unseal failed; barrier sealed", "error", err)
+		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
+		return
 	}
+	a.EmitEvent(events.NewEvent(events.EventBarrierUnlocked, nil))
+	a.appLockService.AutoUnlock()
 }
+
+// errDataDirStartFailed is the binding-pass error for an auto-unsealed
+// barrier whose data directory services (the audit store first) did not
+// start; startDataDirServices has logged the cause.
+var errDataDirStartFailed = errors.New("gui: data directory services did not start")
 
 // startDataDirServices is the returning user's data-dir start: it
 // initialises the data directory (creates ~/.xkey/data/) and runs the
