@@ -167,3 +167,38 @@ func TestUpgrade_UnmarkedKeyNamedLikeATenantsIsSystem(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, backend.ErrKeyNotFound, "the tenant may not use an unmarked key")
 }
+
+// The owner label is checked on every new handle: a cached primary version
+// does not let a tenant keep using a key whose owner mark was removed.
+func TestSigner_CachedVersionRechecksOwner(t *testing.T) {
+	client, _ := ringClient()
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, client)
+	require.NoError(t, err)
+
+	attrs := &types.KeyAttributes{
+		CN:           "release-signing",
+		TenantID:     "tenant-a",
+		KeyType:      backend.KEY_TYPE_SIGNING,
+		StoreType:    backend.STORE_GCPKMS,
+		KeyAlgorithm: x509.RSA,
+	}
+	_, err = b.GenerateRSA(context.Background(), attrs)
+	require.NoError(t, err)
+	_, err = b.Signer(context.Background(), attrs)
+	require.NoError(t, err, "the owner signs while the key carries its mark")
+
+	key, err := client.GetCryptoKey(context.Background(), &kmspb.GetCryptoKeyRequest{
+		Name: b.cryptoKeyName(backend.ProviderKeyID("tenant-a", "release-signing")),
+	})
+	require.NoError(t, err)
+	key.Labels = nil
+
+	_, err = b.Signer(context.Background(), attrs)
+	assert.ErrorIs(t, err, backend.ErrKeyNotFound, "a cached version does not skip the owner check")
+}
