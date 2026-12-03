@@ -360,7 +360,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
 	}
-	if st.Appraiser != nil {
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if st.Appraiser != nil && svc.AttestationAppraiser() == nil {
 		svc.SetAttestationAppraiser(st.Appraiser)
 	}
 }
