@@ -249,9 +249,33 @@ func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	require.Len(t, pins, 1)
 	assert.Equal(t, "alice", pins[0].Owner)
 
-	require.NoError(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest(own)))
+	// Mutations other than create still need an explicit owner (Codex
+	// round 3 on #2360): an omitted owner is refused as before.
+	require.Error(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest(own)))
 	_, err = c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
-	require.Error(t, err, "delete with an omitted owner removes the caller's key")
+	require.NoError(t, err, "a delete with an omitted owner left the caller's key")
+}
+
+// TestKeys_OmittedUserOwnerRefusesRemovals: the caller default covers lookup
+// and signing only. Deleting a key, removing a host-key pin and removing an
+// authorized-key entry with an omitted user-scope owner are refused and
+// leave the record in place.
+func TestKeys_OmittedUserOwnerRefusesRemovals(t *testing.T) {
+	c, _ := newTestClient(t, false)
+	generate(t, c, aliceA, "user", "alice", "laptop")
+	line, pub := publicLine(t)
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
+	require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "entry", Line: line}))
+
+	require.Error(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Name: "laptop"}))
+	require.Error(t, c.KnownHosts().Remove(as(aliceA), sdkssh.RemoveKnownHostRequest{Scope: "user", Host: "h.example.com"}))
+	require.Error(t, c.AuthorizedKeys().Remove(as(aliceA), "user", "", "entry"))
+
+	_, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	require.NoError(t, err, "key survived")
+	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "alice", "h.example.com", pub), "pin survived")
+	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "entry")
+	require.NoError(t, err, "authorized entry survived")
 }
 
 // TestSession_OmittedKeyOwnerIsCaller dials with no key owner and no
