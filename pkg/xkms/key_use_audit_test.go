@@ -349,13 +349,22 @@ func TestKeyUseAudit_BatchRecordsPerItemVersionDenials(t *testing.T) {
 
 	t.Run("every item names a disabled version", func(t *testing.T) {
 		before := len(keyUseEvents(rec, "aead"))
-		_, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: []transport.DecryptBatchItem{old, old}})
-		require.Error(t, err)
+		// Each item is a use of its own: every refused item keeps its error
+		// in the per-item results and is one denial of its own.
+		resp, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: []transport.DecryptBatchItem{old, old}})
+		require.NoError(t, err)
+		require.Len(t, resp.Results, 2)
+		for _, r := range resp.Results {
+			assert.NotEmpty(t, r.Error)
+			assert.Nil(t, r.Plaintext)
+		}
 		events := keyUseEvents(rec, "aead")[before:]
-		require.Len(t, events, 1)
-		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
-		assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
-		assert.Equal(t, "1", events[0].Details["version"])
+		require.Len(t, events, 2)
+		for _, e := range events {
+			assert.Equal(t, audit.OutcomeDeny, e.Outcome)
+			assert.Equal(t, KeyUseReasonVersionUnavailable, e.Details["reason"])
+			assert.Equal(t, "1", e.Details["version"])
+		}
 	})
 	t.Run("one item names a disabled version", func(t *testing.T) {
 		before := len(keyUseEvents(rec, "aead"))
