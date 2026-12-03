@@ -426,6 +426,48 @@ func TestVerifier_EndorsementStoresOnlyTheCertificate(t *testing.T) {
 	t.Fatal("plain certificate not listed")
 }
 
+func TestVerifier_ListEndorsementsRedactsLegacyPrivateMaterial(t *testing.T) {
+	w := newVerifierWorld(t)
+	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret key material")})
+	mixed := append(append([]byte{}, w.akCA.CertificatePEM()...), keyBlock...)
+	if err := w.app.store.PutEndorsement(w.ctx, w.tenant, &Endorsement{Name: "legacy", Kind: EndorsementAKRoot, CertificatePEM: mixed}); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedKey := append(append([]byte{}, pub...), keyBlock...)
+	if err := w.app.store.PutEndorsement(w.ctx, w.tenant, &Endorsement{Name: "legacy-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: mixedKey}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Endorsements) != 2 {
+		t.Fatalf("listed %d endorsements, want 2", len(list.Endorsements))
+	}
+	block, _ := pem.Decode(w.akCA.CertificatePEM())
+	for _, e := range list.Endorsements {
+		for _, material := range [][]byte{e.CertificatePEM, e.PublicKeyPEM} {
+			if bytes.Contains(material, []byte("PRIVATE KEY")) || bytes.Contains(material, []byte("secret key material")) {
+				t.Fatalf("endorsement %q lists private key material: %q", e.Name, material)
+			}
+		}
+		switch e.Name {
+		case "legacy":
+			if want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}); !bytes.Equal(e.CertificatePEM, want) {
+				t.Fatalf("legacy certificate = %q, want the re-encoded certificate", e.CertificatePEM)
+			}
+		case "legacy-key":
+			if !bytes.Contains(e.PublicKeyPEM, []byte("PUBLIC KEY")) {
+				t.Fatalf("legacy public key = %q, want the public key block", e.PublicKeyPEM)
+			}
+		}
+	}
+}
+
 // TestVerifier_AppraiseQuoteBoundsPCRSet checks that the shared appraisal
 // path refuses a PCR set larger than a TPM's bank or naming an index outside
 // it, before any copy or diagnostic is built from it.
