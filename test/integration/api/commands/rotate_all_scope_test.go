@@ -38,7 +38,7 @@ func TestKeyRotateAll_ScopedToDisposableTenant(t *testing.T) {
 	if !slices.Contains(def.SetupSteps, "tenant-create") {
 		t.Errorf("key-rotate-all setup %v does not create its tenant", def.SetupSteps)
 	}
-	if !(create < rotate && rotate < del) {
+	if create >= rotate || rotate >= del {
 		t.Errorf("order tenant-create=%d key-rotate-all=%d tenant-delete=%d; rotate must run between them", create, rotate, del)
 	}
 }

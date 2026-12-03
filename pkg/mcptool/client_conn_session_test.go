@@ -19,7 +19,7 @@ func TestClient_Conn_ReturnsTypedSession(t *testing.T) {
 	defer cleanup()
 
 	c := connectedClient(t, addr)
-	var s Session = c.Conn()
+	s := c.Conn()
 	if s == nil {
 		t.Fatal("Conn() must be a Session once connected")
 	}
