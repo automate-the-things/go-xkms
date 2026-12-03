@@ -31,11 +31,13 @@ const tenantKeyPrefix = "xkt-"
 // a listing recovers each key's tenant with ParseProviderKeyID. Lower-case
 // hex digits and '-' are valid in every such provider's key names.
 //
-// A system key whose name itself begins with the prefix is given an empty
-// tenant field, so no system key name can be read back as a tenant's key.
+// A system key whose name itself begins with the prefix, in any case, is
+// given an empty tenant field, so no system key name can be read back as a
+// tenant's key, nor name a tenant's key in a provider (Key Vault) whose key
+// names are case-insensitive.
 func ProviderKeyID(tenantID, cn string) string {
 	if xscope.IsSystem(tenantID) {
-		if strings.HasPrefix(cn, tenantKeyPrefix) {
+		if len(cn) >= len(tenantKeyPrefix) && strings.EqualFold(cn[:len(tenantKeyPrefix)], tenantKeyPrefix) {
 			return tenantKeyPrefix + "-" + cn
 		}
 		return cn
