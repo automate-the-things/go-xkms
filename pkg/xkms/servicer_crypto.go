@@ -706,7 +706,18 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, err
 	}
 	// Only the key's native AEAD mode is an AEAD invocation; AES-CBC is not.
-	if err := s.admitKeyUse(ctx, k, keypolicy.OpEncrypt, aeadKey(k) && req.Mode == "", uint64(len(req.Plaintext))); err != nil {
+	// The mode is resolved against the encrypter before admission: a
+	// backend that ignores Mode (Vault Transit, cloud KMS) would run its AEAD
+	// anyway, so the mode is refused there rather than admitted unmetered.
+	pre, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	mode, err := encryptMode(ctx, k.backend, pre.attrs, req.Mode)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.admitKeyUse(ctx, k, keypolicy.OpEncrypt, aeadKey(k) && mode == "", uint64(len(req.Plaintext))); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -717,6 +728,34 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 }
 
 // encryptVersion encrypts req with one key version and reports that version.
+// encryptMode resolves the cipher mode an Encrypt request will run. An empty
+// mode is the key's native AEAD. A nonempty mode is accepted only when the
+// key's symmetric encrypter declares it honours that mode
+// (types.CipherModeSupporter); an encrypter that does not would run its
+// authenticated encryption whatever the mode says, so the request is refused
+// before it is admitted or charged. A key with no symmetric encrypter takes
+// the asymmetric fallback, which has no modes and is not metered as AEAD.
+func encryptMode(ctx context.Context, b Backend, attrs *types.KeyAttributes, requested string) (types.CipherMode, error) {
+	mode := types.CipherMode(strings.ToLower(requested))
+	if mode == "" {
+		return "", nil
+	}
+	sym, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+	if !ok {
+		return mode, nil
+	}
+	enc, err := sym.SymmetricEncrypter(ctx, attrs)
+	if err != nil {
+		return mode, nil
+	}
+	// A mode-aware encrypter rejects a mode it does not know with its own
+	// typed error before it encrypts anything, so that mode is passed on.
+	if s, ok := enc.(types.CipherModeSupporter); ok && (s.SupportsCipherMode(mode) || !types.SupportsNonAEADModes(mode)) {
+		return mode, nil
+	}
+	return "", fmt.Errorf("%w: cipher mode %q is not supported by this key's backend", ErrNotSupported, requested)
+}
+
 func encryptVersion(ctx context.Context, b Backend, v keyVersion, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
 	resp, err := encryptWith(ctx, b, v.attrs, req)
 	if err != nil {
