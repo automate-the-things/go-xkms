@@ -122,6 +122,30 @@ func TestKeyUseAudit_FailedWriteFailsTheUse(t *testing.T) {
 	assert.ErrorIs(t, err, sinkErr)
 }
 
+// TestKeyUseAudit_FailedWriteDoesNotCharge pins that a use refused by a failed
+// audit write is not charged: with one operation allowed, a retry after the
+// sink recovers is still allowed.
+func TestKeyUseAudit_FailedWriteDoesNotCharge(t *testing.T) {
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
+	ctx := context.Background()
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
+	require.NoError(t, err)
+	call := func() error {
+		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("data")})
+		return err
+	}
+
+	require.Error(t, call())
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	require.NoError(t, call(), "the failed audit write must not have charged the key")
+	events := keyUseEvents(rec, "aead")
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+}
+
 // TestKeyUseAudit_RecordsTheVersionUsed proves the event names the version a
 // request selects, not the key's current version.
 func TestKeyUseAudit_RecordsTheVersionUsed(t *testing.T) {
