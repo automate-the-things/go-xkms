@@ -99,6 +99,11 @@ func GetIdentity(ctx context.Context) *Identity {
 	return qrdbsdk.IdentityFromContext(ctx)
 }
 
+// LocalServiceSubject is the actor a key use is audited under when it comes
+// from a trusted in-process caller (the embedded transport, the package-level
+// helpers) that bound no identity of its own.
+const LocalServiceSubject = "xkms:local-service"
+
 // IsCrossTenant reports whether the identity has cross-tenant scope under
 // the system-tenant rule: an identity rooted in the reserved system tenant
 // is treated as platform-scoped, anything else is bound to its own tenant.
