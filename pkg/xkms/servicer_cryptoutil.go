@@ -148,9 +148,10 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	}
 	// The audit event names the versions the ciphertexts were decrypted with;
 	// an item no version opens records the versions it selected. An item
-	// refused for its version is a denial of its own: it gets a deny event,
-	// and a batch whose every item is refused is denied as a whole.
+	// refused for its version is a denial of its own: it gets a deny event
+	// and keeps its error in its result, even when every item is refused.
 	results := make([]transport.DecryptBatchResult, len(req.Items))
+	var firstDenial error
 	run := func() (string, error) {
 		used := make([]uint32, 0, len(req.Items))
 		denials := make([]error, len(req.Items))
@@ -181,7 +182,16 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			used = append(used, opened.KeyVersion)
 		}
 		if allDenied {
-			return keyUseVersions(k, uses), denials[0]
+			// The gate records the first item's denial; every other item
+			// is a denial of its own.
+			for i := 1; i < len(denials); i++ {
+				outcome, reason, _ := keyUseDecision(denials[i])
+				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
+					return "", err
+				}
+			}
+			firstDenial = denials[0]
+			return keyVersionList(uses[0].selected(k)...), firstDenial
 		}
 		for i, r := range results {
 			if denials[i] != nil {
@@ -198,7 +208,12 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		return keyVersionList(used...), nil
 	}
 	if err := s.gateKeyUse(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, make([]uint64, len(req.Items))...); err != nil {
-		return nil, err
+		// Only the run's own denial, returned by the gate as is, is kept.
+		if firstDenial == nil || err != firstDenial {
+			return nil, err
+		}
+		// Every item was refused and audited: the refusals are the items'
+		// results, not a failure of the batch.
 	}
 	return &transport.DecryptBatchResponse{Results: results}, nil
 }
