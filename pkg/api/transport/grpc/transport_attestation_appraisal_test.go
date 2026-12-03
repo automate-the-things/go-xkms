@@ -19,6 +19,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -70,9 +72,11 @@ func TestAttestationAppraisal_NilRequests(t *testing.T) {
 
 	_, err := tr.PutAttestationEndorsement(ctx, nil)
 	assert.ErrorIs(t, err, pbconv.ErrNilRequest)
-	// A nil endorsement filter lists every kind, as on the other transports.
+	// A nil endorsement filter is sent as the empty filter, as on the other
+	// transports. This test server has no appraiser, so the call reaches it
+	// and comes back unimplemented instead of being refused by the client.
 	_, err = tr.ListAttestationEndorsements(ctx, nil)
-	assert.NoError(t, err)
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
 	assert.ErrorIs(t, tr.DeleteAttestationEndorsement(ctx, nil), pbconv.ErrNilRequest)
 	_, err = tr.PutAttestationReferenceValues(ctx, nil)
 	assert.ErrorIs(t, err, pbconv.ErrNilRequest)

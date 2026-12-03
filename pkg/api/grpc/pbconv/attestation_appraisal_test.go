@@ -223,8 +223,6 @@ func TestAttestationAppraisalClient_NilRequests(t *testing.T) {
 	ctx := context.Background()
 	_, err := c.PutAttestationEndorsement(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
-	_, err = c.ListAttestationEndorsements(ctx, nil)
-	assert.ErrorIs(t, err, ErrNilRequest)
 	assert.ErrorIs(t, c.DeleteAttestationEndorsement(ctx, nil), ErrNilRequest)
 	_, err = c.PutAttestationReferenceValues(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
@@ -233,6 +231,17 @@ func TestAttestationAppraisalClient_NilRequests(t *testing.T) {
 	assert.ErrorIs(t, c.DeleteAttestationReferenceValues(ctx, nil), ErrNilRequest)
 	_, err = c.AppraiseAttestationQuote(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
+}
+
+// TestAttestationAppraisalClient_NilEndorsementFilter proves a nil
+// endorsement filter is sent as the empty filter, which lists every kind.
+func TestAttestationAppraisalClient_NilEndorsementFilter(t *testing.T) {
+	srv := &appraisalRecordingServer{}
+	c := AttestationAppraisalClient{Client: serveOIDC(t, srv).Client}
+	resp, err := c.ListAttestationEndorsements(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, resp.Endorsements, 1)
+	assert.Equal(t, []string{""}, srv.names)
 }
 
 // TestAttestationAppraisalClient_WireErrors proves every call returns the
