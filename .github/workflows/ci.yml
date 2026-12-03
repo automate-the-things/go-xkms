@@ -2116,6 +2116,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2145,7 +2149,9 @@ jobs:
       # scan alone, which moved to scans.yml, so this job no longer takes it
       # (nor reads the Alpine package index its tag hashes).
       - name: Take the toolchain image
+        timeout-minutes: 30
         env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -2214,7 +2220,7 @@ jobs:
     name: Coverage shard ${{ matrix.shard }}/6
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, image-build]
-    if: ${{ needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     timeout-minutes: 100      # CUSTOMIZE (go-xkms, DS-8139, ruling 661(4)): one tenth of the unit suite under -race; slowest healthy shard 28 min incl. the image build; a ceiling above the image job's 90
     permissions:
       contents: read
@@ -2366,7 +2372,7 @@ jobs:
     name: Coverage threshold
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, coverage]
-    if: ${{ needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     timeout-minutes: 240      # CUSTOMIZE (go-xkms, DS-8139, DS-8194): on github.com the merge, threshold and per-package report need minutes; elsewhere the whole suite needs the image job's bound
     permissions:
       contents: read

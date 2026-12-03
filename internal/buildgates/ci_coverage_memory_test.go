@@ -106,7 +106,7 @@ func TestCoverageRunsAsShardsThenOneThreshold(t *testing.T) {
 // job's bound instead of the runner cancelling the job silently (shard 5/10
 // ran 151 min under the old 135m bound).
 const (
-	coverageJobTimeoutMinutes = 60
+	coverageJobTimeoutMinutes = 100
 	// The make coverage-shard step's own bound: the toolchain build takes up
 	// to ~14 min, and a stalled step cut at 40 leaves the always() diagnostics
 	// upload room inside the job's 60 (#2183 part 23).
