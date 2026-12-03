@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -188,3 +189,18 @@ func TestMapAttestationAppraisalError_Unclassified(t *testing.T) {
 	assert.Equal(t, codes.Internal, status.Code(mapAttestationAppraisalError(errOIDCUnclassified)))
 	assert.Equal(t, codes.NotFound, status.Code(mapAttestationAppraisalError(appraisal.ErrRecordNotFound)))
 }
+
+// TestMapAttestationAppraisalError_StoreWithheld proves a store failure keeps
+// its retryable Unavailable code but never shows the client the record key
+// or the backend's text.
+func TestMapAttestationAppraisalError_StoreWithheld(t *testing.T) {
+	err := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/secret-name", Err: errDAOBackend}
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.Unavailable, st.Code())
+	assert.NotContains(t, st.Message(), "secret-name")
+	assert.NotContains(t, st.Message(), errDAOBackend.Error())
+	assert.Equal(t, appraisal.ErrStoreUnavailable.Error(), st.Message())
+}
+
+// errDAOBackend stands for a storage backend's own failure text.
+var errDAOBackend = errors.New("dao: bucket page 4711 checksum mismatch")
