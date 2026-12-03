@@ -1548,7 +1548,8 @@ func (s *Server) initializeWebAuthnService() error {
 	s.webauthnService = svc
 	// Tenant-aware login (go-xkms#2319): every known tenant gets its own
 	// relying party, built on first use; the tenant lookup reads the
-	// composed XKMSService, so a login before composition sees no tenant.
+	// composed XKMSService, so a login before composition (or with no
+	// tenant directory, as in remote datastore mode) fails closed.
 	router, err := rest.BuildWebAuthnTenantRouter(rest.WebAuthnTenantRouterParams{
 		Service: rest.WebAuthnServiceParams{
 			Config:      s.webauthnConfig,
@@ -1563,7 +1564,7 @@ func (s *Server) initializeWebAuthnService() error {
 		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
 			x := s.XKMSService()
 			if x == nil {
-				return false, nil
+				return false, xkms.ErrTenantServiceNotConfigured
 			}
 			return x.WebAuthnTenantExists(ctx, tenantID)
 		},
