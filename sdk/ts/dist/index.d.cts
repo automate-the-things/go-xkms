@@ -2215,6 +2215,11 @@ interface SSHImportKeyRequest {
 interface SSHSignRequest {
     /** base64-encoded digest bytes */
     digest: Base64;
+    /**
+     * SSH signature algorithm to sign with (for example rsa-sha2-256);
+     * omitted means the key's default.
+     */
+    algorithm?: string;
 }
 /** Mirrors pkg/api/rest/handlers_ssh.go restSignResponseDTO. */
 interface SSHSignResponse {
