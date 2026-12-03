@@ -15,8 +15,12 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
 // The attestation Verifier's appraisal API (row 1660) over the MCP JSON-RPC
@@ -32,9 +36,21 @@ func appraisalCall[R any](t *Transport, ctx context.Context, method string, para
 	}
 	var resp R
 	if err := t.rpcCall(ctx, method, params, &resp); err != nil {
-		return nil, err
+		return nil, evidenceRefusal(err)
 	}
 	return &resp, nil
+}
+
+// evidenceRefusal restores a device evidence refusal: the server prefixes
+// the tool error of a refusal with appraisal.EvidenceRefusedCode, and the
+// returned error then matches appraisal.ErrEvidenceRefused. Any other error
+// is returned unchanged.
+func evidenceRefusal(err error) error {
+	var rpcErr *mcptool.RPCError
+	if errors.As(err, &rpcErr) && strings.HasPrefix(rpcErr.Message, appraisal.EvidenceRefusedCode+": ") {
+		return &appraisal.RemoteEvidenceRefusedError{Cause: err}
+	}
+	return err
 }
 
 // appraisalDelete sends one appraisal delete request.
