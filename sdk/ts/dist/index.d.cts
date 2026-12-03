@@ -1052,8 +1052,8 @@ interface RotateScopeKeysResponse {
 /**
  * Key versions. A version is its own backend key: rotating a key
  * (`keys.rotate`) creates its next version and makes it current. Every call
- * acts in the caller's tenant; `rotateAll` alone may name another tenant,
- * which only a system caller may do.
+ * acts in the caller's tenant, taken from the caller's identity; no call
+ * names a tenant.
  */
 declare class KeyVersionsClient {
     private readonly http;
@@ -1070,8 +1070,8 @@ declare class KeyVersionsClient {
     enableAll(id: string, backend: string): Promise<AllKeyVersionsResponse>;
     /** POST /api/v1/keys/{id}/versions/disable-all?backend= — never reaches the current version. */
     disableAll(id: string, backend: string): Promise<AllKeyVersionsResponse>;
-    /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, or of tenantId (system callers only). */
-    rotateAll(tenantId?: string): Promise<RotateScopeKeysResponse>;
+    /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, taken from the caller's identity. */
+    rotateAll(): Promise<RotateScopeKeysResponse>;
 }
 
 /**
@@ -1340,7 +1340,6 @@ interface AttestKeyRequest {
     backend: string;
     key_id: string;
     nonce: Base64;
-    tenant_id?: string;
 }
 /** Mirrors pkg/api/transport/types.go AttestKeyResponse. */
 interface AttestKeyResponse {
@@ -1363,7 +1362,6 @@ interface DeriveKeyECDHRequest {
     kdf_info?: Base64;
     kdf_label?: Base64;
     key_length?: number;
-    tenant_id?: string;
     /** Agree with this enabled version of the local key; omitted uses the current one. */
     key_version?: number;
 }
@@ -1391,7 +1389,6 @@ interface WrapKeyByIDRequest {
     aad?: Base64;
     tag_bits?: number;
     oaep_label?: Base64;
-    tenant_id?: string;
 }
 /** Mirrors pkg/api/transport/types.go WrapKeyByIDResponse. */
 interface WrapKeyByIDResponse {
@@ -1417,7 +1414,6 @@ interface UnwrapKeyByIDRequest {
     target_curve?: string;
     target_partition?: string;
     target_exportable?: boolean;
-    tenant_id?: string;
     /**
      * Unwrap with this enabled version. Omitted tries every enabled version for
      * AES-KW, AES-KWP, AES-GCM and RSA-OAEP, and requires exactly one enabled
