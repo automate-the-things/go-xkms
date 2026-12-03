@@ -166,6 +166,16 @@ func TestRequirePerUseUserAuth(t *testing.T) {
 			want: ErrUserAuthNotPerUse,
 		},
 		{
+			// The biometric claim must be hardware-enforced (docs/SPEC.md,
+			// engineering step 5): software alone never satisfies it.
+			name: "userAuthType biometric only in softwareEnforced",
+			desc: &KeyDescription{
+				TeeEnforced:      AuthorizationList{Origin: OriginGenerated},
+				SoftwareEnforced: AuthorizationList{UserAuthType: UserAuthBiometric, HasUserAuthType: true},
+			},
+			want: ErrUserAuthNotPerUse,
+		},
+		{
 			name: "userAuthType password only",
 			desc: &KeyDescription{TeeEnforced: AuthorizationList{UserAuthType: 1, HasUserAuthType: true}},
 			want: ErrUserAuthNotPerUse,
