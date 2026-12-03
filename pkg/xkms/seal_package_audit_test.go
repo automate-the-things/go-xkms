@@ -33,8 +33,11 @@ import (
 func TestPackageSeal_KeyedUsesGoThroughTheKeyGate(t *testing.T) {
 	ctx := context.Background()
 	svc := admissionService(t)
-	const cn = "package-sealer"
-	storeSymmetricKey(t, svc, cn)
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	defaults := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	require.NoError(t, ensureSealingKey(ctx, b, defaults))
+	cn := defaults.CN
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
 

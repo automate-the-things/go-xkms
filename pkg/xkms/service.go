@@ -1407,8 +1407,11 @@ func Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.Sea
 	if err != nil {
 		return nil, err
 	}
+	service.mu.RLock()
+	name := service.defaultBackend
+	service.mu.RUnlock()
 
-	return b.Seal(ctx, data, opts)
+	return service.sealWith(ctx, b, name, data, opts)
 }
 
 // SealWithBackend seals data using a specific backend.
@@ -1424,7 +1427,7 @@ func SealWithBackend(ctx context.Context, backendName string, data []byte, opts 
 		return nil, err
 	}
 
-	return b.Seal(ctx, data, opts)
+	return service.sealWith(ctx, b, backendName, data, opts)
 }
 
 // Unseal decrypts/recovers data that was previously sealed.
@@ -1442,14 +1445,11 @@ func Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOpt
 		return nil, ErrInvalidSealedData
 	}
 
-	// Find the backend that matches the sealed data's backend type
-	service.mu.RLock()
-	defer service.mu.RUnlock()
-
-	for _, b := range service.backends {
-		if b.KeyProvider().Type() == sealed.Backend {
-			return b.Unseal(ctx, sealed, opts)
-		}
+	// Find the backend that matches the sealed data's backend type. The
+	// lookup lock is released before the key gate runs.
+	b, name := service.backendNamed(func(b Backend) bool { return b.KeyProvider().Type() == sealed.Backend })
+	if b != nil {
+		return service.unsealWith(ctx, b, name, sealed, opts)
 	}
 
 	return nil, &ErrUnsealBackendNotFound{BackendType: sealed.Backend}
@@ -1468,7 +1468,7 @@ func UnsealWithBackend(ctx context.Context, backendName string, sealed *types.Se
 		return nil, err
 	}
 
-	return b.Unseal(ctx, sealed, opts)
+	return service.unsealWith(ctx, b, backendName, sealed, opts)
 }
 
 // CanSeal returns true if the specified backend supports sealing operations.
