@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"fmt"
+	"math/big"
 	"reflect"
 	"testing"
 
@@ -68,11 +69,14 @@ func TestRepositorySigner_HoldsNoPrivateKey(t *testing.T) {
 	priv, ok := backendSigner.(*ecdsa.PrivateKey)
 	require.True(t, ok, "the software backend signs with the PKCS#8 private key")
 
+	rawD, err := priv.Bytes()
+	require.NoError(t, err)
+	d := new(big.Int).SetBytes(rawD)
 	for _, format := range []string{"%#v", "%+v", "%v"} {
 		out := fmt.Sprintf(format, signer)
-		assert.NotContains(t, out, priv.D.String(), format)
-		assert.NotContains(t, out, priv.D.Text(16), format)
-		assert.NotContains(t, out, fmt.Sprintf("%x", priv.D.Bytes()), format)
+		assert.NotContains(t, out, d.String(), format)
+		assert.NotContains(t, out, d.Text(16), format)
+		assert.NotContains(t, out, fmt.Sprintf("%x", d.Bytes()), format)
 	}
 	assertHoldsNoPrivateKey(t, reflect.ValueOf(signer), 0)
 
