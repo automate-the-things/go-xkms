@@ -1102,7 +1102,6 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
 	}
-
 	keyMaterial, err := s.wrapTargetKeyMaterial(ctx, req)
 	if err != nil {
 		return nil, err

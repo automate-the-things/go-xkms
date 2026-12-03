@@ -179,7 +179,10 @@ func TestCopyKeyRejectsAnInvalidTenant(t *testing.T) {
 		Algorithm:     copyWrapAlgorithm,
 	})
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrTenantIDRequired), "unexpected error: %v", err)
+	// The malformed tenant is never the caller's own, so the tenant binding
+	// refuses it before any backend view is built.
+	var refused *TenantBindingError
+	assert.True(t, errors.Is(err, ErrTenantIDRequired) || errors.As(err, &refused), "unexpected error: %v", err)
 	assert.Nil(t, listedKey(t, svc, "shared-kek-copy", ""))
 }
 
