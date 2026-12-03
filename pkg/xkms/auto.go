@@ -154,24 +154,16 @@ func AutoInitialize(config *AutoConfig) error {
 	// Resolve default backend name
 	defaultBackend := ResolveDefaultBackend(config.DefaultBackend, backends)
 
-	if err := Initialize(&ServiceConfig{
+	return Initialize(&ServiceConfig{
 		Backends:       backends,
 		KeyProviders:   keyProviders,
 		DefaultBackend: defaultBackend,
-	}); err != nil {
-		return err
-	}
-	svc, err := Get()
-	if err != nil {
-		return err
-	}
-	// The host's sink is installed as given. None is never replaced with a
-	// private sink the host cannot read: with none, every key use fails
-	// closed with ErrKeyUseAuditNotConfigured.
-	if config.KeyUseAudit != nil {
-		svc.SetKeyUseAuditLogger(config.KeyUseAudit)
-	}
-	return nil
+		// The host's sink is installed as given, in the one-time
+		// construction: a repeated call cannot redirect it. None is never
+		// replaced with a private sink the host cannot read: with none,
+		// every key use fails closed with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: config.KeyUseAudit,
+	})
 }
 
 // NewInMemoryKeyUseAudit returns an in-memory go-qrdb audit ring buffer of
