@@ -16,8 +16,10 @@ package phone
 import (
 	"context"
 	"crypto"
+	"crypto/rsa"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -34,17 +36,31 @@ var phoneAlgorithmHashes = map[string]crypto.Hash{
 }
 
 // checkHash refuses, with backend.ErrInvalidAlgorithm, a digest whose hash
-// (opts) differs from the hash of the key's algorithm, rather than letting
-// the phone sign it as its own hash.
+// (opts) differs from the hash of the key's algorithm, or an RSA request
+// whose padding differs from the key's, rather than letting the phone sign
+// it as its own algorithm.
 func (s *phoneSigner) checkHash(opts crypto.SignerOpts) error {
 	if opts == nil || opts.HashFunc() == 0 {
 		return nil
 	}
 	want, ok := phoneAlgorithmHashes[s.algorithm]
-	if !ok || want == opts.HashFunc() {
-		return nil
+	if ok && want != opts.HashFunc() {
+		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign a %s digest", s.algorithm, opts.HashFunc())}
 	}
-	return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign a %s digest", s.algorithm, opts.HashFunc())}
+	// An RSA phone key is bound to its padding as well: PS* signs PSS only,
+	// RS* PKCS#1 v1.5 only, so a request for the other padding is refused
+	// rather than answered with a signature the caller cannot verify.
+	_, pssRequested := opts.(*rsa.PSSOptions)
+	pssKey := strings.HasPrefix(s.algorithm, "PS")
+	pkcs1Key := strings.HasPrefix(s.algorithm, "RS")
+	if (pssKey && !pssRequested) || (pkcs1Key && pssRequested) {
+		padding := "PKCS#1 v1.5"
+		if pssRequested {
+			padding = "PSS"
+		}
+		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign with %s padding", s.algorithm, padding)}
+	}
+	return nil
 }
 
 // phoneSigner implements crypto.Signer by proxying sign operations to the phone.
