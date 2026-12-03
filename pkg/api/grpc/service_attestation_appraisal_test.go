@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -212,6 +213,14 @@ func TestMapAttestationAppraisalError_SignerRefusalHidesKeyID(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, st.Code())
 	assert.NotContains(t, st.Message(), "app-signing-key")
 	assert.Contains(t, st.Message(), "acme/app")
+}
+
+func TestMapAttestationAppraisalError_UnclassifiedIsInternal(t *testing.T) {
+	err := fmt.Errorf("sign appraisal result: %w", errors.New("signer: key app-signing-key on backend pkcs11 is unavailable"))
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.Internal, st.Code())
+	assert.NotContains(t, st.Message(), "app-signing-key")
+	assert.NotContains(t, st.Message(), "pkcs11")
 }
 
 func TestAttestationAppraisalCallError_FollowerWriteRedirects(t *testing.T) {
