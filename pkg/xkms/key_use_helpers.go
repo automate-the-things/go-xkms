@@ -134,3 +134,15 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 		return "", last
 	}, sizes...)
 }
+
+// AmbiguousKeyError reports a Key ID whose selectors match more than one
+// key of one version in the caller's tenant: the use is refused rather
+// than resolved to either key.
+type AmbiguousKeyError struct {
+	KeyID   string
+	Version uint32
+}
+
+func (e *AmbiguousKeyError) Error() string {
+	return fmt.Sprintf("key %q version %d: the key ID matches more than one key; name its type and algorithm", e.KeyID, e.Version)
+}
