@@ -337,8 +337,18 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 	if s.tenantService == nil || tenantID == "" {
 		return false, nil
 	}
-	if _, err := s.tenantService.GetTenant(ctx, tenantID); err != nil {
+	info, err := s.tenantService.GetTenant(ctx, tenantID)
+	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return false, nil
+		}
+		return false, err
+	}
+	// A tenant can outlive its deletion in go-qrdb while its local record
+	// is marked deleted; GetTenantDetail refuses it, so login must too.
+	if _, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info)); err != nil {
+		var deleted *TenantDeletedError
+		if errors.As(err, &deleted) {
 			return false, nil
 		}
 		return false, err
