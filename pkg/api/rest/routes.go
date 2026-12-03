@@ -609,7 +609,6 @@ func Routes() []RouteSpec {
 	ssh("POST", "/authorized-keys", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddAuthorized })
 	ssh("GET", "/authorized-keys", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListAuthorized })
 	ssh("GET", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
-	ssh("GET", "/caller/authorized-keys/{scope}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
 	ssh("DELETE", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveAuthorized })
 	ssh("POST", "/authorized-keys/emit", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleEmit })
 	ssh("POST", "/authorized-keys/verify", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyAuthorized })

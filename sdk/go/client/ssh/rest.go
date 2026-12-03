@@ -384,23 +384,15 @@ type restSigner struct {
 func (s *restSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server and returns the assembled
-// *ssh.Signature in the key's default format.
+// *ssh.Signature.
 func (s *restSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignWithAlgorithm(rand, data, "")
+	return s.SignContext(context.Background(), rand, data)
 }
 
-// SignWithAlgorithm forwards the digest and the requested SSH signature
-// algorithm (empty for the key's default, rsa-sha2-256/512 for RSA keys)
-// to the server, so a server-held RSA key never signs legacy ssh-rsa
-// when the peer asked for RSA-SHA2.
-func (s *restSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	return s.SignWithAlgorithmContext(context.Background(), rand, data, algorithm)
-}
-
-// SignWithAlgorithmContext is SignWithAlgorithm under ctx (ContextSigner).
-func (s *restSigner) SignWithAlgorithmContext(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+// SignContext is Sign under ctx.
+func (s *restSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
 	path := restKeyPath(s.scope, s.owner, s.name, "/sign")
-	req := restSignRequest{Digest: data, Algorithm: algorithm}
+	req := restSignRequest{Digest: data}
 	body, err := s.c.do(ctx, http.MethodPost, path, req)
 	if err != nil {
 		return nil, err
@@ -409,11 +401,11 @@ func (s *restSigner) SignWithAlgorithmContext(ctx context.Context, _ io.Reader, 
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, &ProtocolError{Message: "decode signature", Err: err}
 	}
-	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{
+	return &gossh.Signature{
 		Format: out.Format,
 		Blob:   out.Blob,
 		Rest:   out.Rest,
-	})
+	}, nil
 }
 
 // ----------------------------------------------------------------------------
@@ -511,15 +503,10 @@ func (a *restAuthorizedKeysClient) Add(ctx context.Context, req AddAuthorizedKey
 	return err
 }
 
-// Get calls GET /authorized-keys/{scope}/{owner}/{name}, or
-// GET /caller/authorized-keys/{scope}/{name} when owner is omitted: an
-// empty owner segment would not survive a front end that merges "//".
+// Get calls GET /authorized-keys/{scope}/{owner}/{name}.
 func (a *restAuthorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*AuthorizedEntry, error) {
 	path := fmt.Sprintf("/authorized-keys/%s/%s/%s",
 		url.PathEscape(scope), url.PathEscape(owner), url.PathEscape(name))
-	if owner == "" {
-		path = fmt.Sprintf("/caller/authorized-keys/%s/%s", url.PathEscape(scope), url.PathEscape(name))
-	}
 	body, err := a.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -614,12 +601,12 @@ func (s *restSessionClient) Dial(ctx context.Context, req SessionDialRequest) (S
 
 // Ensure the interface wiring is compile-time checked.
 var (
-	_ Client                = (*restClient)(nil)
-	_ KeysClient            = (*restKeysClient)(nil)
-	_ KnownHostsClient      = (*restKnownHostsClient)(nil)
-	_ AuthorizedKeysClient  = (*restAuthorizedKeysClient)(nil)
-	_ SessionClient         = (*restSessionClient)(nil)
-	_ gossh.AlgorithmSigner = (*restSigner)(nil)
+	_ Client               = (*restClient)(nil)
+	_ KeysClient           = (*restKeysClient)(nil)
+	_ KnownHostsClient     = (*restKnownHostsClient)(nil)
+	_ AuthorizedKeysClient = (*restAuthorizedKeysClient)(nil)
+	_ SessionClient        = (*restSessionClient)(nil)
+	_ gossh.Signer         = (*restSigner)(nil)
 )
 
 // Ensure errors referenced above are not accidentally dropped.

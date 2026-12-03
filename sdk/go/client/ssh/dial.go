@@ -100,7 +100,7 @@ func NewClientForServerContext(ctx context.Context, server string, opts ServerOp
 		if u.Scheme == "mcps" {
 			mcpOpts.TLSConfig = tlsCfg
 		}
-		return NewMCPContext(ctx, mcpOpts)
+		return newMCPContext(ctx, mcpOpts)
 	default:
 		return nil, &ProtocolError{Message: "unsupported server scheme: " + u.Scheme}
 	}

@@ -110,13 +110,13 @@ type MCPOptions struct {
 //
 // Returns *NilInputError when Addr is empty.
 func NewMCP(opts MCPOptions) (Client, error) {
-	return NewMCPContext(context.Background(), opts)
+	return newMCPContext(context.Background(), opts)
 }
 
-// NewMCPContext is NewMCP with the session initialisation and the
+// newMCPContext is NewMCP with the session initialisation and the
 // post-connect health probe bound by ctx: a server that accepts the
 // connection and never answers fails the constructor when ctx ends.
-func NewMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
+func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	if opts.Addr == "" {
 		return nil, &NilInputError{Field: "Addr"}
 	}
@@ -263,9 +263,6 @@ type mcpSignParams struct {
 	Owner  string `json:"owner"`
 	Name   string `json:"name"`
 	Digest []byte `json:"digest"`
-	// Algorithm is the SSH signature algorithm; empty means the key's
-	// default format.
-	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // mcpSignResult mirrors SSHSignResult / gossh.Signature fields.
@@ -446,34 +443,27 @@ func (s *mcpSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server and returns the assembled
 // gossh.Signature. The rand parameter is ignored — signing is
-// performed server-side, in the key's default format.
+// performed server-side.
 func (s *mcpSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignWithAlgorithm(rand, data, "")
+	return s.SignContext(context.Background(), rand, data)
 }
 
-// SignWithAlgorithm forwards the digest and the requested SSH signature
-// algorithm (empty for the key's default, rsa-sha2-256/512 for RSA keys).
-func (s *mcpSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	return s.SignWithAlgorithmContext(context.Background(), rand, data, algorithm)
-}
-
-// SignWithAlgorithmContext is SignWithAlgorithm under ctx (ContextSigner).
-func (s *mcpSigner) SignWithAlgorithmContext(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+// SignContext is Sign under ctx.
+func (s *mcpSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
 	var result mcpSignResult
 	if err := s.c.call(ctx, "ssh.keys.sign", mcpSignParams{
-		Scope:     s.scope,
-		Owner:     s.owner,
-		Name:      s.name,
-		Digest:    data,
-		Algorithm: algorithm,
+		Scope:  s.scope,
+		Owner:  s.owner,
+		Name:   s.name,
+		Digest: data,
 	}, &result); err != nil {
 		return nil, err
 	}
-	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{
+	return &gossh.Signature{
 		Format: result.Format,
 		Blob:   result.Blob,
 		Rest:   result.Rest,
-	})
+	}, nil
 }
 
 // ----------------------------------------------------------------------------
@@ -649,10 +639,10 @@ func (s *mcpSessionClient) Dial(ctx context.Context, req SessionDialRequest) (Se
 // ----------------------------------------------------------------------------
 
 var (
-	_ Client                = (*mcpClient)(nil)
-	_ KeysClient            = (*mcpKeysClient)(nil)
-	_ KnownHostsClient      = (*mcpKnownHostsClient)(nil)
-	_ AuthorizedKeysClient  = (*mcpAuthorizedKeysClient)(nil)
-	_ SessionClient         = (*mcpSessionClient)(nil)
-	_ gossh.AlgorithmSigner = (*mcpSigner)(nil)
+	_ Client               = (*mcpClient)(nil)
+	_ KeysClient           = (*mcpKeysClient)(nil)
+	_ KnownHostsClient     = (*mcpKnownHostsClient)(nil)
+	_ AuthorizedKeysClient = (*mcpAuthorizedKeysClient)(nil)
+	_ SessionClient        = (*mcpSessionClient)(nil)
+	_ gossh.Signer         = (*mcpSigner)(nil)
 )
