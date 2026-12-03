@@ -147,10 +147,14 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		uses[i] = keyUse{requested: item.KeyVersion, trial: decryptionAuthenticated(k.representative(), &transport.DecryptRequest{})}
 	}
 	// The audit event names the versions the ciphertexts were decrypted with;
-	// an item no version opens records the versions it selected.
+	// an item no version opens records the versions it selected. An item
+	// refused for its version is a denial of its own: it gets a deny event,
+	// and a batch whose every item is refused is denied as a whole.
 	results := make([]transport.DecryptBatchResult, len(req.Items))
 	run := func() (string, error) {
 		used := make([]uint32, 0, len(req.Items))
+		denials := make([]error, len(req.Items))
+		allDenied := len(req.Items) > 0
 		for i, item := range req.Items {
 			opened, err := decryptVersioned(ctx, k, &transport.DecryptRequest{
 				Backend:        req.Backend,
@@ -165,12 +169,28 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			})
 			if err != nil {
 				results[i].Error = err.Error()
+				if _, _, decided := keyUseDecision(err); decided {
+					denials[i] = err
+				} else {
+					allDenied = false
+				}
 				continue
 			}
+			allDenied = false
 			results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
 			used = append(used, opened.KeyVersion)
 		}
+		if allDenied {
+			return keyUseVersions(k, uses), denials[0]
+		}
 		for i, r := range results {
+			if denials[i] != nil {
+				outcome, reason, _ := keyUseDecision(denials[i])
+				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
+					return "", err
+				}
+				continue
+			}
 			if r.Error != "" {
 				used = append(used, uses[i].selected(k)...)
 			}
