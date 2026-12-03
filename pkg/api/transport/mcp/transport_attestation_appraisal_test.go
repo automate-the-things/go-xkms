@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -22,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // appraisalCalls returns one call per attestation appraisal method, keyed by
@@ -102,6 +105,25 @@ func TestAttestationAppraisal_ServerRefusal(t *testing.T) {
 	for tool, call := range appraisalCalls(context.Background(), tr) {
 		t.Run(tool, func(t *testing.T) { assert.ErrorContains(t, call(), "invalid name") })
 	}
+}
+
+// A quote the server refuses (a PCR outside the bank) reaches the caller
+// as appraisal.ErrEvidenceRefused, as on the REST and QUIC transports.
+func TestAttestationAppraisal_EvidenceRefusal(t *testing.T) {
+	refusal := &appraisal.EvidenceRefusedError{Check: appraisal.AppraisalCheckQuote, Cause: errors.New("PCR 31 is outside the 24-register bank")}
+	message := (&errs.Wrapped{Msg: appraisal.EvidenceRefusedCode + ": attestation.appraise", Err: refusal}).Error()
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		return jsonrpcResponse{ErrorText: message, Envelope: qrdbsdk.MCPCodeInvalidArgument}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+	_, err := tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
+	assert.ErrorIs(t, err, appraisal.ErrEvidenceRefused)
+	assert.ErrorContains(t, err, "PCR 31")
 }
 
 // TestAttestationAppraisal_NotConnected refuses every method before dialing.
