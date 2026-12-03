@@ -58,6 +58,11 @@ type TenantRouter struct {
 // parameter is missing.
 var ErrTenantRouterIncomplete = NewError("new tenant router", ErrInvalidRequest)
 
+// hostMismatchNamespace prefixes the decoy namespace of a request naming a
+// tenant other than its mapped host's, keeping it apart from every
+// unknown-tenant namespace (a bare tenant ID).
+const hostMismatchNamespace = "\x01host-mismatch\x00"
+
 // NewTenantRouter builds a router over the system relying party.
 func NewTenantRouter(p TenantRouterParams) (*TenantRouter, error) {
 	if p.System == nil || p.TenantExists == nil || p.Build == nil {
@@ -126,7 +131,10 @@ func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, erro
 func (r *TenantRouter) ForRequest(ctx context.Context, host, tenantID string) (*Service, error) {
 	if hostTenant, ok := r.system.config.TenantForHost(host); ok {
 		if tenantID != "" && tenantID != hostTenant {
-			return r.decoyFor(tenantID), nil
+			// Its own derivation and session namespace: reusing the
+			// unknown-tenant one would match the unmapped-host answer
+			// exactly when tenantID names no tenant, revealing which do.
+			return r.decoyFor(hostMismatchNamespace + hostTenant + "\x00" + tenantID), nil
 		}
 		return r.For(ctx, hostTenant)
 	}
