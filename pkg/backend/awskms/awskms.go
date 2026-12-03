@@ -36,6 +36,7 @@ import (
 	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
+	xscope "github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -197,7 +198,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For public key extensions, retrieve from KMS
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
-		keyID, err := b.getKeyID(ctx, keyName(attrs))
+		keyID, err := b.ownedKeyID(ctx, attrs)
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +257,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -379,7 +380,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +413,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -487,6 +488,32 @@ func (b *Backend) getKeyID(ctx context.Context, cn string) (string, error) {
 	}
 
 	return keyID, nil
+}
+
+// ownedKeyID resolves the AWS KMS key of attrs only when its owner is
+// established: the metadata recorded under the key's name must carry the
+// owner mark of attrs' tenant. A system key stored under that literal name
+// before the tenant encoding carries no mark and never resolves for a
+// tenant, and a tenant's key never falls back to a bare alias, whose owner
+// nothing records. A system key with no metadata keeps the alias fallback.
+func (b *Backend) ownedKeyID(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	name := keyName(attrs)
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, name)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) && !xscope.IsSystem(attrs.TenantID) {
+			return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN + ": no owner record for the tenant's key"}
+		}
+		return b.getKeyID(ctx, name)
+	}
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("corrupt metadata record for %s", name), Cause: err}
+	}
+	owner, _ := metadata[ownerField].(string)
+	if !backend.ProviderKeyOwnedBy(name, owner, attrs.TenantID) {
+		return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN + ": key carries no owner mark of its tenant"}
+	}
+	return b.getKeyID(ctx, name)
 }
 
 // rsaKeySpecs maps an RSA modulus size to the CreateKey KeySpec AWS KMS
@@ -672,7 +699,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// fault, an IAM/authorization denial) must not be conflated with "no
 	// key yet": getOrGenerateCAKey relies on that distinction to decide
 	// whether generating a replacement key is safe.
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +865,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -884,7 +911,7 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -922,7 +949,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -1106,7 +1133,7 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1248,7 +1275,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}

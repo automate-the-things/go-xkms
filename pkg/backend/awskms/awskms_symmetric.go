@@ -258,7 +258,7 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, keyName(attrs))
+	keyID, err := b.ownedKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
