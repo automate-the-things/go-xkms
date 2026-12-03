@@ -140,6 +140,21 @@ func TestAttestationAppraisalTools_MapErrors(t *testing.T) {
 	}
 }
 
+func TestAttestationAppraisalTools_NullAppraiseRequest(t *testing.T) {
+	s := newSigningKeyMCP(t)
+	var out map[string]any
+	err := invokeOIDC(t, s, "acme", "alice", "attestation.appraise", nil, &out)
+	var keyErr *KeyOpError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, ErrCodeInvalidParams, keyErr.Code)
+	assert.ErrorContains(t, err, "nil request")
+
+	// An empty evidence object is appraised (and refused), not taken for null.
+	err = invokeOIDC(t, s, "acme", "alice", "attestation.appraise", transport.AppraiseAttestationQuoteRequest{}, &out)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "nil request")
+}
+
 // TestAttestationAppraisalTools_WithoutAnAppraiser fails every tool as
 // unavailable when the server has no appraiser.
 func TestAttestationAppraisalTools_WithoutAnAppraiser(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -105,6 +106,29 @@ func TestAttestationAppraisal_ServerRefusal(t *testing.T) {
 	for tool, call := range appraisalCalls(context.Background(), tr) {
 		t.Run(tool, func(t *testing.T) { assert.ErrorContains(t, call(), "invalid name") })
 	}
+}
+
+func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) {
+	var appraised atomic.Bool
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		appraised.Store(true)
+		return jsonrpcResponse{Result: []byte(`{"verified":true}`)}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	_, err := tr.AppraiseAttestationQuote(context.Background(), nil)
+	assert.ErrorIs(t, err, appraisal.ErrNilRequest)
+	assert.False(t, appraised.Load(), "a nil request never reaches the server")
+
+	// An empty evidence object is a request: the server answers it.
+	_, err = tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{})
+	assert.NoError(t, err)
+	assert.True(t, appraised.Load())
 }
 
 // A quote the server refuses (a PCR outside the bank) reaches the caller
