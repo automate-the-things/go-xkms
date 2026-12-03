@@ -167,9 +167,10 @@ func TestKeyUseAudit_RecordsTheVersionUsed(t *testing.T) {
 	assert.Equal(t, "1", events[1].Details["version"], "verify naming version 1")
 }
 
-// TestKeyUseAudit_TrialRecordsTheCandidateVersions proves a request naming no
-// version records every enabled version it may be tried with.
-func TestKeyUseAudit_TrialRecordsTheCandidateVersions(t *testing.T) {
+// TestKeyUseAudit_TrialRecordsTheVersionUsed proves a request naming no
+// version records the version the verification actually used, not every
+// enabled version it may be tried with.
+func TestKeyUseAudit_TrialRecordsTheVersionUsed(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(rec)
@@ -184,7 +185,7 @@ func TestKeyUseAudit_TrialRecordsTheCandidateVersions(t *testing.T) {
 
 	events := keyUseEvents(rec, "signer")
 	require.Len(t, events, 2)
-	assert.Equal(t, "2,1", events[1].Details["version"])
+	assert.Equal(t, "1", events[1].Details["version"], "the old signature verifies under version 1")
 }
 
 // TestKeyUseAudit_NoSinkFailsTheUse pins that a gated use with no audit sink
@@ -222,7 +223,7 @@ func TestKeyUseAudit_NoPolicyStoreNoSinkFailsTheUse(t *testing.T) {
 }
 
 // TestKeyUseAudit_BatchRecordsTheItemVersions pins that a batch decryption
-// records only the versions its items select.
+// records only the versions its items were decrypted with.
 func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc := admissionService(t)
@@ -245,7 +246,9 @@ func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
 		want  string
 	}{
 		{"explicit", []transport.DecryptBatchItem{v1, v1}, "1"},
-		{"mixed", []transport.DecryptBatchItem{v1, unnamed}, "1,2"},
+		// Both ciphertexts were sealed under version 1, so a trial of the
+		// unnamed one also decrypts with version 1.
+		{"mixed", []transport.DecryptBatchItem{v1, unnamed}, "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(keyUseEvents(rec, "aead"))
