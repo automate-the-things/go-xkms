@@ -278,10 +278,26 @@ func (k *restKeysClient) Import(ctx context.Context, req ImportRequest, provider
 	return &out, nil
 }
 
+// CallerOwner is the owner path segment of a key lookup, public-key
+// export or sign route whose owner was omitted: the server resolves it to
+// the caller. An empty segment ("/keys/user//laptop") does not survive a
+// proxy that merges slashes, so an omitted owner travels as this marker.
+// Key writes and removals never use it: they need an explicit owner.
+const CallerOwner = "~"
+
+// restOwnerSegment returns the escaped owner path segment of a lookup or
+// sign route: the explicit owner, or CallerOwner when it is omitted.
+func restOwnerSegment(owner string) string {
+	if owner == "" {
+		return CallerOwner
+	}
+	return url.PathEscape(owner)
+}
+
 // Get calls GET /keys/{scope}/{owner}/{name}.
 func (k *restKeysClient) Get(ctx context.Context, req GetKeyRequest) (*Key, error) {
 	path := fmt.Sprintf("/keys/%s/%s/%s",
-		url.PathEscape(req.Scope), url.PathEscape(req.Owner), url.PathEscape(req.Name))
+		url.PathEscape(req.Scope), restOwnerSegment(req.Owner), url.PathEscape(req.Name))
 	body, err := k.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -324,7 +340,7 @@ func (k *restKeysClient) Delete(ctx context.Context, req DeleteKeyRequest) error
 // ExportPublic calls GET /keys/{scope}/{owner}/{name}/public.
 func (k *restKeysClient) ExportPublic(ctx context.Context, req ExportRequest) (*PublicKey, error) {
 	path := fmt.Sprintf("/keys/%s/%s/%s/public",
-		url.PathEscape(req.Scope), url.PathEscape(req.Owner), url.PathEscape(req.Name))
+		url.PathEscape(req.Scope), restOwnerSegment(req.Owner), url.PathEscape(req.Name))
 	body, err := k.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -383,7 +399,7 @@ func (s *restSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error)
 // when the peer asked for RSA-SHA2.
 func (s *restSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
 	path := fmt.Sprintf("/keys/%s/%s/%s/sign",
-		url.PathEscape(s.scope), url.PathEscape(s.owner), url.PathEscape(s.name))
+		url.PathEscape(s.scope), restOwnerSegment(s.owner), url.PathEscape(s.name))
 	req := restSignRequest{Digest: data, Algorithm: algorithm}
 	body, err := s.c.do(context.Background(), http.MethodPost, path, req)
 	if err != nil {
