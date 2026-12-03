@@ -232,7 +232,14 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 // admitKeyUses is admitKeyUse for a request carrying several uses, such as a
 // batch; with no policy store the use is an implicit allow, still audited.
 func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, uses []keyUse, sizes ...uint64) error {
-	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, uses) }, nil, nil, sizes...)
+	// A single use of a known version (the current one, or the one it
+	// names) resolves that version inside the decision: one whose material
+	// is unavailable is a denial, never an allow the caller then fails.
+	var known *keyUse
+	if len(uses) == 1 && !uses[0].trial && !uses[0].inDecision {
+		known = &uses[0]
+	}
+	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, uses) }, known, nil, sizes...)
 }
 
 // keyUseRun is the operation a gated use runs once it is allowed. It reports
@@ -266,7 +273,7 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 	// persisted, so a use that cannot be recorded never reaches the backend.
 	var after keyUseRun
 	finish := func(decision error) (bool, error) {
-		if decision == nil && known != nil && run != nil {
+		if decision == nil && known != nil {
 			// The version is resolved inside the decision: one that is
 			// unavailable is a denial, before anything runs.
 			if v, err := known.version(k); err != nil {
