@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"crypto/fips140"
 	"crypto/rand"
@@ -48,7 +47,7 @@ func singleUseRepositorySigner(t *testing.T, algorithm string) crypto.Signer {
 	} else {
 		req.Curve = "P-256"
 	}
-	_, err = svc.GenerateKey(context.Background(), req)
+	_, err = svc.GenerateKey(ctxFor("tenant-a"), req)
 	require.NoError(t, err)
 	_, err = appraiser.SetSigningKeyBinding(ctx, "tenant-a", &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-key", Backend: "software"})
 	require.NoError(t, err)
