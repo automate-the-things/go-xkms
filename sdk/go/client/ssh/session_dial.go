@@ -15,9 +15,9 @@ package ssh
 
 import (
 	"context"
-	"strings"
 	"time"
 
+	pkgscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	pkgsession "github.com/jeremyhahn/go-xkms/pkg/ssh/session"
 )
 
@@ -50,10 +50,17 @@ import (
 // caller. Any other pin scope without an owner is refused, because an
 // ownerless read would list every visible owner's pins.
 func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope, owner string, err error) {
-	ks := normalizeScope(keyScope)
-	hs := normalizeScope(hostScope)
-	if hs == "" {
-		hs = ks
+	ks, err := parseSuppliedScope(keyScope)
+	if err != nil {
+		return "", "", err
+	}
+	// Only an empty string is an omitted host-key scope; anything else
+	// supplied, whitespace included, must parse.
+	hs := ks
+	if hostScope != "" {
+		if hs, err = parseSuppliedScope(hostScope); err != nil {
+			return "", "", err
+		}
 	}
 	if hostOwner != "" {
 		return hs, hostOwner, nil
@@ -67,8 +74,17 @@ func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope
 	return hs, hostOwner, nil
 }
 
-func normalizeScope(scope string) string {
-	return strings.ToLower(strings.TrimSpace(scope))
+// parseSuppliedScope parses a scope with the shared parser; the empty
+// string stays empty (omitted).
+func parseSuppliedScope(s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	sc, err := pkgscope.Parse(s)
+	if err != nil {
+		return "", &InvalidScopeError{Value: s}
+	}
+	return string(sc), nil
 }
 
 func dialNetworkSession(ctx context.Context, keys KeysClient, hosts KnownHostsClient, req SessionDialRequest) (Session, error) {
