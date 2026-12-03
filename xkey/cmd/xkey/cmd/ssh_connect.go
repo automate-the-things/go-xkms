@@ -454,8 +454,9 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 		keySource = "local"
 	}
 	// A server profile stores no owner unless given, so a later connect
-	// or console lets the server resolve the caller.
-	keyOwner = defaultSSHKeyOwner(keyOwner, keySource == "local")
+	// or console lets the server resolve the caller. The local store
+	// (local key source, or no xkmsd server) has no caller: "local".
+	keyOwner = defaultSSHKeyOwner(keyOwner, keySource == "local" || !sshTargetsServer(cmd))
 
 	store, closeStore, err := xkeyProfileStore()
 	if err != nil {
