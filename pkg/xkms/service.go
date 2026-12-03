@@ -1699,11 +1699,21 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 		return &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
-	if err != nil {
-		return err
+	if opts == nil {
+		opts = &types.VerifyOpts{Hash: crypto.SHA256}
 	}
+	// A signature names no key version: every enabled version is tried,
+	// newest first, and the event names the one that verified. Only the
+	// signing version's public key passes the check.
+	return gateHelperKeyUse(ctx, kid, keypolicy.OpVerify, helperTrial, func(b Backend, attrs *types.KeyAttributes) error {
+		vopts := *opts
+		return verifyHelperWith(ctx, b, attrs, data, signature, &vopts)
+	})
+}
 
+// verifyHelperWith checks signature over data with the public half of the key
+// version attrs names.
+func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, data, signature []byte, opts *types.VerifyOpts) error {
 	privKey, err := b.GetKey(ctx, attrs)
 	if err != nil {
 		return &ErrKeyOperation{Operation: "get key", Err: err}
@@ -1716,9 +1726,6 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 		return ErrKeySigningNotSupported
 	}
 
-	if opts == nil {
-		opts = &types.VerifyOpts{Hash: crypto.SHA256}
-	}
 	if opts.IntegrityCheck {
 		// The store's Checksum keys its lookup by KeyAttributes.CN; the
 		// caller names the key through kid, not through opts, so attrs
@@ -2060,7 +2067,7 @@ func ExportKey(ctx context.Context, kid string, algorithm backend.WrappingAlgori
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, attrs, err := getBackendForKID(kid)
+	b, _, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
@@ -2073,16 +2080,23 @@ func ExportKey(ctx context.Context, kid string, algorithm backend.WrappingAlgori
 		}
 	}
 
-	// attrs is reconstructed purely from the kid string, so its Exportable is
-	// always the zero value; the backend's ExportKey refuses on exactly that
-	// field. Load the stored record so a key generated with Exportable: true
-	// exports (#925).
-	storedAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
+	// The export is of the current version, gated and audited as the
+	// service's own export is.
+	var wrapped *backend.WrappedKeyMaterial
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+		// Load the stored record so a key generated with Exportable: true
+		// exports (#925): the backend's ExportKey refuses on that field.
+		storedAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
+		if err != nil {
+			return err
+		}
+		wrapped, err = exporter.ExportKey(ctx, storedAttrs, algorithm)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	return exporter.ExportKey(ctx, storedAttrs, algorithm)
+	return wrapped, nil
 }
 
 // ========================================================================
@@ -2104,16 +2118,7 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		return &ErrBackendNameValidation{Err: err}
 	}
 
-	sourceB, sourceAttrs, err := getBackendForKID(sourceKID)
-	if err != nil {
-		return &ErrCopyKeyBackend{Role: "source", Err: err}
-	}
-
-	// sourceAttrs is reconstructed purely from sourceKID, so its Exportable is
-	// always the zero value; ExportKeyTo below refuses on exactly that field.
-	// Load the source backend's own record so a key generated with
-	// Exportable: true copies (#925).
-	sourceAttrs, err = loadStoredKeyAttrs(ctx, sourceB, sourceAttrs.CN)
+	sourceB, _, err := getBackendForKID(sourceKID)
 	if err != nil {
 		return &ErrCopyKeyBackend{Role: "source", Err: err}
 	}
@@ -2139,14 +2144,40 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		}
 	}
 
-	if destAttrs == nil {
-		destAttrs = sourceAttrs
+	// The copy is of the source key's current version, gated and audited as
+	// an export of it. The destination key is created only once the use's
+	// audit event is written, so a use that cannot be audited leaves no
+	// copy behind.
+	var wrappedKey *backend.WrappedKeyMaterial
+	err = gateHelperKeyUse(ctx, sourceKID, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
+		// Load the source backend's own record so a key generated with
+		// Exportable: true copies (#925): ExportKeyTo refuses on that field.
+		sourceAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
+		if err != nil {
+			return &ErrCopyKeyBackend{Role: "source", Err: err}
+		}
+		if destAttrs == nil {
+			destAttrs = sourceAttrs
+		}
+		wrappedKey, err = exportForCopy(ctx, sourceExporter, destImporter, sourceAttrs, destAttrs)
+		return err
+	})
+	if errors.Is(err, backend.ErrKeyNotFound) && !errors.As(err, new(*ErrCopyKeyBackend)) {
+		return &ErrCopyKeyBackend{Role: "source", Err: err}
 	}
+	if err != nil {
+		return err
+	}
+	return destImporter.ImportKey(ctx, destAttrs, wrappedKey)
+}
 
+// exportForCopy wraps the source key sourceAttrs names under the
+// destination's own import parameters for destAttrs.
+func exportForCopy(ctx context.Context, sourceExporter keyExporter, destImporter keyImporter, sourceAttrs, destAttrs *types.KeyAttributes) (*backend.WrappedKeyMaterial, error) {
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	importParams, err := destImporter.GetImportParameters(ctx, destAttrs, algorithm)
 	if err != nil {
-		return &ErrImportExportOperation{Operation: "get import parameters", Err: err}
+		return nil, &ErrImportExportOperation{Operation: "get import parameters", Err: err}
 	}
 
 	// The material is wrapped for the DESTINATION's own import parameters via
@@ -2159,10 +2190,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	// unwrap failed for every backend that honours its tokens (go-xkms#154).
 	wrappedKey, err := sourceExporter.ExportKeyTo(ctx, sourceAttrs, importParams)
 	if err != nil {
-		return &ErrImportExportOperation{Operation: "export key", Err: err}
+		return nil, &ErrImportExportOperation{Operation: "export key", Err: err}
 	}
-
-	return destImporter.ImportKey(ctx, destAttrs, wrappedKey)
+	return wrappedKey, nil
 }
 
 // ========================================================================
