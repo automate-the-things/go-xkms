@@ -244,6 +244,12 @@ func (r *Record) Empty() bool {
 // checked, then an authenticated encryption of n bytes is checked against
 // the usage limits.
 func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) error {
+	return r.CheckMetered(principal, op, CountsTowardSafety(op), n, now)
+}
+
+// CheckMetered is Check for a use whose mechanism the caller knows: the
+// safety limit applies only when metered, an AEAD invocation of the key.
+func (r *Record) CheckMetered(principal string, op Operation, metered bool, n uint64, now time.Time) error {
 	if status := r.EffectiveStatus(); status != StatusEnabled {
 		return &KeyUnavailableError{KeyID: r.KeyID, Status: status}
 	}
@@ -252,7 +258,7 @@ func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) 
 			return &PolicyDeniedError{KeyID: r.KeyID, Operation: op, Reason: reason}
 		}
 	}
-	if r.Safety != nil && countsTowardSafety(op) {
+	if r.Safety != nil && metered {
 		ops, bytes := r.Usage.SafetyOperations(), r.Usage.SafetyBytes()
 		if r.Safety.MaxOperations > 0 && ops >= r.Safety.MaxOperations {
 			return &SafetyLimitError{KeyID: r.KeyID, Limit: "operations"}
@@ -287,12 +293,18 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 
 // Use records one use of the key for op over n bytes at now.
 func (r *Record) Use(op Operation, n uint64, now time.Time) {
+	r.UseMetered(op, CountsTowardSafety(op), n, now)
+}
+
+// UseMetered is Use for a use whose mechanism the caller knows: only a
+// metered use, an AEAD invocation, counts toward the safety counters.
+func (r *Record) UseMetered(op Operation, metered bool, n uint64, now time.Time) {
 	r.Usage.Uses++
 	if r.OperationCounts == nil {
 		r.OperationCounts = make(map[Operation]uint64)
 	}
 	r.OperationCounts[op]++
-	if countsTowardSafety(op) {
+	if metered {
 		r.Usage.Operations++
 		r.Usage.Bytes += n
 	}
@@ -315,11 +327,11 @@ func (r *Record) Material(v uint32) bool {
 	return true
 }
 
-// countsTowardSafety reports whether op invokes the authenticated
+// CountsTowardSafety reports whether op invokes the authenticated
 // encryption function the usage limits bound: encrypting and wrapping do,
 // decrypting does not (NIST SP 800-38D §8.3 counts invocations of the
 // authenticated encryption function).
-func countsTowardSafety(op Operation) bool {
+func CountsTowardSafety(op Operation) bool {
 	return op == OpEncrypt || op == OpWrapKey
 }
 

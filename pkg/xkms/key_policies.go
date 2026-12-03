@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // ErrKeyPoliciesNotConfigured is returned by the key management operations
@@ -135,6 +136,21 @@ func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*k
 // resolve k again to its newest version, so a caller reads k's version
 // (k.current) only after admitKey returns.
 func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
+	return s.admitKeyUse(ctx, k, op, keypolicy.CountsTowardSafety(op) && aeadKey(k), sizes...)
+}
+
+// aeadKey reports whether k is a symmetric AEAD key, the only kind whose
+// encryptions are AEAD invocations its safety limit counts.
+func aeadKey(k *versionedKey) bool {
+	rep := k.representative()
+	_, aead := symmetricKeyAlgorithms[rep.SymmetricAlgorithm]
+	return aead && rep.KeyType != types.KeyTypeHMAC
+}
+
+// admitKeyUse is admitKey for a use whose mechanism the caller knows:
+// metered says whether it is an AEAD invocation the safety limit counts.
+// An RSA-OAEP or AES-CBC encryption is a use of the key, not a metered one.
+func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, metered bool, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -191,10 +207,10 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 			rotationReconciled(rec, now)
 		}
 		for _, n := range sizes {
-			if err := rec.Check(principal, op, n, now); err != nil {
+			if err := rec.CheckMetered(principal, op, metered, n, now); err != nil {
 				return err
 			}
-			rec.Use(op, n, now)
+			rec.UseMetered(op, metered, n, now)
 		}
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {

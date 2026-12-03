@@ -519,7 +519,7 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, err
 	}
 	algorithm := k.representative().SymmetricAlgorithm
-	if _, aead := symmetricKeyAlgorithms[algorithm]; !aead || k.representative().KeyType == types.KeyTypeHMAC {
+	if !aeadKey(k) {
 		return nil, &KeyKindError{KeyID: k.keyID, Operation: "usage limits", Reason: "usage limits apply to symmetric AEAD keys"}
 	}
 	if isAESGCM(algorithm) && req.MaxOperations > keypolicy.MaxGCMInvocations {
