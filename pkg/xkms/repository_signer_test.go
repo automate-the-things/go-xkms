@@ -179,6 +179,10 @@ func TestOpaqueSigner_SignsPKCS1v15With(t *testing.T) {
 		"per-operation hash on software": {rsaKey.Public(), x509.SHA512WithRSA, types.StoreSoftware, crypto.SHA256, true},
 		"per-operation hash on AWS KMS":  {rsaKey.Public(), x509.SHA384WithRSA, types.StoreAWSKMS, crypto.SHA256, true},
 		"non-RSA key":                    {ecKey.Public(), x509.ECDSAWithSHA512, types.StoreGCPKMS, crypto.SHA256, true},
+		// A TPM key's scheme, hash included, is fixed in its public area.
+		"TPM fixed SHA-384 asked SHA-256": {rsaKey.Public(), x509.SHA384WithRSA, types.StoreTPM2, crypto.SHA256, false},
+		"TPM fixed SHA-384 asked SHA-384": {rsaKey.Public(), x509.SHA384WithRSA, types.StoreTPM2, crypto.SHA384, true},
+		"TPM without a fixed scheme":      {rsaKey.Public(), x509.UnknownSignatureAlgorithm, types.StoreTPM2, crypto.SHA256, true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
