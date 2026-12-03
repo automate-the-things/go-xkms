@@ -92,11 +92,9 @@ type SignReleaseCoRIMRequest struct {
 	// is the tenant's release key unless a binding names another.
 	Repository string `json:"repository"`
 
-	// CoRIM is the CBOR encoding of the unsigned CoRIM.
+	// CoRIM is the CBOR encoding of the unsigned CoRIM. It is signed under
+	// the repository's name.
 	CoRIM []byte `json:"corim"`
-
-	// SignerName is the corim-meta signer name. Empty means Repository.
-	SignerName string `json:"signer_name,omitempty"`
 }
 
 // SignReleaseCoRIMResponse carries the signed CoRIM and the key that signed it.

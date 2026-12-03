@@ -44,7 +44,7 @@ the sdk/go client method named below; `-o json` prints the response as JSON.
 
 | Verb | Usage | Client call | Permission |
 |---|---|---|---|
-| sign | `xkmsctl key signing-key sign <repository> <corim-file> [--signer <name>] [--out <file>]` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
+| sign | `xkmsctl key signing-key sign <repository> <corim-file> [--out <file>]` | `SignReleaseCoRIM` | `attestation_signing_keys:sign` |
 | set | `xkmsctl key signing-key set <repository> <key-id> [--key-backend <b>]` | `SetSigningKeyBinding` | `attestation_signing_keys:bind` |
 | get | `xkmsctl key signing-key get <repository>` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
 | list | `xkmsctl key signing-key list` | `ListSigningKeyBindings` | `attestation_signing_keys:list` |
@@ -54,7 +54,7 @@ the sdk/go client method named below; `-o json` prints the response as JSON.
 `sign` sends the unsigned CoRIM to the server, which signs it (COSE_Sign1)
 with the key `resolve` names. With `--out` it writes the signed CoRIM to that
 file (mode 0600); without it, it prints the key id and the signed CoRIM in
-base64 (`printReleaseCoRIM`). `--signer` sets the corim-meta signer name and
-defaults to the repository. `set` without `--key-backend` binds the key on the
+base64 (`printReleaseCoRIM`). The corim-meta signer name is always the
+repository; the caller cannot name another signer. `set` without `--key-backend` binds the key on the
 tenant's default backend. `resolve` marks the release key when the repository
 has no binding (`printSigningKeyResolution`).
