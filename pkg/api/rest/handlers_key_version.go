@@ -35,8 +35,8 @@ import (
 //	POST /api/v1/keys/rotate-all                         rotate every key of a tenant
 //
 // Each names its key's backend with the "backend" query parameter, as the
-// other key routes do, and acts in the caller's tenant. rotate-all refuses a body
-// tenant_id that differs from the caller's tenant. Responses are the pkg/api/transport types.
+// other key routes do, and acts in the caller's tenant. rotate-all answers a body
+// tenant_id that differs from the caller's tenant as an unknown tenant (404). Responses are the pkg/api/transport types.
 
 // keyVersionTarget reads the key ID and backend every per-key version route
 // names, writing the 400 for a missing one.
@@ -140,8 +140,10 @@ func (h *HandlerContext) RotateScopeKeysHandler(w http.ResponseWriter, r *http.R
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
-	if body.TenantID != "" && body.TenantID != callerTenantID(r.Context()) {
-		writeError(w, ErrForbidden, http.StatusForbidden)
+	// A foreign tenant gets the unknown-tenant 404, as before the field went
+	// (docs/multi-tenancy/engineering.md), and nothing is rotated.
+	if err := xkms.RefuseLegacyTenant(r.Context(), "rotate scope keys", body.TenantID); err != nil {
+		mapKeyOpError(w, err)
 		return
 	}
 	if h.xkmsService == nil {
