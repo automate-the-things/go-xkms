@@ -334,8 +334,13 @@ func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnT
 // never a client. Only qrdbsdk.ErrTenantMissing reads as an unknown tenant,
 // which the router answers with the decoy; any other failure is returned.
 func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string) (bool, error) {
-	if s.tenantService == nil || tenantID == "" {
+	if tenantID == "" {
 		return false, nil
+	}
+	// No directory means existence is unknown, not "absent": answering
+	// false would decoy every real tenant's login, so fail closed.
+	if s.tenantService == nil {
+		return false, ErrTenantServiceNotConfigured
 	}
 	info, err := s.tenantService.GetTenant(ctx, tenantID)
 	if err != nil {
