@@ -166,14 +166,6 @@ func AutoInitialize(config *AutoConfig) error {
 	})
 }
 
-// NewInMemoryKeyUseAudit returns an in-memory go-qrdb audit ring buffer of
-// DefaultKeyUseAuditRingCapacity events. It is for a host that chooses to
-// keep its key-use audit trail in process; the library never installs it on
-// its own.
-func NewInMemoryKeyUseAudit() qrdbsdk.NodeAuditLogger {
-	return qrdbsdk.NewAuditRingBuffer(DefaultKeyUseAuditRingCapacity)
-}
-
 // createCertStorage creates the certificate storage backend: a key-prefixed
 // "certs/" view over ds (see storage.NewPrefixBackend) when a Datastore is
 // supplied, otherwise in-memory.

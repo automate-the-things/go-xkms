@@ -41,8 +41,9 @@ type EmbeddedServiceConfig struct {
 	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
 	// written to, supplied by the host. When nil, none is installed and every
 	// key use fails closed with ErrKeyUseAuditNotConfigured; a key use never
-	// runs unaudited. A host that keeps its trail in process passes
-	// NewInMemoryKeyUseAudit().
+	// runs unaudited. A host that keeps its trail in process passes a go-qrdb
+	// ring buffer (qrdbsdk.NewAuditRingBuffer); one that keeps it past the
+	// process passes qrdbsdk.NewAuditFileLogger.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 

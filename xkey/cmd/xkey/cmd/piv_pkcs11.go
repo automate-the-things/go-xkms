@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -89,7 +90,7 @@ func ensurePKCS11Backend(cfg *PIVConfig, logger *slog.Logger) error {
 	}
 
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		KeyUseAudit:    xkms.NewInMemoryKeyUseAudit(),
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity),
 		DefaultBackend: string(xkms.BackendPKCS11),
 		BackendConfigs: map[xkms.ServiceBackendType]map[string]interface{}{
 			xkms.BackendPKCS11: backendConfig,

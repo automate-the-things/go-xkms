@@ -1399,7 +1399,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
-		KeyUseAudit:    xkmssdk.NewInMemoryKeyUseAudit(),
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(xkmssdk.DefaultKeyUseAuditRingCapacity),
 		Datastore:      ds,
 		DefaultBackend: "software",
 		BackendConfigs: backendConfigs,
