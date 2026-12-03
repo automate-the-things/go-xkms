@@ -441,6 +441,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	if err := os.WriteFile(filepath.Join(workDir, MatrixKeyMaterialFile), material, 0o600); err != nil {
 		t.Fatalf("write key material: %v", err)
 	}
+	if err := SeedTLSCertificates(workDir); err != nil {
+		t.Fatalf("seed TLS certificates: %v", err)
+	}
 
 	// Commands that passed in this run; a SetupSteps command runs only after
 	// all its steps passed.
@@ -479,6 +482,13 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			}
 			if result.Passed && cmd.VerifyOutput != nil {
 				if err := cmd.VerifyOutput(workDir); err != nil {
+					result.Passed = false
+					result.Message = fmt.Sprintf("output check: %v", err)
+					t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, result.Message)
+				}
+			}
+			if result.Passed && cmd.VerifyStdout != nil {
+				if err := cmd.VerifyStdout(workDir, result.Stdout); err != nil {
 					result.Passed = false
 					result.Message = fmt.Sprintf("output check: %v", err)
 					t.Errorf("(%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, result.Message)
@@ -610,6 +620,7 @@ func uniqueKeyIDs(runID int64) map[string]string {
 		"test-reimported-exportable": fmt.Sprintf("test-reimported-exportable-%d", runID),
 		"it-tpm2-policy-key":         fmt.Sprintf("it-tpm2-policy-key-%d", runID),
 		matrixSSHKey:                 fmt.Sprintf("%s-%d", matrixSSHKey, runID),
+		matrixTLSKey:                 fmt.Sprintf("%s-%d", matrixTLSKey, runID),
 	}
 }
 
