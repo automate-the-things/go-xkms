@@ -2213,8 +2213,16 @@ interface SSHImportKeyRequest {
 }
 /** Mirrors pkg/api/rest/handlers_ssh.go restSignRequestDTO. */
 interface SSHSignRequest {
-    /** base64-encoded digest bytes */
+    /**
+     * base64-encoded message bytes, exactly as the peer will pass them to
+     * ssh.PublicKey.Verify; the signer hashes them itself for rsa-sha2-*.
+     */
     digest: Base64;
+    /**
+     * Optional SSH signature algorithm (e.g. 'rsa-sha2-256', 'rsa-sha2-512');
+     * omitted selects the key's default.
+     */
+    algorithm?: string;
 }
 /** Mirrors pkg/api/rest/handlers_ssh.go restSignResponseDTO. */
 interface SSHSignResponse {
