@@ -138,11 +138,11 @@ func TestSigningKeyCLI_EveryTransport(t *testing.T) {
 // CoRIM with pub, the public key of the key the repository resolves to.
 func signAndVerify(t *testing.T, run func(args ...string) string, repo, corimFile string, pub crypto.PublicKey) {
 	t.Helper()
-	outFile := filepath.Join(t.TempDir(), "corim.signed.cbor")
-	run("sign", repo, corimFile, "--out", outFile)
-	signed, err := os.ReadFile(outFile)
-	require.NoError(t, err)
-	m, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: pub})
+	// The harness asks for JSON: the signed CoRIM is the response's
+	// signed_corim field on stdout.
+	resp := decodeJSON[appraisal.SignReleaseCoRIMResponse](t, run("sign", repo, corimFile))
+	require.NotEmpty(t, resp.SignedCoRIM)
+	m, err := refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: pub})
 	require.NoError(t, err, "the signed CoRIM verifies with the resolved key")
 	assert.Equal(t, repo, m.Signer)
 }
