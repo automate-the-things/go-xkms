@@ -841,6 +841,11 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		KeyAttributes: scope.bind(s.attrs),
 		Backend:       scope.keys,
 	}
+	// A caller asking for RSA-PSS per operation does so with rsa.PSSOptions;
+	// pass it on so the TPM signs with the PSS scheme it asked for.
+	if pss, ok := opts.(*rsa.PSSOptions); ok && pss != nil {
+		signerOpts.PSSOptions = pss
+	}
 
 	// Sign using TPM
 	signature, err := scope.tpm.Sign(rand, digest, signerOpts)
