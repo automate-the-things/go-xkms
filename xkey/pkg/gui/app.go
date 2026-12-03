@@ -3262,10 +3262,11 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	if !a.startDataDirServices() {
 		// The audit store did not start: never leave an auto-unsealed
 		// barrier open behind an unlocked app with in-memory auditing
-		// only. Seal it again, as a failed post-unseal hook does, and
-		// keep the app locked.
+		// only. Seal and drop it, as a failed post-unseal hook does, so
+		// a later manual unlock takes the full unseal path and retries
+		// the data directory start; keep the app locked.
 		if autoUnsealed && a.barrierService.IsUnsealed() {
-			if err := a.barrierService.Seal(); err != nil {
+			if err := a.barrierService.Release(); err != nil {
 				a.log.Error("failed to seal the barrier after audit start failed", "error", err)
 			}
 			a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
