@@ -426,6 +426,37 @@ func TestVerifier_EndorsementStoresOnlyTheCertificate(t *testing.T) {
 	t.Fatal("plain certificate not listed")
 }
 
+// TestVerifier_AppraiseQuoteBoundsPCRSet checks that the shared appraisal
+// path refuses a PCR set larger than a TPM's bank or naming an index outside
+// it, before any copy or diagnostic is built from it.
+func TestVerifier_AppraiseQuoteBoundsPCRSet(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	value := make([]byte, sha256.Size)
+	oversized := make(map[uint32][]byte, 4096)
+	for i := uint32(0); i < 4096; i++ {
+		oversized[i] = value
+	}
+	cases := map[string]map[uint32][]byte{
+		"oversized":    oversized,
+		"out of range": {0: value, 1 << 30: value},
+	}
+	for name, pcrs := range cases {
+		_, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(),
+			Nonce:            []byte("n"),
+			PCRs:             pcrs,
+			ReferenceValues:  "golden",
+		})
+		if !errors.Is(err, ErrEvidenceRefused) {
+			t.Fatalf("%s: %v, want %v", name, err, ErrEvidenceRefused)
+		}
+		if len(err.Error()) > 512 {
+			t.Fatalf("%s: diagnostic is %d bytes", name, len(err.Error()))
+		}
+	}
+}
+
 func TestVerifier_RecordsListGetDeleteAndTenancy(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)
