@@ -104,8 +104,8 @@ func TestSSHREST_OmittedOwnerThroughSDKTransport(t *testing.T) {
 	require.NoError(t, stored.Verify(data, sig), "remote signature verifies with alice's generated key")
 
 	paths := mw.admitted()
-	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user/~/laptop/public")
-	assert.Contains(t, paths, "/xkms/v1/ssh/keys/user/~/laptop/sign")
+	assert.Contains(t, paths, "/xkms/v1/ssh/caller/keys/user/laptop/public")
+	assert.Contains(t, paths, "/xkms/v1/ssh/caller/keys/user/laptop/sign")
 
 	// An omitted owner never reaches another caller's key.
 	_, err = alice.Keys().ExportPublic(ctx, sdkssh.ExportRequest{Scope: "user", Name: "bob-key"})

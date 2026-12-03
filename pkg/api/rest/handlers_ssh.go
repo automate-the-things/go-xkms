@@ -87,6 +87,10 @@ func (h *SSHHandlers) Register(r chi.Router) {
 		r.Delete("/keys/{scope}/{owner}/{name}", h.handleDeleteKey)
 		r.Get("/keys/{scope}/{owner}/{name}/public", h.handleExportPublic)
 		r.Post("/keys/{scope}/{owner}/{name}/sign", h.handleSign)
+		// An omitted owner: a route shape no owner segment can produce.
+		r.Get("/caller/keys/{scope}/{name}", h.handleGetKey)
+		r.Get("/caller/keys/{scope}/{name}/public", h.handleExportPublic)
+		r.Post("/caller/keys/{scope}/{name}/sign", h.handleSign)
 
 		r.Post("/known-hosts", h.handleAddKnownHost)
 		r.Get("/known-hosts", h.handleListKnownHosts)
@@ -255,15 +259,11 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 // persistent variant happens when the SDK surfaces it (tracked by a
 // follow-up item).
 // keyLookupOwner returns the owner of a key lookup, export or sign route.
-// The sdkssh.CallerOwner segment stands for an omitted owner, which the
-// client below resolves to the caller; any other segment is the explicit
-// owner. Removals read the raw segment, so the marker never removes a key.
+// The caller routes (/caller/keys/...) carry no owner segment: the owner
+// is omitted and the client below resolves it to the caller. Every owner
+// segment, "~" included, is an explicit owner.
 func keyLookupOwner(r *http.Request) string {
-	owner := chi.URLParam(r, "owner")
-	if owner == sdkssh.CallerOwner {
-		return ""
-	}
-	return owner
+	return chi.URLParam(r, "owner")
 }
 
 func (h *SSHHandlers) openPersistentSigner(ctx context.Context, scope, owner, name string) (gossh.Signer, func(), error) {
