@@ -24,14 +24,7 @@ func TestShort_dir_name_is_short(t *testing.T) {
 }
 
 func TestShort_unix_socket_binds_under_a_deep_TMPDIR(t *testing.T) {
-	deep := filepath.Join(os.TempDir(), "a-deep-runner-work-directory-like-home-runner-_work-_temp-"+strings.Repeat("x", 40))
-	if len(deep) <= 80 {
-		t.Fatalf("deep TMPDIR %q is only %d bytes", deep, len(deep))
-	}
-	if err := os.MkdirAll(deep, 0o700); err != nil {
-		t.Fatalf("creating deep TMPDIR: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(deep) })
+	deep := deepTempDir(t, deepTMPDIRPrefix, 80)
 	t.Setenv("TMPDIR", deep)
 
 	var short string
@@ -77,14 +70,7 @@ func TestShort_unix_socket_binds_under_a_deep_TMPDIR(t *testing.T) {
 // t.TempDir() uses GOTMPDIR before TMPDIR, so a deep GOTMPDIR must not
 // survive into the run either.
 func TestShort_t_TempDir_is_short_under_a_deep_GOTMPDIR(t *testing.T) {
-	deep := filepath.Join(os.TempDir(), "a-deep-runner-go-tmp-directory-like-home-runner-_work-_temp-gotmp-"+strings.Repeat("x", 40))
-	if len(deep) <= 90 {
-		t.Fatalf("deep GOTMPDIR %q is only %d bytes", deep, len(deep))
-	}
-	if err := os.MkdirAll(deep, 0o700); err != nil {
-		t.Fatalf("creating deep GOTMPDIR: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(deep) })
+	deep := deepTempDir(t, deepGOTMPDIRPrefix, 90)
 	t.Setenv("TMPDIR", deep)
 	t.Setenv("GOTMPDIR", deep)
 
@@ -107,5 +93,56 @@ func TestShort_t_TempDir_is_short_under_a_deep_GOTMPDIR(t *testing.T) {
 func TestShort_returns_the_run_exit_code(t *testing.T) {
 	if got := Short(func() int { return 3 }); got != 3 {
 		t.Fatalf("Short returned %d, want 3", got)
+	}
+}
+
+// The deep directories stand in for a CI runner's long work path.
+var (
+	deepTMPDIRPrefix   = "a-deep-runner-work-directory-like-home-runner-_work-_temp-" + strings.Repeat("x", 40)
+	deepGOTMPDIRPrefix = "a-deep-runner-go-tmp-directory-like-home-runner-_work-_temp-gotmp-" + strings.Repeat("x", 40)
+)
+
+// deepTempDir makes a directory of at least minLen bytes under os.TempDir()
+// for this test and removes it when the test ends.
+func deepTempDir(t *testing.T, prefix string, minLen int) string {
+	t.Helper()
+	deep := filepath.Join(os.TempDir(), prefix)
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatalf("creating deep directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(deep) })
+	if len(deep) <= minLen {
+		t.Fatalf("deep directory %q is only %d bytes", deep, len(deep))
+	}
+	return deep
+}
+
+// TestDeepTempDir_leaves_other_directories_alone: the deep fixture is the
+// test's own, so a directory of the same name that another test binary (or
+// anyone) made under os.TempDir() survives it, contents and all.
+func TestDeepTempDir_leaves_other_directories_alone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	theirs := filepath.Join(os.TempDir(), deepTMPDIRPrefix)
+	if err := os.MkdirAll(theirs, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sentinel := filepath.Join(theirs, "keep")
+	if err := os.WriteFile(sentinel, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	var mine string
+	t.Run("fixture", func(t *testing.T) {
+		mine = deepTempDir(t, deepTMPDIRPrefix, 80)
+	})
+
+	if mine == theirs {
+		t.Errorf("deepTempDir reused the existing directory %q", theirs)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Errorf("deepTempDir's cleanup removed a file it did not create: %v", err)
+	}
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Errorf("deep fixture %q still exists after its test (stat err %v)", mine, err)
 	}
 }
