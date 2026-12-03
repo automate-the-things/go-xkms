@@ -399,7 +399,13 @@ func (o opaqueSigner) SignsPKCS1v15With(h crypto.Hash) bool {
 	if !o.SignsPKCS1v15() {
 		return false
 	}
-	if _, isRSA := o.pub.(*rsa.PublicKey); !isRSA || honoursPSSOptions(o.store) {
+	if _, isRSA := o.pub.(*rsa.PublicKey); !isRSA {
+		return true
+	}
+	// A TPM key with a fixed scheme fixes its hash in the public area too;
+	// one without a recorded scheme takes the hash per operation.
+	fixedTPM := o.store == types.StoreTPM2 && o.sigAlg != x509.UnknownSignatureAlgorithm
+	if honoursPSSOptions(o.store) && !fixedTPM {
 		return true
 	}
 	switch o.sigAlg {
