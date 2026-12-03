@@ -216,6 +216,7 @@ func WithErrorClassifier(classify ErrorClassifier) ClientOption {
 type Client struct {
 	config    *transport.Config
 	client    *mcpclient.Client
+	transport *streamableHTTP
 	connected bool
 	classify  ErrorClassifier
 }
@@ -293,6 +294,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	c.client = mcpClient
+	c.transport = httpTransport
 	c.connected = true
 	return nil
 }
@@ -361,6 +363,21 @@ func (c *Client) Close() error {
 		return c.client.Close()
 	}
 	return nil
+}
+
+// CloseContext is Close with the server-session DELETE bounded by ctx: a
+// caller tearing down a failed setup does not wait past its own deadline on
+// a stalled server. Local resources are released even when ctx is done.
+func (c *Client) CloseContext(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if c.transport != nil {
+		// Ends the session under ctx; the transport Close that
+		// c.client.Close makes below is then a no-op.
+		_ = c.transport.closeContext(ctx)
+	}
+	return c.Close()
 }
 
 // Conn returns the underlying mcp-go client, or nil for a nil *Client.

@@ -142,7 +142,9 @@ func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	// same guarantee the retired TCP transport gave with its post-dial
 	// health probe.
 	if err := client.Call(ctx, "health", nil, nil); err != nil {
-		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.Close())
+		// The cleanup shares the caller's setup budget: a stalled
+		// session DELETE must not hold the caller past its deadline.
+		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.CloseContext(ctx))
 	}
 
 	return &mcpClient{client: client}, nil
