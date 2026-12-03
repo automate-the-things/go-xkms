@@ -220,8 +220,7 @@ func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	generate(t, c, bobA, "user", "bob", "bob-key")
 
-	created := generate(t, c, aliceA, "user", "", "laptop")
-	assert.Equal(t, "alice", created.Owner, "an omitted owner is stored as the caller")
+	created := generate(t, c, aliceA, "user", "alice", "laptop")
 
 	own := sdkssh.GetKeyRequest{Scope: "user", Owner: "", Name: "laptop"}
 	got, err := c.Keys().Get(as(aliceA), own)
@@ -276,6 +275,29 @@ func TestKeys_OmittedUserOwnerRefusesRemovals(t *testing.T) {
 	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "alice", "h.example.com", pub), "pin survived")
 	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "entry")
 	require.NoError(t, err, "authorized entry survived")
+}
+
+// An omitted owner never reaches a key write (Codex round 4 on #2360): an
+// ownerless Generate or Import for an existing name is refused and the
+// stored key keeps its fingerprint. The caller default covers lookups and
+// signing only.
+func TestKeys_OmittedUserOwnerRefusesWrites(t *testing.T) {
+	c, _ := newTestClient(t, false)
+	original := generate(t, c, aliceA, "user", "alice", "laptop")
+
+	_, err := c.Keys().Generate(as(aliceA), sdkssh.GenerateRequest{Scope: "user", Name: "laptop", Algorithm: "ed25519"})
+	require.Error(t, err, "an ownerless Generate was accepted")
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := gossh.MarshalPrivateKey(priv, "")
+	require.NoError(t, err)
+	_, err = c.Keys().Import(as(aliceA), sdkssh.ImportRequest{Scope: "user", Name: "laptop", PEM: pem.EncodeToMemory(block)}, nil)
+	require.Error(t, err, "an ownerless Import was accepted")
+
+	got, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	require.NoError(t, err)
+	assert.Equal(t, original.Fingerprint, got.Fingerprint, "the stored key was replaced")
 }
 
 // TestSession_OmittedKeyOwnerIsCaller dials with no key owner and no
