@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -91,4 +92,47 @@ func TestKeyUseAudit_HelpersWriteOneEvent(t *testing.T) {
 	assert.Equal(t, "encrypt", aead[0].Details["operation"])
 	assert.Equal(t, "decrypt", aead[1].Details["operation"])
 	assert.Equal(t, "1", aead[1].Details["version"])
+}
+
+// TestKeyUseHelpers_ResolveWithinCallerTenant checks that a helper resolves
+// its key within the caller's tenant: a tenant-owned key is never used for a
+// call under another tenant or under no tenant, even when an untenanted key
+// of the same name exists.
+func TestKeyUseHelpers_ResolveWithinCallerTenant(t *testing.T) {
+	software, _ := setupExtendedService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	bg := context.Background()
+	_, err = software.GenerateRSA(bg, &types.KeyAttributes{CN: "helper-owned", TenantID: "tenant-a"})
+	require.NoError(t, err)
+	_, err = software.GenerateRSA(bg, &types.KeyAttributes{CN: "helper-shared", TenantID: "tenant-a"})
+	require.NoError(t, err)
+	_, err = software.GenerateRSA(bg, &types.KeyAttributes{CN: "helper-shared"})
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	tenantB := auth.WithIdentity(bg, &auth.Identity{Subject: "bob", TenantID: "tenant-b"})
+	tenantA := auth.WithIdentity(bg, &auth.Identity{Subject: "alice", TenantID: "tenant-a"})
+
+	for name, ctx := range map[string]context.Context{"no tenant": bg, "tenant-b": tenantB} {
+		sig, err := Sign(ctx, "software:::helper-owned", []byte("data"), nil)
+		assert.Error(t, err, name)
+		assert.Nil(t, sig, name)
+	}
+	assert.Empty(t, keyUseEvents(rec, "helper-owned"), "no use of another tenant's key")
+
+	_, err = Sign(bg, "software:::helper-shared", []byte("data"), nil)
+	require.NoError(t, err)
+	_, err = Sign(tenantB, "software:::helper-shared", []byte("data"), nil)
+	assert.Error(t, err)
+	for _, ev := range keyUseEvents(rec, "helper-shared") {
+		assert.NotEqual(t, "tenant-a", ev.Details["tenant"], "an untenanted call used tenant-a's key")
+	}
+
+	_, err = Sign(tenantA, "software:::helper-owned", []byte("data"), nil)
+	require.NoError(t, err)
+	owned := keyUseEvents(rec, "helper-owned")
+	require.Len(t, owned, 1)
+	assert.Equal(t, "tenant-a", owned[0].Details["tenant"])
 }
