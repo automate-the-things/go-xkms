@@ -273,6 +273,14 @@ describe('FrostClient / PivClient', () => {
 });
 
 describe('SshClient', () => {
+  it('sends the requested signature algorithm', async () => {
+    const fake = newFakeFetch({ body: { format: 'rsa-sha2-256', blob: 'AQ==' } });
+    const c = make(fake);
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-256' });
+    expect(fake.calls[0]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+    expect(fake.calls[0]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-256' });
+  });
+
   it('routes key, known-host, and authorized-key endpoints', async () => {
     const fake = newFakeFetch({ body: { items: [] } });
     const c = make(fake);
@@ -286,6 +294,7 @@ describe('SshClient', () => {
     fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
     await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
     expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+    expect(fake.calls[2]?.body).toEqual({ digest: 'ZGln' });
 
     fake.respond({ status: 204 });
     await c.ssh.removeKnownHost('db1.example.com', 'user', 'alice');
