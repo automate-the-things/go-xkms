@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -37,6 +38,35 @@ type AttestationAppraisalHandlers struct {
 // servicer.
 func NewAttestationAppraisalHandlers(servicer transport.AttestationAppraisalServicer) *AttestationAppraisalHandlers {
 	return &AttestationAppraisalHandlers{servicer: servicer}
+}
+
+// leaderEndpointResolver resolves the leader's advertised API endpoint for a
+// protocol; *xkms.XKMSService implements it.
+type leaderEndpointResolver interface {
+	ClusterLeaderEndpoint(ctx context.Context, protocol string) (string, error)
+}
+
+// redirectToLeader answers a write that reached a Raft follower with 421 and
+// the leader's API endpoint for the protocol r arrived on (QUIC is HTTP/3 on
+// these handlers, REST otherwise), so the client can retry on the leader. An
+// unresolved endpoint is omitted. It reports whether err was a not-leader
+// error.
+func (h *AttestationAppraisalHandlers) redirectToLeader(w http.ResponseWriter, r *http.Request, err error) bool {
+	nl, ok := xkms.AsNotLeader(err)
+	if !ok {
+		return false
+	}
+	if resolver, ok := h.servicer.(leaderEndpointResolver); ok && nl.LeaderAPIAddress == "" {
+		protocol := transport.APIProtocolREST
+		if r.ProtoMajor == 3 {
+			protocol = transport.APIProtocolQUIC
+		}
+		if addr, resolveErr := resolver.ClusterLeaderEndpoint(r.Context(), protocol); resolveErr == nil {
+			nl.LeaderAPIAddress = addr
+		}
+	}
+	writeNotLeader(w, nl)
+	return true
 }
 
 // respondAppraisal writes resp with status, or the response of err
@@ -119,6 +149,9 @@ func (h *AttestationAppraisalHandlers) PutEndorsementHandler(w http.ResponseWrit
 		return
 	}
 	resp, err := h.servicer.PutAttestationEndorsement(r.Context(), &req)
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
 
@@ -128,12 +161,18 @@ func (h *AttestationAppraisalHandlers) ListEndorsementsHandler(w http.ResponseWr
 		Kind: appraisal.EndorsementKind(r.URL.Query().Get(wire.AttestationKindParam)),
 	}
 	resp, err := h.servicer.ListAttestationEndorsements(r.Context(), &req)
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
 
 // DeleteEndorsementHandler handles DELETE /api/v1/attestation/endorsements.
 func (h *AttestationAppraisalHandlers) DeleteEndorsementHandler(w http.ResponseWriter, r *http.Request) {
 	err := h.servicer.DeleteAttestationEndorsement(r.Context(), &transport.DeleteAttestationEndorsementRequest{Name: nameQuery(r)})
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisalDeleted(w, err)
 }
 
@@ -144,12 +183,18 @@ func (h *AttestationAppraisalHandlers) PutReferenceValuesHandler(w http.Response
 		return
 	}
 	resp, err := h.servicer.PutAttestationReferenceValues(r.Context(), &req)
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
 
 // ListReferenceValuesHandler handles GET /api/v1/attestation/reference-values.
 func (h *AttestationAppraisalHandlers) ListReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.servicer.ListAttestationReferenceValues(r.Context())
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
 
@@ -157,6 +202,9 @@ func (h *AttestationAppraisalHandlers) ListReferenceValuesHandler(w http.Respons
 // GET /api/v1/attestation/reference-values/entry.
 func (h *AttestationAppraisalHandlers) GetReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.servicer.GetAttestationReferenceValues(r.Context(), &transport.GetAttestationReferenceValuesRequest{Name: nameQuery(r)})
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
 
@@ -164,6 +212,9 @@ func (h *AttestationAppraisalHandlers) GetReferenceValuesHandler(w http.Response
 // DELETE /api/v1/attestation/reference-values/entry.
 func (h *AttestationAppraisalHandlers) DeleteReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
 	err := h.servicer.DeleteAttestationReferenceValues(r.Context(), &transport.DeleteAttestationReferenceValuesRequest{Name: nameQuery(r)})
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisalDeleted(w, err)
 }
 
@@ -174,5 +225,8 @@ func (h *AttestationAppraisalHandlers) AppraiseHandler(w http.ResponseWriter, r 
 		return
 	}
 	resp, err := h.servicer.AppraiseAttestationQuote(r.Context(), &req)
+	if h.redirectToLeader(w, r, err) {
+		return
+	}
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
