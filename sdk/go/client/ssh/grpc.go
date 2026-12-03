@@ -263,7 +263,7 @@ func (s *grpcSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm strin
 	if err != nil {
 		return nil, mapGRPCError(err)
 	}
-	return &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()}, nil
+	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()})
 }
 
 // ----------------------------------------------------------------------------
