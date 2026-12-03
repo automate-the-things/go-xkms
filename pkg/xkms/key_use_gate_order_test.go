@@ -25,8 +25,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded checks the gate's
@@ -105,4 +107,41 @@ func TestKeyUseHelpers_DeniedVersionIsTheOneRequested(t *testing.T) {
 	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
 	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
 	assert.Equal(t, "2", events[0].Details["version"], "the event names the version the call requested")
+}
+
+// TestKeyUseHelpers_ExportAndVersionRefusalsAreDenials checks that an export
+// of a key that is not exportable and a decrypt that needs a version named
+// are audited as denials, with the reason, and charge nothing.
+func TestKeyUseHelpers_ExportAndVersionRefusalsAreDenials(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	genSecret(t, svc, "", "refuse-export", false)
+	genSecret(t, svc, "", "refuse-cbc", true)
+	sealed, err := Encrypt(ctx, "software:::refuse-cbc", []byte("block cipher text"), &types.EncryptOptions{Mode: types.CipherModeCBCPad})
+	require.NoError(t, err)
+	rotate(t, svc, "", "refuse-cbc")
+	for _, keyID := range []string{"refuse-export", "refuse-cbc"} {
+		_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
+		require.NoError(t, err)
+	}
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	_, err = ExportKey(ctx, "software:::refuse-export", backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
+	require.ErrorIs(t, err, backend.ErrKeyNotExportable)
+	_, err = Decrypt(ctx, "software:::refuse-cbc", sealed, &types.DecryptOptions{Mode: types.CipherModeCBCPad})
+	var required *keyversion.KeyVersionRequiredError
+	require.ErrorAs(t, err, &required)
+
+	for keyID, reason := range map[string]string{"refuse-export": KeyUseReasonPolicyDenied, "refuse-cbc": KeyUseReasonVersionUnavailable} {
+		events := keyUseEvents(rec, keyID)
+		require.Len(t, events, 1, keyID)
+		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome, keyID)
+		assert.Equal(t, reason, events[0].Details["reason"], keyID)
+		k, err := svc.resolveKeyIn(ctx, "software", "", keyID)
+		require.NoError(t, err)
+		stored, _, err := svc.keyPolicies.load().Load(ctx, k.tenant, k.backendName, k.keyID)
+		require.NoError(t, err)
+		assert.NoError(t, stored.Check("", keypolicy.OpDecrypt, 0, time.Now()), "%s: the refusal charged the allowance", keyID)
+	}
 }
