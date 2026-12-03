@@ -361,7 +361,6 @@ func (k *restKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.S
 		return nil, err
 	}
 	return &restSigner{
-		ctx:   ctx,
 		c:     k.c,
 		scope: req.Scope,
 		owner: req.Owner,
@@ -374,10 +373,6 @@ func (k *restKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.S
 // digest to /keys/{scope}/{owner}/{name}/sign and returns the server's
 // signature.
 type restSigner struct {
-	// ctx is the context the signer was opened with (Keys().Signer):
-	// every Sign runs under it, so a caller's bound or cancellation also
-	// ends a sign request the server never answers.
-	ctx   context.Context
 	c     *restClient
 	scope string
 	owner string
@@ -398,10 +393,15 @@ func (s *restSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error)
 // algorithm (empty for the key's default, rsa-sha2-256/512 for RSA keys)
 // to the server, so a server-held RSA key never signs legacy ssh-rsa
 // when the peer asked for RSA-SHA2.
-func (s *restSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+func (s *restSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return s.SignWithAlgorithmContext(context.Background(), rand, data, algorithm)
+}
+
+// SignWithAlgorithmContext is SignWithAlgorithm under ctx (ContextSigner).
+func (s *restSigner) SignWithAlgorithmContext(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
 	path := restKeyPath(s.scope, s.owner, s.name, "/sign")
 	req := restSignRequest{Digest: data, Algorithm: algorithm}
-	body, err := s.c.do(s.ctx, http.MethodPost, path, req)
+	body, err := s.c.do(ctx, http.MethodPost, path, req)
 	if err != nil {
 		return nil, err
 	}
