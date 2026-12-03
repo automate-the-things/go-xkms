@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
 
 var keySigningKeyCmd = &cobra.Command{
@@ -71,7 +72,7 @@ func printReleaseCoRIM(p *Printer, result any, outPath string) {
 		return
 	}
 	if outPath != "" {
-		if err := os.WriteFile(filepath.Clean(outPath), resp.SignedCoRIM, 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Clean(outPath), resp.SignedCoRIM, 0o600); err != nil {
 			handleError(&WrappedError{Sentinel: ErrSignReleaseCoRIMFailed, Err: err})
 			return
 		}
