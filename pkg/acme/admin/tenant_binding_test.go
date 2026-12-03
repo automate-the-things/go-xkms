@@ -34,7 +34,6 @@ import (
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/stretchr/testify/assert"
@@ -129,7 +128,7 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	}
 	seedBuiltInRoles(t, svc, qrdbsdk.SystemTenantID, boundTenantA, boundTenantB)
 	rbacHolder, ok := svc.qrdbService.(interface {
-		RBAC() qrdbtransport.RBACClient
+		RBAC() db.RBACClient
 	})
 	require.True(t, ok, "test qrdb client exposes RBAC")
 	svc.SetAuthorizer(auth.NewAuthorizer(rbacHolder.RBAC()))
