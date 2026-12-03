@@ -165,7 +165,9 @@ func (v *tofuVerifier) verify(cs tls.ConnectionState) error {
 		}
 		return v.captureFirstUse(cs.PeerCertificates[0])
 	}
-	if verr := spkipin.VerifySPKIPin(cs.PeerCertificates, stored.SPKISHA256); verr != nil {
+	// The leaf alone: CA validation is skipped, and VerifySPKIPin accepts a
+	// match on any certificate of the chain it is given.
+	if verr := spkipin.VerifySPKIPin(cs.PeerCertificates[:1], stored.SPKISHA256); verr != nil {
 		return &TOFUPinMismatchError{
 			Host:      v.host,
 			Port:      v.port,
