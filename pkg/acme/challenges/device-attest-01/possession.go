@@ -26,6 +26,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -145,7 +146,7 @@ func matchAliasEvidence(leaf *x509.Certificate, requested []byte) error {
 	}
 	measurements := claims.Other[dice.ClaimMeasurements]
 	if measurements == nil {
-		return nil
+		return fmt.Errorf("%w: the alias certificate attests no measurements (claim 273)", ErrPossessionEvidenceMismatch)
 	}
 	evidence, err := dice.ApplicationEvidence(measurements)
 	if err != nil {
