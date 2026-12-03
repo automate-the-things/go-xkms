@@ -28,6 +28,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 )
 
 // RESTOptions configures the REST (HTTP/JSON) transport Client.
@@ -192,7 +194,7 @@ func decodeErrorResponse(status int, body []byte) error {
 		}
 		return &DuplicateError{Resource: env.Resource, Message: msg}
 	case http.StatusBadRequest:
-		if env.Code == UnsupportedSignatureAlgorithmCode {
+		if env.Code == sshwire.UnsupportedSignatureAlgorithmCode {
 			return &UnsupportedSignatureAlgorithmError{Algorithm: env.Algorithm, KeyType: env.KeyType}
 		}
 		return &InvalidRequestError{Message: msg}
@@ -217,7 +219,7 @@ type errorEnvelope struct {
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
 	// Code, Algorithm and KeyType carry a signature-algorithm refusal
-	// (UnsupportedSignatureAlgorithmCode).
+	// (sshwire.UnsupportedSignatureAlgorithmCode).
 	Code      string `json:"code,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
 	KeyType   string `json:"key_type,omitempty"`
