@@ -410,6 +410,8 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			Enabled:         req.Policy.Enabled,
 			IntervalSeconds: req.Policy.IntervalSeconds,
 			NextRotation:    next,
+			RetainVersions:  req.Policy.RetainVersions,
+			AutoRotate:      req.Policy.AutoRotate,
 		}
 		return nil
 	})
@@ -419,16 +421,12 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	return &transport.KeyRotationPolicyResponse{KeyID: k.keyID, Policy: rotationPolicyOf(rec.Rotation), Timestamp: time.Now().Unix()}, nil
 }
 
-// checkRotationPolicy refuses a rotation policy the service cannot store or
-// enforce. Rotation happens through RotateKey: the service runs no rotation
-// scheduler and retires no versions by itself, so a policy asking for
-// either is refused rather than stored and ignored.
+// checkRotationPolicy refuses an invalid rotation policy. AutoRotate and
+// RetainVersions are enforced by the KeyRotator the host ticks.
 func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 	switch {
-	case p.AutoRotate:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "auto_rotate", Reason: "the service runs no rotation scheduler; rotate with RotateKey"}
-	case p.RetainVersions != 0:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
+	case p.RetainVersions < 0:
+		return &InvalidKeyPolicyError{Field: "retain_versions", Reason: "negative"}
 	case p.IntervalSeconds < 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
 	case p.Enabled && p.IntervalSeconds == 0:
@@ -875,6 +873,8 @@ func rotationPolicyOf(r *keypolicy.Rotation) *transport.RotationPolicy {
 		Enabled:         r.Enabled,
 		IntervalSeconds: r.IntervalSeconds,
 		NextRotation:    r.NextRotation,
+		RetainVersions:  r.RetainVersions,
+		AutoRotate:      r.AutoRotate,
 	}
 }
 

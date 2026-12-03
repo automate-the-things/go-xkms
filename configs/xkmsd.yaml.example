@@ -127,6 +127,12 @@ rng:
   #   pin_required: false
   #   pin: ""
 
+# Crypto policy configuration
+crypto:
+  # How often the key rotator runs over AutoRotate policies (default 1m;
+  # 0s disables it; a negative value is refused at startup)
+  key_rotation_tick: 1m
+
 # Default backend for key operations
 default_backend: "software"
 
