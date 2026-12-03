@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // AttestationAppraisalHandlers serves the attestation Verifier API
@@ -41,6 +42,12 @@ func NewAttestationAppraisalHandlers(servicer transport.AttestationAppraisalServ
 // respondAppraisal writes resp with status, or the response of err
 // classified through apierrors.AttestationAppraisalClassOf.
 func respondAppraisal[R any](w http.ResponseWriter, resp R, err error, status int) {
+	// A write on a follower is redirected to the leader before any store
+	// failure is redacted.
+	if nl, ok := xkms.AsNotLeader(err); ok {
+		writeNotLeader(w, nl)
+		return
+	}
 	if errors.Is(err, appraisal.ErrEvidenceRefused) {
 		writeEvidenceRefused(w, err)
 		return
@@ -77,6 +84,10 @@ func writeEvidenceRefused(w http.ResponseWriter, err error) {
 
 // respondAppraisalDeleted writes 204, or the response of err.
 func respondAppraisalDeleted(w http.ResponseWriter, err error) {
+	if nl, ok := xkms.AsNotLeader(err); ok {
+		writeNotLeader(w, nl)
+		return
+	}
 	if err != nil {
 		writeClassifiedError(w, appraisalClientError(w, err), apierrors.AttestationAppraisalClassOf)
 		return

@@ -38,16 +38,26 @@ import (
 // attestationAppraisalCall runs call on the service, once the RPC has
 // authorized its permission, and maps its error through the appraisal
 // classification.
-func attestationAppraisalCall[R any](s *Service, call func(*xkms.XKMSService) (R, error)) (R, error) {
+func attestationAppraisalCall[R any](ctx context.Context, s *Service, call func(*xkms.XKMSService) (R, error)) (R, error) {
 	var zero R
 	if s.xkmsService == nil {
 		return zero, status.Error(codes.Unavailable, xkms.ErrNotInitialized.Error())
 	}
 	resp, err := call(s.xkmsService)
 	if err != nil {
-		return zero, mapAttestationAppraisalError(err)
+		return zero, attestationAppraisalCallError(ctx, s.xkmsService, err)
 	}
 	return resp, nil
+}
+
+// attestationAppraisalCallError maps an appraisal verb's error: a write on a
+// follower is the not-leader redirect, checked before any store failure is
+// redacted; everything else goes through mapAttestationAppraisalError.
+func attestationAppraisalCallError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {
+		return translated
+	}
+	return mapAttestationAppraisalError(err)
 }
 
 // mapAttestationAppraisalError converts an appraisal error into a gRPC
@@ -68,7 +78,7 @@ func (s *Service) PutAttestationEndorsement(ctx context.Context, req *pb.PutAtte
 	if err := s.authorize(ctx, auth.ResourceAttestationEndorsements, auth.ActionCreate, req.GetName()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.AttestationEndorsement, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.AttestationEndorsement, error) {
 		e, err := x.PutAttestationEndorsement(ctx, pbconv.PutAttestationEndorsementRequestFromProto(req))
 		if err != nil {
 			return nil, err
@@ -82,7 +92,7 @@ func (s *Service) ListAttestationEndorsements(ctx context.Context, req *pb.ListA
 	if err := s.authorize(ctx, auth.ResourceAttestationEndorsements, auth.ActionList, ""); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.ListAttestationEndorsementsResponse, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.ListAttestationEndorsementsResponse, error) {
 		listReq := pbconv.ListAttestationEndorsementsRequestFromProto(req)
 		if listReq == nil {
 			listReq = &appraisal.ListEndorsementsRequest{}
@@ -100,7 +110,7 @@ func (s *Service) DeleteAttestationEndorsement(ctx context.Context, req *pb.Dele
 	if err := s.authorize(ctx, auth.ResourceAttestationEndorsements, auth.ActionDelete, req.GetName()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.DeleteAttestationEndorsementResponse, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.DeleteAttestationEndorsementResponse, error) {
 		if err := x.DeleteAttestationEndorsement(ctx, pbconv.DeleteAttestationEndorsementRequestFromProto(req)); err != nil {
 			return nil, err
 		}
@@ -114,7 +124,7 @@ func (s *Service) PutAttestationReferenceValues(ctx context.Context, req *pb.Put
 	if err := s.authorize(ctx, auth.ResourceAttestationReferenceValues, auth.ActionCreate, req.GetName()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.AttestationReferenceValues, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.AttestationReferenceValues, error) {
 		v, err := x.PutAttestationReferenceValues(ctx, pbconv.PutAttestationReferenceValuesRequestFromProto(req))
 		if err != nil {
 			return nil, err
@@ -128,7 +138,7 @@ func (s *Service) GetAttestationReferenceValues(ctx context.Context, req *pb.Get
 	if err := s.authorize(ctx, auth.ResourceAttestationReferenceValues, auth.ActionGet, req.GetName()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.AttestationReferenceValues, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.AttestationReferenceValues, error) {
 		v, err := x.GetAttestationReferenceValues(ctx, pbconv.GetAttestationReferenceValuesRequestFromProto(req))
 		if err != nil {
 			return nil, err
@@ -142,7 +152,7 @@ func (s *Service) ListAttestationReferenceValues(ctx context.Context, _ *pb.List
 	if err := s.authorize(ctx, auth.ResourceAttestationReferenceValues, auth.ActionList, ""); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.ListAttestationReferenceValuesResponse, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.ListAttestationReferenceValuesResponse, error) {
 		resp, err := x.ListAttestationReferenceValues(ctx)
 		if err != nil {
 			return nil, err
@@ -156,7 +166,7 @@ func (s *Service) DeleteAttestationReferenceValues(ctx context.Context, req *pb.
 	if err := s.authorize(ctx, auth.ResourceAttestationReferenceValues, auth.ActionDelete, req.GetName()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.DeleteAttestationReferenceValuesResponse, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.DeleteAttestationReferenceValuesResponse, error) {
 		if err := x.DeleteAttestationReferenceValues(ctx, pbconv.DeleteAttestationReferenceValuesRequestFromProto(req)); err != nil {
 			return nil, err
 		}
@@ -170,7 +180,7 @@ func (s *Service) AppraiseAttestationQuote(ctx context.Context, req *pb.Appraise
 	if err := s.authorize(ctx, auth.ResourceAttestationVerifier, auth.ActionVerify, req.GetReferenceValues()); err != nil {
 		return nil, err
 	}
-	return attestationAppraisalCall(s, func(x *xkms.XKMSService) (*pb.AttestationResult, error) {
+	return attestationAppraisalCall(ctx, s, func(x *xkms.XKMSService) (*pb.AttestationResult, error) {
 		result, err := x.AppraiseAttestationQuote(ctx, pbconv.AppraiseAttestationQuoteRequestFromProto(req))
 		if err != nil {
 			return nil, err
