@@ -23,6 +23,7 @@
 package keypolicy
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -237,6 +238,30 @@ func (r *Record) Empty() bool {
 	return r.Status == "" && r.DisplayName == "" && r.Description == "" && len(r.Tags) == 0 &&
 		r.Policy == nil && r.Rotation == nil && r.Safety == nil &&
 		r.Usage.Uses == 0 && len(r.OperationCounts) == 0 && !r.DeletionProtection
+}
+
+// Clone returns a copy of r that shares no map, slice or pointer with it, so
+// a change to either leaves the other as it was.
+func (r *Record) Clone() *Record {
+	c := *r
+	c.Tags = maps.Clone(r.Tags)
+	c.OperationCounts = maps.Clone(r.OperationCounts)
+	if r.Policy != nil {
+		p := *r.Policy
+		p.AllowedOperations = slices.Clone(p.AllowedOperations)
+		p.AllowedPrincipals = slices.Clone(p.AllowedPrincipals)
+		p.DeniedPrincipals = slices.Clone(p.DeniedPrincipals)
+		c.Policy = &p
+	}
+	if r.Rotation != nil {
+		rot := *r.Rotation
+		c.Rotation = &rot
+	}
+	if r.Safety != nil {
+		s := *r.Safety
+		c.Safety = &s
+	}
+	return &c
 }
 
 // Check returns why the record refuses op by principal at now, or nil. A
