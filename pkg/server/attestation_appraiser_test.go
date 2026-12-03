@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -90,6 +91,32 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 	require.ErrorIs(t, err, appraisal.ErrSigningKeyRefused)
 	var cfgErr *appraisal.ConfigError
 	assert.NotErrorAs(t, err, &cfgErr)
+}
+
+// TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
+// CoRIM for a tenant without its release key is a stable failed-precondition
+// answer, not an internal error.
+func TestServer_RepositoryCoRIMWithoutReleaseKey(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	signed, err := appraisaltest.SignCoRIM(appraisaltest.PCRValues(0, 7), key, nil)
+	require.NoError(t, err)
+	_, err = svc.PutAttestationReferenceValues(ctx, &appraisal.PutReferenceValuesRequest{
+		Name: "baseline", Repository: "acme/app", SignedCoRIM: signed,
+	})
+	require.Error(t, err)
+	class, ok := apierrors.AttestationAppraisalClassOf(err)
+	require.True(t, ok, "%v must classify", err)
+	assert.Equal(t, apierrors.ClassFailedPrecondition, class)
 }
 
 // TestServer_AppraisesAnAllowedAndroidApplication drives server.New's
