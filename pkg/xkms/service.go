@@ -1807,10 +1807,13 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 		return nil, &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
 	}
 
-	// An EncryptedData names no key version, so every enabled version is
-	// tried, newest first, and the event names the one that decrypted.
+	// An EncryptedData names no key version. An authenticated ciphertext is
+	// tried against every enabled version, newest first, and the event names
+	// the one that decrypted: only the right key passes its tag. CBC has no
+	// tag, so a wrong version can "decrypt" to garbage; it is decrypted only
+	// under the single enabled version and refused when there are several.
 	var plaintext []byte
-	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, true, func(b Backend, attrs *types.KeyAttributes) error {
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, helperDecryptAuthenticated(opts), func(b Backend, attrs *types.KeyAttributes) error {
 		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 		if !ok {
 			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
@@ -1826,6 +1829,21 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 		return nil, err
 	}
 	return plaintext, nil
+}
+
+// helperDecryptAuthenticated reports whether a Decrypt helper call uses an
+// authenticated (AEAD) mode, whose tag check makes trying several key
+// versions safe. The CBC and ECB modes carry no tag.
+func helperDecryptAuthenticated(opts *types.DecryptOptions) bool {
+	if opts == nil {
+		return true
+	}
+	switch opts.Mode {
+	case types.CipherModeCBC, types.CipherModeCBCPad, types.CipherModeECB:
+		return false
+	default:
+		return true
+	}
 }
 
 // ========================================================================
