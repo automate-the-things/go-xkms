@@ -119,5 +119,12 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 		return nil, ErrInvalidResponse
 	}
 
+	// The caller labels the bytes with the algorithm it asked for, so a
+	// signature the phone made with another algorithm (or did not name) is
+	// refused rather than returned under the wrong label.
+	if result.Algorithm != s.algorithm {
+		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone signed with algorithm %q, requested %s", result.Algorithm, s.algorithm)}
+	}
+
 	return result.Signature, nil
 }
