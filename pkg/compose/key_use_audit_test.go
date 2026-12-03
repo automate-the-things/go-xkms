@@ -55,3 +55,18 @@ func TestWire_NoCompositionSinkKeepsHostSink(t *testing.T) {
 	}
 	require.Equal(t, 1, uses, "the sign reaches the host sink")
 }
+
+// TestBuild_CredentialAuditIsNotTheKeyUseSink pins that Deps.Audit, the OIDC
+// credential event sink, is not taken as the key-use audit sink: the two
+// trails are supplied separately, so wiring key-use auditing does not start
+// publishing credential events, and credential auditing does not receive
+// key-use decisions.
+func TestBuild_CredentialAuditIsNotTheKeyUseSink(t *testing.T) {
+	svc := hostdeps.NewService(t)
+	credentials := &audittest.Recorder{}
+
+	st, err := Build(context.Background(), Deps{Service: svc, Audit: credentials})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.Nil(t, st.KeyUseAudit, "the credential sink is not the key-use sink")
+}
