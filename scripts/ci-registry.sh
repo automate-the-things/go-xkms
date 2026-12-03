@@ -744,6 +744,8 @@ handoff() {
           sleep $((try * backoff))
         done
         docker tag "$ref" "$image:$tag" || die "cannot tag $ref as $image:$tag"
+        # Untag the digest reference, or pruning cannot reclaim the image.
+        docker rmi "$ref" >/dev/null || warn "cannot untag $ref; it stays on this runner"
         echo "==> $image:$tag is $ref" >&2
       done
       ;;
