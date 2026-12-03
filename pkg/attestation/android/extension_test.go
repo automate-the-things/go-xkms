@@ -2250,6 +2250,43 @@ func TestParseKeyAttestation_MalformedNullTagsRefused(t *testing.T) {
 	}
 }
 
+// TestParseKeyAttestation_RepeatedAuthTimeoutRefused pins Codex round 14
+// P1: two authTimeout (505) entries in one list are ambiguous evidence, so
+// the parse fails in either order rather than reporting the first value.
+func TestParseKeyAttestation_RepeatedAuthTimeoutRefused(t *testing.T) {
+	zero, err := marshalExplicitInt(tagAuthTimeout, 0)
+	if err != nil {
+		t.Fatalf("marshal zero authTimeout: %v", err)
+	}
+	thirty, err := marshalExplicitInt(tagAuthTimeout, 30)
+	if err != nil {
+		t.Fatalf("marshal 30 s authTimeout: %v", err)
+	}
+	orders := map[string][]byte{
+		"zero then 30": append(append([]byte{}, zero...), thirty...),
+		"30 then zero": append(append([]byte{}, thirty...), zero...),
+		"30 twice":     append(append([]byte{}, thirty...), thirty...),
+	}
+	for name, elems := range orders {
+		for _, list := range []string{"software", "tee"} {
+			var software, tee []byte
+			if list == "software" {
+				software = elems
+			} else {
+				tee = elems
+			}
+			extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+				SecurityLevelTrustedEnvironment, []byte("two-timeouts"), []byte("unique-id"), software, tee)
+			if err != nil {
+				t.Fatalf("%s: build extension: %v", name, err)
+			}
+			if _, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes)); !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("%s in %s list: err = %v, want ErrExtensionParseFailed", name, list, err)
+			}
+		}
+	}
+}
+
 // perUseVerdict builds a key description whose softwareEnforced and
 // teeEnforced SEQUENCEs hold exactly the given content bytes, parses it, and
 // returns the parse error or, when parsing succeeds, RequirePerUseUserAuth's
