@@ -453,10 +453,10 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 	if (sshConfigAlias != "" || localIdentity != "") && keySource == "" {
 		keySource = "local"
 	}
-	// A server profile stores no owner unless given, so a later connect
-	// or console lets the server resolve the caller. The local store
-	// (local key source, or no xkmsd server) has no caller: "local".
-	keyOwner = defaultSSHKeyOwner(keyOwner, keySource == "local" || !sshTargetsServer(cmd))
+	// A profile stores no owner unless given: whether "local" applies
+	// depends on the endpoint a later connect or console uses, so it is
+	// resolved there. Only a local key source is pinned to the local store.
+	keyOwner = defaultSSHKeyOwner(keyOwner, keySource == "local")
 
 	store, closeStore, err := xkeyProfileStore()
 	if err != nil {
@@ -518,7 +518,8 @@ func runSSHProfileGet(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Name: %s\nFolder: %s\nHost: %s\nPort: %d\nUser: %s\nKey: %s/%s/%s\nNotes: %s\n",
-		p.Name, p.FolderPath, p.Host, p.EffectivePort(), p.User, p.KeyScope, p.KeyOwner, p.KeyName, p.Notes)
+		p.Name, p.FolderPath, p.Host, p.EffectivePort(), p.User, p.KeyScope,
+		defaultSSHKeyOwner(p.KeyOwner, p.KeySource == "local" || !sshTargetsServer(cmd)), p.KeyName, p.Notes)
 	return nil
 }
 
