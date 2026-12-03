@@ -17,7 +17,7 @@ import (
 // The #2240 customizations of ci.yml: scheduled and dispatched main runs
 // share the bigdisk-docker pool with main's push runs, so the preflight
 // schedule guard must count main's active push runs on every server, and
-// the Devcontainer job's coverage step must not run after a failed build.
+// the unit run must never test in a Devcontainer image that failed to build.
 const (
 	devcontainerJob = "image"
 	preflightJob    = "preflight"
@@ -26,7 +26,8 @@ const (
 	// hosted unless the run overflows, and never self-hosted for a fork.
 	devcontainerRunsOn = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}`
 	buildStepID        = "build"
-	coverageAfterBuild = "steps.build.outcome != 'failure'"
+	unitJob            = "unit"
+	toolchainImageSet  = "env.TOOLCHAIN_IMAGE != ''"
 	// scheduleBranch opens the guard's chain of branches for a schedule run.
 	scheduleBranch = `elif [ "$EVENT" != schedule ]; then`
 )
@@ -79,6 +80,11 @@ func TestCIIntegrationKeepsBigdiskDocker(t *testing.T) {
 	}
 }
 
+// TestCIDevcontainerCoverageSkipsAfterFailedBuild: the unit run left the
+// Devcontainer job for the unit shards (DS-11234), which test in the
+// ci-images toolchain image, never in a Devcontainer image that failed to
+// build. The image job must run no coverage or unit test step of its own, and
+// every unit shard's test step must wait for a toolchain image.
 func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	j := wf.Jobs[devcontainerJob]
@@ -87,22 +93,34 @@ func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 		if s.ID == buildStepID {
 			build = i
 		}
+		for _, banned := range []string{"make coverage", "make test ", "make unit-test-shard"} {
+			if strings.Contains(s.Run+" ", banned) {
+				t.Errorf("%s step %q runs %q; the unit run belongs to the %s job", devcontainerJob, s.Run, banned, unitJob)
+			}
+		}
 	}
 	if build < 0 {
 		t.Fatalf("%s has no step with id: %s", devcontainerJob, buildStepID)
 	}
+	u, ok := wf.Jobs[unitJob]
+	if !ok {
+		t.Fatalf("ci.yml has no %s job", unitJob)
+	}
+	if !slices.Contains(u.Needs, "ci-images") {
+		t.Errorf("%s needs %v, want ci-images (the toolchain image)", unitJob, u.Needs)
+	}
 	found := false
-	for _, s := range j.Steps[build+1:] {
-		if !strings.Contains(s.Run, "make coverage") {
+	for _, s := range u.Steps {
+		if !strings.Contains(s.Run, "make unit-test-shard-") {
 			continue
 		}
 		found = true
-		if !strings.Contains(s.If, coverageAfterBuild) {
-			t.Errorf("%s coverage step if: %q lacks %q", devcontainerJob, s.If, coverageAfterBuild)
+		if !strings.Contains(s.If, toolchainImageSet) {
+			t.Errorf("%s test step if: %q lacks %q", unitJob, s.If, toolchainImageSet)
 		}
 	}
 	if !found {
-		t.Fatalf("%s has no make coverage step after step %s", devcontainerJob, buildStepID)
+		t.Fatalf("%s has no make unit-test-shard step", unitJob)
 	}
 }
 
