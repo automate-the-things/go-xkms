@@ -1230,7 +1230,14 @@ UNIT_TAGS := $(TEST_TAGS) pkcs8 awskms gcpkms azurekv pkcs11 vault
 UNIT_TEST_FLAGS := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(UNIT_TAGS))"
 UNIT_SHARD_PATTERNS := '^pkg/api/rest(/|$$)' '^pkg/api/' '^(cmd/|pkg/(pkcs11|server|backend)(/|$$))' '^(internal/|pkg/(acme|ssh|tpm2|crypto|attestation)(/|$$))'
 UNIT_SHARDS := 1 2 3 4 5
-UNIT_NAMED_SHARDS := nofrost noui web
+UNIT_NAMED_SHARDS := nofrost noui web stubs
+# The stubs shard runs the fail-closed "not compiled in" tests: test files
+# guarded by a negated UNIT_TAGS tag (!tpm_simulator, !pkcs11, !vault, the
+# cloud KMS stubs), which never build in the numbered shards. Its tags are the
+# codec tags alone; internal/buildgates fails when such a file's package is
+# missing from UNIT_STUB_PKGS (and test-nofrost does not cover it).
+UNIT_STUB_TAGS := codec_cbor codec_json codec_msgpack
+UNIT_STUB_PKGS := ./pkg/pkcs11/manager ./pkg/pkcs11strategy ./pkg/server ./pkg/xkms
 UNIT_SHARD_DIR := $(COVERAGE_DIR)/unit
 UNIT_LIST := $(GO) list -e -tags="$(call go_tags,$(UNIT_TAGS))" ./...
 
@@ -1271,9 +1278,9 @@ $(addprefix unit-test-shard-,$(UNIT_SHARDS)): unit-test-shards-check check-insec
 	fi; \
 	echo "$(GREEN)$(BOLD)✓ Unit shard $$n passed$(RESET)"
 
-unit-test-shard-nofrost unit-test-shard-noui unit-test-shard-web: export XKMS_DENY_HARDWARE_TPM := 1
-unit-test-shard-nofrost unit-test-shard-noui unit-test-shard-web: export GOMEMLIMIT := 10GiB
-unit-test-shard-nofrost unit-test-shard-noui unit-test-shard-web: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+$(addprefix unit-test-shard-,$(UNIT_NAMED_SHARDS)): export XKMS_DENY_HARDWARE_TPM := 1
+$(addprefix unit-test-shard-,$(UNIT_NAMED_SHARDS)): export GOMEMLIMIT := 10GiB
+$(addprefix unit-test-shard-,$(UNIT_NAMED_SHARDS)): export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 ## unit-test-shard-nofrost: test-nofrost as a unit shard
 unit-test-shard-nofrost:
 	@start=$$(date +%s); $(MAKE) --no-print-directory test-nofrost; rc=$$?; echo "elapsed $@: $$(( $$(date +%s) - start ))s"; exit $$rc
@@ -1283,6 +1290,10 @@ unit-test-shard-noui:
 ## unit-test-shard-web: test-scripts, test-web and check-wailsjs as a unit shard
 unit-test-shard-web:
 	@start=$$(date +%s); $(MAKE) --no-print-directory test-scripts test-web check-wailsjs; rc=$$?; echo "elapsed $@: $$(( $$(date +%s) - start ))s"; exit $$rc
+## unit-test-shard-stubs: Fail-closed negated-tag tests (UNIT_STUB_PKGS under UNIT_STUB_TAGS) as a unit shard
+unit-test-shard-stubs:
+	@echo "$(CYAN)$(BOLD)→ Running fail-closed stub unit tests (no tpm_simulator, pkcs11, vault, cloud KMS or frost tags)...$(RESET)"
+	@start=$$(date +%s); $(GO) test -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(UNIT_STUB_TAGS))" $(UNIT_STUB_PKGS); rc=$$?; echo "elapsed $@: $$(( $$(date +%s) - start ))s"; exit $$rc
 
 ## unit-coverage-gate: Merge the unit shards' profiles over test-go's scope; fail below COVERAGE_THRESHOLD
 unit-coverage-gate:
