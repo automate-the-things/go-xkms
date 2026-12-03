@@ -264,7 +264,9 @@ func (a *authorizedKeysClient) Add(ctx context.Context, req sdkssh.AddAuthorized
 
 // Get implements sdkssh.AuthorizedKeysClient.
 func (a *authorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*sdkssh.AuthorizedEntry, error) {
-	owner = a.c.ownerOf(ctx, scope, owner)
+	// A lookup by name needs an explicit owner: the REST and QUIC clients
+	// carry it as a path segment, so the caller default (ownerOf) could
+	// not cross them.
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return nil, err
