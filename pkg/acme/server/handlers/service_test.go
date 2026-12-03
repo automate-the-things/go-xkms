@@ -1187,7 +1187,7 @@ func TestParseSignedRequest_RefusesGeneralJSON(t *testing.T) {
 	general := generalJWS(t, flat)
 	parsed, err := jose.ParseSignedJSON(string(general), server.AllowedJOSEAlgorithms)
 	require.NoError(t, err, "the fixture must be a valid general JSON JWS")
-	_, err = parsed.Verify(&key.PrivateKey.PublicKey)
+	_, err = parsed.Verify(key.PrivateKey.Public())
 	require.NoError(t, err, "the fixture must verify")
 
 	req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(general))
