@@ -255,13 +255,9 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 		if !swapped {
 			continue
 		}
-		if rec.Empty() {
-			// The guarded write proved nothing changed since the read; the
-			// record that now holds nothing is removed.
-			if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
-				return nil, err
-			}
-		}
+		// A record left empty is kept, not deleted: a delete by name could
+		// remove a record another instance changed after this swap (a
+		// revocation), and an empty record enforces nothing.
 		return rec, nil
 	}
 	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
