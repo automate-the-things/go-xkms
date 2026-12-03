@@ -36,13 +36,13 @@ type signingAdmissionCase struct {
 
 func revokeTenantKey(t *testing.T, svc *XKMSService, keyID string) {
 	t.Helper()
-	_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: keyID, Reason: "compromised", TenantID: "tenant-a"})
+	_, err := svc.RevokeKey(identityCtx("tenant-a"), &transport.RevokeKeyRequest{Backend: "software", KeyID: keyID, Reason: "compromised", TenantID: "tenant-a"})
 	require.NoError(t, err)
 }
 
 func restrictTenantKey(t *testing.T, svc *XKMSService, keyID string) {
 	t.Helper()
-	_, err := svc.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{
+	_, err := svc.SetKeyPolicy(identityCtx("tenant-a"), &transport.SetKeyPolicyRequest{
 		Backend: "software", KeyID: keyID, TenantID: "tenant-a",
 		Policy: &transport.KeyPolicy{AllowedPrincipals: []string{"build-bot"}},
 	})
@@ -102,7 +102,7 @@ func signingAdmissionCases() []signingAdmissionCase {
 			name: "disabled bound key",
 			prepare: func(t *testing.T, svc *XKMSService, ctx context.Context) {
 				bindRepository(t, svc, ctx, "app-release")
-				_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "app-release", Status: transport.KeyStatusDisabled, TenantID: "tenant-a"})
+				_, err := svc.UpdateKeyStatus(identityCtx("tenant-a"), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "app-release", Status: transport.KeyStatusDisabled, TenantID: "tenant-a"})
 				require.NoError(t, err)
 			},
 			refused: refusedWithStatus(keypolicy.StatusDisabled),
@@ -175,7 +175,7 @@ func TestSignImage_ChargesBothSignaturesToTheUsageLimit(t *testing.T) {
 			svc.SetCA(newCodeSigningCA(t))
 			(&memoryRegistry{}).install(svc)
 			generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
-			_, err := svc.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{
+			_, err := svc.SetKeyPolicy(identityCtx("tenant-a"), &transport.SetKeyPolicyRequest{
 				Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, TenantID: "tenant-a",
 				Policy: &transport.KeyPolicy{MaxUsageCount: tc.max},
 			})

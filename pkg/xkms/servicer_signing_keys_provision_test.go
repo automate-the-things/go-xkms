@@ -50,7 +50,7 @@ func releasePublicKey(t *testing.T, svc *XKMSService, tenant string) crypto.Publ
 func TestProvisionReleaseKey_GeneratesInTheTenantScope(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	require.NoError(t, svc.provisionReleaseKey(context.Background(), "tenant-a", ""))
+	require.NoError(t, svc.provisionReleaseKey(identityCtx("tenant-a"), "tenant-a", ""))
 	pub, ok := releasePublicKey(t, svc, "tenant-a").(*ecdsa.PublicKey)
 	require.True(t, ok, "the release key is ECDSA")
 	assert.Equal(t, elliptic.P256(), pub.Curve)
@@ -63,14 +63,14 @@ func TestProvisionReleaseKey_KeepsAnExistingKey(t *testing.T) {
 	svc := setupDeriveService(t)
 	existing := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 
-	require.NoError(t, svc.provisionReleaseKey(context.Background(), "tenant-a", ""))
+	require.NoError(t, svc.provisionReleaseKey(identityCtx("tenant-a"), "tenant-a", ""))
 	assert.True(t, existing.(*ecdsa.PublicKey).Equal(releasePublicKey(t, svc, "tenant-a")), "an existing release key is never replaced")
 }
 
 func TestProvisionReleaseKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	err := svc.provisionReleaseKey(context.Background(), "tenant-a", "no-such-backend")
+	err := svc.provisionReleaseKey(identityCtx("tenant-a"), "tenant-a", "no-such-backend")
 	var provisionErr *ReleaseKeyProvisionError
 	require.ErrorAs(t, err, &provisionErr)
 	assert.Equal(t, "tenant-a", provisionErr.TenantID)
@@ -80,7 +80,7 @@ func TestProvisionReleaseKey_Errors(t *testing.T) {
 
 func TestReleaseKeySigner_ProvisionsOnFirstUse(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := identityCtx("tenant-a")
 
 	first, err := svc.releaseKeySigner(ctx, "tenant-a", releaseResolution(), 1)
 	require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestProvisionReleaseKey_KeepsAKeyOnABlobCollision(t *testing.T) {
 	existing := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	late.collide = &tpmstore.BlobWriteError{Name: "release-signing-key", Cause: tpmstore.ErrBlobExists}
 
-	require.NoError(t, svc.provisionReleaseKey(context.Background(), "tenant-a", ""))
+	require.NoError(t, svc.provisionReleaseKey(identityCtx("tenant-a"), "tenant-a", ""))
 	assert.True(t, existing.(*ecdsa.PublicKey).Equal(releasePublicKey(t, svc, "tenant-a")), "a blob collision keeps the existing key")
 }
 
@@ -173,7 +173,7 @@ func TestProvisionReleaseKey_CollisionWaitsForTheWinnersKey(t *testing.T) {
 	winner := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	late.collide, late.misses, late.lists = ErrKeyAlreadyExists, 5, 0
 
-	signer, err := svc.releaseKeySigner(context.Background(), "tenant-a", releaseResolution(), 1)
+	signer, err := svc.releaseKeySigner(identityCtx("tenant-a"), "tenant-a", releaseResolution(), 1)
 	require.NoError(t, err, "the loser of a collision signs once the winner's key resolves")
 	assert.True(t, winner.(*ecdsa.PublicKey).Equal(signer.Public()), "the loser signs with the winner's key")
 	assert.Greater(t, late.lists, late.misses, "the lookup is retried past the listings that miss the key")
@@ -211,7 +211,7 @@ func setupLateListingService(t *testing.T) (*XKMSService, *lateListingBackend) {
 func TestProvisionReleaseKey_CollisionWithoutAKeyFails(t *testing.T) {
 	svc, late := setupLateListingService(t)
 	late.collide = &tpmstore.BlobWriteError{Name: "release-signing-key", Cause: tpmstore.ErrBlobExists}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(identityCtx("tenant-a"), 50*time.Millisecond)
 	defer cancel()
 
 	err := svc.provisionReleaseKey(ctx, "tenant-a", "")
