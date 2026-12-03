@@ -284,8 +284,9 @@ describe('SshClient', () => {
     expect(fake.calls[1]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1`);
 
     fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
-    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-512' });
     expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+    expect(fake.calls[2]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
 
     fake.respond({ status: 204 });
     await c.ssh.removeKnownHost('db1.example.com', 'user', 'alice');
