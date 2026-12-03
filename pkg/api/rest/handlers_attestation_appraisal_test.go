@@ -300,3 +300,22 @@ func TestAttestationAppraisalWire_NilRequests(t *testing.T) {
 	_, err = client.AppraiseAttestationQuote(ctx, nil)
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
 }
+
+// TestAttestationAppraisalREST_StoreErrorWithheld proves a store failure
+// answers the retryable 503 with a fixed message: the record key and the
+// backend's text stay in the server log.
+func TestAttestationAppraisalREST_StoreErrorWithheld(t *testing.T) {
+	storeErr := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/secret-name", Err: errors.New("dao: bucket page 4711 checksum mismatch")}
+	for name, write := range map[string]func(http.ResponseWriter){
+		"respond": func(w http.ResponseWriter) { respondAppraisal[any](w, nil, storeErr, http.StatusOK) },
+		"deleted": func(w http.ResponseWriter) { respondAppraisalDeleted(w, storeErr) },
+	} {
+		rec := httptest.NewRecorder()
+		write(rec)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+		body := rec.Body.String()
+		assert.NotContains(t, body, "secret-name", name)
+		assert.NotContains(t, body, "checksum mismatch", name)
+		assert.Contains(t, body, appraisal.ErrStoreUnavailable.Error(), name)
+	}
+}
