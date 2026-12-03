@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -380,6 +381,11 @@ func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, e
 	return nil, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: canonical}), nil
 }
 
+// maxQuotedPCRs is the number of registers in a TPM 2.0 PC Client PCR bank;
+// a quote appraisal refuses any PCR set larger than it or naming an index
+// outside it.
+const maxQuotedPCRs = 24
+
 // singlePEMBlock returns the DER of the one PEM block in data, or data
 // itself when it is not PEM. Any further PEM block or other trailing data
 // after the block is refused.
@@ -619,6 +625,18 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 	result.Checks = append(result.Checks, akCheck)
 
+	// Bound the caller's PCR set before it is copied or rendered into any
+	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
+	if len(req.PCRs) > maxQuotedPCRs {
+		return nil, nil, &EvidenceRefusedError{Check: AppraisalCheckQuote,
+			Cause: fmt.Errorf("%d PCR values exceed the %d a TPM bank holds", len(req.PCRs), maxQuotedPCRs)}
+	}
+	for idx := range req.PCRs {
+		if idx >= maxQuotedPCRs {
+			return nil, nil, &EvidenceRefusedError{Check: AppraisalCheckQuote,
+				Cause: fmt.Errorf("PCR index %d is outside the bank [0,%d]", idx, maxQuotedPCRs-1)}
+		}
+	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
 		proven[int(idx)] = value
