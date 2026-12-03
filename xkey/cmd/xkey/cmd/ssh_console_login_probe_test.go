@@ -19,14 +19,17 @@ func stalledTLSListener(t *testing.T) (string, *atomic.Int32) {
 	}
 	var accepted atomic.Int32
 	conns := make(chan net.Conn, 16)
+	// The accept loop owns conns and closes it on exit, so a connection
+	// accepted while the test ends is never sent on a closed channel.
+	// Closing the listener ends the loop; the drain then runs to its close.
 	t.Cleanup(func() {
 		_ = ln.Close()
-		close(conns)
 		for c := range conns {
 			_ = c.Close()
 		}
 	})
 	go func() {
+		defer close(conns)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
