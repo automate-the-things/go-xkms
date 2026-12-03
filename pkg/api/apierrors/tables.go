@@ -338,6 +338,7 @@ var SigningKeySentinelClasses = []SentinelClass{
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
 	{xkms.ErrKeyNotFound, ClassNotFound},
+	{xkms.ErrBackendNotFound, ClassNotFound},
 	{refvalue.ErrMalformed, ClassInvalidArgument},
 	{refvalue.ErrUnsupportedKey, ClassFailedPrecondition},
 }
@@ -354,6 +355,11 @@ func SigningKeyClassOf(err error) (Class, bool) {
 	}
 	if As[*xkms.KeyVersionMissingError](err) {
 		return ClassFailedPrecondition, true
+	}
+	// After the overrides: a version name bound in place of a key is a bad
+	// argument, not a missing key.
+	if class, ok := KeyVersionClassOf(err); ok {
+		return class, true
 	}
 	if class, ok := ClassOf(SigningKeySentinelClasses, err); ok {
 		return class, true
