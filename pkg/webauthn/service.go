@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -68,6 +69,27 @@ type Service struct {
 	// decoyKey keys the decoy login ceremonies (decoy.go). It is drawn
 	// once per process and never leaves memory.
 	decoyKey []byte
+
+	// credMu makes the credential ID lookup and Save one step within this
+	// service, whatever the store does on Save. Across services sharing one
+	// store, the store's Save refuses a duplicate ID atomically.
+	credMu sync.Mutex
+}
+
+// createCredential saves cred through the store's Save only if no credential
+// with its ID exists, so every accepted registration passes through Save.
+func (s *Service) createCredential(ctx context.Context, cred *Credential) error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	if _, err := s.creds.GetByCredentialID(ctx, cred.ID); err == nil {
+		return WrapError("save credential", ErrCredentialAlreadyExists)
+	} else if !errors.Is(err, ErrCredentialNotFound) {
+		return WrapError("get credential", err)
+	}
+	if err := s.creds.Save(ctx, cred); err != nil {
+		return WrapError("save credential", err)
+	}
+	return nil
 }
 
 // ServiceParams contains dependencies for creating a WebAuthn service.
@@ -741,13 +763,13 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 	if claim != nil {
 		saveCtx = WithFirstCredentialClaim(ctx, claim)
 	}
-	if err := s.creds.Save(saveCtx, cred); err != nil {
+	if err := s.createCredential(saveCtx, cred); err != nil {
 		if claim != nil {
 			if relErr := claim.Release(context.WithoutCancel(ctx)); relErr != nil {
 				s.logger.Error("release first-credential claim after a failed save", "error", relErr)
 			}
 		}
-		return nil, WrapError("save credential", err)
+		return nil, err
 	}
 	if claim != nil {
 		// The claim's lease ran out and another ceremony recovered it:

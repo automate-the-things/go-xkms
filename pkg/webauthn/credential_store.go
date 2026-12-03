@@ -447,6 +447,8 @@ func (s *daoCredentialStore) dropClaimGeneration(ctx context.Context, claim *fir
 // Save stores a NEW credential. A credential ID that is already registered
 // — to this account or any other — is refused with
 // ErrCredentialAlreadyExists and the stored record is left untouched.
+// It stores cred with one SaveIfAbsent call, so the ID check and the write
+// are one step and services sharing the store cannot both register one ID.
 //
 // A ctx that carries a first-credential claim (WithFirstCredentialClaim)
 // stores cred through that claim instead, bound to its token, so a decorator
