@@ -1,0 +1,152 @@
+package cmd
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	gossh "golang.org/x/crypto/ssh"
+
+	knownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
+	"github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+)
+
+// boundConsoleSetup shortens the console's remote bound for one test.
+func boundConsoleSetup(t *testing.T) {
+	t.Helper()
+	saved := sshConsoleRemoteTimeout
+	sshConsoleRemoteTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { sshConsoleRemoteTimeout = saved })
+}
+
+// openConsoleWithin runs openSSHConsole and fails unless it returns an
+// error within limit.
+func openConsoleWithin(t *testing.T, cmd *cobra.Command, r sshConsoleResolved, limit time.Duration) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		cons, err := openSSHConsole(cmd, r, sshsdk.ConsoleConfig{})
+		if cons != nil {
+			_ = cons.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err, "a stalled setup must fail the console")
+		t.Logf("console setup failed: %v", err)
+	case <-time.After(limit):
+		t.Fatal("console setup did not return within its bound")
+	}
+}
+
+// An xkmsd endpoint that accepts requests and never answers (MCP init,
+// health) fails console startup within the setup bound.
+func TestOpenSSHConsole_StalledServerEndpointEndsAtTheBound(t *testing.T) {
+	withCLIHome(t)
+	boundConsoleSetup(t)
+	stop := make(chan struct{})
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+	isolateXKMSdEndpoint(t)
+	t.Setenv(envXKMSdURL, "mcp://"+srv.Listener.Addr().String())
+
+	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+		host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
+	}, 10*time.Second)
+	require.NotZero(t, requests.Load(), "console setup never reached the endpoint")
+}
+
+// An SSH target that completes the handshake and then never answers the
+// session, pty or shell requests fails console startup within the setup
+// bound.
+func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
+	withCLIHome(t)
+	boundConsoleSetup(t)
+
+	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := gossh.NewSignerFromKey(clientKey)
+	require.NoError(t, err)
+	saved := sshConnectClient
+	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, func(), error) {
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		owners := []string{}
+		return pinOwnerClient{keys: pinOwnerKeys{signer: signer, owners: &owners}}, hostKeys, closeHostKeys, nil
+	}
+	t.Cleanup(func() { sshConnectClient = saved })
+
+	host, port, hostPub := stalledSSHServer(t)
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	require.NoError(t, err)
+	require.NoError(t, hostKeys.Add(context.Background(), &knownhosts.Pin{
+		Host: host, Fingerprint: gossh.FingerprintSHA256(hostPub), Algorithm: hostPub.Type(),
+		Scope: scope.User, Owner: "local", Source: "test", AddedAt: time.Now(), PublicKey: hostPub.Marshal(),
+	}))
+	closeHostKeys()
+	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+		host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
+	}, 10*time.Second)
+}
+
+// stalledSSHServer accepts SSH handshakes and then ignores every channel
+// and request, so a client's NewSession blocks until it gives up.
+func stalledSSHServer(t *testing.T) (string, int, gossh.PublicKey) {
+	t.Helper()
+	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	hostSigner, err := gossh.NewSignerFromKey(hostKey)
+	require.NoError(t, err)
+	cfg := &gossh.ServerConfig{
+		PublicKeyCallback: func(gossh.ConnMetadata, gossh.PublicKey) (*gossh.Permissions, error) { return nil, nil },
+	}
+	cfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				sc, _, _, err := gossh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				<-ctx.Done()
+			}()
+		}
+	}()
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+	return host, port, hostSigner.PublicKey()
+}
