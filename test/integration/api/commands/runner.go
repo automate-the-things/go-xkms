@@ -604,10 +604,11 @@ func uniqueKeyIDs(runID int64) map[string]string {
 		"frost-test-key":   fmt.Sprintf("frost-test-key-%d", runID),
 		"frost-dealer-key": fmt.Sprintf("frost-dealer-key-%d", runID),
 
-		"test-symmetric-exportable": fmt.Sprintf("test-symmetric-exportable-%d", runID),
-		"test-symmetric-sensitive":  fmt.Sprintf("test-symmetric-sensitive-%d", runID),
-		"test-import-key":           fmt.Sprintf("test-import-key-%d", runID),
-		"it-tpm2-policy-key":        fmt.Sprintf("it-tpm2-policy-key-%d", runID),
+		"test-symmetric-exportable":  fmt.Sprintf("test-symmetric-exportable-%d", runID),
+		"test-symmetric-sensitive":   fmt.Sprintf("test-symmetric-sensitive-%d", runID),
+		"test-import-key":            fmt.Sprintf("test-import-key-%d", runID),
+		"test-reimported-exportable": fmt.Sprintf("test-reimported-exportable-%d", runID),
+		"it-tpm2-policy-key":         fmt.Sprintf("it-tpm2-policy-key-%d", runID),
 	}
 }
 

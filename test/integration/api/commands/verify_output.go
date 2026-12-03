@@ -61,12 +61,18 @@ func VerifyExportedWrappedKey(workDir string) error {
 	}
 	var exported struct {
 		WrappedKey []byte
+		Algorithm  string
 	}
 	if err := json.Unmarshal(data, &exported); err != nil {
 		return fmt.Errorf("parse exported key: %w", err)
 	}
 	if len(exported.WrappedKey) == 0 {
 		return errors.New("exported key carries no wrapped material")
+	}
+	// key import reads the wrapping algorithm from the file; the
+	// key-import-exported cell then proves the file opens.
+	if exported.Algorithm == "" {
+		return errors.New("exported key names no wrapping algorithm, so key import cannot read it")
 	}
 	return nil
 }

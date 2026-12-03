@@ -425,6 +425,13 @@ func KeyCommands() []CommandDefinition {
 		withVerifyOutput(keyServerCommand("key-export", "Export an exportable key wrapped for transport", []string{"key", "export"},
 			[]string{"key-generate-symmetric-exportable"}, keyIDArg("test-symmetric-exportable"),
 			fileArg(MatrixWorkDir+"/"+matrixExportedFile, "Export output file")), VerifyExportedWrappedKey),
+		// The export is only proven usable by importing that very file: its
+		// import token selects the backend's wrapping key.
+		keyServerCommand("key-import-exported", "Import the file key export wrote", []string{"key", "import"},
+			[]string{"key-export"}, keyIDArg("test-reimported-exportable"),
+			fileArg(MatrixWorkDir+"/"+matrixExportedFile, "Wrapped input file"),
+			ArgDefinition{Flag: "key-type", Value: "aes", Description: "Key type"},
+			ArgDefinition{Flag: "aes-key-size", Value: "256", Description: "AES key size"}),
 		func() CommandDefinition {
 			def := keyServerCommand("key-attest", "Attest a key", []string{"key", "attest"},
 				[]string{"key-generate-rsa"}, keyIDArg("test-key"))
