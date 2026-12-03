@@ -72,7 +72,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	// Store the key as a secret in Azure Key Vault
-	if err := b.storeSymmetricKeySecret(ctx, attrs.CN, keyBytes, attrs); err != nil {
+	if err := b.storeSymmetricKeySecret(ctx, providerKeyID(attrs), keyBytes, attrs); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
 	}
 
@@ -89,7 +89,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -125,7 +125,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	}
 
 	// Check if metadata exists
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs))
 	if err != nil {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
@@ -140,7 +140,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	keySize := int(keySizeFloat)
 
 	// Retrieve the key from Azure Key Vault secrets
-	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, attrs.CN)
+	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, providerKeyID(attrs))
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to retrieve symmetric key", Err: err}
 	}
