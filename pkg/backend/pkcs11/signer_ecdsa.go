@@ -90,7 +90,7 @@ func (s *pkcs11ECDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil),
 		}, s.privateHandle); err != nil {
-			return &errs.Wrapped{Msg: "pkcs11: ECDSA SignInit", Err: err}
+			return signInitError("pkcs11: ECDSA SignInit", err)
 		}
 
 		var err error
