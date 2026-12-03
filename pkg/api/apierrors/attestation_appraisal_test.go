@@ -59,3 +59,13 @@ func TestAttestationAppraisalClassOf_Unclassified(t *testing.T) {
 		assert.False(t, ok, "%v", err)
 	}
 }
+
+func TestAttestationAppraisalClientError_SigningKeyVersionMissing(t *testing.T) {
+	err := fmt.Errorf("sign repository CoRIM: %w", &xkms.KeyVersionMissingError{KeyID: "acme-release-key", Version: 3})
+	shown, withheld := AttestationAppraisalClientError(err)
+	assert.True(t, withheld, "the bound key ID stays server-side")
+	assert.NotContains(t, shown.Error(), "acme-release-key")
+	class, ok := AttestationAppraisalClassOf(shown)
+	assert.True(t, ok)
+	assert.Equal(t, ClassFailedPrecondition, class)
+}
