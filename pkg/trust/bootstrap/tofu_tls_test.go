@@ -89,6 +89,36 @@ func TestNewTOFUTLSConfig_FirstUseCapturesThenPins(t *testing.T) {
 	}
 }
 
+// TestNewTOFUTLSConfig_PinsLeafOnly: TOFU skips CA validation, so a stored
+// pin must match the leaf. A foreign leaf followed by the pinned (public)
+// certificate must be refused, and must not overwrite the stored pin.
+func TestNewTOFUTLSConfig_PinsLeafOnly(t *testing.T) {
+	store := truststrap.NewMemoryPinStore()
+	pinned := newTestCert(t, "bmc.example.com")
+	attacker := newTestCert(t, "bmc.example.com")
+	cfg, err := NewTOFUTLSConfig(context.Background(), store, "bmc.example.com:443", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.VerifyConnection(tofuState(pinned)); err != nil {
+		t.Fatalf("first use must capture, got %v", err)
+	}
+
+	err = cfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{attacker, pinned},
+	})
+	var mismatch *TOFUPinMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("pinned cert behind a foreign leaf: err = %v, want TOFUPinMismatchError", err)
+	}
+	if mismatch.Presented != spkiSHA256Hex(attacker) {
+		t.Fatalf("mismatch must name the presented leaf: %+v", mismatch)
+	}
+	if got, _ := store.Get(context.Background(), "bmc.example.com", 443); got.SPKISHA256 != spkiSHA256Hex(pinned) {
+		t.Fatal("a mismatch must not overwrite the stored pin")
+	}
+}
+
 func TestNewTOFUTLSConfig_ConfirmSeesThePinAndCanRefuse(t *testing.T) {
 	store := truststrap.NewMemoryPinStore()
 	cert := newTestCert(t, "bmc.example.com")
