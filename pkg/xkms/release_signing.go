@@ -355,6 +355,28 @@ func releaseAlgorithm(signer crypto.Signer) (cose.Algorithm, error) {
 	return coseAlgorithm(signer.Public(), sigAlg)
 }
 
+// SignsPKCS1v15With reports whether an RSA key signs PKCS#1 v1.5 over a
+// digest made with h. A backend that honours the signer options takes the
+// hash per operation; one that fixes the key's algorithm fixes its hash too,
+// so the recorded algorithm must name h. Non-RSA keys report true.
+func (o opaqueSigner) SignsPKCS1v15With(h crypto.Hash) bool {
+	if !o.SignsPKCS1v15() {
+		return false
+	}
+	if _, isRSA := o.pub.(*rsa.PublicKey); !isRSA || honoursPSSOptions(o.store) {
+		return true
+	}
+	switch o.sigAlg {
+	case x509.SHA256WithRSA:
+		return h == crypto.SHA256
+	case x509.SHA384WithRSA:
+		return h == crypto.SHA384
+	case x509.SHA512WithRSA:
+		return h == crypto.SHA512
+	}
+	return false
+}
+
 // honoursPSSOptions reports whether an RSA key of the store signs RSASSA-PSS
 // when its Sign is given *rsa.PSSOptions, whatever padding its listing
 // records.
