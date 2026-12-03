@@ -110,6 +110,13 @@ type MCPOptions struct {
 //
 // Returns *NilInputError when Addr is empty.
 func NewMCP(opts MCPOptions) (Client, error) {
+	return NewMCPContext(context.Background(), opts)
+}
+
+// NewMCPContext is NewMCP with the session initialisation and the
+// post-connect health probe bound by ctx: a server that accepts the
+// connection and never answers fails the constructor when ctx ends.
+func NewMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	if opts.Addr == "" {
 		return nil, &NilInputError{Field: "Addr"}
 	}
@@ -127,14 +134,14 @@ func NewMCP(opts MCPOptions) (Client, error) {
 	}
 
 	client := mcptool.NewClient(cfg)
-	if connErr := client.Connect(context.Background()); connErr != nil {
+	if connErr := client.Connect(ctx); connErr != nil {
 		return nil, &ProtocolError{Message: "connect " + opts.Addr, Err: connErr}
 	}
 
 	// Confirm the session is usable before handing it to the caller, the
 	// same guarantee the retired TCP transport gave with its post-dial
 	// health probe.
-	if err := client.Call(context.Background(), "health", nil, nil); err != nil {
+	if err := client.Call(ctx, "health", nil, nil); err != nil {
 		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.Close())
 	}
 
