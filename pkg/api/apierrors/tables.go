@@ -473,6 +473,7 @@ var KeyPolicySentinelClasses = []SentinelClass{
 	{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
 	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
 	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

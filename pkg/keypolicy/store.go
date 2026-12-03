@@ -48,6 +48,7 @@ const (
 // key.
 type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
+	claims  qrdbsdk.GenericDAO[*claimEntity]
 
 	// locks holds one *sync.Mutex per record name.
 	locks sync.Map
@@ -62,7 +63,11 @@ func NewStore(daos *qrdbsdk.DAOFactory) (*Store, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
 	}
-	return &Store{records: records}, nil
+	claims, err := newClaimDAO(daos)
+	if err != nil {
+		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
+	}
+	return &Store{records: records, claims: claims}, nil
 }
 
 // newRecordDAO builds the record DAO: entity IDs derive from Name.
