@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"strings"
 	"testing"
@@ -379,6 +380,50 @@ func TestVerifier_EndorsementValidation(t *testing.T) {
 	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, nil); !errors.Is(err, ErrNilRequest) {
 		t.Fatalf("nil: %v", err)
 	}
+}
+
+// TestVerifier_EndorsementStoresOnlyTheCertificate checks that an upload
+// carrying any PEM block beyond its one certificate is refused, and that a
+// plain certificate is stored as its re-encoded DER.
+func TestVerifier_EndorsementStoresOnlyTheCertificate(t *testing.T) {
+	w := newVerifierWorld(t)
+	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("secret key material")})
+	extra := append(append([]byte{}, w.akCA.CertificatePEM()...), keyBlock...)
+	req := &PutEndorsementRequest{Name: "extra", Kind: EndorsementAKRoot, CertificatePEM: extra}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, req); !errors.Is(err, ErrEndorsementInvalid) {
+		t.Fatalf("certificate + private key: %v, want %v", err, ErrEndorsementInvalid)
+	}
+	pub, err := w.rvCA.PublicKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyReq := &PutEndorsementRequest{Name: "extra-key", Kind: EndorsementReferenceSigner, PublicKeyPEM: append(append([]byte{}, pub...), keyBlock...)}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, keyReq); !errors.Is(err, ErrEndorsementInvalid) {
+		t.Fatalf("public key + private key: %v, want %v", err, ErrEndorsementInvalid)
+	}
+
+	block, _ := pem.Decode(w.akCA.CertificatePEM())
+	padded := append([]byte("leading text\n"), w.akCA.CertificatePEM()...)
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "plain", Kind: EndorsementAKRoot, CertificatePEM: padded}); err != nil {
+		t.Fatalf("plain certificate: %v", err)
+	}
+	list, err := w.app.ListEndorsements(w.ctx, w.tenant, &ListEndorsementsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})
+	for _, e := range list.Endorsements {
+		if e.Name == "extra" || e.Name == "extra-key" {
+			t.Fatalf("refused endorsement %q was stored", e.Name)
+		}
+		if e.Name == "plain" {
+			if !bytes.Equal(e.CertificatePEM, want) {
+				t.Fatalf("stored certificate = %q, want the re-encoded DER", e.CertificatePEM)
+			}
+			return
+		}
+	}
+	t.Fatal("plain certificate not listed")
 }
 
 func TestVerifier_RecordsListGetDeleteAndTenancy(t *testing.T) {
