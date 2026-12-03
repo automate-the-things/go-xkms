@@ -583,6 +583,14 @@ func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
 			}
 			continue
 		}
+		if elem.Tag == tagNoAuthRequired || elem.Tag == tagAllowWhileOnBody {
+			// Both are EXPLICIT NULL; any other shape would otherwise read
+			// as an affirmative claim, since presence alone sets the flag.
+			if !isExplicitNull(elem) {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list: tag %d is not one [%d] EXPLICIT NULL", name, elem.Tag, elem.Tag)}
+			}
+			continue
+		}
 		if elem.Tag != tagUserAuthType {
 			continue
 		}
@@ -610,6 +618,21 @@ func decodeExplicitInt(elem asn1.RawValue) (value int, ok bool) {
 		return 0, false
 	}
 	return value, true
+}
+
+// isExplicitNull reports whether a context-specific element is a
+// constructed wrapper holding exactly one DER NULL and nothing else.
+func isExplicitNull(elem asn1.RawValue) bool {
+	if !elem.IsCompound {
+		return false
+	}
+	var inner asn1.RawValue
+	rest, err := asn1.Unmarshal(elem.Bytes, &inner)
+	if err != nil || len(rest) > 0 {
+		return false
+	}
+	return inner.Class == asn1.ClassUniversal && inner.Tag == asn1.TagNull &&
+		!inner.IsCompound && len(inner.Bytes) == 0
 }
 
 func parseAuthorizationList(rawVal asn1.RawValue) AuthorizationList {
