@@ -22,6 +22,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // backendAlgorithmRefusals are the sentinels a backend returns when it
@@ -59,10 +60,11 @@ func CheckSignatureAlgorithm(pub gossh.PublicKey, algorithm string) error {
 	if algorithm == "" {
 		return nil
 	}
-	// ssh-rsa signs over SHA-1, which the FIPS 140-3 module refuses; refuse
+	// ssh-rsa signs over SHA-1, which the FIPS 140-3 module refuses and the
+	// weak-hash policy (crypto.allow_weak_hashes) refuses by default; refuse
 	// it as an algorithm the key cannot honour before any signer is asked.
-	fipsRefused := algorithm == gossh.KeyAlgoRSA && fips140.Enabled()
-	if pub == nil || fipsRefused || !slices.Contains(signatureAlgorithms(pub), algorithm) {
+	weakRefused := algorithm == gossh.KeyAlgoRSA && (fips140.Enabled() || !types.AllowWeakHashes())
+	if pub == nil || weakRefused || !slices.Contains(signatureAlgorithms(pub), algorithm) {
 		keyType := ""
 		if pub != nil {
 			keyType = pub.Type()
