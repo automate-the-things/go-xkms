@@ -460,6 +460,9 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //   - An operation the key's policy refuses is the caller's lack of
 //     permission; a key past its AEAD usage limit (NIST SP 800-38D §8.3) has
 //     used up a resource and must be rotated.
+//   - A policy record that kept changing under the request is a concurrent
+//     write conflict, classified like a key-version conflict; the caller
+//     retries.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
@@ -470,6 +473,7 @@ var KeyPolicyTypedClasses = []TypedClass{
 	{As[*keypolicy.KeyUnavailableError], ClassFailedPrecondition},
 	{As[*keypolicy.PolicyDeniedError], ClassPermissionDenied},
 	{As[*keypolicy.SafetyLimitError], ClassResourceExhausted},
+	{As[*xkms.KeyPolicyConflictError], ClassFailedPrecondition},
 }
 
 // KeyPolicySentinelClasses classifies the key management API's sentinels.
