@@ -36,6 +36,10 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, t
 	if err != nil {
 		return err
 	}
+	// The key is resolved within the caller's tenant only: a call with no
+	// tenant reaches untenanted keys, never a tenant-owned key of the same
+	// name.
+	tenant := recordTenant(scopedTenantIDFromContext(ctx))
 	// The helpers are in-process calls: one with no identity of its own is
 	// audited under the local service principal.
 	ctx = auth.WithLocalCaller(ctx)
@@ -47,7 +51,7 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, t
 	if backendName == "" {
 		backendName = svc.defaultBackendName()
 	}
-	k, err := svc.resolveKey(ctx, b, backendName, attrs.CN)
+	k, err := svc.resolveKeyOf(ctx, b, backendName, attrs.CN, &tenant)
 	if errors.Is(err, ErrKeyNotFound) {
 		// The helpers have always reported a missing key with the
 		// backend's sentinel; keep it in the chain.
