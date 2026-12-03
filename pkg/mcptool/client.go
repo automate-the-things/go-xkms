@@ -360,8 +360,12 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Conn returns the underlying mcp-go client, or nil for a nil *Client.
-func (c *Client) Conn() interface{} {
+// Conn returns the Session the Client calls tools on, or nil for a nil or
+// never-connected *Client. Since GO-2026-6911 it is no longer an mcp-go
+// *client.Client: Connect builds the session on the go-xkms streamable
+// transport. Callers that type-asserted Conn() to *client.Client call
+// CallTool and Close on the returned Session instead.
+func (c *Client) Conn() Session {
 	if c == nil {
 		return nil
 	}
