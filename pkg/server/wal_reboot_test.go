@@ -59,7 +59,7 @@ func walRebootConfig(dataDir string) *qrdbsdk.DaemonConfig {
 
 // walRebootFirstBoot initialises the barrier and storage in dataDir and
 // returns the open, unsealed node.
-func walRebootFirstBoot(t *testing.T, dataDir string) *qrdbnode.Node {
+func walRebootFirstBoot(t testing.TB, dataDir string) *qrdbnode.Node {
 	t.Helper()
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), walRebootConfig(dataDir), nil,
 		qrdbnode.WithLogger(slog.Default()),
@@ -73,7 +73,7 @@ func walRebootFirstBoot(t *testing.T, dataDir string) *qrdbnode.Node {
 // walRebootUnsealBoot boots dataDir sealed, unseals it the way the sealed
 // window does (BarrierUnseal, then node.Unseal to complete the boot) and
 // returns the node and the boot-completion error.
-func walRebootUnsealBoot(t *testing.T, dataDir string) (*qrdbnode.Node, error) {
+func walRebootUnsealBoot(t testing.TB, dataDir string) (*qrdbnode.Node, error) {
 	t.Helper()
 	ctx := context.Background()
 	node, err := qrdbnode.NewStandaloneNode(ctx, walRebootConfig(dataDir), nil,
@@ -93,7 +93,7 @@ func walRebootBackend(node *qrdbnode.Node) *qrdbstorage.Backend {
 	return qrdbstorage.NewBackend(node.Client().KV(), s.storageCallContext()...)
 }
 
-func walRebootPut(t *testing.T, node *qrdbnode.Node, run, n int) {
+func walRebootPut(t testing.TB, node *qrdbnode.Node, run, n int) {
 	t.Helper()
 	b := walRebootBackend(node)
 	for i := 0; i < n; i++ {
@@ -107,7 +107,7 @@ func walRebootRecord(run, i int) (string, []byte) {
 		[]byte(fmt.Sprintf("run-%d-record-%d-%0200d", run, i, i))
 }
 
-func walRebootCheck(t *testing.T, node *qrdbnode.Node, runs, n int) {
+func walRebootCheck(t testing.TB, node *qrdbnode.Node, runs, n int) {
 	t.Helper()
 	b := walRebootBackend(node)
 	for run := 0; run < runs; run++ {
@@ -122,7 +122,7 @@ func walRebootCheck(t *testing.T, node *qrdbnode.Node, runs, n int) {
 
 // walRebootCrashCopy copies src to a fresh directory while the node that
 // owns src is still open: the copy is the state an unclean stop leaves.
-func walRebootCrashCopy(t *testing.T, src string) string {
+func walRebootCrashCopy(t testing.TB, src string) string {
 	t.Helper()
 	dst := t.TempDir()
 	require.NoError(t, filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
@@ -160,7 +160,7 @@ func walRebootCrashCopy(t *testing.T, src string) string {
 
 // walRebootStoreBytes is the size on disk of the main store's WAL and
 // sstables: what a crash copy of dataDir would carry.
-func walRebootStoreBytes(t *testing.T, dataDir string) int64 {
+func walRebootStoreBytes(t testing.TB, dataDir string) int64 {
 	t.Helper()
 	var total int64
 	for _, pattern := range []string{"*.log", "*.sst"} {
@@ -183,7 +183,7 @@ func walRebootStoreBytes(t *testing.T, dataDir string) int64 {
 // grew past what they were before the writes. The node is then rebooted
 // sealed and unsealed (rotating the epoch) and returned running, so a crash
 // copy taken from it stops a process whose records are all synced.
-func walRebootSyncedPut(t *testing.T, node *qrdbnode.Node, dataDir string, run, n int) *qrdbnode.Node {
+func walRebootSyncedPut(t testing.TB, node *qrdbnode.Node, dataDir string, run, n int) *qrdbnode.Node {
 	t.Helper()
 	before := walRebootStoreBytes(t, dataDir)
 	walRebootPut(t, node, run, n)
@@ -332,7 +332,7 @@ const walRebootEncfsAuthFailed = "encfs: block authentication failed"
 // store's newest WAL, inside a full encfs block that is not the trailing
 // one. Unlike a torn tail, this is corruption no WAL replay may tolerate, so
 // boot completion fails the same way before and after the encfs tail fix.
-func walRebootCorruptInteriorWALBlock(t *testing.T, dataDir string) {
+func walRebootCorruptInteriorWALBlock(t testing.TB, dataDir string) {
 	t.Helper()
 	logs, err := filepath.Glob(filepath.Join(dataDir, "pebble", "*.log"))
 	require.NoError(t, err)
