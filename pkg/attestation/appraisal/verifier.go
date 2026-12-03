@@ -418,30 +418,47 @@ func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *Li
 }
 
 // publicEndorsement returns a copy of e carrying only re-encoded public
-// material: its CERTIFICATE and PUBLIC KEY blocks. A record written before
-// uploads were canonicalised may hold other blocks (a private key bundled
-// with the certificate); those are never listed.
+// material: the one certificate and the one public key appraisal reads. A
+// record written before uploads were canonicalised may hold raw DER or other
+// blocks (a private key or trailing certificates); only the effective object
+// is listed.
 func publicEndorsement(e *Endorsement) *Endorsement {
 	out := *e
-	out.CertificatePEM = pemBlocksOfType(e.CertificatePEM, "CERTIFICATE")
-	out.PublicKeyPEM = pemBlocksOfType(e.PublicKeyPEM, "PUBLIC KEY")
+	out.CertificatePEM = effectiveCertificatePEM(e.CertificatePEM)
+	out.PublicKeyPEM = effectivePublicKeyPEM(e.PublicKeyPEM)
 	return &out
 }
 
-// pemBlocksOfType re-encodes the PEM blocks of typ in data, dropping every
-// other block, its headers and any text around it.
-func pemBlocksOfType(data []byte, typ string) []byte {
-	var out []byte
-	for rest := data; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return out
-		}
-		if block.Type == typ {
-			out = append(out, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: block.Bytes})...)
-		}
+// effectiveCertificatePEM re-encodes the one certificate appraisal reads from
+// data under the legacy PEM-or-DER rules (parseCertificatePEM), or returns nil
+// when there is none.
+func effectiveCertificatePEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
 	}
+	cert, err := parseCertificatePEM(data)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// effectivePublicKeyPEM re-encodes the one PKIX public key appraisal reads
+// from data under the legacy PEM-or-DER rules (parsePublicKeyPEM), or returns
+// nil when there is none.
+func effectivePublicKeyPEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	pub, err := parsePublicKeyPEM(data)
+	if err != nil {
+		return nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 }
 
 // loadEndorsements reads the tenant's endorsements, optionally of one kind.
