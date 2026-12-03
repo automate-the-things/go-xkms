@@ -128,7 +128,7 @@ func (s *pkcs11RSASigner) signPKCS1v15(digest []byte, opts crypto.SignerOpts) ([
 
 	var signature []byte
 	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := s.pool.Ctx().SignInit(session, []*pkcs11.Mechanism{
+		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil),
 		}, s.privateHandle); err != nil {
 			return signInitError("pkcs11: RSA PKCS1v15 SignInit", err)
@@ -174,7 +174,7 @@ func (s *pkcs11RSASigner) signPSS(digest []byte, opts *rsa.PSSOptions) ([]byte, 
 
 	var signature []byte
 	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := s.pool.Ctx().SignInit(session, []*pkcs11.Mechanism{
+		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS_PSS, pssParams),
 		}, s.privateHandle); err != nil {
 			return signInitError("pkcs11: RSA PSS SignInit", err)
