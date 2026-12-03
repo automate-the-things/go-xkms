@@ -676,6 +676,15 @@ func VerifyKeyAttestation(chain []*x509.Certificate, opts *VerifyOptions) (*KeyD
 		}
 	}
 
+	// Both security levels must be defined values before any comparison:
+	// an unknown enumeration value must not pass as "above the minimum".
+	if _, ok := securityLevelNames[desc.AttestationSecurityLevel]; !ok {
+		return nil, &errs.Detail{Err: ErrInvalidSecurityLevel, Detail: fmt.Sprintf("attestation security level %d", int(desc.AttestationSecurityLevel))}
+	}
+	if _, ok := securityLevelNames[desc.KeymasterSecurityLevel]; !ok {
+		return nil, &errs.Detail{Err: ErrInvalidSecurityLevel, Detail: fmt.Sprintf("keymaster security level %d", int(desc.KeymasterSecurityLevel))}
+	}
+
 	// Verify the security level meets the minimum requirement
 	if desc.AttestationSecurityLevel < opts.MinSecurityLevel {
 		return nil, &errs.Detail{Err: ErrInsufficientSecurityLevel, Detail: fmt.Sprintf("got %s, require %s", desc.AttestationSecurityLevel, opts.MinSecurityLevel)}
