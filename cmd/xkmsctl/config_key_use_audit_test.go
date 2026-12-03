@@ -45,11 +45,13 @@ func signInCommand(t *testing.T, keyDir, keyID string) {
 // CLI's key-use trail is persistent: the event of one command is still in the
 // trail in the CLI's data directory after a second command has run.
 func TestCreateXKMSService_KeyUseAuditSurvivesTheNextCommand(t *testing.T) {
-	keyDir := t.TempDir()
+	dataDir := t.TempDir()
+	keyDir := filepath.Join(dataDir, "keys")
 	signInCommand(t, keyDir, "first-command-key")
 	signInCommand(t, keyDir, "second-command-key")
+	closeKeyUseAudit()
 
-	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(keyDir, "key-use-audit.log"))
+	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dataDir, "key-use-audit.log"))
 	if err != nil {
 		t.Fatalf("open key-use trail: %v", err)
 	}
