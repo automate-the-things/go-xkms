@@ -34,6 +34,9 @@ import (
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -125,6 +128,11 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 		require.NoError(t, err)
 	}
 	seedBuiltInRoles(t, svc, qrdbsdk.SystemTenantID, boundTenantA, boundTenantB)
+	rbacHolder, ok := svc.qrdbService.(interface {
+		RBAC() qrdbtransport.RBACClient
+	})
+	require.True(t, ok, "test qrdb client exposes RBAC")
+	svc.SetAuthorizer(auth.NewAuthorizer(rbacHolder.RBAC()))
 
 	var err error
 	// go-qrdb v0.58.5 lets a grantor grant only permissions it holds in the
