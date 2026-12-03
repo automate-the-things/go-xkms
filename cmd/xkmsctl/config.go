@@ -14,6 +14,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"sync"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -153,16 +159,68 @@ func (c *Config) IsRemote() bool {
 // createXKMSService creates a xkms.Backend for embedded mode.
 // This initializes the global xkms service with the configured backend.
 func (c *Config) createXKMSService() (client.XKMSServicer, error) {
+	// The CLI in local mode is its own host. Its key-use trail is go-qrdb's
+	// hash-chained file in the CLI's data directory (the key directory's
+	// parent: the key directory is a storage engine that holds nothing
+	// else), so a command's key-use decisions outlive the command.
+	trail, err := openKeyUseAudit(filepath.Dir(filepath.Clean(c.KeyDir)))
+	if err != nil {
+		return nil, err
+	}
 	// Build the in-process service entirely through the SDK. The SDK factory
 	// assembles file storage + software backend + keystore and initializes the
 	// service singleton — no pkg/* imports required of the CLI.
-	return client.NewEmbeddedService(client.EmbeddedServiceConfig{
+	svc, err := client.NewEmbeddedService(client.EmbeddedServiceConfig{
 		KeyDir:      c.KeyDir,
 		BackendName: c.Backend,
-		// The CLI in local mode is its own host and keeps the key-use audit
-		// trail in process for the life of the command.
-		KeyUseAudit: client.NewInMemoryKeyUseAudit(),
+		KeyUseAudit: trail,
 	})
+	if err != nil {
+		closeKeyUseAudit()
+		return nil, err
+	}
+	return svc, nil
+}
+
+// keyUseAuditFile is the local CLI's key-use trail in its data directory.
+const keyUseAuditFile = "key-use-audit.log"
+
+// localKeyUseAudit is the open key-use trail of the process's embedded
+// service. The embedded service is a process singleton, so there is one trail.
+var localKeyUseAudit struct {
+	sync.Mutex
+	trail qrdbsdk.NodeAuditLogger
+}
+
+// openKeyUseAudit opens (or creates) the key-use trail in dir, closing the
+// trail of an embedded service built earlier in the process: the new service
+// replaces that singleton, and one writer per trail keeps its chain intact.
+func openKeyUseAudit(dir string) (qrdbsdk.NodeAuditLogger, error) {
+	localKeyUseAudit.Lock()
+	defer localKeyUseAudit.Unlock()
+	if localKeyUseAudit.trail != nil {
+		_ = localKeyUseAudit.trail.Close()
+		localKeyUseAudit.trail = nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dir, keyUseAuditFile))
+	if err != nil {
+		return nil, err
+	}
+	localKeyUseAudit.trail = trail
+	return trail, nil
+}
+
+// closeKeyUseAudit closes the process's key-use trail, if one is open.
+func closeKeyUseAudit() {
+	localKeyUseAudit.Lock()
+	defer localKeyUseAudit.Unlock()
+	if localKeyUseAudit.trail != nil {
+		_ = localKeyUseAudit.trail.Close()
+		localKeyUseAudit.trail = nil
+	}
 }
 
 // CreateClient creates a client for communicating with xkmsd.
