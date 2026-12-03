@@ -94,7 +94,11 @@ func TestResolveHostKeyOwner(t *testing.T) {
 	}{
 		{"user", "alice", "service", "", "service", "alice", false},
 		{"user", "", "USER", "", "user", "", false},
-		{"tenant", "acme", "user", "", "user", "", false},
+		// An explicit key owner is the documented fallback for an omitted
+		// host-key owner, across scopes too: dropping it would verify the
+		// host against the caller's pins instead.
+		{"tenant", "acme", "user", "", "user", "acme", false},
+		{"tenant", "", "user", "", "user", "", false},
 		{"tenant", "acme", "user", "bob", "user", "bob", false},
 		{"User", "alice", "", "", "user", "alice", false},
 		{"user", "", "service", "", "", "", true},
