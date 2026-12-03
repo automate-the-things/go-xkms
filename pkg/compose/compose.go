@@ -316,6 +316,14 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	return st, nil
 }
 
+// wireStepKeyUseAudit names the step of Wire that installs the
+// composition's key-use audit sink.
+const wireStepKeyUseAudit = "key-use audit"
+
+// wireStep, when set, runs after a named step of Wire; tests use it to
+// observe the service between two steps.
+var wireStep func(step string)
+
 // Wire publishes every composed store into svc. A nil store is skipped, so
 // the Service keeps answering its "not configured" error for a feature that
 // is off.
@@ -344,6 +352,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	// A composition without a sink (no QRDB client) keeps the host's sink.
 	if st.KeyUseAudit != nil {
 		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
+		if wireStep != nil {
+			wireStep(wireStepKeyUseAudit)
+		}
 	}
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
