@@ -45,7 +45,7 @@ func TestRepositorySigner_StaleAdmissionChargesNothingToTheNewVersion(t *testing
 	b, backendName, err := svc.resolveTenantBackendWithName("software", "tenant-a")
 	require.NoError(t, err)
 	owner := recordTenant("tenant-a")
-	stale, err := svc.resolveKeyOf(ctx, b, backendName, appraisal.ReleaseSigningKeyID, &owner)
+	stale, err := svc.resolveKeyOf(ctx, b, backendName, appraisal.ReleaseSigningKeyID, owner)
 	require.NoError(t, err)
 	version := stale.record.Current
 

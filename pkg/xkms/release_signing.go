@@ -150,7 +150,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		return nil, err
 	}
 	owner := recordTenant(tenant)
-	k, err := s.resolveKeyOf(ctx, b, backendName, key.KeyID, &owner)
+	k, err := s.resolveKeyOf(ctx, b, backendName, key.KeyID, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if cbName != backendName {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
-		use, err := s.resolveKeyOf(signCtx, cb, cbName, k.keyID, &owner)
+		use, err := s.resolveKeyOf(signCtx, cb, cbName, k.keyID, owner)
 		if err != nil {
 			return nil, err
 		}
