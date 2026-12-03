@@ -70,8 +70,15 @@ func mapAttestationAppraisalError(err error) error {
 	if class, ok := apierrors.AttestationAppraisalClassOf(shown); ok {
 		return pbconv.EvidenceRefusalStatus(grpcCodeForClass(class), shown)
 	}
-	return status.Error(codes.Internal, shown.Error())
+	// An unclassified failure is a server fault: its text (a signer's key
+	// ID, a backend's message) stays in the server's log.
+	slog.Error("attestation appraisal internal error withheld from the client", slog.Any("error", err))
+	return status.Error(codes.Internal, attestationAppraisalInternalMessage)
 }
+
+// attestationAppraisalInternalMessage is the fixed message of an
+// unclassified appraisal failure.
+const attestationAppraisalInternalMessage = "attestation appraisal: internal error"
 
 // PutAttestationEndorsement stores a trust anchor.
 func (s *Service) PutAttestationEndorsement(ctx context.Context, req *pb.PutAttestationEndorsementRequest) (*pb.AttestationEndorsement, error) {
