@@ -14,11 +14,13 @@
 package xkms
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 )
 
@@ -30,11 +32,11 @@ func withoutDefaultKeyUseAudit(t *testing.T) {
 	t.Cleanup(func() { SetDefaultKeyUseAuditLogger(audittest.Discard{}) })
 }
 
-// TestAutoInitialize_NoKeyUseAuditUsesInMemorySink pins that an
-// AutoInitialize host that names no key-use audit sink (xkey's GUI and CLI)
-// gets an in-memory one, as the embedded SDK service does, so its key uses
-// run audited instead of failing with ErrKeyUseAuditNotConfigured.
-func TestAutoInitialize_NoKeyUseAuditUsesInMemorySink(t *testing.T) {
+// TestAutoInitialize_NoKeyUseAuditFailsClosed pins that an AutoInitialize
+// host that names no key-use audit sink gets none: the library never swaps
+// in a private sink the host cannot read, so each key use fails closed with
+// ErrKeyUseAuditNotConfigured until the host wires its own.
+func TestAutoInitialize_NoKeyUseAuditFailsClosed(t *testing.T) {
 	withoutDefaultKeyUseAudit(t)
 	Reset()
 	t.Cleanup(func() { Reset() })
@@ -44,7 +46,9 @@ func TestAutoInitialize_NoKeyUseAuditUsesInMemorySink(t *testing.T) {
 	require.NoError(t, err)
 
 	genKey(t, svc, "", "signer", "ecdsa", 0)
-	assert.NotEmpty(t, sign(t, svc, "signer", []byte("data")).Signature)
+	resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("data")})
+	assert.ErrorIs(t, err, ErrKeyUseAuditNotConfigured)
+	assert.Nil(t, resp, "no signature without an audit sink")
 }
 
 // TestAutoInitialize_KeyUseAuditSinkReceivesEvents pins that a sink named in

@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -83,5 +84,27 @@ func TestEmbeddedKeyUseAudit_CallerIdentityIsKept(t *testing.T) {
 	events := embeddedKeyUseEvents(rec)
 	if len(events) != 1 || events[0].Subject != "alice" {
 		t.Fatalf("events = %+v, want one with actor alice", events)
+	}
+}
+
+// TestEmbeddedKeyUseAudit_NoSinkFailsClosed proves an embedded service built
+// without a host key-use audit sink is not given a private one: a key use
+// fails closed instead of running audited to a sink the host cannot read.
+func TestEmbeddedKeyUseAudit_NoSinkFailsClosed(t *testing.T) {
+	client, err := NewEmbeddedClient(EmbeddedServiceConfig{KeyDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewEmbeddedClient: %v", err)
+	}
+	t.Cleanup(pkgxkms.Reset)
+	ctx := context.Background()
+	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	resp, err := client.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "embedded-signer", Data: []byte("data")})
+	if !errors.Is(err, pkgxkms.ErrKeyUseAuditNotConfigured) {
+		t.Fatalf("Sign error = %v, want ErrKeyUseAuditNotConfigured", err)
+	}
+	if resp != nil {
+		t.Errorf("Sign returned a response without an audit sink")
 	}
 }
