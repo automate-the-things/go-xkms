@@ -160,6 +160,8 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/keys/{id}/public-key":                           "keys:get",
 	"POST /api/v1/keys/{id}/revoke":                              "keys:delete",
 	"POST /api/v1/keys/{id}/status":                              "keys:rotate",
+	"POST /api/v1/keys/{id}/deletion":                            "keys:delete",
+	"DELETE /api/v1/keys/{id}/deletion":                          "keys:delete",
 	"GET /api/v1/keys/{id}/metadata":                             "keys:get",
 	"PUT /api/v1/keys/{id}/metadata":                             "keys:rotate",
 	"PUT /api/v1/keys/{id}/policy":                               "keys:rotate",

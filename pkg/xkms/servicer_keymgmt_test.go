@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,6 +102,9 @@ func TestDeleteKey_RemovesThePolicyRecord(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, []string{"aead"}, purged)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 
 	meta, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
