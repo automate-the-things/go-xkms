@@ -16,8 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gossh "golang.org/x/crypto/ssh"
 
-	knownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
-	"github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -100,10 +99,7 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 	host, port, hostPub := stalledSSHServer(t)
 	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 	require.NoError(t, err)
-	require.NoError(t, hostKeys.Add(context.Background(), &knownhosts.Pin{
-		Host: host, Fingerprint: gossh.FingerprintSHA256(hostPub), Algorithm: hostPub.Type(),
-		Scope: scope.User, Owner: "local", Source: "test", AddedAt: time.Now(), PublicKey: hostPub.Marshal(),
-	}))
+	require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
 	closeHostKeys()
 	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
 		host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
