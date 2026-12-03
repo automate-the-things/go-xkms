@@ -3,6 +3,8 @@ package buildgates
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -689,5 +691,59 @@ func TestCIImageDigest_RegistryScriptCanFail(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %q", tc.want, problems)
 			}
 		})
+	}
+}
+
+// handoffUse runs `ci-registry.sh handoff use <image>=<ref>` against a stub
+// docker that logs each call to calls.log and fails `docker rmi` when rmiRC
+// is not 0. It returns the logged calls, the script's output and its error.
+func handoffUse(t *testing.T, image, ref string, rmiRC int) ([]string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls.log")
+	stub := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n[ \"$1\" = rmi ] && exit %d\nexit 0\n", calls, rmiRC)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(stub), 0o755); err != nil { // #nosec G306 -- the test's own stub must run
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", registryScript, "handoff", "use", image+"="+ref) // #nosec G204 -- the repository's own script
+	cmd.Env = []string{
+		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + dir,
+		"GITHUB_SERVER_URL=https://github.com",
+		"XKMS_IMAGE_TAG=go-xkms-77",
+	}
+	out, err := cmd.CombinedOutput()
+	data, rerr := os.ReadFile(calls)
+	if rerr != nil && !os.IsNotExist(rerr) {
+		t.Fatal(rerr)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n"), string(out), err
+}
+
+// TestCIImageDigest_HandoffUseUntagsTheDigestRef: `handoff use` pulls each
+// image by its digest reference and tags it for the job's suites; the pulled
+// reference must then be untagged (no -f), or a persistent runner keeps every
+// handoff image, since pruning cannot reclaim a referenced image. A refused
+// untag is a warning, never a failed job.
+func TestCIImageDigest_HandoffUseUntagsTheDigestRef(t *testing.T) {
+	ref := "ghcr.io/owner/go-xkms-ci-handoff@sha256:" + strings.Repeat("ab", 32)
+	calls, out, err := handoffUse(t, "go-xkms-it", ref, 0)
+	if err != nil {
+		t.Fatalf("handoff use: %v\n%s", err, out)
+	}
+	tag := "tag " + ref + " go-xkms-it:go-xkms-77"
+	rmi := "rmi " + ref
+	ti, ri := slices.Index(calls, tag), slices.Index(calls, rmi)
+	if ti < 0 || ri < 0 || ri < ti {
+		t.Fatalf("want %q then %q among the docker calls, got %q", tag, rmi, calls)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "rmi ") && strings.Contains(c, " -f") {
+			t.Errorf("the untag forces removal: %q", c)
+		}
+	}
+
+	if _, out, err := handoffUse(t, "go-xkms-it", ref, 1); err != nil {
+		t.Fatalf("a refused untag must not fail handoff use: %v\n%s", err, out)
 	}
 }
