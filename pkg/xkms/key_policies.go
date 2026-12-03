@@ -151,6 +151,10 @@ type keyUse struct {
 	// check, when set, refuses a use of the resolved version inside the
 	// decision (a sensitive key's material export), before anything runs.
 	check func(keyVersion) error
+	// inDecision runs the use's backend operation inside the decision,
+	// before its event is written, for an operation whose refusal only the
+	// backend can tell (an export of a key that is not exportable).
+	inDecision bool
 }
 
 // version resolves the one version a use that is not a trial takes: the
@@ -203,6 +207,8 @@ func refuseSensitiveExport(v keyVersion) error {
 	return nil
 }
 
+// refuseUnexportable refuses the export of a key whose backend record is not
+// exportable, a denial by the key's own policy.
 // keyVersionList is the audit record of the versions ns, each listed once in
 // first-listed order.
 func keyVersionList(ns ...uint32) string {
@@ -239,7 +245,7 @@ type keyUseRun func() (version string, err error)
 // audit event names the version it used.
 func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, run keyUseRun, sizes ...uint64) error {
 	var known *keyUse
-	if !use.trial {
+	if !use.trial && !use.inDecision {
 		known = &use
 	}
 	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{use}) }, known, run, sizes...)
