@@ -123,3 +123,94 @@ func TestSigner_RefusesHashOtherThanKeyVersion(t *testing.T) {
 		t.Fatalf("a refused hash reached GCP KMS (%d AsymmetricSign calls)", signCalls)
 	}
 }
+
+// TestSigner_RefusesPaddingOtherThanKeyVersion checks that a signer for an
+// RSA_SIGN_PSS_2048_SHA256 key version refuses a PKCS#1 v1.5 request
+// (rsa-sha2-256 through the SSH signer bridge) with
+// backend.ErrInvalidAlgorithm before any AsymmetricSign request is sent,
+// although the hash matches, and still signs a PSS SHA-256 request.
+func TestSigner_RefusesPaddingOtherThanKeyVersion(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	const alg = kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256
+
+	var mu sync.Mutex
+	signCalls := 0
+	mockClient := &MockKMSClient{
+		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+			return &kmspb.CryptoKey{
+				Name:    req.Name,
+				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+				Primary: &kmspb.CryptoKeyVersion{
+					Name:      req.Name + "/cryptoKeyVersions/1",
+					State:     kmspb.CryptoKeyVersion_ENABLED,
+					Algorithm: alg,
+				},
+			}, nil
+		},
+		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
+			return &kmspb.PublicKey{Pem: pubPEM, Algorithm: alg}, nil
+		},
+		AsymmetricSignFunc: func(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+			mu.Lock()
+			signCalls++
+			mu.Unlock()
+			d := req.GetDigest().GetSha256()
+			if d == nil {
+				return nil, errors.New("key version accepts SHA-256 digests only")
+			}
+			sig, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, d, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+			if err != nil {
+				return nil, err
+			}
+			return &kmspb.AsymmetricSignResponse{Signature: sig}, nil
+		},
+	}
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, mockClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := b.Signer(context.Background(), &types.KeyAttributes{CN: "ssh-rsa-pss", KeyAlgorithm: x509.RSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshSigner, err := gossh.NewSignerFromSigner(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := sshSigner.(gossh.AlgorithmSigner)
+	if _, err := as.SignWithAlgorithm(rand.Reader, []byte("ssh session data"), gossh.KeyAlgoRSASHA256); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("rsa-sha2-256 on a PSS key version: err = %v, want backend.ErrInvalidAlgorithm", err)
+	}
+	mu.Lock()
+	if signCalls != 0 {
+		mu.Unlock()
+		t.Fatalf("a refused padding reached GCP KMS (%d AsymmetricSign calls)", signCalls)
+	}
+	mu.Unlock()
+
+	digest := crypto.SHA256.New()
+	digest.Write([]byte("data"))
+	sum := digest.Sum(nil)
+	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	sig, err := cs.Sign(rand.Reader, sum, pss)
+	if err != nil {
+		t.Fatalf("PSS SHA-256: %v", err)
+	}
+	if err := rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, sum, sig, pss); err != nil {
+		t.Fatalf("PSS signature does not verify: %v", err)
+	}
+}
