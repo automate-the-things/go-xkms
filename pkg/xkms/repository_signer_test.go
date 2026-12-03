@@ -115,7 +115,7 @@ func TestOpaqueSigner_SignsPKCS1v15(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			o := opaqueSigner{signer: tt.signer, sigAlg: tt.sigAlg, store: tt.store}
+			o := opaqueSigner{pub: tt.signer.Public(), sigAlg: tt.sigAlg, store: tt.store}
 			assert.Equal(t, tt.want, o.SignsPKCS1v15())
 		})
 	}

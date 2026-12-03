@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -165,6 +166,9 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	if err != nil {
 		return nil, &ErrKeyOperation{Operation: "sign with repository signing key", KeyID: key.KeyID, Err: err}
 	}
+	// Only a copy of the public key is kept: the backend signer may be the
+	// private key itself, and a new one is obtained for every Sign.
+	pinned := copyPublicKey(signer.Public())
 	// Each Sign is admitted like XKMSService.Sign, under the tenant, key and
 	// caller captured here: a retained signer stops when the key is disabled,
 	// revoked or its policy expires, and every use is charged to the key.
@@ -200,7 +204,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 			return nil, &ErrKeyOperation{Operation: "sign with repository signing key", KeyID: key.KeyID, Err: err}
 		}
 		pub, ok := backendSigner.Public().(interface{ Equal(crypto.PublicKey) bool })
-		if !ok || !pub.Equal(signer.Public()) {
+		if !ok || !pub.Equal(pinned) {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
 		if err := s.admitKey(signCtx, use, keypolicy.OpSign); err != nil {
@@ -211,7 +215,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		}
 		return backendSigner.Sign(rand, digest, opts)
 	}
-	return opaqueSigner{signer: signer, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, sign: sign}, nil
+	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, sign: sign}, nil
 }
 
 // opaqueSigner exposes only Public and Sign of a backend signer. A software
@@ -220,7 +224,10 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 // and read. When sign is set, every Sign goes through it: the repository
 // signer admits the key under key policy on each use (resolutionSigner).
 type opaqueSigner struct {
-	signer crypto.Signer
+	// pub is a private copy of the key's public half. The signer holds no
+	// backend signer: a PKCS#8 backend's signer is the private key itself,
+	// and formatting this struct must print no key material.
+	pub    crypto.PublicKey
 	sigAlg x509.SignatureAlgorithm
 	// store is the backend kind the key lives in; it decides whether an
 	// RSA key with no recorded signature algorithm can sign PSS.
@@ -228,22 +235,41 @@ type opaqueSigner struct {
 	sign  func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 }
 
+// errOpaqueSignerUnbound is returned by an opaqueSigner with no signing
+// callback.
+var errOpaqueSignerUnbound = errors.New("xkms: repository signer has no signing callback")
+
+// copyPublicKey returns a copy of pub that shares no memory with it, so a
+// caller cannot change the key a signer reports. A key x509 cannot encode
+// is returned as is.
+func copyPublicKey(pub crypto.PublicKey) crypto.PublicKey {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return pub
+	}
+	out, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return pub
+	}
+	return out
+}
+
 // Public returns the backend key's public half.
-func (o opaqueSigner) Public() crypto.PublicKey { return o.signer.Public() }
+func (o opaqueSigner) Public() crypto.PublicKey { return copyPublicKey(o.pub) }
 
 // Sign signs digest through the backend.
 func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if o.sign != nil {
 		return o.sign(rand, digest, opts)
 	}
-	return o.signer.Sign(rand, digest, opts)
+	return nil, errOpaqueSignerUnbound
 }
 
 // SignsPKCS1v15 reports whether an RSA key signs PKCS#1 v1.5 when given bare
 // hash options: a backend that honours the options does, a fixed-padding one
 // only when its key is recorded as PKCS#1 v1.5. Non-RSA keys report true.
 func (o opaqueSigner) SignsPKCS1v15() bool {
-	if _, isRSA := o.signer.Public().(*rsa.PublicKey); !isRSA {
+	if _, isRSA := o.pub.(*rsa.PublicKey); !isRSA {
 		return true
 	}
 	// A TPM key's listed scheme is fixed in its public area: a PSS key
