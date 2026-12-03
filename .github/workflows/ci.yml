@@ -2157,7 +2157,9 @@ jobs:
   # is a concatenation (scripts/unit-shards.sh merge).
   unit-coverage:
     name: Unit coverage gate
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    # Hosted on GitHub: the job merges profiles and runs no suite, and only a
+    # hosted runner may download the shards' artifacts (ruling 862).
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, unit]
     if: ${{ needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 20
@@ -2185,8 +2187,10 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       # The artifact store is reachable from hosted runners and, on Gitea,
-      # over the LAN; a pool runner on GitHub takes neither step and the gate
-      # fails on the missing profiles (never a silent pass).
+      # over the LAN. On GitHub this job always runs on a hosted runner (see
+      # runs-on), so it always takes the profiles; a pool host may not
+      # download from GitHub's storage (ruling 862). A missing profile fails
+      # the gate (never a silent pass).
       - name: Take the unit shards' profiles
         if: ${{ needs.preflight.outputs.docs_only != 'true' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
