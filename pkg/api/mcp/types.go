@@ -648,11 +648,9 @@ type CopyKeyParams struct {
 	Algorithm     string `json:"algorithm"` // Wrapping algorithm
 	Hash          string `json:"hash,omitempty"`
 	AESKeySize    int    `json:"aes_key_size,omitempty"`
-	// TenantID is refused when set. Both ends of a copy are the authenticated
-	// caller's own tenant; there are no cross-tenant copies on this transport.
-	// See ErrTenantIDNotAccepted. The field exists so a caller that names a
-	// tenant is told so rather than having it silently discarded.
-	TenantID string `json:"tenant_id,omitempty"`
+	// There is no tenant field: both ends of a copy are the authenticated
+	// caller's own tenant. A tenant_id an older client still sends is refused
+	// (ErrTenantIDNotAccepted) from the raw params, not silently discarded.
 }
 
 // CopyKeyResult represents the result of copying a key
