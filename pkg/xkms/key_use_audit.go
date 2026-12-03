@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
 // KeyUseAuditAction is the audit action of a per-key policy gate decision.
@@ -33,6 +34,9 @@ const (
 	KeyUseReasonPolicyDenied   = "policy_denied"
 	KeyUseReasonSafetyLimit    = "safety_limit"
 	KeyUseReasonKeyUnavailable = "key_unavailable"
+	// KeyUseReasonVersionUnavailable denies a use whose selected version is
+	// disabled, destroyed or missing.
+	KeyUseReasonVersionUnavailable = "version_unavailable"
 )
 
 // ErrKeyUseAuditNotConfigured refuses every key use, gated or not, when no
@@ -73,7 +77,11 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 	var denied *keypolicy.PolicyDeniedError
 	var limit *keypolicy.SafetyLimitError
 	var unavailable *keypolicy.KeyUnavailableError
+	var versionUnavailable *keyversion.VersionUnavailableError
+	var versionMissing *KeyVersionMissingError
 	switch {
+	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing):
+		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
 	case errors.As(err, &denied):
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):

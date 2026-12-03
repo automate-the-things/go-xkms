@@ -232,6 +232,11 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 			if used, opErr = run(); used != "" {
 				version = used
 			}
+			// The use's version is part of the decision: a run refused
+			// because its selected version is unavailable is a denial.
+			if o, r, d := keyUseDecision(opErr); d && opErr != nil {
+				outcome, reason, decision = o, r, opErr
+			}
 		}
 		if err := s.auditKeyUse(ctx, k, op, version, outcome, reason); err != nil {
 			return false, err
