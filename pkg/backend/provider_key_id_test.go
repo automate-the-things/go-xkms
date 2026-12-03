@@ -34,8 +34,25 @@ func TestProviderKeyID_RoundTrips(t *testing.T) {
 		id := ProviderKeyID(tc.tenant, tc.cn)
 		assert.False(t, seen[id], "two keys share the provider ID %q", id)
 		seen[id] = true
-		tenant, cn := ParseProviderKeyID(id)
+		tenant, cn := ParseProviderKeyID(id, ProviderOwnerTag(tc.tenant))
 		assert.Equal(t, tc.tenant, tenant, id)
 		assert.Equal(t, tc.cn, cn, id)
 	}
+}
+
+// A key that predates the tenant encoding carries no owner mark: whatever
+// its literal name, it stays a system key, and so does a key whose mark
+// names another tenant.
+func TestParseProviderKeyID_UnmarkedKeyIsSystem(t *testing.T) {
+	id := ProviderKeyID("tenant-a", "release-signing")
+	for _, owner := range []string{"", ProviderOwnerTag("tenant-b"), "tenant-a"} {
+		tenant, cn := ParseProviderKeyID(id, owner)
+		assert.Empty(t, tenant, "owner mark %q", owner)
+		assert.Equal(t, id, cn, "owner mark %q", owner)
+	}
+	tenant, cn := ParseProviderKeyID(id, ProviderOwnerTag("tenant-a"))
+	assert.Equal(t, "tenant-a", tenant)
+	assert.Equal(t, "release-signing", cn)
+	assert.True(t, ProviderKeyOwnedBy(id, ProviderOwnerTag("tenant-a"), "tenant-a"))
+	assert.False(t, ProviderKeyOwnedBy(id, "", "tenant-a"), "an unmarked key is no tenant's")
 }
