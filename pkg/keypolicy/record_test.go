@@ -146,6 +146,13 @@ func TestUse_CountsEachOperation(t *testing.T) {
 	assert.Equal(t, rec.OperationCounts, back.OperationCounts, "per-operation counts persist with the record")
 }
 
+func TestUse_NeverMovesLastUsedBackwards(t *testing.T) {
+	rec := &Record{}
+	rec.Use(OpSign, 0, now)
+	rec.Use(OpSign, 0, now.Add(-time.Hour))
+	assert.Equal(t, now.Unix(), rec.LastUsedAt)
+}
+
 // TestLevel proves the usage percentage takes the tightest limit and maps
 // onto the warning, critical and exceeded levels.
 func TestLevel(t *testing.T) {

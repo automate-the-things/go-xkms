@@ -100,6 +100,50 @@ func TestKeyUse_DoesNotOverwriteAConcurrentRevocation(t *testing.T) {
 	assert.Equal(t, "compromised", rec.RevokeReason)
 }
 
+// An admission retried after a conflicting write checks the policy at the
+// time of the retry: a policy that expired while it waited refuses the use.
+func TestKeyUse_RetryChecksExpiryAtTheRetry(t *testing.T) {
+	ctx := context.Background()
+	shared := qrdbsdk.NewMemoryKVStore()
+	kv := &beforeWriteKV{MemoryKVStore: shared}
+	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	storeB, err := keypolicy.NewStore(dao.NewStoreFactory(shared))
+	require.NoError(t, err)
+
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(storeA)
+	storeSymmetricKey(t, svc, "kdf-base")
+	expiresAt := time.Now().Unix() + 1
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
+		Backend: "software", KeyID: "kdf-base", Policy: &transport.KeyPolicy{ExpiresAt: expiresAt},
+	})
+	require.NoError(t, err)
+
+	// Between A's check and A's save the policy expires and instance B
+	// charges a use, so A's save fails and A retries after the deadline.
+	kv.hook = func() {
+		time.Sleep(time.Until(time.Unix(expiresAt, 0)) + 10*time.Millisecond)
+		rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
+		require.NoError(t, err)
+		require.True(t, found)
+		expected := *rec
+		expected.OperationCounts = maps.Clone(rec.OperationCounts)
+		rec.Usage.Uses++
+		swapped, err := storeB.CompareAndPut(ctx, "", &expected, rec)
+		require.NoError(t, err)
+		require.True(t, swapped)
+	}
+	kv.armed.Store(true)
+
+	_, err = svc.DeriveKey(ctx, &transport.DeriveKeyRequest{
+		Backend: "software", KeyID: "kdf-base", Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx"),
+	})
+	require.False(t, kv.armed.Load(), "the interleaved charge never ran")
+	var refused *keypolicy.PolicyDeniedError
+	require.ErrorAs(t, err, &refused)
+}
+
 // TestKeyMetadataUpdate_DoesNotOverwriteAConcurrentUse proves a metadata
 // change saved from a policy record read before another instance charged a
 // use of the key keeps that charge: instance A reads the record, instance B
