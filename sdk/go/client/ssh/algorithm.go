@@ -14,6 +14,7 @@
 package ssh
 
 import (
+	"crypto/fips140"
 	"errors"
 	"io"
 	"slices"
@@ -58,7 +59,10 @@ func CheckSignatureAlgorithm(pub gossh.PublicKey, algorithm string) error {
 	if algorithm == "" {
 		return nil
 	}
-	if pub == nil || !slices.Contains(signatureAlgorithms(pub), algorithm) {
+	// ssh-rsa signs over SHA-1, which the FIPS 140-3 module refuses; refuse
+	// it as an algorithm the key cannot honour before any signer is asked.
+	fipsRefused := algorithm == gossh.KeyAlgoRSA && fips140.Enabled()
+	if pub == nil || fipsRefused || !slices.Contains(signatureAlgorithms(pub), algorithm) {
 		keyType := ""
 		if pub != nil {
 			keyType = pub.Type()
