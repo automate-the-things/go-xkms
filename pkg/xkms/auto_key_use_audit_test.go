@@ -67,3 +67,25 @@ func TestAutoInitialize_KeyUseAuditSinkReceivesEvents(t *testing.T) {
 	sign(t, svc, "signer", []byte("data"))
 	assert.NotEmpty(t, keyUseEvents(rec, "signer"))
 }
+
+// TestAutoInitialize_RepeatedCallKeepsFirstSink pins that the sink is
+// installed in the same one-time construction as the backends: a second
+// AutoInitialize with another sink neither redirects nor duplicates the
+// running service's key-use audit trail.
+func TestAutoInitialize_RepeatedCallKeepsFirstSink(t *testing.T) {
+	withoutDefaultKeyUseAudit(t)
+	Reset()
+	t.Cleanup(func() { Reset() })
+
+	first := &audittest.Recorder{}
+	second := &audittest.Recorder{}
+	require.NoError(t, AutoInitialize(&AutoConfig{KeyUseAudit: first}))
+	require.NoError(t, AutoInitialize(&AutoConfig{KeyUseAudit: second}))
+	svc, err := Get()
+	require.NoError(t, err)
+
+	genKey(t, svc, "", "signer", "ecdsa", 0)
+	sign(t, svc, "signer", []byte("data"))
+	assert.Len(t, keyUseEvents(first, "signer"), 1, "the first construction's sink keeps the trail")
+	assert.Empty(t, keyUseEvents(second, "signer"), "a repeated call does not redirect the sink")
+}
