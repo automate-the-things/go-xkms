@@ -363,6 +363,12 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 // pkg/webauthn/http, so a mapped host decoys a login naming another tenant.
 func (s *XKMSService) webauthnFor(ctx context.Context, tenantID string) (*webauthn.Service, error) {
 	if s.webauthnTenants == nil {
+		// No router (the exported adapter, or a router that failed to
+		// build): an explicit tenant is honoured only when it is the one
+		// the installed relying party serves, never answered by it.
+		if tenantID != "" && s.webauthnService != nil && tenantID != s.webauthnService.TenantID() {
+			return nil, ErrWebAuthnTenantNotRouted
+		}
 		return s.webauthnService, nil
 	}
 	return s.webauthnTenants.ForRequest(ctx, webauthn.RequestHostFromContext(ctx), tenantID)
