@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -243,5 +244,102 @@ func TestTenantLogin_EmbeddedNodeInvitation(t *testing.T) {
 			require.False(t, resp.Success)
 			require.Empty(t, strings.TrimSpace(resp.Token))
 		}
+	}
+}
+
+// TestTenantLogin_EmbeddedNodeBrowserHandleAndDiscoverable drives the two
+// login modes only the browser routes offer — by user handle and
+// discoverable (no account named) — through the WebAuthn HTTP handler the
+// REST server mounts, on the RBAC-enforcing embedded node, after an
+// invitation enrolment. Each mints a tenant-b token naming tenant-b; the
+// same ceremony routed to tenant-c is refused.
+func TestTenantLogin_EmbeddedNodeBrowserHandleAndDiscoverable(t *testing.T) {
+	node := newTenantLoginNode(t)
+	server, svc := node.server, node.svc
+	ctx := context.Background()
+
+	rp := virtualwebauthn.RelyingParty{Name: "Test", ID: "localhost", Origin: "https://localhost"}
+	authn := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+
+	begin, err := svc.BeginInviteRegistration(ctx, &transport.BeginInviteRegistrationRequest{
+		TenantID: "tenant-b",
+		Token:    node.inviteToken,
+	})
+	require.NoError(t, err)
+	attOpts, err := virtualwebauthn.ParseAttestationOptions(publicKeyOptions(t, begin.OptionsJSON))
+	require.NoError(t, err)
+	finished, err := svc.FinishInviteRegistration(ctx, &transport.FinishInviteRegistrationRequest{
+		TenantID:        "tenant-b",
+		Token:           node.inviteToken,
+		SessionID:       begin.SessionID,
+		AttestationJSON: virtualwebauthn.CreateAttestationResponse(rp, authn, cred, *attOpts),
+	})
+	require.NoError(t, err)
+	authn.AddCredential(cred)
+	authn.Options.UserHandle = []byte(attOpts.UserID)
+
+	require.NotNil(t, server.webauthnTenants, "the embedded node builds the tenant router")
+	h := webauthnhttp.NewHandler(server.webauthnService).WithTenants(server.webauthnTenants)
+
+	issuer := server.tokenIssuer
+	require.NotNil(t, issuer)
+	jwtAuth, err := auth.NewJWTAuthenticator(&auth.JWTConfig{
+		PublicKey:  issuer.PublicKey(),
+		Issuer:     issuer.IssuerName(),
+		Audience:   issuer.Audience(),
+		HeaderName: "Authorization",
+	})
+	require.NoError(t, err)
+
+	handle := base64.RawURLEncoding.EncodeToString(webauthn.HandleFromUserID(finished.UserID))
+	// login runs begin and finish on the browser routes; body is the begin
+	// request, and the finish names the same tenant in X-Tenant-Id.
+	login := func(tenantID string, body map[string]string) (*httptest.ResponseRecorder, webauthnhttp.AuthResponse) {
+		t.Helper()
+		body["tenant_id"] = tenantID
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		h.BeginLogin(rec, httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/begin", strings.NewReader(string(raw))))
+		require.Equal(t, http.StatusOK, rec.Code, "begin on %q answers with options: %s", tenantID, rec.Body.String())
+		sessionID := rec.Header().Get(webauthnhttp.HeaderSessionID)
+		require.NotEmpty(t, sessionID)
+		asOpts, err := virtualwebauthn.ParseAssertionOptions(publicKeyOptions(t, rec.Body.String()))
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/finish",
+			strings.NewReader(virtualwebauthn.CreateAssertionResponse(rp, authn, cred, *asOpts)))
+		req.Header.Set(webauthnhttp.HeaderSessionID, sessionID)
+		req.Header.Set(webauthnhttp.HeaderTenantID, tenantID)
+		rec = httptest.NewRecorder()
+		h.FinishLogin(rec, req)
+		var resp webauthnhttp.AuthResponse
+		if rec.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		}
+		return rec, resp
+	}
+
+	modes := map[string]func() map[string]string{
+		"handle":       func() map[string]string { return map[string]string{"user_id": handle} },
+		"discoverable": func() map[string]string { return map[string]string{} },
+	}
+	for name, body := range modes {
+		t.Run(name, func(t *testing.T) {
+			rec, ok := login("tenant-b", body())
+			require.Equal(t, http.StatusOK, rec.Code, "tenant-b %s login: %s", name, rec.Body.String())
+			require.NotEmpty(t, ok.Token)
+			require.Equal(t, handle, ok.UserID)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+			req.Header.Set("Authorization", "Bearer "+ok.Token)
+			id, err := jwtAuth.AuthenticateHTTP(req)
+			require.NoError(t, err)
+			require.Equal(t, "tenant-b", id.TenantID, "the %s login mints a tenant-b token", name)
+
+			rec, refused := login("tenant-c", body())
+			require.NotEqual(t, http.StatusOK, rec.Code, "a tenant-b credential must not log in to tenant-c by %s", name)
+			require.Empty(t, refused.Token)
+		})
 	}
 }
