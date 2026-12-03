@@ -404,9 +404,12 @@ certificate chains to.
   (`pkg/image/repository_signer.go:20`) builds an image signer over it when
   the config names no `Signer`. `sdk/go` re-exports both as
   `SignReleaseCoRIMRequest` and `NewRepositoryImageSigner`.
-- **Service and transports.** `XKMSService` serves the five verbs (set,
-  get, list, delete, resolve) on the caller's tenant
-  (`pkg/xkms/servicer_signing_keys.go`). Each verb checks its
+- **Service and transports.** `XKMSService` serves six verbs (set, get,
+  list, delete, resolve, sign) on the caller's tenant. The first five live in
+  `pkg/xkms/servicer_signing_keys.go`; `sign` is
+  `XKMSService.SignReleaseCoRIM` (`pkg/xkms/release_signing.go`), which SDK
+  and `xkmsctl` callers reach through `Client.SignReleaseCoRIM` on any
+  transport. Each verb checks its
   `attestation_signing_keys:*` permission in the service as well as at the
   wire gate, so an in-process caller composing through `sdk/go` is refused
   the same way a remote caller is. Changing a binding redirects every later
