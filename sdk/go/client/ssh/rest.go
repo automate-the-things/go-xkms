@@ -404,7 +404,7 @@ func (s *restSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm strin
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, &ProtocolError{Message: "decode signature", Err: err}
 	}
-	return checkRemoteSignature(s.pub, algorithm, &gossh.Signature{
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{
 		Format: out.Format,
 		Blob:   out.Blob,
 		Rest:   out.Rest,
