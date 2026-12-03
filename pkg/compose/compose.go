@@ -349,15 +349,19 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyVersions != nil {
 		svc.SetKeyVersionStore(st.KeyVersions)
 	}
+	// The key-policy store is wired before the audit sink: a key use the
+	// service admits meanwhile either fails closed (no sink yet) or is
+	// decided against the store, never admitted unchecked by a live sink
+	// with no store behind it.
+	if st.KeyPolicies != nil {
+		svc.SetKeyPolicyStore(st.KeyPolicies)
+	}
 	// A composition without a sink (no QRDB client) keeps the host's sink.
 	if st.KeyUseAudit != nil {
 		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
 		if wireStep != nil {
 			wireStep(wireStepKeyUseAudit)
 		}
-	}
-	if st.KeyPolicies != nil {
-		svc.SetKeyPolicyStore(st.KeyPolicies)
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
