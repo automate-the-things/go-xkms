@@ -188,6 +188,53 @@ func TestKeyUseAudit_TrialRecordsTheVersionUsed(t *testing.T) {
 	assert.Equal(t, "1", events[1].Details["version"], "the old signature verifies under version 1")
 }
 
+// TestKeyUseAudit_DisabledVersionWritesOneDenyEvent pins that a use naming a
+// disabled version is an audited denial: exactly one deny event, never an
+// allow event for a use that then fails, and never no event.
+func TestKeyUseAudit_DisabledVersionWritesOneDenyEvent(t *testing.T) {
+	ctx := context.Background()
+	disable := func(t *testing.T, svc *XKMSService, keyID string) {
+		t.Helper()
+		rotate(t, svc, "", keyID)
+		_, err := svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: keyID, Version: 1})
+		require.NoError(t, err)
+	}
+	assertOneDeny := func(t *testing.T, rec *audittest.Recorder, keyID string, before int) {
+		t.Helper()
+		events := keyUseEvents(rec, keyID)[before:]
+		require.Len(t, events, 1)
+		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+		assert.Equal(t, "1", events[0].Details["version"])
+	}
+
+	t.Run("verify", func(t *testing.T) {
+		rec := &audittest.Recorder{}
+		svc := admissionService(t)
+		svc.SetKeyUseAuditLogger(rec)
+		genKey(t, svc, "", "signer", "ecdsa", 0)
+		data := []byte("data")
+		old := sign(t, svc, "signer", data)
+		disable(t, svc, "signer")
+		before := len(keyUseEvents(rec, "signer"))
+
+		_, err := verify(svc, "signer", data, old.Signature, 1)
+		require.Error(t, err)
+		assertOneDeny(t, rec, "signer", before)
+	})
+	t.Run("derive from a stored key", func(t *testing.T) {
+		rec := &audittest.Recorder{}
+		svc := setupDeriveService(t)
+		svc.SetKeyUseAuditLogger(rec)
+		keyID := storeSymmetricKey(t, svc, "kdf-base")
+		disable(t, svc, keyID)
+		before := len(keyUseEvents(rec, keyID))
+
+		_, err := svc.DeriveKey(ctx, &transport.DeriveKeyRequest{Backend: "software", KeyID: keyID, KeyVersion: 1, Algorithm: "hkdf", Hash: "SHA-256", KeyLength: 32, Info: []byte("ctx")})
+		require.Error(t, err)
+		assertOneDeny(t, rec, keyID, before)
+	})
+}
+
 // TestKeyUseAudit_NoSinkFailsTheUse pins that a gated use with no audit sink
 // is refused rather than run unaudited.
 func TestKeyUseAudit_NoSinkFailsTheUse(t *testing.T) {
