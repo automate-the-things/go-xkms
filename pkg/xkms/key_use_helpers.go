@@ -94,7 +94,9 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	if base, n, ok := keyversion.Parse(keyID); ok {
 		keyID, requested = base, n
 	}
-	k, err := svc.resolveKeyOf(ctx, b, backendName, keyID, &tenant)
+	// A full Key ID names the key's type and algorithm as well as its
+	// name; they select among keys sharing the name.
+	k, err := svc.resolveKeySelected(ctx, b, backendName, keyID, &tenant, kidSelector(attrs))
 	if errors.Is(err, ErrKeyNotFound) {
 		// The helpers have always reported a missing key with the
 		// backend's sentinel; keep it in the chain.
@@ -133,6 +135,16 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 		}
 		return "", last
 	}, sizes...)
+}
+
+// kidSelector returns the type and algorithm selectors a parsed Key ID
+// carries; a field the KID leaves empty selects any key.
+func kidSelector(attrs *types.KeyAttributes) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		KeyType:            attrs.KeyType,
+		KeyAlgorithm:       attrs.KeyAlgorithm,
+		SymmetricAlgorithm: attrs.SymmetricAlgorithm,
+	}
 }
 
 // AmbiguousKeyError reports a Key ID whose selectors match more than one

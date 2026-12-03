@@ -137,6 +137,11 @@ type versionedKey struct {
 	// present maps each version number to the attributes of the backend key
 	// found for it, including any not in the record (see rotateKey).
 	present map[uint32]*types.KeyAttributes
+
+	// selector, when set, holds the type and algorithm a full Key ID
+	// named: only backend keys it selects are versions of this key, and a
+	// re-resolution (see admitKeyDecision) keeps it.
+	selector *types.KeyAttributes
 }
 
 // recordTenant normalizes a key's tenant ID for its version record: the
@@ -182,6 +187,60 @@ func versionsIn(keys []*types.KeyAttributes, keyID string, only *string) (tenant
 	return tenant, present
 }
 
+// versionsSelected is versionsIn over the keys sel selects (all when sel
+// is nil). With a selector, two keys of the key's tenant for one version
+// are ambiguous: the Key ID cannot say which is meant, so neither is used.
+func versionsSelected(keys []*types.KeyAttributes, keyID string, only *string, sel *types.KeyAttributes) (string, map[uint32]*types.KeyAttributes, error) {
+	if sel == nil {
+		tenant, present := versionsIn(keys, keyID, only)
+		return tenant, present, nil
+	}
+	selected := make([]*types.KeyAttributes, 0, len(keys))
+	for _, attrs := range keys {
+		if attrs != nil && selects(sel, attrs) {
+			selected = append(selected, attrs)
+		}
+	}
+	tenant, present := versionsIn(selected, keyID, only)
+	seen := make(map[uint32]bool, len(present))
+	for _, attrs := range selected {
+		n := uint32(1)
+		if attrs.CN != keyID {
+			base, version, ok := keyversion.Parse(attrs.CN)
+			if !ok || base != keyID {
+				continue
+			}
+			n = version
+		}
+		if recordTenant(attrs.TenantID) != tenant {
+			continue
+		}
+		if seen[n] {
+			return "", nil, &AmbiguousKeyError{KeyID: keyID, Version: n}
+		}
+		seen[n] = true
+	}
+	return tenant, present, nil
+}
+
+// selects reports whether attrs is a key sel's type and algorithm name.
+// A selector field left unset matches any key, and so does a field the
+// backend's listing does not report: it cannot tell keys apart, and two
+// keys it leaves alike are refused as ambiguous (see versionsSelected).
+func selects(sel, attrs *types.KeyAttributes) bool {
+	if sel.KeyType != 0 && attrs.KeyType != 0 && attrs.KeyType != sel.KeyType {
+		return false
+	}
+	if sel.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm &&
+		attrs.KeyAlgorithm != sel.KeyAlgorithm {
+		return false
+	}
+	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != sel.SymmetricAlgorithm {
+		return false
+	}
+	return true
+}
+
 // FindKeyAttributes returns the attributes of a backend key of keyID in b,
 // or ErrKeyNotFound when the key has no version there: keyID's own backend
 // key when it exists, else the highest version found. Every version of a key
@@ -224,6 +283,15 @@ func (s *XKMSService) resolveKey(ctx context.Context, b Backend, backendName, ke
 // convention rather than by name -- its default sealing key -- is resolved
 // this way, so an unscoped view never answers with another tenant's.
 func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, keyID string, only *string) (*versionedKey, error) {
+	return s.resolveKeySelected(ctx, b, backendName, keyID, only, nil)
+}
+
+// resolveKeySelected is resolveKeyOf narrowed by sel, the type and
+// algorithm a full Key ID names (nil for none): backend keys sel does not
+// select are not versions of the key, and two keys sel cannot tell apart
+// for one version are refused with an AmbiguousKeyError rather than
+// resolved to either.
+func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backendName, keyID string, only *string, sel *types.KeyAttributes) (*versionedKey, error) {
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
@@ -231,7 +299,10 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 	if err != nil {
 		return nil, err
 	}
-	tenant, present := versionsIn(keys, keyID, only)
+	tenant, present, err := versionsSelected(keys, keyID, only, sel)
+	if err != nil {
+		return nil, err
+	}
 	if len(present) == 0 {
 		return nil, ErrKeyNotFound
 	}
@@ -242,6 +313,7 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 		tenant:      tenant,
 		present:     present,
 		record:      keyversion.Implicit(keyID, backendName),
+		selector:    sel,
 	}
 	if store := s.keyVersions.load(); store != nil {
 		rec, found, err := store.Load(ctx, tenant, backendName, keyID)
@@ -259,7 +331,9 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 		if err != nil {
 			return nil, err
 		}
-		_, k.present = versionsIn(keys, keyID, &tenant)
+		if _, k.present, err = versionsSelected(keys, keyID, &tenant, sel); err != nil {
+			return nil, err
+		}
 	}
 	return k, nil
 }
