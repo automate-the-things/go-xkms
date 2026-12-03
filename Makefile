@@ -1086,6 +1086,7 @@ test:
 	@$(MAKE) --no-print-directory test-go
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
+	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@$(MAKE) --no-print-directory check-wailsjs
@@ -1202,6 +1203,29 @@ test-noui:
 	@echo "$(CYAN)$(BOLD)→ Running noui (headless) unit tests...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_NOUI) ./pkg/api/rest/... ./web/...
 	@echo "$(GREEN)✓ noui unit tests complete$(RESET)"
+
+.PHONY: test-runtimesecret
+## test-runtimesecret: Run pkg/enclaveprovider/confidentialvm built with
+## GOEXPERIMENT=runtimesecret, the build NewKeyProtector requires (#2380): the
+## key-schedule residue test and the Protect/Unprotect tests. test-go builds
+## without the experiment and keeps the refusal test; this lane fails if the
+## erasure tests did not run. runtime/secret erases only on linux/amd64 here.
+test-runtimesecret:
+	@echo "$(CYAN)$(BOLD)→ Running confidentialvm unit tests under GOEXPERIMENT=runtimesecret...$(RESET)"
+	@if [ "$$($(GO) env GOOS)/$$($(GO) env GOARCH)" != linux/amd64 ]; then \
+		echo "test-runtimesecret: skipped -- runtime/secret erasure is tested on linux/amd64 only"; exit 0; \
+	fi; \
+	mkdir -p $(COVERAGE_DIR); \
+	log=$(COVERAGE_DIR)/runtimesecret.log; \
+	XKMS_DENY_HARDWARE_TPM=1 GOEXPERIMENT=runtimesecret $(GO) test -count=1 -v ./pkg/enclaveprovider/confidentialvm/ > $$log 2>&1; \
+	rc=$$?; grep -E '^(--- FAIL|FAIL|ok|panic)' $$log; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	for want in '--- PASS: TestKeyProtector_ErasesTheKeyScheduleUnderRuntimeSecret ' \
+		'--- PASS: TestBlob_RoundTripsAndRefusesEveryAlteredByte ' \
+		'--- PASS: TestUnprotect_LeavesTheKeyUnchangedWhenCleanupFails '; do \
+		grep -qF -- "$$want" $$log || { echo "$(RED)✗ no \"$$want\" under GOEXPERIMENT=runtimesecret$(RESET)"; exit 1; }; \
+	done
+	@echo "$(GREEN)✓ runtimesecret unit tests complete$(RESET)"
 
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
