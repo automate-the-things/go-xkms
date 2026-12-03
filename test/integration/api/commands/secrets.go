@@ -15,6 +15,7 @@ package commands
 
 import (
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -432,6 +433,47 @@ func PIVExportCertificate(output string) ([]byte, error) {
 		return nil, fmt.Errorf("the certificate does not parse: %w", err)
 	}
 	return pem.EncodeToMemory(block), nil
+}
+
+// PIVOccupiedSlots returns, in the order given, each of slots that the
+// "piv list" output shows holding a certificate or a key. The PIV workflow
+// mutates its slots only when none is occupied, so it never deletes a
+// certificate the run did not create. Output that is not a slot list is an
+// error, never "all empty".
+func PIVOccupiedSlots(listOutput string, slots ...string) ([]string, error) {
+	start := strings.Index(listOutput, "{")
+	if start < 0 {
+		return nil, errors.New("no JSON object in the piv list output")
+	}
+	var resp struct {
+		Slots *[]struct {
+			Slot    string `json:"slot"`
+			HasCert bool   `json:"has_cert"`
+			HasKey  bool   `json:"has_key"`
+		} `json:"slots"`
+	}
+	if err := json.NewDecoder(strings.NewReader(listOutput[start:])).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("decode piv list output: %w", err)
+	}
+	if resp.Slots == nil {
+		return nil, errors.New("the piv list output has no slots field")
+	}
+	norm := func(s string) string {
+		return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "0x")
+	}
+	busy := map[string]bool{}
+	for _, s := range *resp.Slots {
+		if s.HasCert || s.HasKey {
+			busy[norm(s.Slot)] = true
+		}
+	}
+	var occupied []string
+	for _, slot := range slots {
+		if busy[norm(slot)] {
+			occupied = append(occupied, slot)
+		}
+	}
+	return occupied, nil
 }
 
 func SecretsCommand(name string) (CommandDefinition, bool) {

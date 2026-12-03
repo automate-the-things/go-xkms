@@ -17,8 +17,10 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -348,18 +350,46 @@ func (w *secretsWorkflow) pin(t *testing.T) {
 }
 
 func (w *secretsWorkflow) piv(t *testing.T) {
+	all := []string{"piv-generate", "piv-get", "piv-csr", "piv-export", "piv-store", "piv-import", "piv-delete"}
+	slots := []string{commands.SecretsPIVSlot, commands.SecretsPIVStoreSlot, commands.SecretsPIVImportSlot}
+
+	// The workflow writes slots 9a, 9c and 9d. It runs only when "piv list"
+	// shows them empty, and its cleanup deletes only what this run wrote, so
+	// a certificate it did not create is never removed.
+	listed, ok := w.cell(t, "piv-list")
+	if !ok {
+		for _, name := range all {
+			skipCell(t, name, "needs \"piv list\" to show the matrix slots empty, and that cell failed")
+		}
+		return
+	}
+	occupied, err := commands.PIVOccupiedSlots(listed, slots...)
+	if err != nil {
+		t.Errorf("[%s] piv-list passed but its output is not a slot list: %v\nstdout: %s", w.protocol, err, listed)
+		return
+	}
+	if len(occupied) > 0 {
+		for _, name := range all {
+			skipCell(t, name, fmt.Sprintf("slots %v already hold a certificate or key this run did not create; the PIV workflow needs a disposable PIV store with slots %v empty", occupied, slots))
+		}
+		return
+	}
 	remove := w.command(t, "piv-delete")
-	clean := func() {
-		for _, slot := range []string{commands.SecretsPIVSlot, commands.SecretsPIVStoreSlot, commands.SecretsPIVImportSlot} {
+	var written []string
+	t.Cleanup(func() {
+		for _, slot := range written {
 			w.exec(t, remove, map[string]string{commands.ArgPIVSlot: slot})
 		}
+	})
+	wrote := func(slot string, ok bool) {
+		if ok {
+			written = append(written, slot)
+		}
 	}
-	// Setup: empty slots left by an earlier transport or run.
-	clean()
-	t.Cleanup(clean)
 
-	w.cell(t, "piv-list")
-	if _, ok := w.cell(t, "piv-generate"); !ok {
+	_, generated := w.cell(t, "piv-generate")
+	wrote(commands.SecretsPIVSlot, generated)
+	if !generated {
 		for _, name := range []string{"piv-get", "piv-csr", "piv-export", "piv-store", "piv-import", "piv-delete"} {
 			skipCell(t, name, "needs the key \"piv generate\" creates, and that cell failed")
 		}
@@ -391,10 +421,14 @@ func (w *secretsWorkflow) piv(t *testing.T) {
 		skipCell(t, "piv-store", reason)
 		skipCell(t, "piv-import", reason)
 	} else {
-		w.cell(t, "piv-store", map[string]string{"cert-file": certFile})
-		w.cell(t, "piv-import", map[string]string{"cert-file": certFile})
+		_, stored := w.cell(t, "piv-store", map[string]string{"cert-file": certFile})
+		wrote(commands.SecretsPIVStoreSlot, stored)
+		_, imported := w.cell(t, "piv-import", map[string]string{"cert-file": certFile})
+		wrote(commands.SecretsPIVImportSlot, imported)
 	}
-	w.cell(t, "piv-delete")
+	if _, deleted := w.cell(t, "piv-delete"); deleted {
+		written = slices.DeleteFunc(written, func(s string) bool { return s == commands.SecretsPIVSlot })
+	}
 }
 
 // jsonValue returns the first string or number in the JSON object of output
