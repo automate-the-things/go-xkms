@@ -72,6 +72,19 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to generate random key", Err: err}
 	}
 
+	// Never write a new version over a secret another owner holds at this
+	// name, such as a system secret stored under it before the tenant
+	// encoding: its material and its metadata stay as they are.
+	if existing, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs)); err == nil {
+		owned, err := symmetricOwnerOf(existing, providerKeyID(attrs), attrs.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if !owned {
+			return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: attrs.CN + ": another owner holds this key name"}
+		}
+	}
+
 	// Store the key as a secret in Azure Key Vault
 	if err := b.storeSymmetricKeySecret(ctx, providerKeyID(attrs), keyBytes, attrs); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
@@ -129,12 +142,24 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	// Check if metadata exists
 	name := providerKeyID(attrs)
 	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, name)
+	legacy := false
 	if err != nil && b.legacyKeyOwnedBy(attrs) {
-		name = attrs.CN
+		name, legacy = attrs.CN, true
 		metadataBytes, err = storage.GetKey(ctx, b.config.KeyStorage, name)
 	}
 	if err != nil {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	// The name alone proves nothing: a system key stored under this literal
+	// name before the tenant encoding carries no owner mark of the tenant.
+	if !legacy {
+		owned, err := symmetricOwnerOf(metadataBytes, name, attrs.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if !owned {
+			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN + ": key carries no owner mark of its tenant"}
+		}
 	}
 
 	// Extract metadata
@@ -170,6 +195,20 @@ func (b *Backend) legacyKeyOwnedBy(attrs *types.KeyAttributes) bool {
 	}
 	owner, ok := b.config.LegacyKeyOwners[attrs.CN]
 	return ok && owner == attrs.TenantID
+}
+
+// symmetricOwnerOf reports who owns the symmetric key recorded under the
+// Key Vault secret name, from the owner mark in its metadata: found is false
+// when no metadata exists at that name, owned whether the key belongs to
+// tenantID. A record without its tenant's mark -- a system key stored under
+// that literal name before the tenant encoding -- belongs to no tenant.
+func symmetricOwnerOf(metadataBytes []byte, name, tenantID string) (bool, error) {
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+		return false, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
+	}
+	owner, _ := metadata[backend.ProviderOwnerLabel].(string)
+	return backend.ProviderKeyOwnedBy(name, owner, tenantID), nil
 }
 
 // SymmetricEncrypter returns an encrypter/decrypter for symmetric operations.
