@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
@@ -134,4 +135,43 @@ func TestKeyUseHelpers_SignAndEncryptUseTheCurrentVersionAfterRotation(t *testin
 	require.Len(t, aead, 2)
 	assert.Equal(t, "2", aead[0].Details["version"], "the encrypt used the current version")
 	assert.Equal(t, "2", aead[1].Details["version"], "the decrypt found the current version")
+}
+
+// TestKeyUseHelpers_ExportCopyVerifyWriteOneEvent checks that the
+// simplified API's ExportKey, CopyKey and Verify pass through the key-use
+// gate: each use writes one event naming its operation.
+func TestKeyUseHelpers_ExportCopyVerifyWriteOneEvent(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	storeSymmetricKey(t, svc, "helper-export")
+	storeSymmetricKey(t, svc, "helper-copy")
+	genKey(t, svc, "", "helper-verify", "ecdsa", 0)
+	sig, err := Sign(ctx, "software:::helper-verify", []byte("data"), nil)
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	_, err = ExportKey(ctx, "software:::helper-export", backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
+	require.NoError(t, err)
+	require.NoError(t, CopyKey(ctx, "software:::helper-copy", "software", &types.KeyAttributes{
+		CN: "helper-copied", KeyType: backend.KEY_TYPE_SECRET, StoreType: backend.STORE_SW,
+		SymmetricAlgorithm: types.SymmetricAES256GCM, Exportable: true,
+	}))
+	require.NoError(t, Verify(ctx, "software:::helper-verify", []byte("data"), sig, nil))
+
+	for keyID, op := range map[string]keypolicy.Operation{
+		"helper-export": keypolicy.OpExportKey,
+		"helper-copy":   keypolicy.OpExportKey,
+		"helper-verify": keypolicy.OpVerify,
+	} {
+		events := keyUseEvents(rec, keyID)
+		require.Len(t, events, 1, keyID)
+		assert.Equal(t, string(op), events[0].Details["operation"], keyID)
+		assert.Equal(t, "1", events[0].Details["version"], keyID)
+	}
+
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+	_, err = ExportKey(ctx, "software:::helper-export", backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
+	assert.Error(t, err, "no export without an audit event")
+	assert.Error(t, Verify(ctx, "software:::helper-verify", []byte("data"), sig, nil), "no verify without an audit event")
 }
