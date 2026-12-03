@@ -228,6 +228,12 @@ func TestAttestationAppraisal_RESTEmbeddedParity(t *testing.T) {
 		lists[name] = list
 	}
 	assert.Equal(t, jsonOf(t, lists["rest"]), jsonOf(t, lists["embedded"]))
+	for name, c := range clients {
+		// A nil filter is the empty filter on every transport.
+		list, err := c.ListAttestationEndorsements(ctx, nil)
+		require.NoError(t, err, name)
+		assert.Equal(t, jsonOf(t, lists[name]), jsonOf(t, list), name)
+	}
 
 	akRoot := testAKRootPEM(t)
 	results := map[string]string{}
@@ -288,8 +294,6 @@ func TestAttestationAppraisalWire_NilRequests(t *testing.T) {
 	client := wire.AttestationAppraisalClient{}
 	ctx := context.Background()
 	_, err := client.PutAttestationEndorsement(ctx, nil)
-	assert.ErrorIs(t, err, wire.ErrNilRequest)
-	_, err = client.ListAttestationEndorsements(ctx, nil)
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
 	assert.ErrorIs(t, client.DeleteAttestationEndorsement(ctx, nil), wire.ErrNilRequest)
 	_, err = client.PutAttestationReferenceValues(ctx, nil)
