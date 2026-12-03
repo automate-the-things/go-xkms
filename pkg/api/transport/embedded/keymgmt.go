@@ -34,7 +34,7 @@ func (t *Transport) GetPublicKey(ctx context.Context, req *transport.GetPublicKe
 	if err != nil {
 		return nil, err
 	}
-	return s.GetPublicKey(ctx, req)
+	return s.GetPublicKey(localCaller(ctx), req)
 }
 
 // RevokeKey takes a key out of service for good.
@@ -43,7 +43,7 @@ func (t *Transport) RevokeKey(ctx context.Context, req *transport.RevokeKeyReque
 	if err != nil {
 		return nil, err
 	}
-	return s.RevokeKey(ctx, req)
+	return s.RevokeKey(localCaller(ctx), req)
 }
 
 // UpdateKeyStatus enables or disables a key or one of its versions.
@@ -52,7 +52,7 @@ func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKe
 	if err != nil {
 		return nil, err
 	}
-	return s.UpdateKeyStatus(ctx, req)
+	return s.UpdateKeyStatus(localCaller(ctx), req)
 }
 
 // GetKeyMetadata returns a key's metadata.
@@ -61,7 +61,7 @@ func (t *Transport) GetKeyMetadata(ctx context.Context, req *transport.KeyManage
 	if err != nil {
 		return nil, err
 	}
-	return s.GetKeyMetadata(ctx, req)
+	return s.GetKeyMetadata(localCaller(ctx), req)
 }
 
 // UpdateKeyMetadata updates a key's name, description and tags.
@@ -70,7 +70,7 @@ func (t *Transport) UpdateKeyMetadata(ctx context.Context, req *transport.Update
 	if err != nil {
 		return nil, err
 	}
-	return s.UpdateKeyMetadata(ctx, req)
+	return s.UpdateKeyMetadata(localCaller(ctx), req)
 }
 
 // SetKeyPolicy sets or replaces a key's access policy.
@@ -79,7 +79,7 @@ func (t *Transport) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPolic
 	if err != nil {
 		return nil, err
 	}
-	return s.SetKeyPolicy(ctx, req)
+	return s.SetKeyPolicy(localCaller(ctx), req)
 }
 
 // GetKeyPolicy returns a key's access policy.
@@ -88,7 +88,7 @@ func (t *Transport) GetKeyPolicy(ctx context.Context, req *transport.KeyManageme
 	if err != nil {
 		return nil, err
 	}
-	return s.GetKeyPolicy(ctx, req)
+	return s.GetKeyPolicy(localCaller(ctx), req)
 }
 
 // DeleteKeyPolicy removes a key's access policy.
@@ -97,7 +97,7 @@ func (t *Transport) DeleteKeyPolicy(ctx context.Context, req *transport.KeyManag
 	if err != nil {
 		return nil, err
 	}
-	return s.DeleteKeyPolicy(ctx, req)
+	return s.DeleteKeyPolicy(localCaller(ctx), req)
 }
 
 // SetKeyRotationPolicy sets or replaces a key's rotation policy.
@@ -106,7 +106,7 @@ func (t *Transport) SetKeyRotationPolicy(ctx context.Context, req *transport.Set
 	if err != nil {
 		return nil, err
 	}
-	return s.SetKeyRotationPolicy(ctx, req)
+	return s.SetKeyRotationPolicy(localCaller(ctx), req)
 }
 
 // GetKeyRotationPolicy returns a key's rotation policy.
@@ -115,7 +115,7 @@ func (t *Transport) GetKeyRotationPolicy(ctx context.Context, req *transport.Key
 	if err != nil {
 		return nil, err
 	}
-	return s.GetKeyRotationPolicy(ctx, req)
+	return s.GetKeyRotationPolicy(localCaller(ctx), req)
 }
 
 // DeleteKeyRotationPolicy removes a key's rotation policy.
@@ -124,7 +124,7 @@ func (t *Transport) DeleteKeyRotationPolicy(ctx context.Context, req *transport.
 	if err != nil {
 		return nil, err
 	}
-	return s.DeleteKeyRotationPolicy(ctx, req)
+	return s.DeleteKeyRotationPolicy(localCaller(ctx), req)
 }
 
 // GetSupportedAlgorithms returns the key algorithms a backend supports.
@@ -133,7 +133,7 @@ func (t *Transport) GetSupportedAlgorithms(ctx context.Context, req *transport.B
 	if err != nil {
 		return nil, err
 	}
-	return s.GetSupportedAlgorithms(ctx, req)
+	return s.GetSupportedAlgorithms(localCaller(ctx), req)
 }
 
 // BackendStatus reports a backend's type, capabilities and health.
@@ -142,7 +142,7 @@ func (t *Transport) BackendStatus(ctx context.Context, req *transport.BackendReq
 	if err != nil {
 		return nil, err
 	}
-	return s.BackendStatus(ctx, req)
+	return s.BackendStatus(localCaller(ctx), req)
 }
 
 // BackendTest runs a non-destructive seal round trip on a backend.
@@ -151,7 +151,7 @@ func (t *Transport) BackendTest(ctx context.Context, req *transport.BackendReque
 	if err != nil {
 		return nil, err
 	}
-	return s.BackendTest(ctx, req)
+	return s.BackendTest(localCaller(ctx), req)
 }
 
 // SetKeySafety sets a symmetric AEAD key's usage limits.
@@ -160,7 +160,7 @@ func (t *Transport) SetKeySafety(ctx context.Context, req *transport.SetKeySafet
 	if err != nil {
 		return nil, err
 	}
-	return s.SetKeySafety(ctx, req)
+	return s.SetKeySafety(localCaller(ctx), req)
 }
 
 // ClearKeySafety removes a key's usage limits.
@@ -169,7 +169,7 @@ func (t *Transport) ClearKeySafety(ctx context.Context, req *transport.KeyManage
 	if err != nil {
 		return nil, err
 	}
-	return s.ClearKeySafety(ctx, req)
+	return s.ClearKeySafety(localCaller(ctx), req)
 }
 
 // SafetyCheck returns the keys at or past their usage warning threshold.
@@ -178,7 +178,7 @@ func (t *Transport) SafetyCheck(ctx context.Context, req *transport.SafetyCheckR
 	if err != nil {
 		return nil, err
 	}
-	return s.SafetyCheck(ctx, req)
+	return s.SafetyCheck(localCaller(ctx), req)
 }
 
 // SafetyReport returns the usage of every key with usage limits.
@@ -187,5 +187,5 @@ func (t *Transport) SafetyReport(ctx context.Context, req *transport.SafetyRepor
 	if err != nil {
 		return nil, err
 	}
-	return s.SafetyReport(ctx, req)
+	return s.SafetyReport(localCaller(ctx), req)
 }
