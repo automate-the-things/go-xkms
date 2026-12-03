@@ -116,8 +116,13 @@ type Deps struct {
 	// for. Empty leaves passkey factors unavailable.
 	PasskeyRelyingParty string
 
-	// Audit receives the OIDC credential and key-use events. Nil logs them only.
+	// Audit receives the OIDC credential events. Nil logs them only.
 	Audit qrdbsdk.NodeAuditLogger
+
+	// KeyUseAudit receives one event per key-use decision. It is separate
+	// from Audit so the credential trail is not changed by key-use
+	// auditing. Nil leaves the service's own sink in place.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 
 	// Logger receives one line per feature built or left off. Nil selects
 	// slog.Default().
@@ -282,7 +287,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildKeyPolicyStore(d.DAOs)
 		})
 	}
-	st.KeyUseAudit = d.Audit
+	st.KeyUseAudit = d.KeyUseAudit
 
 	if b.need(FeatureTrustRoots, d.DAOs != nil, "DAO factory") {
 		st.TrustRoots = built(b, FeatureTrustRoots, func() (*truststore.DAOStore, error) {
