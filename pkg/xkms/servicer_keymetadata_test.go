@@ -173,6 +173,21 @@ func TestKeyMetadata_OnlyAEADEncryptionsAreSafetyOperations(t *testing.T) {
 	assert.Equal(t, uint64(6), stats.Bytes)
 }
 
+// Without a policy store nothing counts uses, so metadata reports no usage
+// statistics rather than zero counts for a key that has been used.
+func TestKeyMetadata_NoPolicyStoreOmitsUsageStats(t *testing.T) {
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(nil)
+	ctx := ctxFor("")
+	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
+	_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Nil(t, got.Metadata.UsageStats)
+}
+
 func TestKeyMetadata_UnusedKeyReportsZeroUsage(t *testing.T) {
 	svc := keyManagementService(t)
 	got, err := svc.GetKeyMetadata(ctxFor(""), keyRequest("signer"))
