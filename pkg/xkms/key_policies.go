@@ -215,6 +215,17 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			read := *rec
 			read.OperationCounts = maps.Clone(rec.OperationCounts)
 			expected = &read
+		} else {
+			// No record: the key is new, or it was deleted (with its record)
+			// after k was resolved. The key is resolved again so a deleted
+			// key's use is refused without recreating its record, and a key
+			// created again under the same ID is charged from its own
+			// versions, not the deleted key's.
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+			if err != nil {
+				return err
+			}
+			*k = *fresh
 		}
 		counted := rec.Usage.Version
 		if !rec.Material(k.record.Current) {
