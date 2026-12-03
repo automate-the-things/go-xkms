@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -212,9 +211,10 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 		}
 		var expected *keypolicy.Record
 		if found {
-			read := *rec
-			read.OperationCounts = maps.Clone(rec.OperationCounts)
-			expected = &read
+			// The charge below edits rec's maps and pointers in place
+			// (rotationReconciled moves the schedule), so the record the swap
+			// compares against shares none of them.
+			expected = rec.Clone()
 		} else {
 			// No record: the key is new, or it was deleted (with its record)
 			// after k was resolved. The key is resolved again so a deleted
@@ -248,7 +248,7 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 		if counted != 0 && rec.Usage.Version != counted {
 			// The counters moved to a version a rotation published, which
 			// keyRotated did not reconcile: its schedule moves on here.
-			rotationReconciled(rec, now)
+			rotationReconciled(rec, versionCreatedAt(k, now))
 		}
 		for _, n := range sizes {
 			if err := rec.CheckMetered(principal, op, metered, n, now); err != nil {

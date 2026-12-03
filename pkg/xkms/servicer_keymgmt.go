@@ -852,18 +852,34 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 			return nil
 		}
 		rec.Material(k.record.Current)
-		rotationReconciled(rec, now)
+		rotationReconciled(rec, versionCreatedAt(k, now))
 		return nil
 	})
 	return err
 }
 
 // rotationReconciled moves the next scheduled rotation of a record whose
-// counters just moved to a new key version on by an interval.
-func rotationReconciled(rec *keypolicy.Record, now time.Time) {
+// counters just moved to a new key version to one interval after rotatedAt,
+// when that version was created.
+func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
 	if rec.Rotation != nil && rec.Rotation.Enabled {
-		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
 	}
+}
+
+// versionCreatedAt is when k's current version was created, or now when the
+// record does not say (version 1 of a key first rotated before versions
+// carried a creation time). A reconciliation deferred to a later use
+// schedules from the rotation, not from that use.
+func versionCreatedAt(k *versionedKey, now time.Time) time.Time {
+	if k.record == nil {
+		return now
+	}
+	v, err := k.record.Version(k.record.Current)
+	if err != nil || v.CreatedAt.IsZero() {
+		return now
+	}
+	return v.CreatedAt
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
