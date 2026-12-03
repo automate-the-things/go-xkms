@@ -157,6 +157,33 @@ describe("CA status", () => {
     expect(screen.queryByText("No CA certificate yet")).toBeNull();
   });
 
+  // A gateway in front of the server can answer 503 with its own JSON body.
+  // The SDK parses any JSON object into an envelope, so only the CA handler's
+  // own missing-CA errors mean "no CA yet".
+  it("keeps the error and retry for a gateway 503 with a JSON body that is not a missing CA", async () => {
+    const text = "upstream unavailable";
+    m.certificate.mockRejectedValue(
+      new XkmsApiError(503, "http_503", text, undefined, { error: "", message: text }),
+    );
+    render(CaView);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load the CA certificate: upstream unavailable");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("No CA certificate yet")).toBeNull();
+  });
+
+  it("keeps the error and retry for a 503 envelope with an error other than a missing CA", async () => {
+    const text = "tenant barrier is sealed";
+    m.certificate.mockRejectedValue(new XkmsApiError(503, text, text, undefined, { error: text, code: 503 }));
+    render(CaView);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load the CA certificate: tenant barrier is sealed");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("No CA certificate yet")).toBeNull();
+  });
+
   it("says what failed and offers a retry that loads again", async () => {
     m.certificate.mockRejectedValueOnce(new Error("CA not initialized"));
     m.certificate.mockResolvedValueOnce(caCert());
