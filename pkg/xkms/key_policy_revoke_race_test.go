@@ -114,7 +114,11 @@ func TestKeyUse_RetryChecksExpiryAtTheRetry(t *testing.T) {
 	svc := setupDeriveService(t)
 	svc.SetKeyPolicyStore(storeA)
 	storeSymmetricKey(t, svc, "kdf-base")
-	expiresAt := time.Now().Unix() + 1
+	// The deadline is a whole second away at the least: time.Now().Unix()+1
+	// can be a millisecond off near a second boundary, so the policy could
+	// expire before A's first check and the conflict never happen. The
+	// service has no clock seam, so the hook waits for the real deadline.
+	expiresAt := time.Now().Add(2 * time.Second).Unix()
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
 		Backend: "software", KeyID: "kdf-base", Policy: &transport.KeyPolicy{ExpiresAt: expiresAt},
 	})
