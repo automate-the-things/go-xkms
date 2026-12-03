@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshclientbridge"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -389,12 +390,13 @@ func sshClientForEndpointContext(ctx context.Context, endpoint XKMSdEndpoint) (s
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := sshsdk.NewClientForServerContext(ctx, endpoint.URL, sshsdk.ServerOptions{
-		TLSConfig: tlsConfig,
-		Token:     endpoint.Token,
-	})
+	built, err := sshclientbridge.NewClientForServerContext(ctx, endpoint.URL, tlsConfig, endpoint.Token)
 	if err != nil {
 		return nil, nil, &SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}
+	}
+	client, ok := built.(sshsdk.Client)
+	if !ok {
+		return nil, nil, &SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: errors.ErrUnsupported}
 	}
 	return client, closeSSHQuiet(client), nil
 }

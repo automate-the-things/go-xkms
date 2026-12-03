@@ -57,13 +57,13 @@ func NewClientForServer(server, tlsCA, token string) (Client, error) {
 // opts.TLSConfig is used on every TLS transport and opts.Token rides every
 // transport. Callers own Close() on the returned client.
 func NewClientForServerWith(server string, opts ServerOptions) (Client, error) {
-	return NewClientForServerContext(context.Background(), server, opts)
+	return newClientForServerContext(context.Background(), server, opts)
 }
 
-// NewClientForServerContext is NewClientForServerWith with any network
+// newClientForServerContext is NewClientForServerWith with any network
 // setup the constructor performs (the MCP session initialisation and
 // health probe) bound by ctx.
-func NewClientForServerContext(ctx context.Context, server string, opts ServerOptions) (Client, error) {
+func newClientForServerContext(ctx context.Context, server string, opts ServerOptions) (Client, error) {
 	if server == "" {
 		return nil, &NilInputError{Field: "server"}
 	}
