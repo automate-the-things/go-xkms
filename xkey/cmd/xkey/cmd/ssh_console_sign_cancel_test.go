@@ -60,7 +60,7 @@ func TestOpenSSHConsole_CancelDuringSignatureEndsSetup(t *testing.T) {
 	}
 	t.Cleanup(func() { sshConnectClient = savedClient })
 
-	host, port, hostPub := stalledSSHServer(t)
+	host, port, hostPub, _ := stalledSSHServer(t)
 	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 	require.NoError(t, err)
 	require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
