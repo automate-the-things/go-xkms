@@ -30,8 +30,9 @@ import (
 //
 // run is called with the attributes of the version selected under the gate:
 // the current version, or, for a trial use, each enabled version newest
-// first until one succeeds. The event names the version that ran.
-func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, trial bool, run func(b Backend, attrs *types.KeyAttributes) error) error {
+// first until one succeeds. The event names the version that ran. sizes
+// are the bytes the use processes, charged against the key's allowance.
+func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, trial bool, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return err
@@ -75,5 +76,5 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, t
 			return keyVersionList(versions[0].number), last
 		}
 		return "", last
-	})
+	}, sizes...)
 }
