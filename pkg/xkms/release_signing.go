@@ -207,7 +207,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if !ok || !pub.Equal(pinned) {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
-		if err := s.admitKey(signCtx, use, keypolicy.OpSign); err != nil {
+		if err := s.admitKeyAt(signCtx, use, keypolicy.OpSign, version); err != nil {
 			return nil, err
 		}
 		if use.record.Current != version {
