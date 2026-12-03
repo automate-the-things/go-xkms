@@ -186,22 +186,59 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 // admitKeyUses is admitKeyUse for a request carrying several uses, such as a
 // batch; with no policy store the use is an implicit allow, still audited.
 func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, uses []keyUse, sizes ...uint64) error {
-	var err error
-	if store := s.keyPolicies.load(); store != nil {
-		err = s.admitKeyDecision(ctx, store, k, op, sizes...)
-	}
-	outcome, reason, decided := keyUseDecision(err)
-	if !decided {
-		return err
-	}
-	if auditErr := s.auditKeyUse(ctx, k, op, keyUseVersions(k, uses), outcome, reason); auditErr != nil {
-		return auditErr
-	}
-	return err
+	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, uses) }, nil, sizes...)
 }
 
-// admitKeyDecision is the per-key policy gate's decision for one use of k.
-func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
+// keyUseRun is the operation a gated use runs once it is allowed. It reports
+// the versions it actually used, for the audit event; "" leaves the versions
+// the use selected.
+type keyUseRun func() (version string, err error)
+
+// admitKeyRun is admitKeyUse for an operation whose version is known only once
+// it runs, such as a trial verification: run runs inside the gate, and the
+// audit event names the version it used.
+func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, run keyUseRun, sizes ...uint64) error {
+	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{use}) }, run, sizes...)
+}
+
+// gateKeyUse decides one use of k, runs run when it is allowed, and writes the
+// use's audit event. The charge of a counted use is persisted only after its
+// event is written, under the record's lock, so a failed audit write neither
+// charges the key nor returns a result.
+func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, run keyUseRun, sizes ...uint64) error {
+	finish := func(decision error) (bool, error) {
+		outcome, reason, decided := keyUseDecision(decision)
+		if !decided {
+			return false, decision
+		}
+		version := selected()
+		var opErr error
+		if decision == nil && run != nil {
+			var used string
+			if used, opErr = run(); used != "" {
+				version = used
+			}
+		}
+		if err := s.auditKeyUse(ctx, k, op, version, outcome, reason); err != nil {
+			return false, err
+		}
+		if decision != nil {
+			return false, decision
+		}
+		return true, opErr
+	}
+	store := s.keyPolicies.load()
+	if store == nil {
+		_, err := finish(nil)
+		return err
+	}
+	return s.admitKeyDecision(ctx, store, k, op, finish, sizes...)
+}
+
+// admitKeyDecision is the per-key policy gate's decision for one use of k;
+// finish audits the decision (running the use when allowed) and reports
+// whether the use may be charged.
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, finish func(decision error) (bool, error), sizes ...uint64) error {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -213,7 +250,8 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		return err
 	}
 	if !rec.Tracks() {
-		return rec.Check(principal, op, sizes[0], now)
+		_, err := finish(rec.Check(principal, op, sizes[0], now))
+		return err
 	}
 
 	// Counting is one step under the record's lock: the counters are pointed
@@ -240,13 +278,21 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 		}
 	}
+	var decision error
 	for _, n := range sizes {
-		if err := rec.Check(principal, op, n, now); err != nil {
-			return err
+		if decision = rec.Check(principal, op, n, now); decision != nil {
+			break
 		}
 		rec.Use(op, n, now)
 	}
-	return store.Put(ctx, k.tenant, rec)
+	charge, err := finish(decision)
+	if !charge {
+		return err
+	}
+	if putErr := store.Put(ctx, k.tenant, rec); putErr != nil {
+		return putErr
+	}
+	return err
 }
 
 // updatePolicyRecord applies change to k's record under its lock and stores
