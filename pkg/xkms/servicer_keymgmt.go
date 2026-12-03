@@ -622,10 +622,25 @@ func (s *XKMSService) safetyItems(ctx context.Context, tenantID string) ([]trans
 	if err != nil {
 		return nil, err
 	}
+	versions := s.keyVersions.load()
 	items := make([]transport.SafetyWarning, 0, len(records))
-	for _, rec := range records {
-		if rec.Safety == nil {
+	for _, stored := range records {
+		if stored.Safety == nil {
 			continue
+		}
+		// As GetKeyMetadata does (keyMetadataAt), the usage is viewed at the
+		// key's committed version: counters a rotation's lost policy update
+		// left on an older version are not the current version's.
+		view := *stored
+		rec := &view
+		if versions != nil {
+			vr, found, err := versions.Load(ctx, recordTenant(tenantID), rec.Backend, rec.KeyID)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				rec.Material(vr.Current)
+			}
 		}
 		items = append(items, transport.SafetyWarning{
 			Type:           "key",
