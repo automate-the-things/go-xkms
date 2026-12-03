@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -49,7 +50,12 @@ const (
 )
 
 // versions selects the versions of k that a use picked by p runs with.
-func (p helperVersions) versions(k *versionedKey) ([]keyVersion, error) {
+func (p helperVersions) versions(k *versionedKey, requested uint32) ([]keyVersion, error) {
+	if requested != 0 {
+		// A key ID naming one version's backend key ("<key>--v<n>") pins
+		// that version, whatever the operation would otherwise pick.
+		return k.selectVersions(requested, false)
+	}
 	switch p {
 	case helperTrial:
 		return k.selectVersions(0, true)
@@ -84,7 +90,11 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	if backendName == "" {
 		backendName = svc.defaultBackendName()
 	}
-	k, err := svc.resolveKeyOf(ctx, b, backendName, attrs.CN, &tenant)
+	keyID, requested := attrs.CN, uint32(0)
+	if base, n, ok := keyversion.Parse(keyID); ok {
+		keyID, requested = base, n
+	}
+	k, err := svc.resolveKeyOf(ctx, b, backendName, keyID, &tenant)
 	if errors.Is(err, ErrKeyNotFound) {
 		// The helpers have always reported a missing key with the
 		// backend's sentinel; keep it in the chain.
@@ -94,7 +104,7 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 		return err
 	}
 	return svc.admitKeyRun(ctx, k, op, keyUse{trial: pick == helperTrial}, func() (string, error) {
-		versions, err := pick.versions(k)
+		versions, err := pick.versions(k, requested)
 		if err != nil {
 			return "", err
 		}
