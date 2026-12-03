@@ -47,11 +47,16 @@ func dialNetworkSession(ctx context.Context, keys KeysClient, hosts KnownHostsCl
 	}
 	// An omitted host-key owner inherits the key owner only within the
 	// key's scope. Across scopes (a tenant key with user pins) the key
-	// owner names another principal: send no owner, so the server
-	// resolves it to the caller, as the tenancy client does.
+	// owner names another principal: for user-scope pins send no owner,
+	// so the server resolves it to the caller, as the tenancy client
+	// does. Any other pin scope needs an explicit owner: an ownerless
+	// service-scope read would match every visible service owner's pins.
 	hostOwner := req.HostKeyOwner
 	if hostOwner == "" && hostScope == req.KeyScope {
 		hostOwner = req.KeyOwner
+	}
+	if hostOwner == "" && hostScope != "" && hostScope != "user" {
+		return nil, &InvalidRequestError{Message: "host_key_owner is required for " + hostScope + "-scope host-key pins"}
 	}
 
 	signer, err := keys.Signer(ctx, GetKeyRequest{Scope: req.KeyScope, Owner: req.KeyOwner, Name: req.KeyName})
