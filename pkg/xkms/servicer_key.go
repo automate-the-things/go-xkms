@@ -828,6 +828,13 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	//
 	// The version copied is the one selected under the gate, so a rotation
 	// between resolution and admission copies, and audits, the new version.
+	// The material is only wrapped under the gate; the destination key is
+	// created once the use's audit event is written, so a use that cannot
+	// be audited leaves no copy behind.
+	var (
+		copyAttrs   *types.KeyAttributes
+		copyWrapped *backend.WrappedKeyMaterial
+	)
 	err = s.admitKeyRun(ctx, srcKey, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
 		v, err := srcKey.current()
 		if err != nil {
@@ -843,13 +850,14 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		if err != nil {
 			return used, &ErrKeyOperation{Operation: "export key", Err: err}
 		}
-		if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
-			return used, &ErrKeyOperation{Operation: "import key", Err: err}
-		}
+		copyAttrs, copyWrapped = dstAttrs, wrappedKey
 		return used, nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if err := dstImporter.ImportKey(ctx, copyAttrs, copyWrapped); err != nil {
+		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
 	incrementKeysTotal(destBackend)

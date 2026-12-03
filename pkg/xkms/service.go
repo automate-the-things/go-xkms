@@ -1637,7 +1637,11 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		opts = &SignOptions{}
 	}
 
-	var signature []byte
+	var (
+		signature, savedDigest []byte
+		saveTo                 Backend
+		saveAttrs              *types.KeyAttributes
+	)
 	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, false, func(b Backend, attrs *types.KeyAttributes) error {
 		signer, err := b.Signer(ctx, attrs)
 		if err != nil {
@@ -1672,16 +1676,18 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 			return err
 		}
 
-		if opts.BlobCN != "" {
-			if saveErr := b.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN}, sig, digest); saveErr != nil {
-				return saveErr
-			}
-		}
-		signature = sig
+		signature, savedDigest, saveTo, saveAttrs = sig, digest, b, attrs
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	// The signature is saved only once its use's audit event is written: a
+	// use that cannot be audited leaves no saved signature.
+	if opts.BlobCN != "" {
+		if saveErr := saveTo.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: saveAttrs, BlobCN: opts.BlobCN}, signature, savedDigest); saveErr != nil {
+			return nil, saveErr
+		}
 	}
 	return signature, nil
 }
