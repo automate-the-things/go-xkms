@@ -51,3 +51,29 @@ func TestDeletionProtection_SetReadBackAndRefuseDelete(t *testing.T) {
 	assert.False(t, md.DeletionProtection)
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
 }
+
+// Protection enabled while a deletion is between its guard and the removal
+// of the key material either fails, or wins and refuses the deletion: never
+// both succeed (Codex P1, #2466).
+func TestDeletionProtection_ConcurrentProtectDuringDelete(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	on := true
+
+	var protectErr error
+	testHookBeforeKeyMaterialDelete = func() {
+		_, protectErr = svc.UpdateKeyMetadata(ctx, &transport.UpdateKeyMetadataRequest{
+			Backend: "software", KeyID: "aead", DeletionProtection: &on,
+		})
+	}
+	t.Cleanup(func() { testHookBeforeKeyMaterialDelete = nil })
+
+	deleteErr := svc.DeleteKey(ctx, "software", "aead")
+	require.False(t, protectErr == nil && deleteErr == nil,
+		"protection was enabled and the key deleted anyway")
+	if protectErr == nil {
+		assert.ErrorIs(t, deleteErr, ErrKeyDeletionProtected)
+		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("kept")})
+		require.NoError(t, err)
+	}
+}
