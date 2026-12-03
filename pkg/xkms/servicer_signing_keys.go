@@ -260,7 +260,7 @@ func (s *XKMSService) repositoryKey(ctx context.Context, tenant string, key *app
 	// tenant's backend is unscoped, so the lookup is restricted to the
 	// requested tenant: a key of another tenant is never trusted.
 	owner := recordTenant(tenant)
-	return s.resolveKeyOf(ctx, b, backendName, key.KeyID, &owner)
+	return s.resolveKeyOf(ctx, b, backendName, key.KeyID, owner)
 }
 
 // repositorySigner returns the tenant-scoped backend signer of a resolved

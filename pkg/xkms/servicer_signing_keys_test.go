@@ -228,7 +228,7 @@ func TestSigningPublicKey_EachTenantResolvesItsOwnKey(t *testing.T) {
 // software backend and returns its public half.
 func generateSigningKey(t *testing.T, svc *XKMSService, tenant, keyID string) crypto.PublicKey {
 	t.Helper()
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(ctxFor(tenant), &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: tenant,
 	})
 	require.NoError(t, err)
