@@ -109,3 +109,21 @@ func TestResolveHostKeyOwner(t *testing.T) {
 		}
 	}
 }
+
+// A supplied host-key scope is parsed, never treated as omitted: a
+// whitespace-only or unknown scope is refused rather than inheriting the
+// key scope.
+func TestResolveHostKeyOwner_SuppliedScopeParsed(t *testing.T) {
+	for _, hs := range []string{" ", "\t", "galaxy"} {
+		_, _, err := ResolveHostKeyOwner("user", "alice", hs, "")
+		var scopeErr *InvalidScopeError
+		if !errors.As(err, &scopeErr) {
+			t.Fatalf("ResolveHostKeyOwner(host scope %q) = %v, want InvalidScopeError", hs, err)
+		}
+	}
+	_, _, err := ResolveHostKeyOwner("galaxy", "alice", "", "")
+	var scopeErr *InvalidScopeError
+	if !errors.As(err, &scopeErr) {
+		t.Fatalf("ResolveHostKeyOwner(key scope galaxy) = %v, want InvalidScopeError", err)
+	}
+}
