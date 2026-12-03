@@ -100,3 +100,54 @@ func TestRotateKey_CommittedVersionSurvivesAFailedReconciliation(t *testing.T) {
 	assert.Equal(t, uint64(1), stats.SafetyOperations, "the new version's counters")
 	assert.Equal(t, uint64(4), stats.Bytes)
 }
+
+// Metadata reports a version with that version's counters, even when a
+// rotation lands between resolving the key and reading its record.
+func TestKeyMetadata_RotationBetweenReadsKeepsVersionAndCountersTogether(t *testing.T) {
+	svc, kv := policyKVService(t)
+	ctx := ctxFor("")
+	encryptAEAD(t, svc, 6)
+
+	kv.onRead = func() {
+		_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+		require.NoError(t, err)
+	}
+	kv.armed.Store(true)
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	require.False(t, kv.armed.Load(), "the interleaved rotation never ran")
+
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	switch got.Metadata.Version {
+	case 1:
+		assert.Equal(t, uint64(1), stats.SafetyOperations)
+		assert.Equal(t, uint64(6), stats.Bytes)
+	case 2:
+		assert.Zero(t, stats.SafetyOperations)
+		assert.Zero(t, stats.Bytes)
+	default:
+		t.Fatalf("version %d", got.Metadata.Version)
+	}
+}
+
+// Metadata of a key rotated since its last use reports the current version
+// with no use of it, not the previous version's counters.
+func TestKeyMetadata_RotatedKeyReportsTheCurrentVersionsCounters(t *testing.T) {
+	svc, kv := policyKVService(t)
+	ctx := ctxFor("")
+	encryptAEAD(t, svc, 6)
+	kv.conflict.Store(true)
+	_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+	kv.conflict.Store(false)
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), got.Metadata.Version)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Zero(t, stats.SafetyOperations)
+	assert.Zero(t, stats.Bytes)
+	assert.Equal(t, uint64(1), stats.Uses)
+}
