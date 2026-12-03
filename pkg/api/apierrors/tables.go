@@ -15,6 +15,7 @@ package apierrors
 
 import (
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -392,8 +393,19 @@ func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
 	if errors.As(err, &refused) {
 		return &appraisal.ReferenceValuesRejectedError{Reason: refused.ClientReason()}, true
 	}
+	// A missing release signing key (or one of its versions) names the key
+	// ID the repository is bound to: the caller keeps the failed-precondition
+	// class under a fixed message.
+	if errors.Is(err, xkms.ErrKeyNotFound) {
+		return errAppraisalSigningKeyMissing, true
+	}
 	return err, false
 }
+
+// errAppraisalSigningKeyMissing is the fixed client message of a repository
+// whose release signing key, or the version it is bound to, is missing. It
+// wraps xkms.ErrKeyNotFound so it keeps the failed-precondition class.
+var errAppraisalSigningKeyMissing = fmt.Errorf("attestation appraisal: the repository's release signing key is unavailable: %w", xkms.ErrKeyNotFound)
 
 // TypedClass classifies a typed error: Match reports whether an error's
 // chain holds the type.

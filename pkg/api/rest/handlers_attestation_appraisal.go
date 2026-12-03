@@ -61,7 +61,10 @@ func appraisalClientError(w http.ResponseWriter, err error) error {
 	shown, withheld := apierrors.AttestationAppraisalClientError(err)
 	if withheld {
 		status := http.StatusServiceUnavailable
-		if !errors.Is(shown, appraisal.ErrStoreUnavailable) {
+		switch {
+		case errors.Is(shown, xkms.ErrKeyNotFound):
+			status = http.StatusConflict
+		case !errors.Is(shown, appraisal.ErrStoreUnavailable):
 			status = http.StatusBadRequest
 		}
 		logWithheldError(w, err, status)
