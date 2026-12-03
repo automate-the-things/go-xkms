@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -56,6 +58,13 @@ func newTPMPolicyServer(t *testing.T) *xkms.XKMSService {
 	svc := server.XKMSService()
 	require.Same(t, server.TPMPolicyService(), svc.TPMPolicyService(), "the service is wired into the XKMSService")
 	return svc
+}
+
+// purgeScheduledKeys purges every key whose deletion window has passed.
+func purgeScheduledKeys(t *testing.T, svc *xkms.XKMSService) {
+	t.Helper()
+	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
 }
 
 // identityCtx is a caller of tenant; the system tenant is cross-tenant.
@@ -160,6 +169,7 @@ func TestTPMPolicy_EndToEnd(t *testing.T) {
 
 	require.NoError(t, svc.DeleteKey(sys, "tpm2", "boot-signer-a"))
 	require.NoError(t, svc.DeleteKey(sys, "tpm2", "boot-signer-b"))
+	purgeScheduledKeys(t, svc)
 	require.NoError(t, svc.TPMPolicyDelete(sys, &transport.TPMPolicyDeleteRequest{Name: "boot"}), "the unused policy deletes")
 }
 
