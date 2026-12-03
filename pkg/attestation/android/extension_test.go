@@ -2267,6 +2267,68 @@ func TestParseKeyAttestation_MalformedUserAuthTypeRefused(t *testing.T) {
 	}
 }
 
+// TestParseKeyAttestation_KeyMintWireValues pins the KeyMint wire encoding
+// with literal tag numbers and values, not the package's own constants, so a
+// wrong constant cannot hide behind a fixture built from it:
+// noAuthRequired 503, userAuthType 504, authTimeout 505, allowWhileOnBody 506,
+// and HardwareAuthenticatorType FINGERPRINT 2. A userAuthType of 3
+// (FINGERPRINT | PASSWORD) is refused as not biometric-only.
+func TestParseKeyAttestation_KeyMintWireValues(t *testing.T) {
+	explicit := func(tag int, content []byte) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(asn1.RawValue{
+			Class: asn1.ClassContextSpecific, Tag: tag, IsCompound: true, Bytes: content,
+		})
+		if err != nil {
+			t.Fatalf("marshal [%d]: %v", tag, err)
+		}
+		return out
+	}
+	integer := func(v int) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal INTEGER %d: %v", v, err)
+		}
+		return out
+	}
+
+	var all bytes.Buffer
+	all.Write(explicit(503, asn1.NullBytes))
+	all.Write(explicit(504, integer(2)))
+	all.Write(explicit(505, integer(0)))
+	all.Write(explicit(506, asn1.NullBytes))
+	extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("wire"), []byte("unique-id"), nil, all.Bytes())
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("parse extension: %v", err)
+	}
+	tee := desc.TeeEnforced
+	if !tee.NoAuthRequired {
+		t.Error("wire tag 503 not read as noAuthRequired")
+	}
+	if !tee.HasUserAuthType || tee.UserAuthType != 2 {
+		t.Errorf("wire tag 504 read as userAuthType %d (present %v), want 2", tee.UserAuthType, tee.HasUserAuthType)
+	}
+	if !tee.HasAuthTimeout || tee.AuthTimeout != 0 {
+		t.Errorf("wire tag 505 read as authTimeout %d (present %v), want 0", tee.AuthTimeout, tee.HasAuthTimeout)
+	}
+	if !tee.AllowWhileOnBody {
+		t.Error("wire tag 506 not read as allowWhileOnBody")
+	}
+
+	if err := perUseVerdict(t, nil, explicit(504, integer(2))); err != nil {
+		t.Errorf("wire userAuthType 2 alone refused: %v", err)
+	}
+	if err := perUseVerdict(t, nil, explicit(504, integer(3))); !errors.Is(err, ErrUserAuthNotPerUse) {
+		t.Errorf("wire userAuthType 3 (fingerprint | password): err = %v, want ErrUserAuthNotPerUse", err)
+	}
+}
+
 // makeCertWithExtension wraps extBytes in a self-signed certificate carrying
 // the Android key-attestation extension, for tests that only need to parse
 // the extension back out.
