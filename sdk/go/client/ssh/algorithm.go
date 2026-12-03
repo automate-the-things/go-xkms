@@ -79,10 +79,18 @@ func CheckSignatureAlgorithm(pub gossh.PublicKey, algorithm string) error {
 // cannot use returns *UnsupportedSignatureAlgorithmError; it never falls
 // back to the default.
 func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	pub := signer.PublicKey()
 	if algorithm == "" {
+		// An RSA key's default is ssh-rsa over SHA-1: the weak-hash policy
+		// applies to that effective default as it does to an explicit
+		// ssh-rsa request.
+		if pub != nil && (pub.Type() == gossh.KeyAlgoRSA || pub.Type() == gossh.CertAlgoRSAv01) {
+			if err := CheckSignatureAlgorithm(pub, gossh.KeyAlgoRSA); err != nil {
+				return nil, err
+			}
+		}
 		return signer.Sign(rand, data)
 	}
-	pub := signer.PublicKey()
 	if err := CheckSignatureAlgorithm(pub, algorithm); err != nil {
 		return nil, err
 	}
