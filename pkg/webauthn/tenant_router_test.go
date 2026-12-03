@@ -285,6 +285,37 @@ func TestTenantRouter_ForRequestHostRule(t *testing.T) {
 	require.Equal(t, 1, f.router.CachedTenants())
 }
 
+// A host-mismatch decoy must not match what the same tenant gets on an
+// unmapped host, existing or not: if it matched only for an unknown tenant,
+// comparing the two routes would reveal which tenants exist. Its sessions
+// must not be found on the other route either.
+func TestTenantRouter_HostMismatchDecoyHidesTenantExistence(t *testing.T) {
+	f := newRouterFixture(t)
+	ctx := context.Background()
+	const email = "nobody@example.com"
+	begin := func(host, tenant string) (*Service, []byte, string) {
+		svc, err := f.router.ForRequest(ctx, host, tenant)
+		require.NoError(t, err)
+		opts, sessionID, err := svc.BeginLoginForEmail(ctx, email)
+		require.NoError(t, err)
+		require.NotEmpty(t, opts.Response.AllowedCredentials)
+		return svc, opts.Response.AllowedCredentials[0].CredentialID, sessionID
+	}
+	for _, tenant := range []string{routerTestSystem, "ghost"} {
+		mismatchSvc, mismatch, mismatchSession := begin(routerTestHostB, tenant)
+		unmappedSvc, unmapped, unmappedSession := begin("example.com", tenant)
+		require.False(t, bytes.Equal(mismatch, unmapped), "tenant %q: host-mismatch decoy equals the unmapped-host answer", tenant)
+
+		_, again, _ := begin(routerTestHostB, tenant)
+		require.Equal(t, mismatch, again, "tenant %q: host-mismatch decoy is stable", tenant)
+
+		_, err := unmappedSvc.sessions.Get(ctx, mismatchSession)
+		require.Error(t, err, "tenant %q: host-mismatch session found on the unmapped route", tenant)
+		_, err = mismatchSvc.sessions.Get(ctx, unmappedSession)
+		require.Error(t, err, "tenant %q: unmapped session found on the host-mismatch route", tenant)
+	}
+}
+
 func TestConfig_TenantHostsMustBeOrigins(t *testing.T) {
 	cfg := validTestConfig()
 	cfg.TenantHosts = map[string]string{"other.example.com": routerTestTenantB}
