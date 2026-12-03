@@ -27,3 +27,19 @@ func TestAdd_OmittedOwnerRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, pins, "an ownerless host-pin Add stored a pin")
 }
+
+// An authorized-key lookup keeps an explicit owner: the REST and QUIC
+// clients carry it as a path segment, which an omitted owner would leave
+// empty, so the embedded client refuses it rather than defaulting to the
+// caller on one transport only.
+func TestAuthorizedKeysGet_OmittedOwnerRefused(t *testing.T) {
+	c, _ := newTestClient(t, false)
+	line, _ := publicLine(t)
+	require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{
+		Scope: "user", Owner: "alice", Name: "laptop", Line: line}))
+
+	_, err := c.AuthorizedKeys().Get(as(aliceA), "user", "", "laptop")
+	assert.Error(t, err, "an ownerless authorized-key Get resolved to the caller")
+	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "laptop")
+	assert.NoError(t, err)
+}
