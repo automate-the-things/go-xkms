@@ -90,9 +90,13 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 		return ErrKeyUseAuditNotConfigured
 	}
 	tenant := qrdbsdk.NormalizeTenantID(k.tenant)
+	actor := auth.AuditActor(ctx)
+	if actor == "" && s.localService {
+		actor = auth.LocalServiceSubject
+	}
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),
-		Subject:    auth.AuditActor(ctx),
+		Subject:    actor,
 		Action:     KeyUseAuditAction,
 		Resource:   "keys",
 		ResourceID: k.keyID,

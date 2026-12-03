@@ -110,6 +110,10 @@ type XKMSService struct {
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
 	keyUseAudit   subsystem[qrdbsdk.NodeAuditLogger]
+	// localService marks a service only in-process callers reach: a key use
+	// whose context binds no identity is audited under
+	// auth.LocalServiceSubject rather than an empty actor.
+	localService bool
 	// beforeKeyGate, when set, runs between a key's resolution and its
 	// admission decision; tests use it to interleave a rotation there.
 	beforeKeyGate   func(k *versionedKey)
@@ -251,6 +255,12 @@ type ServiceConfig struct {
 	// nil, every key use fails closed with ErrKeyUseAuditNotConfigured
 	// until a sink is set with SetKeyUseAuditLogger.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
+
+	// LocalService marks a service only in-process callers reach (an
+	// embedded host): a key use whose context binds no identity is audited
+	// under auth.LocalServiceSubject. It names the audit actor only; it
+	// grants no role.
+	LocalService bool
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -606,6 +616,7 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
+		localService:   config.LocalService,
 	}
 	if config.KeyUseAudit != nil {
 		svc.keyUseAudit.store(config.KeyUseAudit)

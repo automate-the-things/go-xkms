@@ -91,6 +91,9 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if err := pkgxkms.Initialize(&pkgxkms.ServiceConfig{
 		Backends:       map[string]pkgxkms.Backend{name: keystore},
 		DefaultBackend: name,
+		// Only this process reaches the embedded servicer, so a key use
+		// that binds no identity is the local service's.
+		LocalService: true,
 	}); err != nil {
 		return nil, err
 	}
