@@ -527,7 +527,7 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Safety = &keypolicy.Safety{MaxOperations: req.MaxOperations, MaxBytes: req.MaxBytes, WarningPercent: req.WarningPercent}
-		rec.Usage.Operations, rec.Usage.Bytes = 0, 0
+		rec.Usage.RestartSafety()
 		return nil
 	}); err != nil {
 		return nil, err
@@ -630,8 +630,8 @@ func (s *XKMSService) safetyItems(ctx context.Context, tenantID string) ([]trans
 			Path:           rec.Backend + "/" + rec.KeyID,
 			UsagePercent:   rec.UsagePercent(),
 			Status:         rec.Level(),
-			OperationsUsed: rec.Usage.Operations,
-			BytesUsed:      rec.Usage.Bytes,
+			OperationsUsed: rec.Usage.SafetyOperations(),
+			BytesUsed:      rec.Usage.SafetyBytes(),
 			MaxOperations:  rec.Safety.MaxOperations,
 			MaxBytes:       rec.Safety.MaxBytes,
 		})

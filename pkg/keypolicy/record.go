@@ -160,6 +160,33 @@ type Usage struct {
 
 	// Version is the key version whose material Operations and Bytes count.
 	Version uint32 `json:"version,omitempty"`
+
+	// OperationsBase and BytesBase are Operations and Bytes when the
+	// safety limit was set: the limit counts the use after them, while
+	// Operations and Bytes keep the version's whole history.
+	OperationsBase uint64 `json:"operations_base,omitempty"`
+	BytesBase      uint64 `json:"bytes_base,omitempty"`
+}
+
+// SafetyOperations returns the operations counted against the safety limit.
+func (u Usage) SafetyOperations() uint64 {
+	if u.Operations < u.OperationsBase {
+		return 0
+	}
+	return u.Operations - u.OperationsBase
+}
+
+// SafetyBytes returns the bytes counted against the safety limit.
+func (u Usage) SafetyBytes() uint64 {
+	if u.Bytes < u.BytesBase {
+		return 0
+	}
+	return u.Bytes - u.BytesBase
+}
+
+// RestartSafety starts the safety limit's count from the use so far.
+func (u *Usage) RestartSafety() {
+	u.OperationsBase, u.BytesBase = u.Operations, u.Bytes
 }
 
 // Record is the management state of one key.
@@ -226,10 +253,11 @@ func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) 
 		}
 	}
 	if r.Safety != nil && countsTowardSafety(op) {
-		if r.Safety.MaxOperations > 0 && r.Usage.Operations >= r.Safety.MaxOperations {
+		ops, bytes := r.Usage.SafetyOperations(), r.Usage.SafetyBytes()
+		if r.Safety.MaxOperations > 0 && ops >= r.Safety.MaxOperations {
 			return &SafetyLimitError{KeyID: r.KeyID, Limit: "operations"}
 		}
-		if r.Safety.MaxBytes > 0 && (r.Usage.Bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-r.Usage.Bytes) {
+		if r.Safety.MaxBytes > 0 && (bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-bytes) {
 			return &SafetyLimitError{KeyID: r.KeyID, Limit: "bytes"}
 		}
 	}
@@ -280,7 +308,7 @@ func (r *Record) Use(op Operation, n uint64, now time.Time) {
 func (r *Record) Material(v uint32) bool {
 	switch {
 	case v > r.Usage.Version:
-		r.Usage.Version, r.Usage.Operations, r.Usage.Bytes = v, 0, 0
+		r.Usage = Usage{Uses: r.Usage.Uses, Version: v}
 	case v < r.Usage.Version:
 		return false
 	}
@@ -303,10 +331,10 @@ func (r *Record) UsagePercent() float64 {
 	}
 	var percent float64
 	if r.Safety.MaxOperations > 0 {
-		percent = max(percent, float64(r.Usage.Operations)/float64(r.Safety.MaxOperations)*100)
+		percent = max(percent, float64(r.Usage.SafetyOperations())/float64(r.Safety.MaxOperations)*100)
 	}
 	if r.Safety.MaxBytes > 0 {
-		percent = max(percent, float64(r.Usage.Bytes)/float64(r.Safety.MaxBytes)*100)
+		percent = max(percent, float64(r.Usage.SafetyBytes())/float64(r.Safety.MaxBytes)*100)
 	}
 	return percent
 }
