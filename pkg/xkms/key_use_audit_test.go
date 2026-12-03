@@ -325,6 +325,53 @@ func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
 	}
 }
 
+func TestKeyUseAudit_BatchRecordsPerItemVersionDenials(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
+	ctx := context.Background()
+	encrypt := func() transport.DecryptBatchItem {
+		enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
+			Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}},
+		})
+		require.NoError(t, err)
+		return decryptItem(enc.Results[0].Result)
+	}
+	old := encrypt()
+	old.KeyVersion = 1
+	rotate(t, svc, "", "aead")
+	current := encrypt()
+	current.KeyVersion = 2
+	_, err := svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "aead", Version: 1})
+	require.NoError(t, err)
+
+	t.Run("every item names a disabled version", func(t *testing.T) {
+		before := len(keyUseEvents(rec, "aead"))
+		_, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: []transport.DecryptBatchItem{old, old}})
+		require.Error(t, err)
+		events := keyUseEvents(rec, "aead")[before:]
+		require.Len(t, events, 1)
+		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+		assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+		assert.Equal(t, "1", events[0].Details["version"])
+	})
+	t.Run("one item names a disabled version", func(t *testing.T) {
+		before := len(keyUseEvents(rec, "aead"))
+		resp, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: []transport.DecryptBatchItem{old, current}})
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Results[0].Error)
+		require.Empty(t, resp.Results[1].Error)
+		events := keyUseEvents(rec, "aead")[before:]
+		require.Len(t, events, 2)
+		outcomes := map[string]string{}
+		for _, e := range events {
+			outcomes[e.Outcome] = e.Details["version"]
+		}
+		assert.Equal(t, map[string]string{audit.OutcomeDeny: "1", audit.OutcomeAllow: "2"}, outcomes)
+	})
+}
+
 // TestKeyUseAudit_EventTenantIsTheKeyTenant pins that the canonical event
 // tenant is the resolved key's tenant, not the caller identity's.
 func TestKeyUseAudit_EventTenantIsTheKeyTenant(t *testing.T) {
