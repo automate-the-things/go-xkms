@@ -221,7 +221,7 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			// key's use is refused without recreating its record, and a key
 			// created again under the same ID is charged from its own
 			// versions, not the deleted key's.
-			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
 				return err
 			}
@@ -233,7 +233,7 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			// past (keyRotated runs after the new version is recorded), so the
 			// key is resolved again and the operation uses, and is charged to,
 			// the new version.
-			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
 			if err != nil {
 				return err
 			}

@@ -34,7 +34,7 @@ func TestKeyRotation_DeferredReconciliationSchedulesFromTheVersion(t *testing.T)
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	k, err := svc.resolveKeyIn(ctx, "software", "", "aead")
+	k, err := svc.resolveKeyIn(ctx, "test", "software", "", "aead")
 	require.NoError(t, err)
 	v, err := k.record.Version(k.record.Current)
 	require.NoError(t, err)
