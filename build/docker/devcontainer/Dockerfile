@@ -62,6 +62,13 @@ RUN . /tmp/tool-pins.sh && \
     go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
+# grpcurl is built from source the same way, against a current grpc: the
+# release archives carry the old grpc and Go they were built with.
+RUN . /tmp/tool-pins.sh && \
+    mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
+    go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} golang.org/x/net@v0.62.0 && \
+    go install -ldflags "-X main.version=v${GRPCURL_VERSION}" github.com/fullstorydev/grpcurl/cmd/grpcurl && \
+    rm -rf /tmp/grpcurl
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
 RUN . /tmp/tool-pins.sh && \
     GOBIN=/devout go install github.com/go-delve/delve/cmd/dlv@${DELVE_VERSION} && \
@@ -74,11 +81,9 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) trivy_arch=64bit; trivy_sum=${TRIVY_SHA256_LINUX_AMD64}; \
-               grpcurl_arch=linux_x86_64; grpcurl_sum=${GRPCURL_SHA256_LINUX_AMD64}; \
                node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64}; \
                shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
         arm64) trivy_arch=ARM64; trivy_sum=${TRIVY_SHA256_LINUX_ARM64}; \
-               grpcurl_arch=linux_arm64; grpcurl_sum=${GRPCURL_SHA256_LINUX_ARM64}; \
                node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64}; \
                shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
         *) echo "no tool pins for architecture ${TARGETARCH}" >&2; exit 1 ;; \
@@ -88,10 +93,6 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
     echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
     tar -xzf "${trivy_tgz}" -C /out trivy && \
-    grpcurl_tgz="grpcurl_${GRPCURL_VERSION}_${grpcurl_arch}.tar.gz" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${grpcurl_tgz}" "https://github.com/fullstorydev/grpcurl/releases/download/v${GRPCURL_VERSION}/${grpcurl_tgz}" && \
-    echo "${grpcurl_sum}  ${grpcurl_tgz}" | sha256sum -c - && \
-    tar -xzf "${grpcurl_tgz}" -C /out grpcurl && \
     node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
@@ -100,7 +101,7 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
-    rm -f "${trivy_tgz}" "${grpcurl_tgz}" "${node_txz}" "${shellcheck_txz}"
+    rm -f "${trivy_tgz}" "${node_txz}" "${shellcheck_txz}"
 
 # ---------------------------------------------------------------------------
 # native: the libraries and tools built from source, staged for COPY.

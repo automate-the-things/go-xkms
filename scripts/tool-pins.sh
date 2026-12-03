@@ -20,6 +20,10 @@ XTOOLS_VERSION=v0.52.0
 GOVULNCHECK_VERSION=v1.8.0
 PROTOBUF_GO_VERSION=v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION=v1.6.2
+# grpcurl is built from source against GRPCURL_GRPC_VERSION: its release
+# binaries carry the grpc and Go releases they were built with.
+GRPCURL_VERSION=1.9.4
+GRPCURL_GRPC_VERSION=v1.85.0
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
@@ -33,9 +37,6 @@ STATICCHECK_VERSION=v0.8.2
 TRIVY_VERSION=v0.77.0
 TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
-GRPCURL_VERSION=1.8.9
-GRPCURL_SHA256_LINUX_AMD64=a422d1e8ad854a305c0dd53f2f2053da242211d3d1810e7addb40a041e309516
-GRPCURL_SHA256_LINUX_ARM64=1303f4c1c6667f31b80efbe483875c749c94c8cb0d8b631bd64179f0b140714d
 # actionlint runs shellcheck over every run: script, and its findings differ by
 # release: bookworm's apt shellcheck (0.9.0) reports an SC2015 that 0.11.0 does
 # not, in the fleet's code-review.yml (#1558). The image carries this release.
