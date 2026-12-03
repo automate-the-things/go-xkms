@@ -28,10 +28,10 @@ import (
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
-// A REST signer signs under the context it was opened with: a sign
-// request the server never answers ends when that context does, instead
-// of hanging the handshake that called it (Codex round 4 on #2360).
-func TestRESTSigner_StalledSignEndsWithOpeningContext(t *testing.T) {
+// A REST signer bounded per signature (BoundSigner): a sign request the
+// server never answers ends at the bound, instead of hanging the
+// handshake that called it (Codex rounds 4 and 5 on #2360).
+func TestRESTSigner_StalledSignEndsAtItsBound(t *testing.T) {
 	embedded, err := sdkssh.NewEmbedded(sdkssh.EmbeddedOptions{Stores: newStores(t)})
 	if err != nil {
 		t.Fatalf("NewEmbedded: %v", err)
@@ -70,12 +70,11 @@ func TestRESTSigner_StalledSignEndsWithOpeningContext(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	signer, err := client.Keys().Signer(ctx, sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	remote, err := client.Keys().Signer(setup, sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
 	if err != nil {
 		t.Fatalf("Signer: %v", err)
 	}
+	signer := sdkssh.BoundSigner(remote, 300*time.Millisecond)
 	done := make(chan error, 1)
 	go func() {
 		_, err := signer.Sign(rand.Reader, []byte("challenge"))

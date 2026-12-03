@@ -213,6 +213,9 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 		closer()
 		return nil, err
 	}
+	// The remote signer outlives keyCtx; each handshake signature gets
+	// its own bound instead.
+	signer = sshsdk.BoundSigner(signer, sshConsoleRemoteTimeout)
 	cons, err := sshsdk.OpenConsoleWithSigners(ctx, []gossh.Signer{signer}, sshsdk.ConsoleRequest{
 		Host: r.host, Port: r.port, User: r.user,
 		HostKeys: hostKeys, Scope: r.keyScope, Owner: sshHostPinOwner(r.keyOwner),
