@@ -218,9 +218,9 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 		closer()
 		return nil, err
 	}
-	// The remote signer outlives setupCtx; each handshake signature gets
-	// its own bound instead.
-	signer = sshsdk.BoundSigner(signer, sshConsoleRemoteTimeout)
+	// The remote signer outlives setupCtx; its handshake signatures are
+	// part of the setup and run under setupCtx.
+	signer = setupBoundSigner(setupCtx, signer)
 	cons, err := sshsdk.OpenConsoleWithSigners(setupCtx, []gossh.Signer{signer}, sshsdk.ConsoleRequest{
 		Host: r.host, Port: r.port, User: r.user,
 		HostKeys: hostKeys, Scope: r.keyScope, Owner: sshHostPinOwner(r.keyOwner),
@@ -231,6 +231,50 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 	}
 	return &closingConsole{ConsoleSession: cons, release: closer}, nil
 }
+
+// contextSigner is a remote signer whose signatures can run under a
+// caller's context (the REST, gRPC and MCP signers).
+type contextSigner interface {
+	gossh.AlgorithmSigner
+	SignWithAlgorithmContext(ctx context.Context, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error)
+}
+
+// setupBoundSigner runs every signature of a remote signer under ctx, so a
+// cancelled or expired console setup ends a signature in flight. A local
+// signer is returned unchanged.
+func setupBoundSigner(ctx context.Context, s gossh.Signer) gossh.Signer {
+	cs, ok := s.(contextSigner)
+	if !ok {
+		return s
+	}
+	b := &ctxSigner{ctx: ctx, s: cs}
+	if ms, ok := s.(gossh.MultiAlgorithmSigner); ok {
+		return &ctxMultiSigner{ctxSigner: b, algorithms: ms.Algorithms()}
+	}
+	return b
+}
+
+type ctxSigner struct {
+	ctx context.Context
+	s   contextSigner
+}
+
+func (b *ctxSigner) PublicKey() gossh.PublicKey { return b.s.PublicKey() }
+
+func (b *ctxSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return b.SignWithAlgorithm(rand, data, "")
+}
+
+func (b *ctxSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return b.s.SignWithAlgorithmContext(b.ctx, rand, data, algorithm)
+}
+
+type ctxMultiSigner struct {
+	*ctxSigner
+	algorithms []string
+}
+
+func (b *ctxMultiSigner) Algorithms() []string { return b.algorithms }
 
 // closingConsole runs release once after the wrapped session closes, so the
 // client the session signs through outlives it.
