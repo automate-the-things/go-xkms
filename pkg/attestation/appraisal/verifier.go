@@ -410,7 +410,38 @@ func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *Li
 	if err != nil {
 		return nil, err
 	}
-	return &ListEndorsementsResponse{Endorsements: endorsements}, nil
+	listed := make([]*Endorsement, 0, len(endorsements))
+	for _, e := range endorsements {
+		listed = append(listed, publicEndorsement(e))
+	}
+	return &ListEndorsementsResponse{Endorsements: listed}, nil
+}
+
+// publicEndorsement returns a copy of e carrying only re-encoded public
+// material: its CERTIFICATE and PUBLIC KEY blocks. A record written before
+// uploads were canonicalised may hold other blocks (a private key bundled
+// with the certificate); those are never listed.
+func publicEndorsement(e *Endorsement) *Endorsement {
+	out := *e
+	out.CertificatePEM = pemBlocksOfType(e.CertificatePEM, "CERTIFICATE")
+	out.PublicKeyPEM = pemBlocksOfType(e.PublicKeyPEM, "PUBLIC KEY")
+	return &out
+}
+
+// pemBlocksOfType re-encodes the PEM blocks of typ in data, dropping every
+// other block, its headers and any text around it.
+func pemBlocksOfType(data []byte, typ string) []byte {
+	var out []byte
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return out
+		}
+		if block.Type == typ {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: block.Bytes})...)
+		}
+	}
 }
 
 // loadEndorsements reads the tenant's endorsements, optionally of one kind.
