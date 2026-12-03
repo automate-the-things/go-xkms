@@ -262,7 +262,30 @@ func (s *XKMSService) GetKeyMetadata(ctx context.Context, req *transport.KeyMana
 	if err != nil {
 		return nil, err
 	}
-	return &transport.KeyMetadataResponse{Metadata: keyMetadataOf(k, rec), Timestamp: time.Now().Unix()}, nil
+	md, err := s.keyMetadataAt(ctx, k, rec)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
+}
+
+// keyMetadataAt returns the metadata of k with rec's counters for the
+// version it reports. Counters of an older version are reported as the
+// current version's (none yet, as admission would move them); counters of a
+// newer version mean k was resolved before a rotation, so k is resolved again.
+func (s *XKMSService) keyMetadataAt(ctx context.Context, k *versionedKey, rec *keypolicy.Record) (*transport.KeyMetadata, error) {
+	for range maxPolicyChargeAttempts {
+		view := *rec
+		if view.Material(k.record.Current) {
+			return keyMetadataOf(k, &view), nil
+		}
+		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, &k.tenant)
+		if err != nil {
+			return nil, err
+		}
+		k = fresh
+	}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // UpdateKeyMetadata sets a key's display name and description when given,
@@ -299,7 +322,11 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if err != nil {
 		return nil, err
 	}
-	return &transport.KeyMetadataResponse{Metadata: keyMetadataOf(k, rec), Timestamp: time.Now().Unix()}, nil
+	md, err := s.keyMetadataAt(ctx, k, rec)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
 }
 
 // SetKeyPolicy sets or replaces a key's access policy. Each replacement
