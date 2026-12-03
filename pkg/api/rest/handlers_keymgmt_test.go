@@ -143,7 +143,7 @@ func TestKeyManagementREST_MapsErrors(t *testing.T) {
 		{"public key version not a number", http.MethodGet, "/api/v1/keys/signer/public-key?backend=software&version=x", "", http.StatusBadRequest},
 		{"missing key", http.MethodGet, "/api/v1/keys/ghost/metadata?backend=software", "", http.StatusNotFound},
 		{"require mfa", http.MethodPut, "/api/v1/keys/signer/policy", `{"backend":"software","policy":{"require_mfa":true}}`, http.StatusNotImplemented},
-		{"auto rotate", http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"auto_rotate":true}}`, http.StatusNotImplemented},
+		{"auto rotate", http.MethodPut, "/api/v1/keys/signer/rotation-policy", `{"backend":"software","policy":{"auto_rotate":true}}`, http.StatusOK},
 		{"gcm limit", http.MethodPut, "/api/v1/keys/aead/safety", `{"backend":"software","max_operations":4294967297}`, http.StatusBadRequest},
 		{"report format", http.MethodGet, "/api/v1/safety/report?format=xml", "", http.StatusBadRequest},
 		{"malformed body", http.MethodPost, "/api/v1/keys/signer/status", `{`, http.StatusBadRequest},
