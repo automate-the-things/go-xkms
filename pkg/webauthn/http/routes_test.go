@@ -152,8 +152,35 @@ func TestMountGorillaMux(t *testing.T) {
 		assert.False(t, matched && match.MatchErr == nil, "GET %s should not dispatch", path)
 	}
 
-	// A POST reaches the handler: an empty body is a client error, not 404/405.
+	// The mounted set is exactly the four public ceremony routes: walk
+	// every route the router holds, not just the ones expected.
+	var registered []string
+	require.NoError(t, r.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		path, err := route.GetPathTemplate()
+		if err != nil {
+			return err
+		}
+		methods, err := route.GetMethods()
+		if err != nil {
+			// The PathPrefix subrouter route carries no methods.
+			return nil
+		}
+		registered = append(registered, strings.Join(methods, ",")+" "+path)
+		return nil
+	}))
+	want := make([]string, 0, len(expectedRoutes))
+	for _, path := range expectedRoutes {
+		want = append(want, http.MethodPost+" "+path)
+	}
+	assert.ElementsMatch(t, want, registered)
+
+	// The authenticated-only add-credential route is not mounted.
 	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/credentials/begin", strings.NewReader("{}")))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// A POST reaches the handler: an empty body is a client error, not 404/405.
+	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/registration/begin", strings.NewReader("{}")))
 	assert.NotEqual(t, http.StatusNotFound, rec.Code)
 	assert.NotEqual(t, http.StatusMethodNotAllowed, rec.Code)
