@@ -84,13 +84,14 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, err
 	}
 
-	release, err := s.reserveKey(ctx, req.TenantID)
+	done, err := s.reserveKey(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	privKey, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
 	if err != nil {
-		return nil, release(err)
+		return nil, err
 	}
 
 	incrementKeysTotal(backendName)
@@ -414,8 +415,7 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	tenantID := scopedTenantIDFromContext(ctx)
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
 	if err != nil {
 		return err
 	}
@@ -423,13 +423,12 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 	if err := s.deleteAllVersions(ctx, k); err != nil {
 		return err
 	}
-	releaseErr := s.releaseKey(ctx, k.tenant)
 	if err := s.deletePolicyRecord(ctx, k); err != nil {
-		return errors.Join(err, releaseErr)
+		return err
 	}
 
 	decrementKeysTotal(k.backendName)
-	return releaseErr
+	return nil
 }
 
 // ImportKey imports externally generated key material into a backend using
@@ -479,12 +478,13 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		Metadata:    req.Metadata,
 	}
 
-	release, err := s.reserveKey(ctx, req.TenantID)
+	done, err := s.reserveKey(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
-		return nil, release(&ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err})
+		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 	}
 
 	incrementKeysTotal(backendName)
@@ -827,22 +827,23 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
-	release, err := s.reserveKey(ctx, req.TenantID)
+	done, err := s.reserveKey(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
 	if err != nil {
-		return nil, release(&ErrKeyOperation{Operation: "get destination import parameters", Err: err})
+		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
 	}
 
 	wrappedKey, err := srcExporter.ExportKeyTo(ctx, srcAttrs, dstParams)
 	if err != nil {
-		return nil, release(&ErrKeyOperation{Operation: "export key", Err: err})
+		return nil, &ErrKeyOperation{Operation: "export key", Err: err}
 	}
 
 	if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
-		return nil, release(&ErrKeyOperation{Operation: "import key", Err: err})
+		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
 	incrementKeysTotal(destBackend)
@@ -1371,12 +1372,13 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	// obstacle to route around: for a TPM, an HSM or a cloud KMS the ceremony
 	// is the whole reason plaintext key material never crosses the boundary.
 	// Re-wrapping keeps C_UnwrapKey working the same way on all of them.
-	release, err := s.reserveKey(ctx, req.TenantID)
+	done, err := s.reserveKey(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	if err := importKeyMaterial(ctx, targetImporter, targetAttrs, keyMaterial); err != nil {
-		return nil, release(&ErrKeyOperation{Operation: "import unwrapped key", KeyID: req.TargetKeyID, Err: err})
+		return nil, &ErrKeyOperation{Operation: "import unwrapped key", KeyID: req.TargetKeyID, Err: err}
 	}
 
 	incrementKeysTotal(req.TargetKeyBackend)
