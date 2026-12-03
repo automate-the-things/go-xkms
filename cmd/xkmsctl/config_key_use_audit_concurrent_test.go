@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -76,12 +75,15 @@ func TestCreateXKMSService_KeyUseAuditUnderConcurrentCommands(t *testing.T) {
 		t.Fatalf("open key-use trail: %v", err)
 	}
 	t.Cleanup(func() { _ = trail.Close() })
-	report, err := audit.Verify(context.Background(), trail)
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
+	// The file sink verifies its own hash chain across the whole rotation
+	// set; reach it through the logger sdk/go returns, so the test imports
+	// go-qrdb through sdk/go only (docs/18 V40).
+	chain, ok := trail.(interface{ VerifyChain(context.Context) error })
+	if !ok {
+		t.Fatalf("the key-use trail %T has no VerifyChain", trail)
 	}
-	if !report.Verified {
-		t.Fatalf("the key-use chain does not verify: %s", report.Reason)
+	if err := chain.VerifyChain(context.Background()); err != nil {
+		t.Fatalf("the key-use chain does not verify: %v", err)
 	}
 	page, err := trail.Query(context.Background(), qrdbsdk.NodeAuditFilter{Action: "key_use", Limit: 1000})
 	if err != nil {
