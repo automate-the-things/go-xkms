@@ -14,6 +14,9 @@
   let loading = $state(true);
   let backends = $state<BackendInfo[] | null>(null);
   let backend = $state("");
+  // Discovery needs backends:list; a piv:read role without it types the backend name.
+  let discoveryDenied = $state(false);
+  let typedBackend = $state("");
 
   let pending = $state<string | null>(null);
   let pendingBackend = "";
@@ -30,16 +33,37 @@
     return e instanceof Error ? e.message : String(e);
   }
 
+  function isForbidden(e: unknown): boolean {
+    return typeof e === "object" && e !== null && (e as { status?: unknown }).status === 403;
+  }
+
+  function showTyped(): void {
+    const name = typedBackend.trim();
+    if (name === "") return;
+    backend = name;
+    void load();
+  }
+
   async function load(): Promise<void> {
     const gen = ++generation;
     loading = true;
     error = null;
     try {
-      if (backends === null) {
-        const list = (await getSDKClient().backends.list()).backends;
+      if (backends === null && !discoveryDenied) {
+        let list: BackendInfo[];
+        try {
+          list = (await getSDKClient().backends.list()).backends;
+        } catch (e) {
+          if (gen !== generation) return;
+          if (!isForbidden(e)) throw e;
+          discoveryDenied = true;
+          list = [];
+        }
         if (gen !== generation) return;
-        backends = list;
-        backend = list[0]?.id ?? "";
+        if (!discoveryDenied) {
+          backends = list;
+          backend = list[0]?.id ?? "";
+        }
       }
       const target = backend;
       if (target === "") {
@@ -112,6 +136,18 @@
       {/each}
     </select>
   </label>
+{:else if discoveryDenied}
+  <form class="flex items-end gap-2 mb-4 max-w-md"
+    onsubmit={(e) => {
+      e.preventDefault();
+      showTyped();
+    }}>
+    <label class="form-control grow">
+      <span class="label-text">PIV backend name</span>
+      <input class="input input-bordered input-sm {focus}" autocomplete="off" bind:value={typedBackend} />
+    </label>
+    <button type="submit" class="btn btn-sm {focus}" disabled={typedBackend.trim() === ""}>Show slots</button>
+  </form>
 {/if}
 
 {#if loading}
@@ -124,6 +160,11 @@
     <span>Could not load PIV slots: {error}. Check the card reader and the card, then try again.</span>
     <button class="btn btn-sm {focus}" onclick={() => void load()}>Try again</button>
   </Alert>
+{:else if backend === "" && discoveryDenied}
+  <EmptyState
+    title="Enter a backend name."
+    message="Your role cannot list backends (backends:list). Type the PIV backend name to view its slots."
+  />
 {:else if backend === ""}
   <EmptyState
     title="No backend is configured."
