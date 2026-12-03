@@ -100,5 +100,10 @@ func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *t
 // AppraiseAttestationQuote appraises a TPM quote and returns the attestation
 // result.
 func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
+	// A nil request would marshal to JSON null, which the server could
+	// otherwise read as an empty evidence object.
+	if req == nil {
+		return nil, appraisal.ErrNilRequest
+	}
 	return appraisalCall[transport.AttestationResult](t, ctx, "attestation.appraise", req)
 }
