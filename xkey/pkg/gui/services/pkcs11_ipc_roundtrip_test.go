@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -72,7 +73,7 @@ func newIPCRoundTrip(t *testing.T) *ipcRoundTrip {
 	t.Helper()
 
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: xkms.NewInMemoryKeyUseAudit()}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity)}))
 	t.Cleanup(xkms.Reset)
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)

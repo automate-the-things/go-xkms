@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/localseal"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	filestorage "github.com/jeremyhahn/go-xkms/pkg/storage/file"
@@ -183,7 +184,7 @@ func buildOfflineModule() (*module.Module, error) {
 	moduleOpts := []module.ModuleOption{module.WithConfig(cfg)}
 	// The offline module is its own host: it keeps the key-use audit trail
 	// in process, as no audit store is reachable offline.
-	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir, KeyUseAudit: xkmssdk.NewInMemoryKeyUseAudit()}
+	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir, KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkmssdk.DefaultKeyUseAuditRingCapacity)}
 
 	if offlineSealStrategy() == sealStrategyPass {
 		base, err := filestorage.New(keyDir)

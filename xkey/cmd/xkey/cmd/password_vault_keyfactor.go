@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
@@ -115,7 +116,7 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 		configs[xkms.BackendPKCS11] = token
 	}
 	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: xkms.NewInMemoryKeyUseAudit(), Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity), Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
 	if token != nil {
