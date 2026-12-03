@@ -17,7 +17,10 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"strings"
@@ -37,6 +40,8 @@ type pendingAppendFaultStore struct {
 	storage.Backend
 	failGet    atomic.Bool
 	failDelete atomic.Bool
+	// failIssuedKeyDelete fails deleting an issued-key record.
+	failIssuedKeyDelete atomic.Bool
 }
 
 var errPendingAppendFault = errors.New("injected pending-append fault")
@@ -50,6 +55,9 @@ func (s *pendingAppendFaultStore) Get(ctx context.Context, key string) ([]byte, 
 
 func (s *pendingAppendFaultStore) Delete(ctx context.Context, key string) error {
 	if s.failDelete.Load() && strings.HasPrefix(key, revocationPendingAppendPrefix) {
+		return errPendingAppendFault
+	}
+	if s.failIssuedKeyDelete.Load() && strings.HasPrefix(key, issuedKeyPrefix) {
 		return errPendingAppendFault
 	}
 	return s.Backend.Delete(ctx, key)
@@ -153,6 +161,59 @@ func TestRevokeCert_FaultedRetryKeepsReplacementCertificate(t *testing.T) {
 	revoked, err := f.ca.IsRevoked(certB.SerialNumber)
 	require.NoError(t, err)
 	require.False(t, revoked)
+}
+
+// A retry of a revocation whose issued-key record outlived its key (the
+// record delete failed) never deletes a replacement key issued since under
+// the same CN and attributes: the replacement certificate can still sign.
+func TestRevokeCert_FaultedRetryKeepsReplacementKey(t *testing.T) {
+	f := newTLogFixture(t)
+	cn := "issued-key-fault-replacement.example.com"
+	attrs := &types.KeyAttributes{
+		CN:            cn,
+		StoreType:     types.StoreSoftware,
+		KeyType:       types.KeyTypeTLS,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	issue := func() *x509.Certificate {
+		issued, err := f.ca.IssueCertificate(f.ctx, &CertificateRequest{
+			TenantID: testTenant, Subject: Subject{CommonName: cn}, Valid: 30, KeyAttributes: attrs,
+		})
+		require.NoError(t, err)
+		return issued.Certificate
+	}
+	certA := issue()
+
+	faults := &pendingAppendFaultStore{Backend: f.ca.revocationStore}
+	f.ca.revocationStore = faults
+	faults.failIssuedKeyDelete.Store(true)
+
+	err := f.ca.RevokeCert(f.ctx, certA, RevokeOptions{Reason: 1, DeleteKeys: true})
+	require.ErrorIs(t, err, errPendingAppendFault, "the issued-key record outlives the key")
+	_, err = f.ca.keyStore.Signer(f.ctx, attrs)
+	require.Error(t, err, "key A is deleted")
+
+	certB := issue()
+	require.NotZero(t, certB.SerialNumber.Cmp(certA.SerialNumber))
+
+	faults.failIssuedKeyDelete.Store(false)
+	err = f.ca.RevokeCert(f.ctx, certA, RevokeOptions{Reason: 1, DeleteKeys: true})
+	require.ErrorIs(t, err, ErrAlreadyRevoked)
+
+	signer, err := f.ca.keyStore.Signer(f.ctx, attrs)
+	require.NoError(t, err, "key B survives the retry of A")
+	require.True(t, sameRevokedPublicKey(signer.Public(), certB.PublicKey))
+	digest := sha256.Sum256([]byte("still signs"))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err, "certificate B's key can still sign")
+
+	attrsA, err := f.ca.resolveIssuedKeyAttributes(f.ctx, certA.SerialNumber)
+	require.NoError(t, err)
+	require.Nil(t, attrsA, "the retry removes A's stale issued-key record")
+	stored, err := f.ca.certStore.GetCertificate(cn)
+	require.NoError(t, err)
+	require.Zero(t, stored.SerialNumber.Cmp(certB.SerialNumber))
 }
 
 // A retry of an already-revoked certificate with DeleteKeys runs the cleanup

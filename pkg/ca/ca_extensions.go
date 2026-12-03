@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -674,12 +675,8 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 	default:
-		if ca.keyStore == nil {
-			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		} else if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err})
-		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+		if err := ca.deleteRevokedKey(ctx, cert, attrs); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
@@ -716,6 +713,40 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// deleteRevokedKey deletes the CA-held key recorded at attrs for the revoked
+// cert, then its issued-key record. The record names the key only by
+// attributes, and a certificate issued after the revocation under the same
+// CN and attributes stores its replacement key at the same ID: the key is
+// deleted only while it is still the one cert certifies (its public key). A
+// key already gone, or replaced, is not deleted; only the stale record is.
+func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
+	if ca.keyStore == nil {
+		return ErrKeyStoreRequired
+	}
+	held, err := ca.keyStore.Signer(ctx, attrs)
+	switch {
+	case err != nil && !errors.Is(err, backendpkg.ErrKeyNotFound):
+		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
+	case err == nil && sameRevokedPublicKey(held.Public(), cert.PublicKey):
+		if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+			return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
+		}
+	default:
+		slog.Info("ca: revoke delete-keys: the key at the recorded attributes is not the revoked certificate's; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	}
+	if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+		return &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err}
+	}
+	return nil
+}
+
+// sameRevokedPublicKey reports whether held is the public key certified.
+func sameRevokedPublicKey(held, certified crypto.PublicKey) bool {
+	eq, ok := held.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && certified != nil && eq.Equal(certified)
 }
 
 // =============================================================================
