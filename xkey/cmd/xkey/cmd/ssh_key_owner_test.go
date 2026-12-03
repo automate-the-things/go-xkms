@@ -222,3 +222,34 @@ func TestRunSSHProfileAdd_KeyOwnerDefault(t *testing.T) {
 		})
 	}
 }
+
+// An explicit --key-owner wins over the profile's stored owner, on both
+// ssh connect and ssh console.
+func TestResolveSSH_KeyOwnerFlagOverridesProfile(t *testing.T) {
+	withCLIHome(t)
+	withSSHServer(t)
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "owned-local", Host: "owned.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop",
+	})
+
+	connect := newSSHConnectCmd(t)
+	if err := connect.Flags().Set("key-owner", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := resolveSSHConnect(connect, []string{"owned-local"})
+	if err != nil {
+		t.Fatalf("resolveSSHConnect: %v", err)
+	}
+	if r.KeyOwner != "alice" {
+		t.Fatalf("connect KeyOwner = %q, want alice", r.KeyOwner)
+	}
+
+	console := sshConsoleTestCmd()
+	if err := console.Flags().Set("key-owner", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if c := resolveSSHConsole(console, "owned-local"); c.keyOwner != "alice" {
+		t.Fatalf("console keyOwner = %q, want alice", c.keyOwner)
+	}
+}
