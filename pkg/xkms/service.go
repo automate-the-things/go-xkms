@@ -1642,7 +1642,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		saveTo                 Backend
 		saveAttrs              *types.KeyAttributes
 	)
-	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, false, func(b Backend, attrs *types.KeyAttributes) error {
+	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
 		signer, err := b.Signer(ctx, attrs)
 		if err != nil {
 			return &ErrCryptoOperation{Operation: "signer", Err: err}
@@ -1774,7 +1774,7 @@ func Encrypt(ctx context.Context, kid string, data []byte, opts *types.EncryptOp
 	}
 
 	var sealed *types.EncryptedData
-	err = gateHelperKeyUse(ctx, kid, keypolicy.OpEncrypt, false, func(b Backend, attrs *types.KeyAttributes) error {
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpEncrypt, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
 		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 		if !ok {
 			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
@@ -1813,7 +1813,7 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 	// tag, so a wrong version can "decrypt" to garbage; it is decrypted only
 	// under the single enabled version and refused when there are several.
 	var plaintext []byte
-	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, helperDecryptAuthenticated(opts), func(b Backend, attrs *types.KeyAttributes) error {
+	err = gateHelperKeyUse(ctx, kid, keypolicy.OpDecrypt, helperDecryptVersions(opts), func(b Backend, attrs *types.KeyAttributes) error {
 		symBackend, ok := b.KeyProvider().(types.SymmetricKeyProvider)
 		if !ok {
 			return &ErrBackendUnsupported{Sentinel: ErrSymmetricNotSupported}
@@ -1831,18 +1831,19 @@ func Decrypt(ctx context.Context, kid string, data *types.EncryptedData, opts *t
 	return plaintext, nil
 }
 
-// helperDecryptAuthenticated reports whether a Decrypt helper call uses an
-// authenticated (AEAD) mode, whose tag check makes trying several key
-// versions safe. The CBC and ECB modes carry no tag.
-func helperDecryptAuthenticated(opts *types.DecryptOptions) bool {
+// helperDecryptVersions picks the versions a Decrypt helper call tries. An
+// authenticated (AEAD) mode's tag check makes trying every enabled version
+// safe; the CBC and ECB modes carry no tag, so they use the single enabled
+// version only.
+func helperDecryptVersions(opts *types.DecryptOptions) helperVersions {
 	if opts == nil {
-		return true
+		return helperTrial
 	}
 	switch opts.Mode {
 	case types.CipherModeCBC, types.CipherModeCBCPad, types.CipherModeECB:
-		return false
+		return helperSingle
 	default:
-		return true
+		return helperTrial
 	}
 }
 

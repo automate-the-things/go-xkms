@@ -28,11 +28,43 @@ import (
 // through the singleton service's shared admission and audit, so the helper
 // is gated, charged and audited exactly as the service's own operation is.
 //
-// run is called with the attributes of the version selected under the gate:
-// the current version, or, for a trial use, each enabled version newest
-// first until one succeeds. The event names the version that ran. sizes
-// are the bytes the use processes, charged against the key's allowance.
-func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, trial bool, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
+// run is called with the attributes of the version selected under the gate
+// as pick names. The event names the version that ran. sizes are the bytes
+// the use processes, charged against the key's allowance.
+// helperVersions names which versions of a key a helper use runs with.
+type helperVersions int
+
+const (
+	// helperCurrent is the key's current version: a sign or an encrypt
+	// always produces output under the newest version.
+	helperCurrent helperVersions = iota
+	// helperTrial is every enabled version, newest first, until one
+	// succeeds: an authenticated decrypt, whose tag check rejects every
+	// wrong version.
+	helperTrial
+	// helperSingle is the one enabled version, refused with a typed error
+	// when several are enabled: an unauthenticated decrypt, which a wrong
+	// version would turn into garbage instead of an error.
+	helperSingle
+)
+
+// versions selects the versions of k that a use picked by p runs with.
+func (p helperVersions) versions(k *versionedKey) ([]keyVersion, error) {
+	switch p {
+	case helperTrial:
+		return k.selectVersions(0, true)
+	case helperSingle:
+		return k.selectVersions(0, false)
+	default:
+		v, err := k.current()
+		if err != nil {
+			return nil, err
+		}
+		return []keyVersion{v}, nil
+	}
+}
+
+func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, pick helperVersions, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return err
@@ -61,8 +93,8 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, t
 	if err != nil {
 		return err
 	}
-	return svc.admitKeyRun(ctx, k, op, keyUse{trial: trial}, func() (string, error) {
-		versions, err := k.selectVersions(0, trial)
+	return svc.admitKeyRun(ctx, k, op, keyUse{trial: pick == helperTrial}, func() (string, error) {
+		versions, err := pick.versions(k)
 		if err != nil {
 			return "", err
 		}
