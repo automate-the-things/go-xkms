@@ -338,6 +338,18 @@ func (s *BarrierSink) VerifyChain(ctx context.Context) error {
 	return s.checkCheckpoint(ctx, false)
 }
 
+// eachPersisted visits every event of the persisted chain, oldest first.
+// Unlike Query it does not stop at the in-memory ring's capacity.
+func (s *BarrierSink) eachPersisted(ctx context.Context, fn func(xkms.QRDBNodeAuditEvent)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, err := s.walk(ctx, func(ev xkms.QRDBNodeAuditEvent) error {
+		fn(ev)
+		return nil
+	})
+	return err
+}
+
 // checkpointKey holds the chain head (last sequence number and record
 // digest), written through the barrier after every record. The barrier
 // seals it, so it cannot be forged without the barrier key, and it is kept

@@ -208,6 +208,17 @@ func replayedEvents(ctx context.Context, each func(context.Context, func(xkms.QR
 	if err != nil || from.IsZero() {
 		return held, err
 	}
+	if bs, durable := next.(*BarrierSink); durable {
+		// The sink's Query reads only its bounded ring; an earlier partial
+		// replay may have persisted events the ring has since evicted, so
+		// read the whole persisted chain.
+		err = bs.eachPersisted(ctx, func(ev xkms.QRDBNodeAuditEvent) {
+			if !ev.Timestamp.Before(from) && !ev.Timestamp.After(to) {
+				held[eventFingerprint(ev)]++
+			}
+		})
+		return held, err
+	}
 	err = walkSink(ctx, next, xkms.QRDBNodeAuditFilter{From: from, To: to.Add(time.Nanosecond)}, func(ev xkms.QRDBNodeAuditEvent) (bool, error) {
 		held[eventFingerprint(ev)]++
 		return true, nil
