@@ -45,8 +45,12 @@ func dialNetworkSession(ctx context.Context, keys KeysClient, hosts KnownHostsCl
 	if hostScope == "" {
 		hostScope = req.KeyScope
 	}
+	// An omitted host-key owner inherits the key owner only within the
+	// key's scope. Across scopes (a tenant key with user pins) the key
+	// owner names another principal: send no owner, so the server
+	// resolves it to the caller, as the tenancy client does.
 	hostOwner := req.HostKeyOwner
-	if hostOwner == "" {
+	if hostOwner == "" && hostScope == req.KeyScope {
 		hostOwner = req.KeyOwner
 	}
 
