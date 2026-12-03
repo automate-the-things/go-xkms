@@ -122,3 +122,14 @@ func TestWebAuthnTenantExists_RecordReadFailurePropagates(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 	assert.False(t, ok)
 }
+
+// With no tenant directory wired, existence cannot be answered: reading it
+// as "unknown" would decoy every real tenant's login, so it is a
+// configuration error the router surfaces.
+func TestWebAuthnTenantExists_NoTenantServiceIsAnError(t *testing.T) {
+	svc := &XKMSService{}
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.ErrorIs(t, err, ErrTenantServiceNotConfigured)
+	assert.False(t, ok)
+}
