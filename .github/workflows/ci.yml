@@ -1,4 +1,22 @@
-# ci-template: v1.77 runner selection on v1.34.1 + v1.42 hermetic gate (customized)
+# ci-template: v1.80 (go-xkms) on v1.77 runner selection, v1.34.1 + v1.42 hermetic gate (customized)
+# v1.80 (2026-12-03, Tenant Agent order 15:33Z): security scans off the pull
+# request pipeline, each suite once, a shorter critical path.
+#   (1) `make gosec` left the lint job. scans.yml runs gosec, govulncheck,
+#       go mod verify, trivy fs (make security), deps-check and the image
+#       scans nightly on main; a finding fails that run and opens or
+#       comments on the one issue labelled `security`. No other scanner ran
+#       on the pull request. The toolchain image publish keeps its trivy gate
+#       (toolchain-image.yml, unchanged).
+#   (2) The lint job's make fmt-check, make test-buildgates and make
+#       check-public-literals went: `make lint-gates` (the Lint Gates job)
+#       runs all three on the same events.
+#   (3) Integration runs nine suite groups, not five, and Race Detector
+#       two parts, not one job (see each job). Each suite and each package
+#       still runs once per change with the same tags and flags.
+#   CI Gate's job list is unchanged: no required job was removed, and the
+#   lint job no longer runs gosec. merge_group is unchanged: a plain pull
+#   request runs no full-tier job, so the queue's run is the first to run
+#   Integration, Race Detector and the other full-tier jobs on the change.
 # v1.77 (2026-12-02, owner order via the Tenant Agent): the toolchain image
 # cache on github.com, with no new credential. toolchain-image.yml (v1)
 # builds the toolchain image once per content hash on a push to main (or a
@@ -263,8 +281,8 @@
 # advisory databases, so they turned main red with no change to the tree and
 # every PR inherited it. They leave this workflow on every event and run in
 # .github/workflows/scans.yml, on a schedule and on workflow_dispatch on main.
-# `make gosec` reads only the tree and now runs in the lint job on every
-# event but a docs-only PR. Nothing else of v1.35 to v1.42 is taken yet: the
+# `make gosec` ran in the lint job on every event but a docs-only PR until
+# v1.80, which moved it to scans.yml with the rest. Nothing else of v1.35 to v1.42 is taken yet: the
 # v1.35 Signatures job, v1.36 host-local caches and in-toolchain-image.sh v6,
 # v1.37 timeouts, v1.38 release label, v1.39/v1.40 scoped deps-check and
 # v1.41 PR/main parity are the full catch-up, still to come.
@@ -1871,7 +1889,7 @@ jobs:
   # the v1.48 runner_docker routing and needs image-build, so a failed build
   # skips it (#2240). Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
-    name: Devcontainer lint [lint, checks, gosec]
+    name: Devcontainer lint [lint, checks]
     # Hosted on github.com: lint needs no 24 GB container, so it never
     # takes a self-hosted runner, a fork's pull request included.
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
@@ -1968,50 +1986,33 @@ jobs:
       # >>> CUSTOMIZE (go-xkms)
       # The checks go-xkms's Lint job ran beside make lint.
       # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434);
-      # test-buildgates is the CI tier gate, which has no Go package of its own
-      # for any other stage to select. check-skill-reference fails when xkey's
-      # SKILL.md cites a command or flag xkey does not have, and
-      # check-public-literals keeps internal literals out of the public tree.
-      # It refuses without its private pattern list, which comes from the
-      # RELEASABILITY_PATTERNS secret (in-toolchain-image.sh forwards it by
-      # name). As in the Releasability step: a push without the secret fails;
-      # any other run without it (a fork pull request) notes it and runs the
-      # gates with the one opt-out, PUBLIC_LITERALS_SKIP=fork-pr.
-      - name: go-xkms checks (fmt, vet, gate tests, skill reference, public literals)
+      # check-skill-reference fails when xkey's SKILL.md cites a command or
+      # flag xkey does not have.
+      # v1.80 (Tenant Agent order 2026-12-03 15:33Z): make fmt-check, make
+      # test-buildgates and make check-public-literals left this step. Each
+      # is a prerequisite of `make lint-gates`, which the Lint Gates job runs
+      # on the same events (and its releasability handling with it), so they
+      # ran twice per change. make vet stays: `make lint` runs golangci-lint,
+      # not make vet's per-module tag rungs.
+      - name: go-xkms checks (vet, script tests, skill reference)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          RELEASABILITY_PATTERNS: ${{ secrets.RELEASABILITY_PATTERNS }}
-          EVENT: ${{ github.event_name }}
         run: |
-          if [ -z "$RELEASABILITY_PATTERNS" ]; then
-            if [ "$EVENT" = push ]; then
-              echo "::error::RELEASABILITY_PATTERNS is not set; make check-public-literals needs the private pattern file (public-hygiene.md)"
-              exit 1
-            fi
-            echo "::notice::RELEASABILITY_PATTERNS is not available to this run; check-public-literals is skipped (PUBLIC_LITERALS_SKIP=fork-pr), pushes run it"
-            export PUBLIC_LITERALS_SKIP=fork-pr
-          fi
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
-            make fmt-check
             make vet
             .github/scripts/disk-usage-test.sh
             .github/scripts/require-tool-test.sh
             .github/scripts/make-gates-test.sh
             .github/scripts/apt-deps-test.sh
-            make test-buildgates
             make -C xkey check-skill-reference
-            make check-public-literals
           '
       # <<< CUSTOMIZE
 
-      # v1.30 (fix 5): gosec on the PR tier, through the developers' target,
-      # with no network. v1.42 (ruling 742 (1)): make security left this job,
-      # so gosec runs here on every event but a docs-only PR. It reads only
-      # the tree, so the gate stays hermetic.
-      - name: make gosec
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make gosec GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # v1.80 (Tenant Agent order 2026-12-03 15:33Z, item 1): `make gosec`
+      # left the pull request pipeline. gosec runs nightly on main in
+      # scans.yml (`make security`: gosec, govulncheck, go mod verify, trivy
+      # fs), whose finding fails that run and opens or updates the one
+      # `security` issue.
 
       # v1.26.1 (Company Agent m1128 (9)): a docs-only PR skips make coverage, so
       # it runs the releasability test alone; any other run gets it from make
@@ -2237,8 +2238,8 @@ jobs:
       # integration image and of the CLI image (CUSTOMIZE, go-xkms) left this
       # job. Each reads a module proxy or an advisory database that changes
       # with no change to the tree. scans.yml runs them on a schedule and on
-      # dispatch on main and opens or updates ONE issue on a finding; gosec
-      # runs above on every event.
+      # dispatch on main and opens or comments on ONE `security` issue on a
+      # finding; since v1.80 gosec runs there only.
 
       - name: Tear down
         if: always()
@@ -2522,11 +2523,48 @@ jobs:
   integration:
     name: Integration [integration image] (${{ matrix.shard }})   # CUSTOMIZE (go-xkms): one job per shard
     # >>> CUSTOMIZE (go-xkms)
-    # Each shard runs one suite group (make integration-test-shard-<n>).
+    # Each shard runs one suite group. v1.80 (Tenant Agent order 2026-12-03
+    # 15:33Z, item 3): nine groups in place of the Makefile's five
+    # (INTEGRATION_SHARDS), whose longest took 58 min (shard 1) and 47 min
+    # (shard 3) at the median. The job names the suites itself and runs them
+    # as integration-test-shard-<n> does: clean-test-containers and
+    # integration-images first, then the suites in one make, with
+    # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
+    # images integration-images built (#2266). Together the nine groups run
+    # every suite of `make integration-test`, each once:
+    #   old 1 -> 1, 2, 3 (bootstrap stays first in its group, ruling 981;
+    #            pkcs11-compat-all and pkcs11-openssl-all stay together,
+    #            since both name integration-test-pkcs11-openssl and one make
+    #            runs it once)
+    #   old 2 -> 4
+    #   old 3 -> 5, 6
+    #   old 4 -> 7, 8 (integration-test-api-all's suites; each group starts
+    #            with integration-test-api-kill, as api-all does)
+    #   old 5 -> 9
+    # The split is by suite count, not by measured suite time (none is
+    # recorded per suite); re-balance from the first runs' step times.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        include:
+          - shard: 1
+            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
+          - shard: 2
+            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+          - shard: 3
+            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
+          - shard: 4
+            suites: integration-test-challenges
+          - shard: 5
+            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+          - shard: 6
+            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+          - shard: 7
+            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+          - shard: 8
+            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+          - shard: 9
+            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
@@ -2625,9 +2663,15 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # CUSTOMIZE (go-xkms): this job's suite group (v1.80, see the matrix).
+      # SUITES is word-split on purpose: one make target per word.
       - name: make integration-test (integration image)
         timeout-minutes: 150
-        run: make integration-test-shard-${{ matrix.shard }} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"   # CUSTOMIZE (go-xkms): this job's shard
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: |
+          # shellcheck disable=SC2086
+          make clean-test-containers integration-images $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -3502,8 +3546,18 @@ jobs:
   # toolchain-image steps are hosted-only and the pool runs the same commands
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z, item 3): two parts, one
+  # job each, at 43 min median and 66 min max as one job. Each part lists
+  # the packages under the job's tag set (go list, the same ./... and -tags)
+  # and tests every second one, part 1 the odd lines and part 2 the even, so
+  # together they test exactly the packages one job did, each once, with the
+  # same flags. CI Gate reads the matrix's one result, unchanged.
   race:
-    name: Race Detector
+    name: Race Detector (${{ matrix.part }} of 2)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
@@ -3577,8 +3631,12 @@ jobs:
         if: runner.environment == 'github-hosted'
         env:
           IN_IMAGE_NETWORK: bridge
+          RACE_PART: ${{ matrix.part }}
+        # The part number goes into the script text: the stage gets only the
+        # variables in-toolchain-image.sh forwards.
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
+          # shellcheck disable=SC2016 # the stage expands the script, not this shell
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "RACE_PART=$RACE_PART"'
             set -e
             mkdir -p /tmp/softhsm2/tokens
             printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
@@ -3586,8 +3644,10 @@ jobs:
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
             export TFWSIM_DIR=/src/build/agsim
             make agsim
-            GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m \
-              -tags="pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost" ./...
+            tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+            pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
+            [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
+            GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
           '
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
@@ -3601,22 +3661,30 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
+      # the two parts never share one token when a host runs both.
       - name: Race detector, all backends including FROST (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          RACE_PART: ${{ matrix.part }}
         run: |
           scripts/ci-go-integrity.sh
           set -e
-          mkdir -p /tmp/softhsm2/tokens
-          printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
-          export SOFTHSM2_CONF=/tmp/softhsm2.conf
+          hsm="$RUNNER_TEMP/softhsm2"
+          rm -rf "$hsm"
+          mkdir -p "$hsm/tokens"
+          printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
+          export SOFTHSM2_CONF="$hsm/softhsm2.conf"
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
           export TFWSIM_DIR="$GITHUB_WORKSPACE/build/agsim"
           make agsim
-          GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m \
-            -tags="pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost" ./...
+          tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+          pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
+          [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
+          # shellcheck disable=SC2086
+          GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
