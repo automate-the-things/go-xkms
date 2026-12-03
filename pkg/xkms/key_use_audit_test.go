@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -370,6 +371,31 @@ func TestKeyUseAudit_BatchRecordsPerItemVersionDenials(t *testing.T) {
 		}
 		assert.Equal(t, map[string]string{audit.OutcomeDeny: "1", audit.OutcomeAllow: "2"}, outcomes)
 	})
+}
+
+func TestKeyUseAudit_SensitiveExportWritesOneDenyEvent(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc := setupDeriveService(t)
+	svc.SetKeyUseAuditLogger(rec)
+	ctx := context.Background()
+	const keyID = "sensitive-audited"
+	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: keyID, Backend: "software",
+		KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256,
+		Exportable: true, Sensitive: true,
+	})
+	require.NoError(t, err)
+	before := len(keyUseEvents(rec, keyID))
+
+	resp, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
+	require.ErrorIs(t, err, ErrKeySensitive)
+	require.Nil(t, resp)
+	events := keyUseEvents(rec, keyID)[before:]
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonPolicyDenied, events[0].Details["reason"])
+	assert.Equal(t, string(keypolicy.OpExportKey), events[0].Details["operation"])
+	assert.Equal(t, "1", events[0].Details["version"])
 }
 
 // TestKeyUseAudit_EventTenantIsTheKeyTenant pins that the canonical event
