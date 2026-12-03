@@ -244,6 +244,12 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, installed in the same construction as the backends. When
+	// nil, every key use fails closed with ErrKeyUseAuditNotConfigured
+	// until a sink is set with SetKeyUseAuditLogger.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -600,7 +606,9 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
 	}
-	if sink := defaultKeyUseAudit.load(); sink != nil {
+	if config.KeyUseAudit != nil {
+		svc.keyUseAudit.store(config.KeyUseAudit)
+	} else if sink := defaultKeyUseAudit.load(); sink != nil {
 		svc.keyUseAudit.store(sink)
 	}
 	return svc, nil
