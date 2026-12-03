@@ -386,6 +386,14 @@ func ParseKeyAttestation(cert *x509.Certificate) (*KeyDescription, error) {
 	// Parse authorization lists minimally. The AuthorizationList is an
 	// IMPLICIT tagged SEQUENCE with context-specific tags that varies across
 	// attestation versions. We extract RootOfTrust from teeEnforced if present.
+	// Each list is first decoded to its end, so no field reads as absent
+	// merely because the walk stopped short of it.
+	if err := validateAuthorizationList("teeEnforced", raw.TeeEnforced); err != nil {
+		return nil, err
+	}
+	if err := validateAuthorizationList("softwareEnforced", raw.SoftwareEnforced); err != nil {
+		return nil, err
+	}
 	desc.TeeEnforced = parseAuthorizationList(raw.TeeEnforced)
 	desc.SoftwareEnforced = parseAuthorizationList(raw.SoftwareEnforced)
 
@@ -533,6 +541,37 @@ func findAttestationApplicationID(data []byte) *AttestationApplicationID {
 		return appID
 	}
 
+	return nil
+}
+
+// validateAuthorizationList decodes every element of an AuthorizationList
+// SEQUENCE through to its end. The field lookups below stop at the first
+// element they cannot decode, so a list read only in part would report its
+// unread tags as absent; ParseKeyAttestation refuses such a list instead.
+func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
+	if len(rawVal.FullBytes) == 0 {
+		return nil
+	}
+	var outer asn1.RawValue
+	rest, err := asn1.Unmarshal(rawVal.FullBytes, &outer)
+	if err != nil {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list: %v", name, err)}
+	}
+	if len(rest) > 0 {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: trailing data"}
+	}
+	if outer.Class != asn1.ClassUniversal || outer.Tag != asn1.TagSequence || !outer.IsCompound {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: not a SEQUENCE"}
+	}
+
+	remaining := outer.Bytes
+	for len(remaining) > 0 {
+		var elem asn1.RawValue
+		remaining, err = asn1.Unmarshal(remaining, &elem)
+		if err != nil {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list element: %v", name, err)}
+		}
+	}
 	return nil
 }
 
