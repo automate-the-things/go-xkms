@@ -577,6 +577,11 @@ func mapKeyInfoToAttributes(info *pairingproto.KeyInfo) *types.KeyAttributes {
 	attrs.KeyAlgorithm = keyAlgo
 	attrs.ECCAttributes = eccAttrs
 	attrs.RSAAttributes = rsaAttrs
+	// A symmetric key carries its AEAD, which the service reads to meter the
+	// key's encryptions against its safety limit.
+	if sym, ok := phoneAlgorithmToSymmetric[info.Algorithm]; ok {
+		attrs.SymmetricAlgorithm = sym
+	}
 
 	// Map key type.
 	attrs.KeyType = mapKeyType(info.KeyType)
