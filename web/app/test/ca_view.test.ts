@@ -122,20 +122,41 @@ describe("CA status", () => {
     expect(await within(card).findByText(await expectedFingerprint())).toBeInTheDocument();
   });
 
-  it.each([
-    ["no CA is configured", "keystore: subsystem not configured"],
-    ["the CA is not initialized", "ca: get certificate: ca: not initialized"],
-  ])("shows an empty state that invites setting up the CA when %s", async (_case, message) => {
-    // GetCACertificate answers a missing or uninitialized CA with 503, never
-    // with an empty certificate (pkg/api/rest/handlers_ca.go caErrorStatusMap).
-    m.certificate.mockRejectedValue(new XkmsApiError(503, "UNAVAILABLE", message));
+  // The server answers GET /api/v1/ca/certificate with 503 and its JSON error
+  // envelope when no CA is wired (xkms.ErrNotConfigured) or the CA is not yet
+  // initialized (ca.ErrNotInitialized); the SDK surfaces both as XkmsApiError.
+  for (const text of ["keystore: subsystem not configured", "ca: get certificate: ca: not initialized"]) {
+    it(`shows an empty state that invites setting up the CA when the server reports "${text}"`, async () => {
+      m.certificate.mockRejectedValue(new XkmsApiError(503, text, text, undefined, { error: text, code: 503 }));
+      render(CaView);
+
+      expect(await screen.findByText("No CA certificate yet")).toBeInTheDocument();
+      expect(screen.getByText(/Set up the certificate authority on the server/)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("region", { name: "CA certificate" })).toBeNull();
+      expect(screen.queryByText(/Could not load the CA certificate/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+  }
+
+  it("keeps the error and retry for a server fault that is not a missing CA", async () => {
+    const text = "internal server error";
+    m.certificate.mockRejectedValue(new XkmsApiError(500, text, text, undefined, { error: text, code: 500 }));
     render(CaView);
 
-    expect(await screen.findByText("No CA certificate yet")).toBeInTheDocument();
-    expect(screen.getByText(/Set up the certificate authority on the server/)).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "CA certificate" })).toBeNull();
-    expect(screen.queryByText(/Could not load the CA certificate/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load the CA certificate: internal server error");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("No CA certificate yet")).toBeNull();
+  });
+
+  it("keeps the error and retry for a 503 without the server's error envelope", async () => {
+    m.certificate.mockRejectedValue(new XkmsApiError(503, "http_503", "Service Unavailable"));
+    render(CaView);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load the CA certificate: Service Unavailable");
+    expect(screen.queryByText("No CA certificate yet")).toBeNull();
   });
 
   it("says what failed and offers a retry that loads again", async () => {

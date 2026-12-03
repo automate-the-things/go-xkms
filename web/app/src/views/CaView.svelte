@@ -35,10 +35,6 @@
   const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
   const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
 
-  function isMissingCA(e: unknown): boolean {
-    return e instanceof XkmsApiError && e.status === 503;
-  }
-
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -106,13 +102,18 @@
       }
     } catch (e) {
       caCert = null;
-      // The server answers a CA that is not configured or not initialized
-      // with 503 (caErrorStatusMap): that is the setup empty state, not a
-      // failure to retry.
-      if (!isMissingCA(e)) error = e instanceof Error ? e.message : String(e);
+      // No CA yet is the setup empty state, not a load failure.
+      error = isMissingCA(e) ? null : e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
+  }
+
+  // The server answers 503 with its JSON error envelope when no CA is wired
+  // or the CA is not initialized. A 503 without the envelope (a proxy or
+  // gateway) stays a load failure.
+  function isMissingCA(e: unknown): boolean {
+    return e instanceof XkmsApiError && e.status === 503 && e.envelope !== undefined;
   }
 
   async function issue(): Promise<void> {
