@@ -524,11 +524,10 @@ func TestBackendTest_CountsTowardTheUsageLimit(t *testing.T) {
 	svc := backendTestService(t)
 	keyID := softwareSealingKeyID(t)
 	_, err := svc.SetKeyPolicy(ctxFor(""), &transport.SetKeyPolicyRequest{
-		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 3},
+		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 2},
 	})
 	require.NoError(t, err)
 
-	// The setup seal used one of the three uses.
 	resp, err := svc.BackendTest(ctxFor(""), &transport.BackendRequest{Backend: "software"})
 	require.NoError(t, err)
 	assert.True(t, resp.Success, resp.Message)
