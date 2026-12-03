@@ -35,17 +35,43 @@ func MountChi(r chi.Router, h *Handler) {
 	r.Post("/login/finish", h.FinishLogin)
 }
 
-// MountMux mounts WebAuthn routes on a gorilla/mux router.
+// MuxRouter is the router shape MountMux registers routes on: a caller's
+// adapter over gorilla/mux or another router.
+type MuxRouter interface {
+	HandleFunc(path string, f func(http.ResponseWriter, *http.Request)) MuxRoute
+}
+
+// MuxRoute is the route shape a MuxRouter returns.
+type MuxRoute interface {
+	Methods(methods ...string) MuxRoute
+}
+
+// MountMux mounts WebAuthn routes on a MuxRouter adapter. For a gorilla/mux
+// *mux.Router use MountGorillaMux.
+//
+// Example:
+//
+//	handler := webauthnhttp.NewHandler(svc)
+//	webauthnhttp.MountMux(myRouterAdapter, handler)
+func MountMux(r MuxRouter, h *Handler) {
+	for _, route := range h.Routes() {
+		r.HandleFunc(route.Path, route.Handler).Methods(route.Method)
+	}
+}
+
+// MountGorillaMux mounts WebAuthn routes on a gorilla/mux *mux.Router. A
+// *mux.Router cannot satisfy MuxRouter (its HandleFunc returns *mux.Route),
+// so a host with a real gorilla router uses this; it registers the same
+// routes as MountMux.
 //
 // Example:
 //
 //	r := mux.NewRouter()
-//	webauthnhttp.MountMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), handler)
-func MountMux(r *mux.Router, h *Handler) {
-	r.HandleFunc("/registration/begin", h.BeginRegistration).Methods("POST")
-	r.HandleFunc("/registration/finish", h.FinishRegistration).Methods("POST")
-	r.HandleFunc("/login/begin", h.BeginLogin).Methods("POST")
-	r.HandleFunc("/login/finish", h.FinishLogin).Methods("POST")
+//	webauthnhttp.MountGorillaMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), handler)
+func MountGorillaMux(r *mux.Router, h *Handler) {
+	for _, route := range h.Routes() {
+		r.HandleFunc(route.Path, route.Handler).Methods(route.Method)
+	}
 }
 
 // MountStdlib mounts WebAuthn routes on a stdlib http.ServeMux.

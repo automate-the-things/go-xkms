@@ -59,7 +59,7 @@ func TestConsumerExports_WebAuthn(t *testing.T) {
 	sameFunc(t, "IsWebAuthnCredentialNotFound", IsWebAuthnCredentialNotFound, webauthn.IsCredentialNotFound)
 	sameFunc(t, "WebAuthnUserIDFromHandle", WebAuthnUserIDFromHandle, webauthn.UserIDFromHandle)
 	sameFunc(t, "WebAuthnMountChi", WebAuthnMountChi, webauthnhttp.MountChi)
-	sameFunc(t, "WebAuthnMountMux", WebAuthnMountMux, webauthnhttp.MountMux)
+	sameFunc(t, "WebAuthnMountMux", WebAuthnMountMux, webauthnhttp.MountGorillaMux)
 	sameFunc(t, "WebAuthnMountStdlib", WebAuthnMountStdlib, webauthnhttp.MountStdlib)
 
 	consts := map[string][2]string{

@@ -234,7 +234,7 @@ const (
 var WebAuthnMountChi = webauthnhttp.MountChi
 
 // WebAuthnMountMux mounts the ceremony routes on a gorilla/mux *mux.Router.
-var WebAuthnMountMux = webauthnhttp.MountMux
+var WebAuthnMountMux = webauthnhttp.MountGorillaMux
 
 // WebAuthnMountStdlib mounts the ceremony routes on a net/http ServeMux
 // under a prefix.
