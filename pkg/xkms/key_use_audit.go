@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
@@ -68,11 +69,16 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 	var versionUnavailable *keyversion.VersionUnavailableError
 	var versionMissing *KeyVersionMissingError
 	var versionNotFound *keyversion.VersionNotFoundError
+	var versionRequired *keyversion.KeyVersionRequiredError
 	switch {
-	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing), errors.As(err, &versionNotFound):
+	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing), errors.As(err, &versionNotFound),
+		errors.As(err, &versionRequired):
+		// A use that must name a version and did not is refused for the
+		// version it selects, as one naming an unusable version is.
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
-	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive):
-		// A sensitive key's export is refused by the key's own policy.
+	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive), errors.Is(err, backend.ErrKeyNotExportable):
+		// A sensitive or non-exportable key's export is refused by the
+		// key's own policy.
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true

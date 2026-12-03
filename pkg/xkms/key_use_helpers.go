@@ -103,13 +103,21 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	if err != nil {
 		return err
 	}
-	return svc.admitKeyRun(ctx, k, op, keyUse{
+	use := keyUse{
 		// A pinned version is the one the use names, audited and refused
 		// as that version; only an unpinned use tries or picks one.
 		requested: requested,
 		trial:     pick == helperTrial && requested == 0,
 		single:    pick == helperSingle,
-	}, func() (string, error) {
+	}
+	if op == keypolicy.OpExportKey {
+		// The backend's export decides whether the key is exportable,
+		// and its refusal is a denial: the export runs inside the
+		// decision. Its material is discarded when the event cannot be
+		// written, and CopyKey creates the copy only afterwards.
+		use.inDecision = true
+	}
+	return svc.admitKeyRun(ctx, k, op, use, func() (string, error) {
 		versions, err := pick.versions(k, requested)
 		if err != nil {
 			return "", err
