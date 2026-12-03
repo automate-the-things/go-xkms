@@ -86,6 +86,7 @@ type lifecycleLease struct {
 	deleter storage.CompareAndDeleter
 	key     string
 	value   []byte
+	ttl     time.Duration
 	local   func()
 }
 
@@ -116,6 +117,7 @@ func (b *Backend) lockLifecycle(ctx context.Context, cn string) (*lifecycleLease
 	if ttl <= 0 {
 		ttl = defaultLifecycleLeaseTTL
 	}
+	l.ttl = ttl
 	wait := b.leaseWait
 	if wait <= 0 {
 		wait = defaultLifecycleLeaseWait
@@ -184,6 +186,81 @@ func (l *lifecycleLease) check(ctx context.Context) error {
 	if json.Unmarshal(held, &rec) != nil || time.Now().UnixNano() > rec.Expires {
 		return ErrLifecycleLeaseLost
 	}
+	return nil
+}
+
+// hold runs fn, a mutation only the lease holder may make, with the lease
+// renewed for its whole duration. A check before an unconditional KMS call
+// is not enough: a holder that stalls inside the call past the TTL would let
+// another node reclaim the lease and replace the key, and the stalled call
+// would then act on the replacement. The lease is renewed before fn starts
+// and every third of the TTL while it runs; when a renewal fails, fn's
+// context is cancelled and hold reports ErrLifecycleLeaseLost (or the
+// storage error) even if fn returned nil.
+func (l *lifecycleLease) hold(ctx context.Context, fn func(context.Context) error) error {
+	if l.store == nil {
+		return fn(ctx)
+	}
+	swapper, ok := l.store.(storage.CompareAndSwapper)
+	if !ok {
+		if err := l.check(ctx); err != nil {
+			return err
+		}
+		return fn(ctx)
+	}
+	if err := l.renew(ctx, swapper); err != nil {
+		return err
+	}
+
+	fnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, done := make(chan struct{}), make(chan struct{})
+	var lost error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(l.ttl / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if err := l.renew(ctx, swapper); err != nil {
+					lost = err
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err := fn(fnCtx)
+	close(stop)
+	<-done
+	if lost != nil {
+		return lost
+	}
+	return err
+}
+
+// renew extends the lease by its TTL, provided the stored record is still
+// exactly this holder's and has not expired.
+func (l *lifecycleLease) renew(ctx context.Context, swapper storage.CompareAndSwapper) error {
+	var rec lifecycleLeaseRecord
+	if json.Unmarshal(l.value, &rec) != nil || time.Now().UnixNano() > rec.Expires {
+		return ErrLifecycleLeaseLost
+	}
+	value, err := json.Marshal(lifecycleLeaseRecord{Holder: rec.Holder, Expires: time.Now().Add(l.ttl).UnixNano()})
+	if err != nil {
+		return err
+	}
+	swapped, _, err := swapper.CompareAndSwap(ctx, l.key, l.value, value)
+	if err != nil {
+		return fmt.Errorf("awskms: lifecycle lease: %w", err)
+	}
+	if !swapped {
+		return ErrLifecycleLeaseLost
+	}
+	l.value = value
 	return nil
 }
 

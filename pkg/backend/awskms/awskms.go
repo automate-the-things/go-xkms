@@ -321,20 +321,21 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	// resolves a CN without metadata through it, so a reused CN would hit
 	// KMSInvalidStateException for the whole waiting period: release it.
 	if ownsAlias {
-		// Re-check the target: never release an alias that moved to
-		// another key while this one was being scheduled.
-		if _, still, err := b.resolveAlias(ctx, attrs.CN, keyID); err != nil {
+		// The lease must stay this Delete's for the whole release: once
+		// it expired, another node may have deleted the key and given the
+		// CN a replacement, whose alias this would remove. hold renews it
+		// while the target is re-checked and DeleteAlias runs, and cancels
+		// the call when a renewal fails.
+		if err := lease.hold(ctx, func(ctx context.Context) error {
+			// Re-check the target: never release an alias that moved
+			// to another key while this one was being scheduled.
+			_, still, err := b.resolveAlias(ctx, attrs.CN, keyID)
+			if err != nil || !still {
+				return err
+			}
+			return deleteAlias(ctx, deleter, attrs.CN)
+		}); err != nil {
 			return err
-		} else if still {
-			// The lease must still be this Delete's: once it expired,
-			// another node may have deleted the key and given the CN
-			// a replacement, whose alias this would remove.
-			if err := lease.check(ctx); err != nil {
-				return err
-			}
-			if err := deleteAlias(ctx, deleter, attrs.CN); err != nil {
-				return err
-			}
 		}
 	}
 
