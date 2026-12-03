@@ -55,6 +55,11 @@ const (
 	// the embedded cell.
 	ReasonNoSDKTransport = "no SDK transport (local or own bootstrap channel)"
 
+	// ReasonLocalOnly: a RequiresLocal command always runs with --transport
+	// embedded (BuildCommandArgs), so a remote cell would only repeat the
+	// embedded run and report it as remote coverage.
+	ReasonLocalOnly = "local command (--transport embedded): embedded cell only"
+
 	// ReasonEmbeddedNoCA: the embedded service (sdk/go/embedded.go) sets up
 	// software key and certificate storage only and installs no CA, so the
 	// ca verbs reach servicer_ca.go's getCA guard there.
@@ -185,6 +190,9 @@ func MatrixSkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags 
 	}
 	if len(cmd.Transports) > 0 && !slices.Contains(cmd.Transports, protocol) {
 		return cmd.TransportSkip, true
+	}
+	if cmd.RequiresLocal && protocol != ProtocolEmbedded {
+		return ReasonLocalOnly, true
 	}
 	if cmd.RequiresSetup && cmd.Workflow == "" && len(cmd.SetupSteps) == 0 {
 		return skipChain, true
