@@ -324,7 +324,8 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "cannot save data to GCP KMS, use GenerateKey methods"}
 }
 
-// Delete destroys a crypto key version in GCP KMS.
+// Delete destroys the key's resolved version and every other ENABLED or
+// DISABLED version in GCP KMS, so no later call resolves the logical key.
 // Note: GCP KMS uses soft deletion and keys can be restored within a retention period.
 func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	b.mu.Lock()
@@ -343,6 +344,10 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
+	// The destroyed versions must not serve later calls: a retry resolves
+	// the key's versions afresh.
+	defer b.versionCache.Delete(attrs.CN)
+
 	req := &kmspb.DestroyCryptoKeyVersionRequest{
 		Name: keyName,
 	}
@@ -351,10 +356,40 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to destroy key %s", attrs.CN), Err: err}
 	}
-	// The destroyed version must not serve later calls: a retry resolves
-	// the key's versions afresh.
-	b.versionCache.Delete(attrs.CN)
 
+	return b.destroyRemainingVersions(ctx, attrs.CN, keyName)
+}
+
+// destroyRemainingVersions destroys every version of keyID other than
+// destroyed that could still serve, or be re-enabled to serve, the logical
+// key. A rotated key keeps its older versions ENABLED, and resolution picks
+// the newest ENABLED one: leaving them would let Sign and Signer resume on
+// an older version after a successful delete.
+func (b *Backend) destroyRemainingVersions(ctx context.Context, keyID, destroyed string) error {
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{
+		Parent: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to list versions of key %s", keyID), Err: err}
+	}
+	for _, version := range versions {
+		if version.Name == destroyed {
+			continue
+		}
+		switch version.State {
+		case kmspb.CryptoKeyVersion_ENABLED, kmspb.CryptoKeyVersion_DISABLED:
+		default:
+			continue
+		}
+		if _, err := b.client.DestroyCryptoKeyVersion(ctx, &kmspb.DestroyCryptoKeyVersionRequest{
+			Name: version.Name,
+		}); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to destroy version %s of key %s", version.Name, keyID), Err: err}
+		}
+	}
 	return nil
 }
 
