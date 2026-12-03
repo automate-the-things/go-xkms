@@ -88,6 +88,16 @@ case "$1" in
     echo "Untagged: $2"
     ;;
   pull) exit "${FAKE_PULL_RC:-0}" ;;
+  # FAKE_TAG_GONE: a marker file; the first tag finds its source removed (a
+  # concurrent consumer untagged it after this pull) and creates the marker;
+  # "always" makes every tag find its source removed.
+  tag)
+    if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
+      [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
+      echo "Error response from daemon: No such image: $2" >&2
+      exit 1
+    fi
+    ;;
   create) exit "${FAKE_CREATE_RC:-0}" ;;
 esac
 exit 0
@@ -885,6 +895,33 @@ start_case "retain: an unknown family"
 run_script 1 retain bogus -- CI_PUBLISH=true FAKE_IMAGES="$RETAIN_IMAGES"
 stderr_has "family 'bogus' is neither toolchain nor it"
 not_called "docker"
+
+HANDOFF_REF="$FORGE/example-ci-images/go-xkms-ci-handoff@$DIGEST"
+
+start_case "handoff use: tags the pulled image and untags the digest reference"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+called "docker pull --quiet $HANDOFF_REF"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker rmi $HANDOFF_REF"
+
+start_case "handoff use: a concurrent consumer untags the reference between pull and tag"
+rm -f "$WORK_DIR/tag-gone"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE="$WORK_DIR/tag-gone"
+if [ "$(grep -c "^docker pull --quiet $HANDOFF_REF\$" "$CALL_LOG")" -eq 2 ]; then
+  pass "pulled again after the tag found no source"
+else
+  fail "pulled $(grep -c "^docker pull" "$CALL_LOG") time(s), want 2"
+fi
+if [ "$(grep -c "^docker tag $HANDOFF_REF go-xkms-ci-it:ci\$" "$CALL_LOG")" -eq 2 ]; then
+  pass "tagged again after the second pull"
+else
+  fail "tagged $(grep -c "^docker tag" "$CALL_LOG") time(s), want 2"
+fi
+stdout_is ""
+
+start_case "handoff use: gives up when the reference keeps disappearing"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always
+stderr_has "cannot pull and tag $HANDOFF_REF"
 
 start_case "an unknown command"
 run_script 1 push toolchain
