@@ -235,7 +235,18 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if use.record.Current != version {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
-		return backendSigner.Sign(rand, digest, opts)
+		// A backend may load its key material again at Sign (a TPM signer
+		// reopens its key blobs): material replaced since the public-key
+		// check above would sign under a key the caller never saw. Only a
+		// signature that verifies under the pinned public key is returned.
+		sig, err := backendSigner.Sign(rand, digest, opts)
+		if err != nil {
+			return nil, err
+		}
+		if !signatureFromKey(pinned, digest, sig, opts) {
+			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
+		}
+		return sig, nil
 	}
 	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, sign: sign}, nil
 }
@@ -379,6 +390,34 @@ func coseAlgorithm(pub crypto.PublicKey, sigAlg x509.SignatureAlgorithm) (cose.A
 			Detail: "RSA release signing needs an RSASSA-PSS key, got signature algorithm " + sigAlg.String()}
 	}
 	return 0, refvalue.ErrUnsupportedKey
+}
+
+// signatureFromKey reports whether sig over digest verifies under pub. An
+// RSA signature is accepted under PKCS#1 v1.5 or RSASSA-PSS, since the
+// padding is the backend key's; a key type it cannot check is refused.
+func signatureFromKey(pub crypto.PublicKey, digest, sig []byte, opts crypto.SignerOpts) bool {
+	var hash crypto.Hash
+	if opts != nil {
+		hash = opts.HashFunc()
+	}
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		return ecdsa.VerifyASN1(k, digest, sig)
+	case ed25519.PublicKey:
+		if o, ok := opts.(*ed25519.Options); ok && o != nil {
+			return ed25519.VerifyWithOptions(k, digest, sig, o) == nil
+		}
+		return ed25519.Verify(k, digest, sig)
+	case *rsa.PublicKey:
+		if rsa.VerifyPKCS1v15(k, hash, digest, sig) == nil {
+			return true
+		}
+		if hash == 0 {
+			return false
+		}
+		return rsa.VerifyPSS(k, hash, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}) == nil
+	}
+	return false
 }
 
 // releaseAlgorithm picks the COSE algorithm for a repository signer from its
