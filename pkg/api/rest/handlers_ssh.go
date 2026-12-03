@@ -100,6 +100,7 @@ func (h *SSHHandlers) Register(r chi.Router) {
 		r.Post("/authorized-keys", h.handleAddAuthorized)
 		r.Get("/authorized-keys", h.handleListAuthorized)
 		r.Get("/authorized-keys/{scope}/{owner}/{name}", h.handleGetAuthorized)
+		r.Get("/caller/authorized-keys/{scope}/{name}", h.handleGetAuthorized)
 		r.Delete("/authorized-keys/{scope}/{owner}/{name}", h.handleRemoveAuthorized)
 		r.Post("/authorized-keys/emit", h.handleEmit)
 		r.Post("/authorized-keys/verify", h.handleVerifyAuthorized)
