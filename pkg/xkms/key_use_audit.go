@@ -71,7 +71,8 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 	switch {
 	case errors.As(err, &versionUnavailable), errors.As(err, &versionMissing), errors.As(err, &versionNotFound):
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
-	case errors.As(err, &denied):
+	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive):
+		// A sensitive key's export is refused by the key's own policy.
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true
