@@ -17,6 +17,7 @@ package azurekv
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"sync"
@@ -100,7 +101,10 @@ func TestSigner_HonoursRequestedHash(t *testing.T) {
 		require.Equal(t, []azkeys.SignatureAlgorithm{want}, client.take(), algorithm)
 	}
 
-	_, err = as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSA)
+	// The backend guard itself, on a SHA-1 digest: the x/crypto ssh-rsa path
+	// would hash SHA-1 first, which GODEBUG=fips140=only refuses before
+	// Sign runs (the SDK's FIPS test covers that refusal).
+	_, err = cs.Sign(rand.Reader, make([]byte, crypto.SHA1.Size()), crypto.SHA1)
 	require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 	require.Empty(t, client.take(), "a refused hash must not reach Key Vault")
 }

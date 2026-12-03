@@ -17,6 +17,7 @@ package vault
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"net/http"
@@ -96,6 +97,15 @@ func TestSigner_HonoursRequestedHash(t *testing.T) {
 		mu.Unlock()
 	}
 
-	_, err = as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSA)
+	// The backend guard itself, on a SHA-1 digest: the x/crypto ssh-rsa path
+	// would hash SHA-1 first, which GODEBUG=fips140=only refuses before
+	// Sign runs (the SDK's FIPS test covers that refusal).
+	mu.Lock()
+	signHashes = nil
+	mu.Unlock()
+	_, err = cs.Sign(rand.Reader, make([]byte, crypto.SHA1.Size()), crypto.SHA1)
 	require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
+	mu.Lock()
+	require.Empty(t, signHashes, "a refused hash must not reach Vault")
+	mu.Unlock()
 }
