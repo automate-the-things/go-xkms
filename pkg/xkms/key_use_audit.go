@@ -21,6 +21,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
@@ -102,7 +103,7 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 	tenant := qrdbsdk.NormalizeTenantID(k.tenant)
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),
-		Subject:    callerSubject(ctx),
+		Subject:    auth.AuditActor(ctx),
 		Action:     KeyUseAuditAction,
 		Resource:   "keys",
 		ResourceID: k.keyID,

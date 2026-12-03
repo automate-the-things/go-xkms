@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -35,6 +36,9 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, t
 	if err != nil {
 		return err
 	}
+	// The helpers are in-process calls: one with no identity of its own is
+	// audited under the local service principal.
+	ctx = auth.WithLocalCaller(ctx)
 	svc, err := Get()
 	if err != nil {
 		return err
