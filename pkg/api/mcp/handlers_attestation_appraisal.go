@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -41,7 +42,11 @@ func mapAttestationAppraisalError(err error, operation string) error {
 	if errors.Is(err, appraisal.ErrEvidenceRefused) {
 		operation = appraisal.EvidenceRefusedCode + ": " + operation
 	}
-	return mapClassifiedError(err, operation, apierrors.AttestationAppraisalClassOf)
+	shown, withheld := apierrors.AttestationAppraisalClientError(err)
+	if withheld {
+		slog.Error("attestation appraisal error withheld from the client", slog.String("operation", operation), slog.Any("error", err))
+	}
+	return mapClassifiedError(shown, operation, apierrors.AttestationAppraisalClassOf)
 }
 
 // handleAttestationEndorsementPut stores a trust anchor.

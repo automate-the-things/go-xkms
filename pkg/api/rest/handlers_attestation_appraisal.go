@@ -45,7 +45,17 @@ func respondAppraisal[R any](w http.ResponseWriter, resp R, err error, status in
 		writeEvidenceRefused(w, err)
 		return
 	}
-	respondClassified(w, resp, err, status, apierrors.AttestationAppraisalClassOf)
+	respondClassified(w, resp, appraisalClientError(w, err), status, apierrors.AttestationAppraisalClassOf)
+}
+
+// appraisalClientError returns the error the client is shown for err,
+// logging the cause server-side when its text is withheld.
+func appraisalClientError(w http.ResponseWriter, err error) error {
+	shown, withheld := apierrors.AttestationAppraisalClientError(err)
+	if withheld {
+		logWithheldError(w, err, http.StatusServiceUnavailable)
+	}
+	return shown
 }
 
 // writeEvidenceRefused writes 400 for a refused device evidence, with
@@ -64,7 +74,7 @@ func writeEvidenceRefused(w http.ResponseWriter, err error) {
 // respondAppraisalDeleted writes 204, or the response of err.
 func respondAppraisalDeleted(w http.ResponseWriter, err error) {
 	if err != nil {
-		writeClassifiedError(w, err, apierrors.AttestationAppraisalClassOf)
+		writeClassifiedError(w, appraisalClientError(w, err), apierrors.AttestationAppraisalClassOf)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
