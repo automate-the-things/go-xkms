@@ -16,6 +16,10 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -23,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -214,4 +219,29 @@ func TestKeyUseAudit_UnsealAndUnwrapRecordTheVersionUsed(t *testing.T) {
 		require.Len(t, events, 1, keyID)
 		assert.Equal(t, "1", events[0].Details["version"], "%s records the version that opened the blob", keyID)
 	}
+}
+
+// TestKeyUseAudit_ECDHVersionDenialIsAudited checks that an ECDH derivation
+// refused because the requested version is disabled writes a deny event.
+func TestKeyUseAudit_ECDHVersionDenialIsAudited(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	genKey(t, svc, "", "ecdh-versions", "ecdsa", 0)
+	rotate(t, svc, "", "ecdh-versions")
+	_, err := svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "ecdh-versions", Version: 1})
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	peer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&peer.PublicKey)
+	require.NoError(t, err)
+
+	_, err = svc.DeriveKeyECDH(ctx, &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "ecdh-versions", PeerPublicKey: der, KeyVersion: 1})
+	var unavailable *keyversion.VersionUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+
+	events := keyUseEvents(rec, "ecdh-versions")
+	require.Len(t, events, 1)
+	assertKeyUseEvent(t, events[0], audit.OutcomeDeny, KeyUseReasonVersionUnavailable)
 }
