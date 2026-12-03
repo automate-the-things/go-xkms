@@ -184,7 +184,16 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	signCtx := context.WithoutCancel(ctx)
 	version := k.record.Current
 	sign := func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-		use, err := s.resolveKeyOf(signCtx, b, backendName, k.keyID, &owner)
+		// The backend is looked up again too: a retained signer never keeps
+		// using a backend that was removed or replaced since it was obtained.
+		cb, cbName, err := s.resolveTenantBackendWithName(key.Backend, tenant)
+		if err != nil {
+			return nil, err
+		}
+		if cbName != backendName {
+			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
+		}
+		use, err := s.resolveKeyOf(signCtx, cb, cbName, k.keyID, &owner)
 		if err != nil {
 			return nil, err
 		}
