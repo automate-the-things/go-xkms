@@ -565,7 +565,7 @@ func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
 	}
 
 	remaining := outer.Bytes
-	userAuthTypes := 0
+	userAuthTypes, authTimeouts := 0, 0
 	for len(remaining) > 0 {
 		var elem asn1.RawValue
 		remaining, err = asn1.Unmarshal(remaining, &elem)
@@ -576,6 +576,12 @@ func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
 			continue
 		}
 		if elem.Tag == tagAuthTimeout {
+			// A second authTimeout would leave the reported value to field
+			// order, so it is ambiguous evidence.
+			authTimeouts++
+			if authTimeouts > 1 {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: authTimeout repeated"}
+			}
 			// A present authTimeout that does not decode would otherwise
 			// read as an attested zero-second timeout.
 			if _, ok := decodeExplicitInt(elem); !ok {
