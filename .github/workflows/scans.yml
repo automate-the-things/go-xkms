@@ -30,13 +30,19 @@
 #     ci-template catch-up (v1.39 to v1.42), which also brings deps-check's
 #     DEPS_CHECK_LAG and -vuln. Until then `make deps-check` runs as ci.yml
 #     v1.34.1 ran it.
-#   - The cron minute: off ci.yml's 05:00 schedule.
+#   - No cron (scans-template v1.1.0): nightly.yml's `scans` job calls this
+#     file on nightly's 04:25 schedule, so the repository keeps one nightly
+#     schedule and the scans run once a night. Its own workflow_dispatch on
+#     main still runs it alone.
 
 name: Scheduled Scans
 
 on:
-  schedule:
-    - cron: '23 6 * * *'   # CUSTOMIZE: the minute, per repository
+  # v1.1.0: nightly.yml's `scans` job calls this file on its schedule; the
+  # cron that was here ('23 6 * * *') is gone, so the scans do not run twice
+  # a night. A called workflow sees the caller's event and ref, so the
+  # main-only guards below hold.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -178,8 +184,9 @@ jobs:
   # v1.80: ONE open issue labelled `security` with the fixed title. A failed
   # scans job opens it, or comments on the open one, with the findings and
   # the run link. A clean run leaves it alone; it is closed by hand with the
-  # fix. A scans job that failed before it listed a finding (an image it
-  # could not take) reports that, since the night's scan did not run.
+  # fix. A scans job that did not finish (failed before it listed a
+  # finding, an image it could not take, or cancelled) reports that, since
+  # the night's scan did not run (v1.1.0: any result but success).
   security-issue:
     name: Security issue
     needs: scans
@@ -193,9 +200,10 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - name: Open or comment on the security issue
-        if: ${{ needs.scans.result == 'failure' }}
+        if: ${{ needs.scans.result != 'success' || needs.scans.outputs.fired != '' }}
         env:
           FIRED: ${{ needs.scans.outputs.fired }}
+          SCANS_RESULT: ${{ needs.scans.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -206,7 +214,7 @@ jobs:
           if [ -n "$FIRED" ]; then
             what="Firing: $FIRED. The Scans step log of the run names each finding."
           else
-            what="The scans job failed before it listed a finding, so tonight's scan did not complete. Its log says why."
+            what="The scans job did not finish (result: $SCANS_RESULT) before it listed a finding, so tonight's scan did not complete. Its log says why."
           fi
           body=$(printf '%s\n\n%s\n\n%s\n' \
             'The nightly security scans on main (scans.yml: make security with gosec, govulncheck, go mod verify and trivy fs; make deps-check; trivy image) fired. Each finding needs a fix PR or a documented reason (devops.md §9).' \
@@ -227,5 +235,5 @@ jobs:
             gh api "repos/$REPO/issues/$issue/labels" -f "labels[]=$SCAN_ISSUE_LABEL" >/dev/null
 
       - name: Clean run
-        if: ${{ needs.scans.result == 'success' }}
+        if: ${{ needs.scans.result == 'success' && needs.scans.outputs.fired == '' }}
         run: echo "The nightly security scans found nothing; the security issue, if one is open, is left as it is."
