@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -25,8 +26,10 @@ import (
 	"testing"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -209,6 +212,22 @@ func TestMapAttestationAppraisalError_SignerRefusalHidesKeyID(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, st.Code())
 	assert.NotContains(t, st.Message(), "app-signing-key")
 	assert.Contains(t, st.Message(), "acme/app")
+}
+
+func TestAttestationAppraisalCallError_FollowerWriteRedirects(t *testing.T) {
+	notLeader := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/root", Err: &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}}
+	err := attestationAppraisalCallError(context.Background(), nil, notLeader)
+	st := status.Convert(err)
+	assert.Equal(t, codes.FailedPrecondition, st.Code())
+	var info *errdetails.ErrorInfo
+	for _, d := range st.Details() {
+		if ei, ok := d.(*errdetails.ErrorInfo); ok {
+			info = ei
+		}
+	}
+	require.NotNil(t, info, "no leader redirect detail")
+	assert.Equal(t, notLeaderReason, info.GetReason())
+	assert.Equal(t, "10.0.0.2:63001", info.GetMetadata()["leader_address"])
 }
 
 // errDAOBackend stands for a storage backend's own failure text.

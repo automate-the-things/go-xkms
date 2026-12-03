@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -333,6 +334,20 @@ func TestAttestationAppraisalREST_SignerRefusalHidesKeyID(t *testing.T) {
 	body := rec.Body.String()
 	assert.NotContains(t, body, "app-signing-key")
 	assert.Contains(t, body, "acme/app")
+}
+
+func TestAttestationAppraisalREST_FollowerWriteRedirects(t *testing.T) {
+	notLeader := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/root", Err: &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}}
+	for name, write := range map[string]func(http.ResponseWriter){
+		"respond": func(w http.ResponseWriter) { respondAppraisal[any](w, nil, notLeader, http.StatusOK) },
+		"deleted": func(w http.ResponseWriter) { respondAppraisalDeleted(w, notLeader) },
+	} {
+		rec := httptest.NewRecorder()
+		write(rec)
+		assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, name)
+		assert.Equal(t, "10.0.0.2:63001", rec.Header().Get("X-XKMS-Leader-Address"), name)
+		assert.Equal(t, "2", rec.Header().Get("X-XKMS-Leader-ID"), name)
+	}
 }
 
 // TestAttestationAppraisalREST_EvidenceAboveTheDefaultBound proves the
