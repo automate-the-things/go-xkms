@@ -609,6 +609,7 @@ func uniqueKeyIDs(runID int64) map[string]string {
 		"test-import-key":            fmt.Sprintf("test-import-key-%d", runID),
 		"test-reimported-exportable": fmt.Sprintf("test-reimported-exportable-%d", runID),
 		"it-tpm2-policy-key":         fmt.Sprintf("it-tpm2-policy-key-%d", runID),
+		matrixSSHKey:                 fmt.Sprintf("%s-%d", matrixSSHKey, runID),
 	}
 }
 
