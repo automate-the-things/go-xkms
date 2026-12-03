@@ -103,7 +103,7 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	if err != nil {
 		return err
 	}
-	return svc.admitKeyRun(ctx, k, op, keyUse{trial: pick == helperTrial}, func() (string, error) {
+	return svc.admitKeyRun(ctx, k, op, keyUse{trial: pick == helperTrial, single: pick == helperSingle}, func() (string, error) {
 		versions, err := pick.versions(k, requested)
 		if err != nil {
 			return "", err

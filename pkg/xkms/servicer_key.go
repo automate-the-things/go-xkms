@@ -936,7 +936,7 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	// rotation between resolution and admission releases, and audits, the
 	// new version.
 	var keyMaterial []byte
-	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{check: refuseSensitiveExport}, func() (string, error) {
 		cur, err := k.current()
 		if err != nil {
 			return "", err

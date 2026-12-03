@@ -197,7 +197,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		}
 		return keyVersionList(used...), nil
 	}
-	if err := s.gateKeyUse(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, run, make([]uint64, len(req.Items))...); err != nil {
+	if err := s.gateKeyUse(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, make([]uint64, len(req.Items))...); err != nil {
 		return nil, err
 	}
 	return &transport.DecryptBatchResponse{Results: results}, nil
