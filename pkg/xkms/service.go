@@ -2095,13 +2095,11 @@ func ExportKey(ctx context.Context, kid string, algorithm backend.WrappingAlgori
 	// service's own export is.
 	var wrapped *backend.WrappedKeyMaterial
 	err = gateHelperKeyUse(ctx, kid, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
-		// Load the stored record so a key generated with Exportable: true
-		// exports (#925): the backend's ExportKey refuses on that field.
-		storedAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
-		if err != nil {
-			return err
-		}
-		wrapped, err = exporter.ExportKey(ctx, storedAttrs, algorithm)
+		// The gate's attributes are the admitted version's persisted record
+		// in the caller's tenant, Exportable included (#925); a lookup by
+		// name on the unscoped backend could reach another tenant's key.
+		var err error
+		wrapped, err = exporter.ExportKey(ctx, attrs, algorithm)
 		return err
 	})
 	if err != nil {
@@ -2161,16 +2159,14 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	// copy behind.
 	var wrappedKey *backend.WrappedKeyMaterial
 	err = gateHelperKeyUse(ctx, sourceKID, keypolicy.OpExportKey, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
-		// Load the source backend's own record so a key generated with
-		// Exportable: true copies (#925): ExportKeyTo refuses on that field.
-		sourceAttrs, err := loadStoredKeyAttrs(ctx, b, attrs.CN)
-		if err != nil {
-			return &ErrCopyKeyBackend{Role: "source", Err: err}
-		}
+		// The gate's attributes are the admitted version's persisted record
+		// in the caller's tenant, Exportable included (#925); a lookup by
+		// name on the unscoped backend could reach another tenant's key.
 		if destAttrs == nil {
-			destAttrs = sourceAttrs
+			destAttrs = attrs
 		}
-		wrappedKey, err = exportForCopy(ctx, sourceExporter, destImporter, sourceAttrs, destAttrs)
+		var err error
+		wrappedKey, err = exportForCopy(ctx, sourceExporter, destImporter, attrs, destAttrs)
 		return err
 	})
 	if errors.Is(err, backend.ErrKeyNotFound) && !errors.As(err, new(*ErrCopyKeyBackend)) {
