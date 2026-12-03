@@ -130,6 +130,12 @@ func isCKR(err error, code uint) bool {
 // the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
 // algorithm, not failed to sign, so that result also matches
 // backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
+// ctxSignInit is C_SignInit on the pool's context; tests replace it to
+// simulate a token that refuses a mechanism.
+var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+	return ctx.SignInit(session, mech, key)
+}
+
 func signInitError(msg string, err error) error {
 	wrapped := &errs.Wrapped{Msg: msg, Err: err}
 	if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {
