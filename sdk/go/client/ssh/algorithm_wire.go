@@ -2,13 +2,6 @@ package ssh
 
 import "errors"
 
-// UnsupportedSignatureAlgorithmCode is the machine-readable code a REST
-// error envelope carries (field "code", with "algorithm" and "key_type")
-// when the server refuses a signature algorithm. The REST client rebuilds
-// *UnsupportedSignatureAlgorithmError from it; the response status stays
-// HTTP 400.
-const UnsupportedSignatureAlgorithmCode = "unsupported_signature_algorithm"
-
 // signRefusalFromError rebuilds *UnsupportedSignatureAlgorithmError from the
 // error of a sign call that asked for algorithm with a keyType key. The gRPC
 // and MCP transports carry no structured code, so the server's refusal is

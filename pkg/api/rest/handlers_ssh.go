@@ -30,6 +30,8 @@ import (
 	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 )
 
 // Request-validation sentinels for the SSH handlers. Each is wrapped in
@@ -551,7 +553,7 @@ type sshErrorEnvelope struct {
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
 	// Code, Algorithm and KeyType carry a signature-algorithm refusal
-	// (sdkssh.UnsupportedSignatureAlgorithmCode) so the client can rebuild
+	// (sshwire.UnsupportedSignatureAlgorithmCode) so the client can rebuild
 	// *sdkssh.UnsupportedSignatureAlgorithmError.
 	Code      string `json:"code,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
@@ -593,7 +595,7 @@ func writeSSHError(w http.ResponseWriter, err error) {
 	}
 	var refusal *sdkssh.UnsupportedSignatureAlgorithmError
 	if errors.As(err, &refusal) {
-		env.Code = sdkssh.UnsupportedSignatureAlgorithmCode
+		env.Code = sshwire.UnsupportedSignatureAlgorithmCode
 		env.Algorithm = refusal.Algorithm
 		env.KeyType = refusal.KeyType
 	}
