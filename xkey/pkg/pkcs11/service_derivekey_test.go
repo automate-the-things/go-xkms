@@ -45,7 +45,7 @@ func newDeriveTestTransport(t *testing.T) *EmbeddedTransport {
 	t.Helper()
 
 	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity)}); err != nil {
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(1024)}); err != nil {
 		t.Fatalf("AutoInitialize() error = %v", err)
 	}
 	t.Cleanup(xkms.Reset)

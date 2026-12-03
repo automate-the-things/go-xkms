@@ -43,12 +43,6 @@ var IsInitialized = pkgxkms.IsInitialized
 // AutoInitialize initializes the XKMS service from an AutoConfig.
 var AutoInitialize = pkgxkms.AutoInitialize
 
-// DefaultKeyUseAuditRingCapacity is the event capacity a host that keeps its
-// key-use audit trail in process gives the go-qrdb ring buffer it injects
-// (qrdbsdk.NewAuditRingBuffer). The SDK installs no sink on its own: a host
-// that names none has every key use fail closed.
-const DefaultKeyUseAuditRingCapacity = pkgxkms.DefaultKeyUseAuditRingCapacity
-
 // ErrKeyUseAuditNotConfigured is returned by every key use of a service that
 // has no key-use audit sink.
 var ErrKeyUseAuditNotConfigured = pkgxkms.ErrKeyUseAuditNotConfigured

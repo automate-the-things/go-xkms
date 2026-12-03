@@ -90,7 +90,7 @@ func ensurePKCS11Backend(cfg *PIVConfig, logger *slog.Logger) error {
 	}
 
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(xkms.DefaultKeyUseAuditRingCapacity),
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity),
 		DefaultBackend: string(xkms.BackendPKCS11),
 		BackendConfigs: map[xkms.ServiceBackendType]map[string]interface{}{
 			xkms.BackendPKCS11: backendConfig,
