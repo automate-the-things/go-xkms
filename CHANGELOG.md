@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **Go toolchain 1.27.4 for GO-2026-6859, `net/http` (#2058).** govulncheck reports GO-2026-6859 in the go1.27.3 standard library, fixed in go1.27.4 (2026-11-02). The `go` line of `go.mod`, `sdk/go`, `web/desktop` and `xkey`, every workflow `GO_VERSION`, every `golang:` builder and test image tag, the Go tarball downloads in `xkey`, and the digest-pinned `GO_IMAGE` (`scripts/tool-pins.sh`, `Dockerfile.cli`, `release.yml` `GO_IMAGE_DIGEST`, now the `golang:1.27.4-bookworm` index `sha256:4fa7c968…`) move to 1.27.4. No dependency or code change.
+- **No committed swtpm test EK root key (#1903).** The acme-tpm integration lane no longer commits `test/integration/acme-tpm/testdata/swtpm-test-ek-root.{crt,key}`. The acme-server container generates a throwaway ECDSA P-256 EK root CA (O=swtpm-test, CN=swtpm Test EK CA) at start with `certgen -ca-cert/-ca-key` into `/data/ek-root` on the `acme-data` volume; xkmsd trusts the certificate from there and the test container reads the pair from the same read-only volume (`SWTPM_TEST_EK_ROOT_DIR`, default `/data/ek-root`).
+
+### Fixed
+
+- **`make release-alpha` cuts on a GitHub remote (#1082).** `release-alpha.sh` mapped a GitHub SSH or scp-like remote to Gitea's HTTP port and always called the forge at `<origin>/api/v1/repos/...`, so the repository read and the release pull request failed on GitHub. A `github.com` remote now maps to `https://github.com/<owner>/<repo>` and its API to `https://api.github.com/repos/<owner>/<repo>` (`forge_api_url`); a Gitea remote is unchanged.
 
 ## [0.64.0-alpha] - 2026-10-25
 
@@ -60,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 CI: a push to main no longer cancels the main run still in progress; integration jobs run on the bigdisk runners.
-CI: the Security Scan job's timeout is 30 minutes, since gosec takes 9 to 15 minutes on the minis and omega and the 15-minute limit failed runs 64485, 64577 and 64578 (Infra #1206).
+CI: the Security Scan job's timeout is 30 minutes, since gosec takes 9 to 15 minutes on the self-hosted runners and the 15-minute limit failed runs 64485, 64577 and 64578 (Infra #1206).
 - **Wire change for go-quicbaas and trusted-firmware: the OTA image signature is RFC 9053 §2.1 fixed-width `r || s` (ruling 136)** — `SignOTAImage` (REST `POST /api/v1/ota-image-keys/{board}/sign`, gRPC/Unix `SignOTAImage`, MCP `xkms.signOTAImage`, the SDK and `xkmsctl key ota-image sign`) now returns the OTA_AUTH signature as 32-byte big-endian `r` then 32-byte big-endian `s`, each left-padded with zeros: 64 bytes for ES256, where it returned ASN.1 DER. The 328P and 32U4 boards carry no DER parser. A backend signature that does not convert is refused with `ErrOTASignatureEncoding`. Every other signature, the generic sign on the same board key included, stays DER. Docs: `docs/key-management/engineering.md#per-board-ota-image-keys`.
 
 ### Fixed

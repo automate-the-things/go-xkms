@@ -13,15 +13,19 @@ overlaps heavily with `xkmsctl`'s own transport; see
 
 ```sh
 make build-web     # build @go-xkms/sdk, the SPA, stage dist/ into both embeds
-make build-ui      # build xkmsd with the embedded UI (adds the "ui" build tag)
+make build-server  # build xkmsd with the embedded web console (the default)
+make build-server-noui  # build the headless xkmsd (adds the "noui" build tag)
 make dev-web       # Vite dev server, proxying to XKMS_DEV_API (default :8443)
 ```
 
 `make build-web` copies the built `dist/` into `web/dist` (the `xkmsd`
 embed, `web/embed.go`) and into `web/desktop/frontend/dist` (the Wails
-embed, `web/desktop/frontend/embed.go`). A plain `go build ./...` — without
-`make build-ui` — compiles `xkmsd` against `web/embed_stub.go` instead and
-serves the API only.
+embed, `web/desktop/frontend/embed.go`). `web/dist` is committed, so any
+`go build ./cmd/xkmsd` embeds the console with no frontend build step;
+`make build-web` only refreshes it. A build with the `noui` tag
+(`make build-server-noui`, `make release-server-noui`) compiles `xkmsd`
+against `web/embed_stub.go` instead and serves the API only: `/ui/` answers
+404.
 
 Desktop shell:
 

@@ -35,9 +35,9 @@ import (
 
 var (
 	// Version information (set during build)
-	version = "dev"
-	commit  = "none"
-	date    = "unknown"
+	Version   = "dev"
+	GitCommit = "none"
+	BuildDate = "unknown"
 )
 
 // subcommands maps subcommand names to their handler functions. A handler
@@ -132,9 +132,9 @@ func run() int {
 	// Show version if requested.
 	if *showVersion {
 		fmt.Printf("xkmsd - xKMS Daemon\n")
-		fmt.Printf("  Version:    %s\n", version)
-		fmt.Printf("  Git Commit: %s\n", commit)
-		fmt.Printf("  Built:      %s\n", date)
+		fmt.Printf("  Version:    %s\n", Version)
+		fmt.Printf("  Git Commit: %s\n", GitCommit)
+		fmt.Printf("  Built:      %s\n", BuildDate)
 		return 0
 	}
 
@@ -150,7 +150,7 @@ func run() int {
 
 	logger.Info("Starting xkms daemon",
 		slog.String("config", *configPath),
-		slog.String("version", version),
+		slog.String("version", Version),
 		slog.Bool("daemon_mode", *daemonMode))
 
 	// Load configuration
@@ -213,8 +213,8 @@ func run() int {
 		return 1
 	}
 
-	// Serve the embedded web UI when this binary was built with the "ui"
-	// tag (the stub Assets returns ok=false otherwise). The config-level
+	// Serve the embedded web UI unless this binary was built with the "noui"
+	// tag (the stub Assets returns ok=false then). The config-level
 	// ui.enabled switch is enforced inside the server.
 	if assets, ok := web.Assets(); ok {
 		srv.SetUIAssets(assets)

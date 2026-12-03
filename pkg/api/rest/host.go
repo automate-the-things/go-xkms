@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwk"
 	"github.com/jeremyhahn/go-xkms/pkg/ratelimit"
 	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -95,6 +96,9 @@ type TokenIssuerParams struct {
 	// restart).
 	QRDBClient *qrdbsdk.Client
 
+	// CallContext binds the refresh store's and user resolver's qrdb calls; nil uses the caller's context.
+	CallContext CallContextFunc
+
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
 
@@ -153,21 +157,8 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		return nil, &TokenIssuerBackendError{Backend: p.BackendName, Err: ErrTokenIssuerBackendRequired}
 	}
 
-	cn := p.SigningKeyCN
-	if cn == "" {
-		cn = DefaultJWTSigningKeyCN
-	}
-
-	attrs := &types.KeyAttributes{
-		CN:                 cn,
-		Backend:            p.BackendName,
-		StoreType:          p.Backend.Type(),
-		KeyType:            types.KeyTypeSigning,
-		KeyAlgorithm:       x509.ECDSA,
-		SignatureAlgorithm: x509.ECDSAWithSHA256,
-		Hash:               stdcrypto.SHA256,
-		ECCAttributes:      &types.ECCAttributes{Curve: elliptic.P256()},
-	}
+	cn := sessionSigningKeyCN(p.SigningKeyCN)
+	attrs := sessionSigningKeyAttributes(cn, p.BackendName, p.Backend.Type())
 
 	// Reuse the key across restarts; generate it on first boot.
 	provision := func() error {
@@ -212,8 +203,8 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		refreshStore = qs
-		userResolver = auth.NewQRDBUserResolver(p.QRDBClient.Users())
+		refreshStore = bindRefreshStore(qs, p.CallContext)
+		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
 	}
@@ -227,10 +218,19 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		refreshTTL = token.DefaultRefreshTTL
 	}
 
+	// The kid is derived from the Signer's public key exactly as
+	// SessionSigningJWK derives the published JWK's kid, so a verifier
+	// selects the published key by the token's kid header (RFC 7515
+	// §4.1.4, RFC 7517 §4.5; go-xkms#1724 c181516).
+	kid, err := jwk.SPKIKeyID(signer.Public())
+	if err != nil {
+		return nil, &TokenIssuerBackendError{Backend: p.BackendName, Err: err}
+	}
+
 	issuer, err := token.NewIssuer(&token.Config{
 		Signer:        signer,
 		KeyAttributes: attrs,
-		KeyID:         cn,
+		KeyID:         kid,
 		Issuer:        p.IssuerName,
 		Audience:      p.Audience,
 		AccessTTL:     accessTTL,
@@ -242,6 +242,33 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		return nil, &TokenIssuerConfigError{Err: err}
 	}
 	return issuer, nil
+}
+
+// sessionSigningKeyCN resolves the session signing key's CN, which is also
+// the kid the issuer stamps on every token: empty selects
+// DefaultJWTSigningKeyCN.
+func sessionSigningKeyCN(cn string) string {
+	if cn == "" {
+		return DefaultJWTSigningKeyCN
+	}
+	return cn
+}
+
+// sessionSigningKeyAttributes describes the ES256 (ECDSA P-256, SHA-256)
+// session signing key under cn on the named backend. BuildTokenIssuer signs
+// with the key these attributes select and SessionSigningJWK publishes its
+// public half, so both always address the same key.
+func sessionSigningKeyAttributes(cn, backendName string, storeType types.StoreType) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 cn,
+		Backend:            backendName,
+		StoreType:          storeType,
+		KeyType:            types.KeyTypeSigning,
+		KeyAlgorithm:       x509.ECDSA,
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		Hash:               stdcrypto.SHA256,
+		ECCAttributes:      &types.ECCAttributes{Curve: elliptic.P256()},
+	}
 }
 
 // Compile-time check: pkg/auth's QRDBUserResolver cannot declare this
@@ -356,6 +383,9 @@ type WebAuthnServiceParams struct {
 	// Defaults to DefaultWebAuthnTenant.
 	TenantID string
 
+	// CallContext binds the relying party's qrdb user calls; nil uses the request context.
+	CallContext webauthn.CallContext
+
 	// TokenIssuer mints verifiable session tokens on ceremony completion.
 	// Nil leaves ceremony completion unable to authenticate future requests
 	// (logged, not fatal).
@@ -416,9 +446,10 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 	}
 
 	userStore, credStore, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
-		Users:      p.QRDBClient.Users(),
-		DAOFactory: p.DAOFactory,
-		TenantID:   tenantID,
+		Users:       p.QRDBClient.Users(),
+		DAOFactory:  p.DAOFactory,
+		TenantID:    tenantID,
+		CallContext: p.CallContext,
 	})
 	if err != nil {
 		return nil, &WebAuthnServiceBuildError{Err: err}
@@ -643,6 +674,9 @@ type HostConfig struct {
 	// lookup. Empty selects DefaultWebAuthnTenant.
 	WebAuthnTenantID string
 
+	// ServiceCallContext binds the WebAuthn and token-store qrdb calls; nil uses the request context.
+	ServiceCallContext webauthn.CallContext
+
 	// WebAuthnCredentialStoreDecorator wraps the qrdb-backed credential
 	// store the WebAuthn relying party persists passkeys through, letting
 	// the composing host add its own side effects (an identity-plane auth
@@ -753,6 +787,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			AccessTTL:    session.AccessTTL,
 			RefreshTTL:   session.RefreshTTL,
 			QRDBClient:   hc.QRDBClient,
+			CallContext:  CallContextFunc(hc.ServiceCallContext),
 			Logger:       logger,
 		})
 		if tiErr != nil {
@@ -808,6 +843,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 				CredentialStoreDecorator: hc.WebAuthnCredentialStoreDecorator,
 				Logger:                   logger,
 				AuditLogger:              hc.AuditLogger,
+				CallContext:              hc.ServiceCallContext,
 			})
 			if waErr != nil {
 				logger.Error("host REST surface: WebAuthn service construction failed; webauthn routes stay unmounted", "error", waErr)
