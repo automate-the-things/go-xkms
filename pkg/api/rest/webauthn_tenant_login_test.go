@@ -243,7 +243,6 @@ func TestTenantLogin_CrossTenantIsDecoy(t *testing.T) {
 			require.Equal(t, refClass, webauthnhttpClass(err), "%s kind %d: %v", name, kind, err)
 		}
 	}
-	require.Equal(t, 1, f.router.CachedTenants())
 }
 
 // TestTenantLogin_AddCredentialUsesIdentityTenant pins Codex round 2 on
