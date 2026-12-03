@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"crypto"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// TestKeyUseAudit_FailedWriteLeavesNoCopiedKey checks that a copy whose
+// audit event cannot be written leaves no destination key behind.
+func TestKeyUseAudit_FailedWriteLeavesNoCopiedKey(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	storeSymmetricKey(t, svc, "copy-source")
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+
+	_, err := svc.CopyKey(ctx, &transport.CopyKeyRequest{
+		SourceBackend: "software", SourceKeyID: "copy-source", DestBackend: "software", DestKeyID: "copy-dest",
+	})
+	require.Error(t, err)
+
+	_, err = svc.resolveKeyIn(ctx, "software", "", "copy-dest")
+	assert.ErrorIs(t, err, ErrKeyNotFound, "a copy without an audit event left a destination key")
+}
+
+// TestKeyUseAudit_FailedWriteLeavesNoSavedSignature checks that a helper
+// signature whose audit event cannot be written is not saved under its
+// blob name.
+func TestKeyUseAudit_FailedWriteLeavesNoSavedSignature(t *testing.T) {
+	software, _ := setupExtendedService(t)
+	attrs := &types.KeyAttributes{CN: "blob-audit-key"}
+	_, err := software.GenerateRSA(context.Background(), attrs)
+	require.NoError(t, err)
+	svc, err := Get()
+	require.NoError(t, err)
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+
+	sig, err := Sign(context.Background(), "software:::blob-audit-key", []byte("blob contents"), &SignOptions{
+		Hash: crypto.SHA256, BlobCN: "unaudited-blob",
+	})
+	require.Error(t, err)
+	assert.Empty(t, sig)
+
+	_, _, err = software.SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: "unaudited-blob"})
+	var notFound *store.ErrSignatureNotFound
+	assert.ErrorAs(t, err, &notFound, "a signature without an audit event was saved")
+}
