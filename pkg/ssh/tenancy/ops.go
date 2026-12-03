@@ -19,6 +19,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshclientbridge"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -352,7 +353,7 @@ func (s *sessionClient) Dial(ctx context.Context, req sdkssh.SessionDialRequest)
 	// caller's own. Resolving before the key owner binds to the caller
 	// keeps an ownerless non-user pin store refused here as it is there.
 	// An invalid key scope is reported before the pin-owner refusal.
-	hostScope, hostOwner, resolveErr := sdkssh.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
+	hostScope, hostOwner, resolveErr := sshclientbridge.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
 	req.KeyOwner = s.c.ownerOf(ctx, req.KeyScope, req.KeyOwner)
 	key, err := s.c.serve(ctx, req.KeyScope, req.KeyOwner)
 	if err != nil {
