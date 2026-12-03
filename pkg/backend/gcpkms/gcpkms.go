@@ -450,9 +450,9 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: map[string]string{
+			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
 				"created-by": "go-xkms",
-			},
+			}),
 		},
 	}
 
@@ -534,9 +534,9 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: map[string]string{
+			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
 				"created-by": "go-xkms",
-			},
+			}),
 		},
 	}
 
@@ -633,11 +633,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
 			},
-			Labels: map[string]string{
+			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
 				"created-by":    "go-xkms",
 				"key-type":      string(attrs.KeyType),
 				"key-algorithm": string(attrs.SymmetricAlgorithm),
-			},
+			}),
 		},
 	}
 
@@ -740,6 +740,9 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	}
+	if err := checkOwner(providerKeyID(attrs), cryptoKey); err != nil {
+		return nil, err
 	}
 
 	// Verify this is a symmetric encryption key
@@ -1000,7 +1003,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// decide whether generating a replacement key is safe.
 	keyName := b.cryptoKeyName(providerKeyID(attrs))
 
-	_, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
 		Name: keyName,
 	})
 	if err != nil {
@@ -1008,6 +1011,9 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	}
+	if err := checkOwner(providerKeyID(attrs), cryptoKey); err != nil {
+		return nil, err
 	}
 
 	// Return nil for private key since it's not extractable from KMS
@@ -1099,7 +1105,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		keyID := parts[len(parts)-1]
 
 		// The Cloud KMS key ID carries the tenant that owns the key.
-		tenantID, cn := backend.ParseProviderKeyID(keyID)
+		tenantID, cn := backend.ParseProviderKeyID(keyID, key.GetLabels()[backend.ProviderOwnerLabel])
 		attrs := &types.KeyAttributes{
 			CN:        cn,
 			TenantID:  tenantID,
@@ -1267,6 +1273,9 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return ErrNotInitialized
 	}
 
+	if err := b.checkTenantOwner(ctx, attrs); err != nil {
+		return err
+	}
 	keyName := b.cryptoKeyName(providerKeyID(attrs))
 
 	// Create a new crypto key version
@@ -1353,6 +1362,9 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 			return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
 		}
 		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+	}
+	if err := checkOwner(keyID, cryptoKey); err != nil {
+		return "", err
 	}
 
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
@@ -1448,6 +1460,43 @@ func (b *Backend) cryptoKeyName(keyID string) string {
 // one key ring and ListKeys reports each under its owner.
 func providerKeyID(attrs *types.KeyAttributes) string {
 	return backend.ProviderKeyID(attrs.TenantID, attrs.CN)
+}
+
+// withOwnerLabel adds the owner mark of tenantID to labels: the mark, not
+// the key's name, makes a crypto key a tenant's.
+func withOwnerLabel(tenantID string, labels map[string]string) map[string]string {
+	if tag := backend.ProviderOwnerTag(tenantID); tag != "" {
+		labels[backend.ProviderOwnerLabel] = tag
+	}
+	return labels
+}
+
+// checkOwner refuses a crypto key fetched under the tenant-encoded keyID
+// that lacks that tenant's owner mark: a key made before the tenant
+// encoding, whose literal name only looks like a tenant's, is no tenant's.
+func checkOwner(keyID string, key *kmspb.CryptoKey) error {
+	if backend.ProviderKeyMarkMatches(keyID, key.GetLabels()[backend.ProviderOwnerLabel]) {
+		return nil
+	}
+	return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: key carries no owner mark of its tenant", keyID)}
+}
+
+// checkTenantOwner refuses a tenant's operation on an existing crypto key
+// (a rotation, an import) that lacks the tenant's owner mark. System keys
+// carry no mark and need no lookup.
+func (b *Backend) checkTenantOwner(ctx context.Context, attrs *types.KeyAttributes) error {
+	if backend.ProviderOwnerTag(attrs.TenantID) == "" {
+		return nil
+	}
+	keyID := providerKeyID(attrs)
+	key, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: b.cryptoKeyName(keyID)})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+	}
+	return checkOwner(keyID, key)
 }
 
 // parsePublicKey parses a PEM-encoded public key.

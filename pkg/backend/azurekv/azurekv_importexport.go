@@ -345,8 +345,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	params := azkeys.ImportKeyParameters{
-		Key: azureJWK,
-		HSM: ptrBool(true),
+		Tags: ownerTags(attrs.TenantID),
+		Key:  azureJWK,
+		HSM:  ptrBool(true),
 		KeyAttributes: &azkeys.KeyAttributes{
 			Enabled: ptrBool(true),
 		},
@@ -358,12 +359,13 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	// Store metadata
 	metadata := map[string]interface{}{
-		"cn":          attrs.CN,
-		"algorithm":   attrs.KeyAlgorithm.String(),
-		"key_type":    attrs.KeyType.String(), // see the CreateKey comment in azurekv.go
-		"imported":    true,
-		"import_time": time.Now().Unix(),
-		"kek_kid":     kek.kid,
+		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
+		"cn":                       attrs.CN,
+		"algorithm":                attrs.KeyAlgorithm.String(),
+		"key_type":                 attrs.KeyType.String(), // see the CreateKey comment in azurekv.go
+		"imported":                 true,
+		"import_time":              time.Now().Unix(),
+		"kek_kid":                  kek.kid,
 	}
 
 	metadataBytes, err := json.Marshal(metadata)

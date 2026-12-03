@@ -62,6 +62,7 @@ type MockKeyVaultClient struct {
 
 // mockKey represents a stored key with its properties.
 type mockKey struct {
+	tags       map[string]*string
 	name       string
 	keyType    azkeys.KeyType
 	curve      *azkeys.CurveName
@@ -159,6 +160,7 @@ func (m *MockKeyVaultClient) CreateKey(ctx context.Context, name string, params 
 		enabled:  true,
 		version:  "1",
 		versions: make(map[string]*keyVersion),
+		tags:     params.Tags,
 	}
 
 	var err error
@@ -292,6 +294,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 		enabled := true
 		return azkeys.GetKeyResponse{
 			KeyBundle: azkeys.KeyBundle{
+				Tags: mock.tags,
 				Key: &azkeys.JSONWebKey{
 					KID: &keyID,
 					Kty: &mock.keyType,
@@ -326,6 +329,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	response := azkeys.GetKeyResponse{
 		KeyBundle: azkeys.KeyBundle{
+			Tags: mock.tags,
 			Key: &azkeys.JSONWebKey{
 				KID: &keyID,
 				Kty: &mock.keyType,
@@ -842,6 +846,7 @@ func (m *MockKeyVaultClient) ImportKey(ctx context.Context, name string, params 
 		enabled:  true,
 		version:  "1",
 		versions: make(map[string]*keyVersion),
+		tags:     params.Tags,
 	}
 
 	// For import, we don't actually reconstruct the private key from JWK

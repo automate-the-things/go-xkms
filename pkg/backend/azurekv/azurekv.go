@@ -506,10 +506,11 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// json.Marshal as a JSON number and silently fails ListKeys' .(string)
 	// type assertion, dropping the key's type on every read (go-xkms#705).
 	metadata := map[string]interface{}{
-		"key_id":    keyID,
-		"key_type":  attrs.KeyType.String(),
-		"cn":        attrs.CN,
-		"algorithm": attrs.KeyAlgorithm.String(),
+		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
+		"key_id":                   keyID,
+		"key_type":                 attrs.KeyType.String(),
+		"cn":                       attrs.CN,
+		"algorithm":                attrs.KeyAlgorithm.String(),
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -649,7 +650,7 @@ var eccCurves = map[string]azkeys.CurveName{
 }
 
 func (b *Backend) getKeyParameters(attrs *types.KeyAttributes) (azkeys.CreateKeyParameters, error) {
-	params := azkeys.CreateKeyParameters{}
+	params := azkeys.CreateKeyParameters{Tags: ownerTags(attrs.TenantID)}
 
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
@@ -795,6 +796,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	keySizeInt32 := int32(keySize * 8) // Convert bytes to bits
 
 	params := azkeys.CreateKeyParameters{
+		Tags:    ownerTags(attrs.TenantID),
 		Kty:     &keyType,
 		KeySize: &keySizeInt32,
 		KeyOps: []*azkeys.KeyOperation{
@@ -820,11 +822,12 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	// Store metadata. See the identical comment in CreateKey: key_type must
 	// be attrs.KeyType.String(), not the raw KeyType value.
 	metadata := map[string]interface{}{
-		"key_id":    keyID,
-		"key_type":  attrs.KeyType.String(),
-		"cn":        attrs.CN,
-		"key_size":  keySize,
-		"symmetric": true,
+		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
+		"key_id":                   keyID,
+		"key_type":                 attrs.KeyType.String(),
+		"cn":                       attrs.CN,
+		"key_size":                 keySize,
+		"symmetric":                true,
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -977,7 +980,8 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		}
 
 		// The Key Vault key name carries the tenant that owns the key.
-		tenantID, name := backend.ParseProviderKeyID(cn)
+		owner, _ := metadata[backend.ProviderOwnerLabel].(string)
+		tenantID, name := backend.ParseProviderKeyID(cn, owner)
 		attrs := &types.KeyAttributes{
 			CN:       name,
 			TenantID: tenantID,
@@ -1068,7 +1072,25 @@ func (b *Backend) resolveKeyVersion(ctx context.Context, name string) (string, e
 	if resp.Key == nil || resp.Key.KID == nil {
 		return "", &errs.Detail{Err: ErrKeyNotFound, Detail: name}
 	}
+	var owner string
+	if tag := resp.Tags[backend.ProviderOwnerLabel]; tag != nil {
+		owner = *tag
+	}
+	if !backend.ProviderKeyMarkMatches(name, owner) {
+		return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: name + ": key carries no owner mark of its tenant"}
+	}
 	return parseKeyVersion(*resp.Key.KID)
+}
+
+// ownerTags returns the Key Vault tags recording the owner mark of
+// tenantID: the mark, not the key's name, makes a key a tenant's. System
+// keys carry no mark.
+func ownerTags(tenantID string) map[string]*string {
+	tag := backend.ProviderOwnerTag(tenantID)
+	if tag == "" {
+		return nil
+	}
+	return map[string]*string{backend.ProviderOwnerLabel: &tag}
 }
 
 // parseKeyVersion extracts the version segment from an Azure Key Vault key
