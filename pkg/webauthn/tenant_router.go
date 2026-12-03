@@ -15,6 +15,8 @@ package webauthn
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 	"time"
 
@@ -155,9 +157,17 @@ func (r *TenantRouter) CachedTenants() int {
 // (docs/SPEC.md, tenant-scoped decoy). The scopes share the store's session
 // limit, expiry and sweep, so unknown-tenant probes cannot grow memory
 // without bound.
+//
+// The namespace is the SHA-256 of tenantID, not tenantID itself: the
+// selector is caller-supplied on an unauthenticated path and may be far
+// longer than any valid tenant ID, and a session key retaining it would let
+// the session cap pin gigabytes. The digest keeps each key fixed-size while
+// the answer stays stable and distinct per tenant.
 func (r *TenantRouter) decoyFor(tenantID string) *Service {
-	svc := r.decoy.forTenant(tenantID)
-	svc.sessions = tenantDecoySessions{store: r.decoySessions, scope: tenantID + "\x00"}
+	sum := sha256.Sum256([]byte(tenantID))
+	namespace := hex.EncodeToString(sum[:])
+	svc := r.decoy.forTenant(namespace)
+	svc.sessions = tenantDecoySessions{store: r.decoySessions, scope: namespace + "\x00"}
 	return svc
 }
 
