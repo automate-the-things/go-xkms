@@ -130,24 +130,77 @@ func (e *KeyDeletionProtectedError) Error() string {
 // Is matches ErrKeyDeletionProtected.
 func (e *KeyDeletionProtectedError) Is(target error) bool { return target == ErrKeyDeletionProtected }
 
-// refuseProtectedDeletion refuses to delete k while its policy record has
-// deletion protection set. It runs before any backend call.
 // testHookBeforeKeyMaterialDelete, when set by a test, runs after a
 // deletion passed its protection guard and before the key material goes.
 var testHookBeforeKeyMaterialDelete func()
 
-func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) error {
-	if s.keyPolicies.load() == nil {
-		return nil
+// ErrKeyDeletionInProgress refuses a metadata update of a key a deletion
+// has claimed.
+var ErrKeyDeletionInProgress = errors.New("keystore: key is being deleted")
+
+// refuseProtectedDeletion refuses to delete k while its policy record has
+// deletion protection set, and otherwise claims the record for the deletion
+// (keypolicy.Record.Deleting). It runs before any backend call; release
+// clears the claim of a deletion that fails before removing the record.
+func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) (release func(), err error) {
+	store := s.keyPolicies.load()
+	if store == nil {
+		return func() {}, nil
 	}
-	rec, err := s.loadPolicyRecord(ctx, k)
-	if err != nil {
-		return err
+	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
+	defer unlock()
+
+	// The check and the claim are one compare-and-swap against the record
+	// read: protection another instance enables after the read fails the
+	// swap, and an update after the swap sees the claim and is refused.
+	for range maxPolicyChargeAttempts {
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if rec.DeletionProtection {
+			return nil, &KeyDeletionProtectedError{KeyID: k.keyID}
+		}
+		var expected *keypolicy.Record
+		if found {
+			expected = rec
+		}
+		claimed := rec.Clone()
+		claimed.Deleting = true
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, claimed)
+		if err != nil {
+			return nil, err
+		}
+		if swapped {
+			return func() { s.releaseDeletionClaim(ctx, k) }, nil
+		}
 	}
-	if rec != nil && rec.DeletionProtection {
-		return &KeyDeletionProtectedError{KeyID: k.keyID}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+}
+
+// releaseDeletionClaim clears the claim of a deletion that failed before
+// removing the key's record, so its metadata can be updated again. It is
+// best effort: a claim left behind is cleared by the next deletion, which
+// removes the record, and refuses only metadata updates meanwhile.
+func (s *XKMSService) releaseDeletionClaim(ctx context.Context, k *versionedKey) {
+	store := s.keyPolicies.load()
+	if store == nil {
+		return
 	}
-	return nil
+	ctx = context.WithoutCancel(ctx)
+	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
+	defer unlock()
+	for range maxPolicyChargeAttempts {
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil || !found || !rec.Deleting {
+			return
+		}
+		next := rec.Clone()
+		next.Deleting = false
+		if swapped, err := store.CompareAndPut(ctx, k.tenant, rec, next); err != nil || swapped {
+			return
+		}
+	}
 }
 
 func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*keypolicy.Record, error) {
@@ -305,6 +358,9 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 		}
 		if stillFound != found {
 			continue
+		}
+		if rec.Deleting {
+			return nil, ErrKeyDeletionInProgress
 		}
 		now := time.Now()
 		// A record admission created to count uses is initialized here too.
