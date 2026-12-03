@@ -92,4 +92,17 @@ func TestVerifyPossessionCSRHoldsTheAliasEvidence(t *testing.T) {
 		csr := possessionRequest(t, key, vectorClaimsSet(t), diceKeyAuth)
 		assert.ErrorIs(t, malformed.VerifyPossessionCSR(csr, order), ErrPossessionEvidenceMismatch)
 	})
+	t.Run("an alias without measurements is refused", func(t *testing.T) {
+		bare := vectorClaimsSet(t)
+		bare.Nonce = DICENonce(diceKeyAuth)
+		delete(bare.Other, dice.ClaimMeasurements)
+		unmeasured := *verified
+		unmeasured.LeafDER = aliasWithClaims(t, key, bare)
+		claims := vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimMeasurements] = measurementsWithEvidence(t, evidenceA)
+		})
+		csr := possessionRequest(t, key, claims, diceKeyAuth)
+		require.NoError(t, csr.CheckSignature())
+		assert.ErrorIs(t, unmeasured.VerifyPossessionCSR(csr, order), ErrPossessionEvidenceMismatch)
+	})
 }
