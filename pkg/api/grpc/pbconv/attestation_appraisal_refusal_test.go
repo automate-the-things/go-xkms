@@ -39,8 +39,7 @@ func (c appraisingClient) AppraiseAttestationQuote(context.Context, *pb.Appraise
 	return nil, c.err
 }
 
-// outOfRangePCRRefusal is the server's refusal of a quote naming a PCR
-// outside the bank.
+// outOfRangePCRRefusal is a server evidence refusal, as a mock returns it.
 func outOfRangePCRRefusal() error {
 	return &appraisal.EvidenceRefusedError{Check: appraisal.AppraisalCheckQuote, Cause: errors.New("PCR 31 is outside the 24-register bank")}
 }
