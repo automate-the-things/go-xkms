@@ -14,6 +14,7 @@
 package appraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/subtle"
@@ -312,14 +313,15 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	if err := validateEndorsement(req); err != nil {
+	certPEM, keyPEM, err := canonicalEndorsement(req)
+	if err != nil {
 		return nil, err
 	}
 	endorsement := &Endorsement{
 		Name:           req.Name,
 		Kind:           req.Kind,
-		CertificatePEM: req.CertificatePEM,
-		PublicKeyPEM:   req.PublicKeyPEM,
+		CertificatePEM: certPEM,
+		PublicKeyPEM:   keyPEM,
 		CreatedAt:      a.now().UTC(),
 	}
 	if err := a.store.PutEndorsement(ctx, tenant, endorsement); err != nil {
@@ -330,30 +332,66 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 
 // validateEndorsement checks the kind and that the anchor material parses.
 func validateEndorsement(req *PutEndorsementRequest) error {
+	_, _, err := canonicalEndorsement(req)
+	return err
+}
+
+// canonicalEndorsement validates an endorsement upload and returns the PEM
+// to persist: the validated certificate's or public key's DER, re-encoded,
+// never the caller's bytes. Input with any PEM block beyond the one
+// certificate or key is refused, so no other material is ever stored.
+func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
 	if !endorsementKinds[req.Kind] {
-		return &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
+		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
-		return &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
+		return nil, nil, &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
 	}
 	if certificateOnlyKinds[req.Kind] && !hasCert {
-		return &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
+		return nil, nil, &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
 	}
 	if hasCert {
-		cert, err := parseCertificatePEM(req.CertificatePEM)
+		der, err := singlePEMBlock(req.CertificatePEM)
 		if err != nil {
-			return &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
 		}
 		if !cert.IsCA {
-			return &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
 		}
-		return nil
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), nil, nil
 	}
-	if _, err := parsePublicKeyPEM(req.PublicKeyPEM); err != nil {
-		return &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	der, err := singlePEMBlock(req.PublicKeyPEM)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
 	}
-	return nil
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	return nil, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: canonical}), nil
+}
+
+// singlePEMBlock returns the DER of the one PEM block in data, or data
+// itself when it is not PEM. Any further PEM block or other trailing data
+// after the block is refused.
+func singlePEMBlock(data []byte) ([]byte, error) {
+	block, rest := pem.Decode(data)
+	if block == nil {
+		return data, nil
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("exactly one PEM block is allowed")
+	}
+	return block.Bytes, nil
 }
 
 // ListEndorsements lists the tenant's endorsements, ordered by name. A nil
