@@ -89,12 +89,50 @@ func TestMountChi(t *testing.T) {
 // TestMountMux mounts the ceremony routes on a real gorilla/mux router: the
 // mount helper must accept *mux.Router itself, register each ceremony path
 // for POST only, and dispatch to the handler.
-func TestMountMux(t *testing.T) {
+// recordingMuxRouter is a router adapter that satisfies MuxRouter, as a
+// caller wrapping its own router does.
+type recordingMuxRouter struct {
+	routes []*recordingMuxRoute
+}
+
+type recordingMuxRoute struct {
+	path    string
+	methods []string
+}
+
+func (r *recordingMuxRouter) HandleFunc(path string, _ func(http.ResponseWriter, *http.Request)) MuxRoute {
+	route := &recordingMuxRoute{path: path}
+	r.routes = append(r.routes, route)
+	return route
+}
+
+func (r *recordingMuxRoute) Methods(methods ...string) MuxRoute {
+	r.methods = append(r.methods, methods...)
+	return r
+}
+
+// MountMux keeps accepting a MuxRouter adapter and registers exactly the
+// four public ceremony routes.
+func TestMountMux_Adapter(t *testing.T) {
+	h := NewHandler(newTestService(t))
+	var router MuxRouter = &recordingMuxRouter{}
+	MountMux(router, h)
+
+	got := router.(*recordingMuxRouter).routes
+	want := h.Routes()
+	require.Len(t, got, len(want))
+	for i, route := range want {
+		assert.Equal(t, route.Path, got[i].path)
+		assert.Equal(t, []string{route.Method}, got[i].methods)
+	}
+}
+
+func TestMountGorillaMux(t *testing.T) {
 	svc := newTestService(t)
 	h := NewHandler(svc)
 
 	r := mux.NewRouter()
-	MountMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), h)
+	MountGorillaMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), h)
 
 	expectedRoutes := []string{
 		"/api/v1/webauthn/registration/begin",
