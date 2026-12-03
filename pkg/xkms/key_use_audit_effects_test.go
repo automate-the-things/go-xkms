@@ -175,3 +175,43 @@ func TestKeyUseHelpers_ExportCopyVerifyWriteOneEvent(t *testing.T) {
 	assert.Error(t, err, "no export without an audit event")
 	assert.Error(t, Verify(ctx, "software:::helper-verify", []byte("data"), sig, nil), "no verify without an audit event")
 }
+
+// TestKeyUseAudit_UnsealAndUnwrapRecordTheVersionUsed checks that an unseal
+// and an unwrap that try each enabled version record the one that opened
+// the blob, not the versions they might have tried.
+func TestKeyUseAudit_UnsealAndUnwrapRecordTheVersionUsed(t *testing.T) {
+	ctx := context.Background()
+	svc := setupDeriveService(t)
+	sealer := "seal-versions"
+	genKey(t, svc, "", sealer, "rsa", 2048)
+	kek := storeSymmetricKey(t, svc, "unwrap-versions")
+	target := storeSymmetricKey(t, svc, "unwrap-target")
+	sealed, err := svc.Seal(ctx, &transport.SealRequest{Backend: "software", KeyID: sealer, Data: []byte("sealed secret")})
+	require.NoError(t, err)
+	wrapped, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+		WrappingKeyID: kek, WrappingKeyBackend: "software", TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
+	})
+	require.NoError(t, err)
+	rotate(t, svc, "", sealer)
+	rotate(t, svc, "", kek)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	opened, err := svc.Unseal(ctx, &transport.UnsealRequest{
+		Backend: "software", KeyID: sealer, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, Tag: sealed.Tag,
+		WrappedDEK: sealed.WrappedDEK, Metadata: sealed.Metadata,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("sealed secret"), opened.Plaintext)
+	_, err = svc.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{
+		WrappedKey: wrapped.WrappedKey, UnwrappingKeyID: kek, UnwrappingKeyBackend: "software", Algorithm: string(types.WrapAESKW),
+		TargetKeyID: "unwrapped-versions", TargetKeyBackend: "software", TargetKeyType: "aes", TargetKeySize: 256,
+	})
+	require.NoError(t, err)
+
+	for _, keyID := range []string{sealer, kek} {
+		events := keyUseEvents(rec, keyID)
+		require.Len(t, events, 1, keyID)
+		assert.Equal(t, "1", events[0].Details["version"], "%s records the version that opened the blob", keyID)
+	}
+}
