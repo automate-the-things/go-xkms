@@ -67,7 +67,13 @@ func (s *XKMSService) SignReleaseCoRIM(ctx context.Context, req *SignReleaseCoRI
 	if err != nil {
 		return nil, err
 	}
-	return &SignReleaseCoRIMResponse{SignedCoRIM: signed, KeyID: resolution.KeyID, Backend: resolution.Backend}, nil
+	// The response names the backend that signed, also when the resolution
+	// left it to the default backend.
+	backendName := resolution.Backend
+	if o, ok := signer.(opaqueSigner); ok && o.backend != "" {
+		backendName = o.backend
+	}
+	return &SignReleaseCoRIMResponse{SignedCoRIM: signed, KeyID: resolution.KeyID, Backend: backendName}, nil
 }
 
 // RepositorySigner returns the signer of the caller tenant's key for a
@@ -231,7 +237,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		}
 		return backendSigner.Sign(rand, digest, opts)
 	}
-	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, sign: sign}, nil
+	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, sign: sign}, nil
 }
 
 // checkRepositorySignDigest refuses the digests XKMSService.Sign refuses: a
@@ -268,7 +274,10 @@ type opaqueSigner struct {
 	// store is the backend kind the key lives in; it decides whether an
 	// RSA key with no recorded signature algorithm can sign PSS.
 	store types.StoreType
-	sign  func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
+	// backend is the registered name of the backend that holds the key,
+	// resolved from the binding or the default backend.
+	backend string
+	sign    func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 }
 
 // errOpaqueSignerUnbound is returned by an opaqueSigner with no signing
