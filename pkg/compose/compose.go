@@ -336,7 +336,10 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyVersions != nil {
 		svc.SetKeyVersionStore(st.KeyVersions)
 	}
-	svc.SetKeyUseAuditLogger(st.KeyUseAudit)
+	// A composition without a sink (no QRDB client) keeps the host's sink.
+	if st.KeyUseAudit != nil {
+		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
+	}
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
 	}
