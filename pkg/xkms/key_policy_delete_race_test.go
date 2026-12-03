@@ -59,6 +59,6 @@ func TestKeyUse_DoesNotRecreateADeletedKeysRecord(t *testing.T) {
 	rec, found, err := storeB.Load(ctx, "", "software", "kdf-base")
 	require.NoError(t, err)
 	require.True(t, found)
-	assert.Equal(t, uint64(1), rec.Usage.Version)
-	assert.Equal(t, uint64(1), rec.Usage.Uses)
+	assert.EqualValues(t, 1, rec.Usage.Version)
+	assert.EqualValues(t, 1, rec.Usage.Uses)
 }
