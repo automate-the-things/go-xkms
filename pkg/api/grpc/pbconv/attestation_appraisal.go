@@ -392,7 +392,7 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
-		return nil, err
+		return nil, EvidenceRefusalFromStatus(err)
 	}
 	return AttestationResultFromProto(resp), nil
 }
@@ -413,6 +413,23 @@ func EvidenceRefusalStatus(code codes.Code, err error) error {
 		return st.Err()
 	}
 	return withInfo.Err()
+}
+
+// EvidenceRefusalFromStatus restores a device evidence refusal a server
+// reported through EvidenceRefusalStatus, so the returned error matches
+// appraisal.ErrEvidenceRefused. Any other error is returned unchanged.
+func EvidenceRefusalFromStatus(err error) error {
+	st, ok := status.FromError(err)
+	if !ok {
+		return err
+	}
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == appraisal.EvidenceRefusedCode && info.GetDomain() == EvidenceRefusalDomain {
+			return &appraisal.RemoteEvidenceRefusedError{Cause: err}
+		}
+	}
+	return err
 }
 
 // EvidenceRefusalDomain is the ErrorInfo domain of a device evidence refusal.
