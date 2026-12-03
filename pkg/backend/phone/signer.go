@@ -16,10 +16,36 @@ package phone
 import (
 	"context"
 	"crypto"
+	"fmt"
 	"io"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 )
+
+// phoneAlgorithmHashes maps each phone signature algorithm to the hash it
+// is defined over. The phone key is bound to its algorithm, so a digest of
+// another hash cannot be signed.
+var phoneAlgorithmHashes = map[string]crypto.Hash{
+	"RS256": crypto.SHA256, "RS384": crypto.SHA384, "RS512": crypto.SHA512,
+	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512,
+	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "ES512": crypto.SHA512,
+}
+
+// checkHash refuses, with backend.ErrInvalidAlgorithm, a digest whose hash
+// (opts) differs from the hash of the key's algorithm, rather than letting
+// the phone sign it as its own hash.
+func (s *phoneSigner) checkHash(opts crypto.SignerOpts) error {
+	if opts == nil || opts.HashFunc() == 0 {
+		return nil
+	}
+	want, ok := phoneAlgorithmHashes[s.algorithm]
+	if !ok || want == opts.HashFunc() {
+		return nil
+	}
+	return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign a %s digest", s.algorithm, opts.HashFunc())}
+}
 
 // phoneSigner implements crypto.Signer by proxying sign operations to the phone.
 // The private key never leaves the phone's secure hardware (TEE/StrongBox).
@@ -54,7 +80,10 @@ func (s *phoneSigner) Public() crypto.PublicKey {
 // resulting signature. The rand and opts parameters are unused because the
 // phone's secure hardware controls the signing process. The digest is the
 // pre-hashed data to sign.
-func (s *phoneSigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := s.checkHash(opts); err != nil {
+		return nil, err
+	}
 	params := pairingproto.LocalSignParams{
 		KeyID:     s.keyID,
 		Data:      digest,
