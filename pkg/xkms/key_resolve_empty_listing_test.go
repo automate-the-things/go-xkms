@@ -52,7 +52,7 @@ func TestResolveKey_KeyDeletedBetweenListingsIsMissing(t *testing.T) {
 
 	var k *versionedKey
 	require.NotPanics(t, func() {
-		k, err = svc.resolveKeyOf(ctx, vb, "software", "aead", nil)
+		k, err = svc.resolveKey(ctx, vb, "software", "aead")
 		if k != nil {
 			// Admission classifies the key before any use reaches the backend.
 			aeadKey(k)

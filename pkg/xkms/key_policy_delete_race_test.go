@@ -39,7 +39,7 @@ func TestKeyUse_DoesNotRecreateADeletedKeysRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, call())
 
-	k, err := svc.resolveKeyIn(ctx, "software", "", "kdf-base")
+	k, err := svc.resolveKeyIn(ctx, "test", "software", "", "kdf-base")
 	require.NoError(t, err)
 	// Another instance deletes the key between this use's resolution and
 	// its charge.
