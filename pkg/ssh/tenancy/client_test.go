@@ -327,8 +327,11 @@ func TestSession_OmittedKeyOwnerIsCaller(t *testing.T) {
 			HostKeyScope: "user"}},
 		"explicit key owner, omitted host-key owner": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "bob",
 			KeyName: "bob-key"}},
+		// A tenant key owner names the tenant, not a user, so the caller's
+		// user pins are named explicitly: an omitted host-key owner would
+		// reuse the key owner, as SessionDialRequest documents.
 		"user host keys under a tenant key": {adminB, sdkssh.SessionDialRequest{KeyScope: "tenant", KeyOwner: tenantB,
-			KeyName: "b-key", HostKeyScope: "user"}},
+			KeyName: "b-key", HostKeyScope: "user", HostKeyOwner: "b-admin"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

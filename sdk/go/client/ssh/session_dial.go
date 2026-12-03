@@ -44,10 +44,9 @@ import (
 // ResolveHostKeyOwner returns the pin store a session dial reads host
 // keys from. Scopes are normalised as the scope parser accepts them; an
 // omitted host scope is the key's. An explicit host-key owner wins.
-// Otherwise the concrete key owner is reused, except for user-scope pins
-// across scopes (a tenant key with user pins), where the key owner names
-// another principal: the owner stays omitted so it resolves to the
-// caller. Any other pin scope without an owner is refused, because an
+// Otherwise the key owner is reused, as SessionDialRequest documents, in
+// any scope pairing. With both owners omitted, user-scope pins resolve to
+// the caller. Any other pin scope without an owner is refused, because an
 // ownerless read would list every visible owner's pins.
 func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope, owner string, err error) {
 	ks, err := parseSuppliedScope(keyScope)
@@ -65,9 +64,10 @@ func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope
 	if hostOwner != "" {
 		return hs, hostOwner, nil
 	}
-	if hs == ks || hs != "user" {
-		hostOwner = keyOwner
-	}
+	// The documented fallback: an omitted host-key owner reuses the key
+	// owner, whatever the scopes. Only when both are omitted do user-scope
+	// pins default to the authenticated caller.
+	hostOwner = keyOwner
 	if hostOwner == "" && hs != "" && hs != "user" {
 		return "", "", &InvalidRequestError{Message: "host_key_owner is required for " + hs + "-scope host-key pins"}
 	}
