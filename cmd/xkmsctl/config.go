@@ -14,9 +14,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -190,6 +192,8 @@ const keyUseAuditFile = "key-use-audit.log"
 var localKeyUseAudit struct {
 	sync.Mutex
 	trail qrdbsdk.NodeAuditLogger
+	// lock is the cross-process lock held while trail is open.
+	lock *os.File
 }
 
 // openKeyUseAudit opens (or creates) the key-use trail in dir, closing the
@@ -198,18 +202,25 @@ var localKeyUseAudit struct {
 func openKeyUseAudit(dir string) (qrdbsdk.NodeAuditLogger, error) {
 	localKeyUseAudit.Lock()
 	defer localKeyUseAudit.Unlock()
-	if localKeyUseAudit.trail != nil {
-		_ = localKeyUseAudit.trail.Close()
-		localKeyUseAudit.trail = nil
-	}
+	releaseKeyUseAudit()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// The chain logger continues from the head it read when it opened, so
+	// one writer at a time: another xkmsctl process on the same data
+	// directory waits here until that command ends.
+	lock, err := lockKeyUseAudit(dir)
+	if err != nil {
 		return nil, err
 	}
 	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dir, keyUseAuditFile))
 	if err != nil {
+		_ = unlockTrail(lock)
+		_ = lock.Close()
 		return nil, err
 	}
 	localKeyUseAudit.trail = trail
+	localKeyUseAudit.lock = lock
 	return trail, nil
 }
 
@@ -217,9 +228,53 @@ func openKeyUseAudit(dir string) (qrdbsdk.NodeAuditLogger, error) {
 func closeKeyUseAudit() {
 	localKeyUseAudit.Lock()
 	defer localKeyUseAudit.Unlock()
+	releaseKeyUseAudit()
+}
+
+// releaseKeyUseAudit closes the open trail and then releases its
+// cross-process lock. The caller holds localKeyUseAudit.
+func releaseKeyUseAudit() {
 	if localKeyUseAudit.trail != nil {
 		_ = localKeyUseAudit.trail.Close()
 		localKeyUseAudit.trail = nil
+	}
+	if localKeyUseAudit.lock != nil {
+		_ = unlockTrail(localKeyUseAudit.lock)
+		_ = localKeyUseAudit.lock.Close()
+		localKeyUseAudit.lock = nil
+	}
+}
+
+// keyUseAuditLockFile is the lock file beside the trail. Its name does not
+// share the trail's prefix, so it is never taken for a rotated trail file.
+const keyUseAuditLockFile = ".key-use-audit.lock"
+
+// keyUseAuditLockWait bounds how long a command waits for another command
+// to release the trail.
+const keyUseAuditLockWait = 30 * time.Second
+
+// lockKeyUseAudit takes the exclusive cross-process lock on the trail in
+// dir, polling until keyUseAuditLockWait has passed.
+func lockKeyUseAudit(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, keyUseAuditLockFile), os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- dir is the CLI's data directory
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(keyUseAuditLockWait)
+	for {
+		locked, err := tryLockTrail(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if locked {
+			return f, nil
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("key-use audit trail in %s is held by another command", dir)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
