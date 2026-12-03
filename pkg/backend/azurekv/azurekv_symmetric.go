@@ -29,6 +29,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	xscope "github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -126,7 +127,12 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	}
 
 	// Check if metadata exists
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs))
+	name := providerKeyID(attrs)
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, name)
+	if err != nil && b.legacyKeyOwnedBy(attrs) {
+		name = attrs.CN
+		metadataBytes, err = storage.GetKey(ctx, b.config.KeyStorage, name)
+	}
 	if err != nil {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
 	}
@@ -141,7 +147,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	keySize := int(keySizeFloat)
 
 	// Retrieve the key from Azure Key Vault secrets
-	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, providerKeyID(attrs))
+	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, name)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to retrieve symmetric key", Err: err}
 	}
@@ -153,6 +159,17 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		attrs:     attrs,
 		keyData:   keyBytes,
 	}, nil
+}
+
+// legacyKeyOwnedBy reports whether Config.LegacyKeyOwners maps the bare
+// common name of attrs, the name a tenant's key had before the tenant
+// encoding, to attrs' tenant.
+func (b *Backend) legacyKeyOwnedBy(attrs *types.KeyAttributes) bool {
+	if xscope.IsSystem(attrs.TenantID) {
+		return false
+	}
+	owner, ok := b.config.LegacyKeyOwners[attrs.CN]
+	return ok && owner == attrs.TenantID
 }
 
 // SymmetricEncrypter returns an encrypter/decrypter for symmetric operations.
