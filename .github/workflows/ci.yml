@@ -1770,6 +1770,10 @@ jobs:
     outputs:
       toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
       it_ref: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}
+      # Codex round 1 on #2302 (P1): the reference without the pool step, for
+      # lint and image-build, which run on ubuntu-latest on github.com
+      # whatever preflight picks; their take step reads it on a hosted runner.
+      hosted_toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -1999,6 +2003,7 @@ jobs:
         env:
           CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          HOSTED_TOOLCHAIN_REF: ${{ needs.ci-images.outputs.hosted_toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Codex on #2302: ci-images' masks do not reach this job, so mask the
@@ -2010,6 +2015,13 @@ jobs:
             echo "::add-mask::$reg"
             echo "::add-mask::$host"
             echo "::add-mask::${host%%:*}"
+          fi
+          # Codex round 1 on #2302 (P1): on github.com this job is hosted
+          # whatever preflight picked, so the pool may have run for the other
+          # consumers; a hosted runner takes the published or resolved
+          # reference (or "" and builds), never the LAN-only pool one.
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            TOOLCHAIN_REF=$HOSTED_TOOLCHAIN_REF
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
@@ -2160,6 +2172,7 @@ jobs:
         env:
           CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          HOSTED_TOOLCHAIN_REF: ${{ needs.ci-images.outputs.hosted_toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Mask the pool registry, host:port and bare host before the first pull.
@@ -2170,6 +2183,13 @@ jobs:
             echo "::add-mask::$reg"
             echo "::add-mask::$host"
             echo "::add-mask::${host%%:*}"
+          fi
+          # Codex round 1 on #2302 (P1): on github.com this job is hosted
+          # whatever preflight picked, so the pool may have run for the other
+          # consumers; a hosted runner takes the published or resolved
+          # reference (or "" and builds), never the LAN-only pool one.
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            TOOLCHAIN_REF=$HOSTED_TOOLCHAIN_REF
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
