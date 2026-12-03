@@ -95,7 +95,7 @@ func TestQRDBStore_WritesToGoQRDBSink(t *testing.T) {
 // TestQRDBStore_MoveToReplaysIntoNewSink proves the start-up ring's events
 // move into the persistent go-qrdb file sink and new writes land there.
 func TestQRDBStore_MoveToReplaysIntoNewSink(t *testing.T) {
-	store, err := NewQRDBStore(xkms.NewQRDBAuditRingBuffer(16))
+	store, err := NewQRDBStartupStore(16)
 	if err != nil {
 		t.Fatalf("NewQRDBStore: %v", err)
 	}
