@@ -883,12 +883,28 @@ func importKey(cfg *Config, printer *Printer, keyID string, wrapped *client.Wrap
 
 	printVerbose("Connected to xkmsd")
 
-	req := &client.ImportKeyRequest{
-		Backend:            cfg.Backend,
+	_, err = cl.ImportKey(ctx, importKeyRequest(cfg.Backend, keyID, wrapped, spec))
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrImportKeyFailed, Err: err})
+		return
+	}
+
+	if err := printer.PrintSuccess(fmt.Sprintf("Successfully imported key: %s", keyID)); err != nil {
+		handleError(err)
+	}
+}
+
+// importKeyRequest builds the ImportKey request for a wrapped-key file. The
+// import token and metadata travel from the file: the backend selects its
+// unwrapping key by the token.
+func importKeyRequest(backend, keyID string, wrapped *client.WrappedKeyMaterial, spec importKeySpec) *client.ImportKeyRequest {
+	return &client.ImportKeyRequest{
+		Backend:            backend,
 		KeyID:              keyID,
 		WrappedKeyMaterial: wrapped.WrappedKey,
 		Algorithm:          string(wrapped.Algorithm),
 		ImportToken:        wrapped.ImportToken,
+		Metadata:           wrapped.Metadata,
 		KeyType:            spec.keyType,
 		KeySize:            spec.keySize,
 		AESKeySize:         spec.aesKeySize,
@@ -898,15 +914,17 @@ func importKey(cfg *Config, printer *Printer, keyID string, wrapped *client.Wrap
 		Exportable:         spec.exportable,
 		Sensitive:          spec.sensitive,
 	}
+}
 
-	_, err = cl.ImportKey(ctx, req)
-	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrImportKeyFailed, Err: err})
-		return
-	}
-
-	if err := printer.PrintSuccess(fmt.Sprintf("Successfully imported key: %s", keyID)); err != nil {
-		handleError(err)
+// exportedWrappedMaterial is the file "key export" writes: the wrapped bytes
+// with the import token and metadata the exporting backend returned, so
+// "key import" of the same file can open it.
+func exportedWrappedMaterial(resp *client.ExportKeyResponse, algorithm client.WrappingAlgorithm) *client.WrappedKeyMaterial {
+	return &client.WrappedKeyMaterial{
+		WrappedKey:  resp.WrappedKeyMaterial,
+		Algorithm:   algorithm,
+		ImportToken: resp.ImportToken,
+		Metadata:    resp.Metadata,
 	}
 }
 
@@ -969,11 +987,7 @@ func exportKey(cfg *Config, printer *Printer, keyID, outputFile string, algorith
 
 	printVerbose("Wrapped key size: %d bytes", len(resp.WrappedKeyMaterial))
 
-	// Create WrappedKeyMaterial structure for file output
-	wrapped := &client.WrappedKeyMaterial{
-		WrappedKey: resp.WrappedKeyMaterial,
-		Algorithm:  algorithm,
-	}
+	wrapped := exportedWrappedMaterial(resp, algorithm)
 
 	// Serialize to JSON and write to file
 	wrappedData, err := json.MarshalIndent(wrapped, "", "  ")
