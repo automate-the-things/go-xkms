@@ -614,7 +614,10 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	var integ, gate int
 	for name, j := range cw.Jobs {
 		if strings.Contains(j.If, "needs.preflight.outputs.integration_paths") {
-			integ++
+			// The images job mirrors Integration's if; integration_shards_test pins the copy.
+			if name != imagesJob {
+				integ++
+			}
 			holds("ci.yml integration job "+name+" if:", j.If, needs)
 		}
 		if strings.Contains(j.If, "startsWith(needs.preflight.outputs.hold, 'draft')") {
