@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -1150,11 +1149,12 @@ func getImportParams(cfg *Config, printer *Printer, keyID, keyType, keyAlgorithm
 		Algorithm:         algorithm,
 		KeySpec:           resp.KeySpec,
 	}
-	if resp.ExpiresAt != "" {
-		if expiresAt, perr := time.Parse(time.RFC3339, resp.ExpiresAt); perr == nil {
-			params.ExpiresAt = &expiresAt
-		}
+	expiresAt, err := parseImportExpiry(resp.ExpiresAt)
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrGetImportParametersFailed, Err: err})
+		return
 	}
+	params.ExpiresAt = expiresAt
 
 	// If output file is specified, save params to file
 	if outputFile != "" {
