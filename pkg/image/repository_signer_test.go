@@ -159,6 +159,28 @@ func TestNewRepositorySigner_SignsImagesWithAStrictP384Key(t *testing.T) {
 	}
 }
 
+// A P-224 key keeps signing: its envelopes are signed over SHA-256, the
+// digest verification has always checked for that curve.
+func TestNewSigner_SignsImagesWithAP224Key(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+
+	signer, err := NewSigner(&SignerConfig{
+		Signer:      key,
+		Certificate: f.pki.codeSigning(t, key.Public()),
+		Chain:       []*x509.Certificate{f.pki.certificate},
+		Registry:    f.client,
+	})
+	require.NoError(t, err)
+	_, err = signer.SignImage(t.Context(), f.ref, nil)
+	require.NoError(t, err)
+
+	verified, err := f.verifier(t, VerifierConfig[purpose]{}).VerifyImage(t.Context(), f.ref)
+	require.NoError(t, err)
+	assert.Equal(t, f.digest, verified.Digest)
+}
+
 // fixedPSSSigner is an RSA key whose backend signs RSASSA-PSS whatever
 // options it is given, like a GCP KMS RSA_SIGN_PSS_* key.
 type fixedPSSSigner struct{ key *rsa.PrivateKey }
