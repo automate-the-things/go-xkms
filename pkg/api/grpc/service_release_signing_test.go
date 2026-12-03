@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +26,36 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// TestReleaseSigningRPC_BindingErrors: a binding to an unregistered backend
+// is NotFound, and one naming a key version rather than a key is
+// InvalidArgument.
+func TestReleaseSigningRPC_BindingErrors(t *testing.T) {
+	corim := releasesigningtest.UnsignedCoRIM(t)
+	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
+	bind := func(t *testing.T, f *releasesigningtest.Fixture, keyID string) {
+		t.Helper()
+		_, err := f.Service.AttestationAppraiser().SetSigningKeyBinding(context.Background(), releasesigningtest.Tenant,
+			&appraisal.SetSigningKeyBindingRequest{Repository: releasesigningtest.Repository, KeyID: keyID, Backend: "software"})
+		require.NoError(t, err)
+	}
+
+	t.Run("unregistered backend", func(t *testing.T) {
+		f := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
+		bind(t, f, appraisal.ReleaseSigningKeyID)
+		xkms.UnregisterBackend("software")
+		_, err := NewService(nil, nil, f.Service, WithLocalTrust()).SignReleaseCoRIM(ctx, signRequest(corim))
+		assert.Equal(t, codes.NotFound, status.Code(err), "%v", err)
+	})
+	t.Run("reserved version name", func(t *testing.T) {
+		f := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
+		bind(t, f, appraisal.ReleaseSigningKeyID+"--v1")
+		_, err := NewService(nil, nil, f.Service, WithLocalTrust()).SignReleaseCoRIM(ctx, signRequest(corim))
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+	})
+}
 
 func signRequest(corim []byte) *pb.SignReleaseCoRIMRequest {
 	return &pb.SignReleaseCoRIMRequest{Repository: releasesigningtest.Repository, Corim: corim}
