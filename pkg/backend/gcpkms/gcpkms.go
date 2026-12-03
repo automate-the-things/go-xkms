@@ -1471,6 +1471,21 @@ func (s *kmsSigner) checkHash(opts crypto.SignerOpts) error {
 			Detail: fmt.Sprintf("key version algorithm %s signs %s digests only, not %s", name, fixed, opts.HashFunc()),
 		}
 	}
+	// An RSA version also fixes its padding: a PSS version must not answer
+	// a PKCS#1 v1.5 request (rsa-sha2-256) nor a PKCS#1 version a PSS one.
+	_, pssRequested := opts.(*rsa.PSSOptions)
+	pssVersion := strings.HasPrefix(name, "RSA_SIGN_PSS_")
+	pkcs1Version := strings.HasPrefix(name, "RSA_SIGN_PKCS1_")
+	if (pssVersion && !pssRequested) || (pkcs1Version && pssRequested) {
+		padding := "PKCS#1 v1.5"
+		if pssRequested {
+			padding = "PSS"
+		}
+		return &errs.Detail{
+			Err:    backend.ErrInvalidAlgorithm,
+			Detail: fmt.Sprintf("key version algorithm %s does not sign with %s padding", name, padding),
+		}
+	}
 	return nil
 }
 
