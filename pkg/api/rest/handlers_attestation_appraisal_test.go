@@ -323,3 +323,35 @@ func TestAttestationAppraisalREST_StoreErrorWithheld(t *testing.T) {
 		assert.Contains(t, body, appraisal.ErrStoreUnavailable.Error(), name)
 	}
 }
+
+// TestAttestationAppraisalREST_EvidenceAboveTheDefaultBound proves the
+// appraise route takes the bulk body bound on the server's mount
+// (BindRoute, which the unified REST and QUIC listeners share): a valid
+// request whose event log is over 1 MiB is appraised, not refused as too
+// large.
+func TestAttestationAppraisalREST_EvidenceAboveTheDefaultBound(t *testing.T) {
+	server := newAuthTestServer(t, nil)
+	server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(signingKeyXKMS(t))
+	identity := acmeIdentity()
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), identity)))
+		})
+	})
+	for _, spec := range Routes() {
+		if appraisalResources[spec.Resource] {
+			r.Method(spec.Method, spec.Pattern, server.BindRoute(spec))
+		}
+	}
+	client := appraisalClient(t, r)
+
+	eventLog := make([]byte, int(DefaultMaxBodyBytes)+1)
+	result, err := client.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{
+		AKCertificatePEM: testAKRootPEM(t), Quote: []byte{1}, Signature: []byte{1}, Nonce: []byte{1},
+		PCRs: map[uint32][]byte{0: make([]byte, 32)}, EventLog: eventLog, ReferenceValues: "golden",
+	})
+	require.NoError(t, err)
+	assert.False(t, result.Verified)
+	assert.NotEmpty(t, result.Checks)
+}
