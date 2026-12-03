@@ -194,29 +194,34 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 var sshConsoleRemoteTimeout = 30 * time.Second
 
 func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.ConsoleConfig) (sshsdk.ConsoleSession, error) {
-	client, hostKeys, closer, err := sshConnectClient(cmd)
-	if err != nil {
-		return nil, err
-	}
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// The public-key lookup and the remote signer it returns (which signs
-	// the handshake) run under a bounded context: a server that never
+	// Every blocking step of console setup runs under one bounded
+	// context: the server connection (MCP initialisation and health
+	// probe), the public-key lookup, and the SSH dial through the
+	// session, pty and shell requests. A server or target that never
 	// answers fails the console instead of hanging it with the pin store
-	// held. The console session itself is not bound by it.
-	keyCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
+	// held. The bound is released once the console is open; the console
+	// session itself is not bound by it.
+	setupCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
 	defer cancel()
-	signer, err := client.Keys().Signer(keyCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
+	cmd.SetContext(setupCtx)
+	client, hostKeys, closer, err := sshConnectClient(cmd)
+	cmd.SetContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := client.Keys().Signer(setupCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
 	if err != nil {
 		closer()
 		return nil, err
 	}
-	// The remote signer outlives keyCtx; each handshake signature gets
+	// The remote signer outlives setupCtx; each handshake signature gets
 	// its own bound instead.
 	signer = sshsdk.BoundSigner(signer, sshConsoleRemoteTimeout)
-	cons, err := sshsdk.OpenConsoleWithSigners(ctx, []gossh.Signer{signer}, sshsdk.ConsoleRequest{
+	cons, err := sshsdk.OpenConsoleWithSigners(setupCtx, []gossh.Signer{signer}, sshsdk.ConsoleRequest{
 		Host: r.host, Port: r.port, User: r.user,
 		HostKeys: hostKeys, Scope: r.keyScope, Owner: sshHostPinOwner(r.keyOwner),
 	}, cfg)

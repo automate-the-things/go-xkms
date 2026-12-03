@@ -281,7 +281,11 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 		return client, stores.KnownHosts, closer, nil
 	}
 
-	client, closeClient, err := sshClientForEndpoint(endpoint)
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	client, closeClient, err := sshClientForEndpointContext(ctx, endpoint)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -375,11 +379,17 @@ func sshTargetsServer(cmd *cobra.Command) bool {
 // quic→HTTP/3, mcp(s)→JSON-RPC) lives in the SDK so xkey and other consumers
 // share one code path.
 func sshClientForEndpoint(endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
+	return sshClientForEndpointContext(context.Background(), endpoint)
+}
+
+// sshClientForEndpointContext is sshClientForEndpoint with the client's
+// connection setup bound by ctx.
+func sshClientForEndpointContext(ctx context.Context, endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
 	tlsConfig, err := endpoint.TLSConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := sshsdk.NewClientForServerWith(endpoint.URL, sshsdk.ServerOptions{
+	client, err := sshsdk.NewClientForServerContext(ctx, endpoint.URL, sshsdk.ServerOptions{
 		TLSConfig: tlsConfig,
 		Token:     endpoint.Token,
 	})

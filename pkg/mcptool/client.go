@@ -271,7 +271,13 @@ func (c *Client) Connect(ctx context.Context) error {
 	// Our own streamable HTTP transport, not mcp-go's: it never follows a
 	// redirect, so a Location header cannot send the request or the bearer
 	// token to another origin (GO-2026-6911).
-	httpTransport := newStreamableHTTP(baseURL, &http.Transport{TLSClientConfig: tlsConfig}, c.requestHeaders())
+	// A server that accepts a request and never answers fails it after the
+	// configured timeout instead of hanging the caller; a response that
+	// has started (an event stream) is not cut off.
+	httpTransport := newStreamableHTTP(baseURL, &http.Transport{
+		TLSClientConfig:       tlsConfig,
+		ResponseHeaderTimeout: c.config.Timeout,
+	}, c.requestHeaders())
 	mcpClient := mcpclient.NewClient(httpTransport)
 
 	if startErr := mcpClient.Start(ctx); startErr != nil {
