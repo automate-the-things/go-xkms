@@ -70,8 +70,9 @@ func TestAttestationAppraisal_NilRequests(t *testing.T) {
 
 	_, err := tr.PutAttestationEndorsement(ctx, nil)
 	assert.ErrorIs(t, err, pbconv.ErrNilRequest)
+	// A nil endorsement filter lists every kind, as on the other transports.
 	_, err = tr.ListAttestationEndorsements(ctx, nil)
-	assert.ErrorIs(t, err, pbconv.ErrNilRequest)
+	assert.NoError(t, err)
 	assert.ErrorIs(t, tr.DeleteAttestationEndorsement(ctx, nil), pbconv.ErrNilRequest)
 	_, err = tr.PutAttestationReferenceValues(ctx, nil)
 	assert.ErrorIs(t, err, pbconv.ErrNilRequest)
