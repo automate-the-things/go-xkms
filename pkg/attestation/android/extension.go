@@ -572,7 +572,18 @@ func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
 		if err != nil {
 			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list element: %v", name, err)}
 		}
-		if elem.Class != asn1.ClassContextSpecific || elem.Tag != tagUserAuthType {
+		if elem.Class != asn1.ClassContextSpecific {
+			continue
+		}
+		if elem.Tag == tagAuthTimeout {
+			// A present authTimeout that does not decode would otherwise
+			// read as an attested zero-second timeout.
+			if _, ok := decodeExplicitInt(elem); !ok {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: authTimeout is not one [505] EXPLICIT INTEGER"}
+			}
+			continue
+		}
+		if elem.Tag != tagUserAuthType {
 			continue
 		}
 		// userAuthType decides whether a key is biometric-only, so it is
