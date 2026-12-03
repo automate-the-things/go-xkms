@@ -65,6 +65,32 @@ func TestEmbeddedKeyUseAudit_ActorIsTheLocalService(t *testing.T) {
 	}
 }
 
+// TestEmbeddedKeyUseAudit_ServicerActorIsTheLocalService proves a key use
+// made straight on the servicer NewEmbeddedService returns, with no
+// transport in between, is audited under the local service principal too.
+func TestEmbeddedKeyUseAudit_ServicerActorIsTheLocalService(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: t.TempDir(), KeyUseAudit: rec})
+	if err != nil {
+		t.Fatalf("NewEmbeddedService: %v", err)
+	}
+	t.Cleanup(pkgxkms.Reset)
+	ctx := context.Background()
+	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if _, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "embedded-signer", Data: []byte("data")}); err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	events := embeddedKeyUseEvents(rec)
+	if len(events) != 1 {
+		t.Fatalf("key-use events = %d, want 1", len(events))
+	}
+	if events[0].Subject != auth.LocalServiceSubject {
+		t.Errorf("actor = %q, want %q", events[0].Subject, auth.LocalServiceSubject)
+	}
+}
+
 // TestEmbeddedKeyUseAudit_CallerIdentityIsKept proves a caller identity the
 // host bound is the actor; the local principal only fills an absent one.
 func TestEmbeddedKeyUseAudit_CallerIdentityIsKept(t *testing.T) {
