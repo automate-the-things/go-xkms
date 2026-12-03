@@ -69,4 +69,10 @@ func TestBuild_CredentialAuditIsNotTheKeyUseSink(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	require.Nil(t, st.KeyUseAudit, "the credential sink is not the key-use sink")
+
+	keyUses := &audittest.Recorder{}
+	st2, err := Build(context.Background(), Deps{Service: svc, KeyUseAudit: keyUses})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st2.Close()) })
+	require.Same(t, keyUses, st2.KeyUseAudit, "the key-use sink is supplied on its own")
 }

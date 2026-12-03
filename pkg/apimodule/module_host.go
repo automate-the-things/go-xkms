@@ -169,7 +169,9 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 			}
 			deps.Storage = open
 			deps.DAOs = daos
-			deps.Audit = audit.ClientSink(client)
+			// Key-use decisions go to the host node's audit log; the
+			// OIDC credential trail (Deps.Audit) is left as it was.
+			deps.KeyUseAudit = audit.ClientSink(client)
 			// The host node's lease primitive serializes OIDC credential
 			// refreshes and elects their scheduler across the host's
 			// cluster. A client whose transport carries no coordination
