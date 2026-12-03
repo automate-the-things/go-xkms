@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -143,12 +144,17 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	name := providerKeyID(attrs)
 	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, name)
 	legacy := false
-	if err != nil && b.legacyKeyOwnedBy(attrs) {
+	// Only a missing current record falls back to the legacy name: any other
+	// storage failure is returned, so it can never select different material.
+	if errors.Is(err, storage.ErrNotFound) && b.legacyKeyOwnedBy(attrs) {
 		name, legacy = attrs.CN, true
 		metadataBytes, err = storage.GetKey(ctx, b.config.KeyStorage, name)
 	}
-	if err != nil {
+	if errors.Is(err, storage.ErrNotFound) {
 		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to read symmetric key metadata", Err: err}
 	}
 	// The name alone proves nothing: a system key stored under this literal
 	// name before the tenant encoding carries no owner mark of the tenant.
