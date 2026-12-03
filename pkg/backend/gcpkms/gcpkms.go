@@ -479,6 +479,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -563,6 +564,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -660,6 +662,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     cryptoKey.Primary.Algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -1112,6 +1115,12 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 					// Extract key type
 					if keyTypeStr, ok := metadata["key_type"].(string); ok {
 						attrs.KeyType = types.ParseKeyType(keyTypeStr)
+					}
+					// The tenant the key was created for: the tenant-scoped
+					// view (xkms.TenantScopedBackend) keeps only the caller
+					// tenant's keys.
+					if tenantID, ok := metadata["tenant_id"].(string); ok {
+						attrs.TenantID = tenantID
 					}
 					// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
 					if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
