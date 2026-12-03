@@ -50,6 +50,7 @@ func ringClient() (*MockKMSClient, func() []string) {
 			Name:            name,
 			Purpose:         req.CryptoKey.Purpose,
 			VersionTemplate: req.CryptoKey.VersionTemplate,
+			Labels:          req.CryptoKey.Labels,
 			Primary: &kmspb.CryptoKeyVersion{
 				Name:      name + "/cryptoKeyVersions/1",
 				State:     kmspb.CryptoKeyVersion_ENABLED,
@@ -68,6 +69,15 @@ func ringClient() (*MockKMSClient, func() []string) {
 			out = append(out, keys[name])
 		}
 		return out, nil
+	}
+	client.GetCryptoKeyFunc = func(_ context.Context, req *kmspb.GetCryptoKeyRequest, _ ...interface{}) (*kmspb.CryptoKey, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		key, ok := keys[req.Name]
+		if !ok {
+			return nil, status.Error(codes.NotFound, req.Name)
+		}
+		return key, nil
 	}
 	names := func() []string {
 		mu.Lock()
@@ -112,4 +122,48 @@ func TestListKeys_KeepsEachTenantsKey(t *testing.T) {
 		got = append(got, ka.TenantID)
 	}
 	assert.ElementsMatch(t, tenants, got)
+}
+
+// A key ring upgraded from the layout that stored every key under its bare
+// common name may hold a system key whose literal name happens to match the
+// tenant encoding. It carries no owner mark, so it stays a system key: no
+// tenant lists it or signs with it.
+func TestUpgrade_UnmarkedKeyNamedLikeATenantsIsSystem(t *testing.T) {
+	client, _ := ringClient()
+	b, err := NewBackendWithClient(&Config{
+		ProjectID:   "test-project",
+		LocationID:  "us-central1",
+		KeyRingID:   "test-keyring",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, client)
+	require.NoError(t, err)
+
+	legacy := backend.ProviderKeyID("tenant-a", "release-signing")
+	_, err = client.CreateCryptoKey(context.Background(), &kmspb.CreateCryptoKeyRequest{
+		Parent:      b.config.KeyRingName(),
+		CryptoKeyId: legacy,
+		CryptoKey: &kmspb.CryptoKey{
+			Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
+				Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	listed, err := b.ListKeys(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Empty(t, listed[0].TenantID, "an unmarked key is a system key")
+	assert.Equal(t, legacy, listed[0].CN)
+
+	_, err = b.Signer(context.Background(), &types.KeyAttributes{
+		CN:           "release-signing",
+		TenantID:     "tenant-a",
+		KeyType:      backend.KEY_TYPE_SIGNING,
+		StoreType:    backend.STORE_GCPKMS,
+		KeyAlgorithm: x509.RSA,
+	})
+	assert.ErrorIs(t, err, backend.ErrKeyNotFound, "the tenant may not use an unmarked key")
 }
