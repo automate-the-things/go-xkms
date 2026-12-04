@@ -81,10 +81,23 @@ const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.li
 // accepts its skip.
 const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true'"
 
+// diffIf is the whole condition of a `diff` job (ci-template v1.80, the
+// gitleaks job): it scans a pull request's diff, so it runs on pull_request
+// and merge_group only, never on a draft, under the guard.
+const diffIf = "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && " +
+	draftIf + " && " + verdictRun
+
+// mqSkip is the clause v1.80 appends to a guarded job's if:: a merge_group
+// run skips the job when a green pull_request run of the same tree proved it.
+// The key must be the job's own name.
+func mqSkip(name string) string {
+	return " && !contains(needs.preflight.outputs.mq_skip, '," + name + ",')"
+}
+
 // gateLine matches one `check <job> "${{ needs.<job>.result }}" <tier>` line
 // of CI Gate's script.
 var gateLine = regexp.MustCompile(
-	`^check\s+(\S+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}"\s+(\S+)$`)
+	`^check\s+(\S+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}"\s+(\S+)(?:\s+#.*)?$`)
 
 type workflow struct {
 	On struct {
@@ -175,8 +188,8 @@ func gateTiers(gate job) (map[string]string, []string) {
 				continue
 			}
 			name, ref, tier := m[1], m[2], m[3]
-			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" {
-				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full or nightly", name, tier))
+			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" {
+				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly or diff", name, tier))
 			}
 			if name != ref {
 				problems = append(problems, fmt.Sprintf("CI Gate line for %s reads needs.%s.result", name, ref))
@@ -235,7 +248,18 @@ func tierProblems(wf workflow) []string {
 		}
 		cond := condition(j.If)
 		guarded := slices.Contains(j.Needs, scheduleGuardJob)
+		if guarded {
+			skip := mqSkip(name)
+			if cond == strings.TrimPrefix(skip, " && ") {
+				cond = "" // the if: is the merge queue skip alone (static-analysis)
+			}
+			cond = strings.TrimSuffix(cond, skip)
+		}
 		switch tier {
+		case "diff":
+			if !guarded || cond != diffIf {
+				problems = append(problems, fmt.Sprintf("%s is tagged diff but its if: is %q, want %q with %s in its needs", name, cond, diffIf, scheduleGuardJob))
+			}
 		case "full":
 			if cond != fullTierJobIf && (!guarded || (cond != fullTierJobIf+" && "+verdictRun && cond != fullTierJobIf+" && "+verdictRun+" && "+integrationPaths)) {
 				problems = append(problems, fmt.Sprintf("%s is tagged full but its if: is %q, want %q", name, cond, fullTierJobIf))
@@ -396,11 +420,15 @@ jobs:
     needs: [preflight]
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' }}
     timeout-minutes: 45
+  gitleaks:
+    needs: [preflight]
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
+    timeout-minutes: 10
   preflight:
     if: ${{ !github.event.pull_request.draft }}
   ci-gate:
     if: always()
-    needs: [lint, build, race, soak, lint-gates, preflight]
+    needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]
     timeout-minutes: 5
     steps:
       - env:
@@ -413,6 +441,7 @@ jobs:
           check race  "${{ needs.race.result }}" full
           check soak  "${{ needs.soak.result }}" nightly
           check lint-gates "${{ needs.lint-gates.result }}" scoped
+          check gitleaks "${{ needs.gitleaks.result }}" diff   # v1.80
           check preflight "${{ needs.preflight.result }}" pr
 `
 
@@ -428,7 +457,14 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"pr job tagged full", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" full`, "build is tagged full but its if:"},
 		{"pr job with an if", "needs: [lint]\n", "needs: [lint]\n    if: github.event_name == 'push'\n", "build is tagged pr but its if:"},
 		{"job missing from the gate", "          check race  \"${{ needs.race.result }}\" full\n", "", "race has no check line in CI Gate"},
-		{"job missing from gate needs", "needs: [lint, build, race, soak, lint-gates, preflight]", "needs: [lint, build, soak, lint-gates, preflight]", "race is not in ci-gate needs"},
+		{"job missing from gate needs", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]", "needs: [lint, build, soak, lint-gates, gitleaks, preflight]", "race is not in ci-gate needs"},
+		{"scoped job with the merge queue skip", " && needs.preflight.outputs.lint_gates != 'false' }}", " && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}", ""},
+		{"merge queue skip keyed to another job", " && needs.preflight.outputs.lint_gates != 'false' }}", " && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}", "lint-gates is tagged scoped but its if:"},
+		{"merge queue skip without needing the guard", "    if: ${{ !github.event.pull_request.draft }}\n    timeout-minutes: 10\n  build:", "    if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}\n    timeout-minutes: 10\n  build:", "lint is tagged pr but its if:"},
+		{"pr job whose if is the merge queue skip alone", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !contains(needs.preflight.outputs.mq_skip, ',build,') }}\n", ""},
+		{"diff job on every event", "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && ", "", "gitleaks is tagged diff but its if:"},
+		{"diff job without the guard in needs", "  gitleaks:\n    needs: [preflight]\n", "  gitleaks:\n", "gitleaks is tagged diff but its if:"},
+		{"diff tag on a scoped job", `"${{ needs.lint-gates.result }}" scoped`, `"${{ needs.lint-gates.result }}" diff`, "lint-gates is tagged diff but its if:"},
 		{"unknown tier", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" fast`, `tags build "fast"`},
 		{"tier missing", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}"`, "is malformed"},
 		{"line reads another job", `build "${{ needs.build.result }}"`, `build "${{ needs.race.result }}"`, "reads needs.race.result"},
