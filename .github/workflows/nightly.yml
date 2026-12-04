@@ -1,4 +1,13 @@
-# Nightly scans (ci-template v1.9).
+# Nightly scans (ci-template v1.9; nightly-template v1.13's `scans` job).
+#
+# v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): the
+# `scans` job calls the reusable scans.yml on this schedule and on
+# workflow_dispatch, on main only, on github.com only. scans.yml has no cron
+# of its own, so deps-check, make security (gosec, govulncheck, go mod
+# verify, trivy fs) and the image scans run once a night from here, and a
+# finding opens or comments on the one issue labelled `security`. The job
+# grants the union of the permissions scans.yml's jobs request; a called
+# workflow cannot raise them. The trivy job below is unchanged.
 #
 # Trivy lives here rather than in ci.yml because it was RED ON EVERY PUSH and a
 # known-red job that burns runner-minutes on every push verifies nothing — it
@@ -342,3 +351,16 @@ jobs:
       - name: xkey pkcs11 unit suite
         working-directory: xkey
         run: go test -race -tags codec_json -count=1 -timeout 30m ./pkg/pkcs11/...
+
+  # v1.13: the reusable scans.yml (the nightly security scan and its ONE
+  # `security` issue). A called workflow sees this run's event and ref, so
+  # its own main-only guards hold. CUSTOMIZE (go-xkms): scans.yml has no
+  # bump half, so no contents, pull-requests or actions write.
+  scans:
+    name: Scans
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read        # the checkout
+      packages: read        # main's CI images (ruling 169)
+      issues: write         # the `security` issue
+    uses: ./.github/workflows/scans.yml
