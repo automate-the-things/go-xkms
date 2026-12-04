@@ -1,4 +1,4 @@
-# ci-template: v1.81 — canonical CI for all first-party Go repos.
+# ci-template: v1.81 (go-xkms) on v1.77 runner selection, v1.34.1 + v1.42 hermetic gate (customized)
 # v1.81 (2026-12-04, Tenant Agent order 12:40Z): (1) govulncheck returns to
 # the lint job on a pull request whose diff changes a go.mod or go.sum (the
 # v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
