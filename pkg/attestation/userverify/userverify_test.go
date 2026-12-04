@@ -75,9 +75,9 @@ func TestVerify_AcceptsAPerUseUserVerificationKey(t *testing.T) {
 		name         string
 		userAuthType int
 	}{
-		{"device credential", android.UserAuthTypePassword},
-		{"biometric", android.UserAuthTypeFingerprint},
-		{"biometric or device credential", android.UserAuthTypeFingerprint | android.UserAuthTypePassword},
+		{"device credential", userAuthTypePassword},
+		{"biometric", userAuthTypeFingerprint},
+		{"biometric or device credential", userAuthTypeFingerprint | userAuthTypePassword},
 	}
 
 	for _, tt := range tests {

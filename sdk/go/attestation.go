@@ -113,10 +113,13 @@ const (
 	AndroidPurposeVerify = android.PurposeVerify
 	// AndroidUserAuthTypePassword is the device-credential (PIN, pattern,
 	// password) bit of the userAuthType HardwareAuthenticatorType mask.
-	AndroidUserAuthTypePassword = android.UserAuthTypePassword
+	// The KeyMint wire value, 1: pkg/attestation/android keeps its
+	// userAuthType constants unexported (row 1764).
+	AndroidUserAuthTypePassword = 1
 	// AndroidUserAuthTypeFingerprint is the biometric bit of the userAuthType
 	// HardwareAuthenticatorType mask.
-	AndroidUserAuthTypeFingerprint = android.UserAuthTypeFingerprint
+	// The KeyMint wire value, 2; android.UserAuthBiometric is the same bit.
+	AndroidUserAuthTypeFingerprint = android.UserAuthBiometric
 	// AndroidPurposeDeriveKey authorizes the key for key derivation.
 	AndroidPurposeDeriveKey = android.PurposeDeriveKey
 	// AndroidPurposeWrapKey authorizes the key to wrap other keys.
