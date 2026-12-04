@@ -2387,6 +2387,9 @@ jobs:
         env:
           IN_IMAGE_NETWORK: bridge
           PART: ${{ matrix.part }}   # go-xkms coverage split
+          # go-xkms coverage split: the shard's profiles come back out of
+          # the container for the upload step below.
+          IN_IMAGE_COPY_OUT: build/coverage/shards
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
         # suite, or its other lanes; the threshold is coverage-total's.

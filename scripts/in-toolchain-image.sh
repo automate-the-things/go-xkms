@@ -80,6 +80,14 @@
 # scripts/reap-stale-ci-stacks.sh reaps (default <checkout dir>-ci-, which in CI
 # is <repo>-ci-), and is removed on every exit. IN_IMAGE_UID is the non-root
 # uid the command runs as (default 10001; devcontainer.md §5: any non-root uid).
+#
+# >>> CUSTOMIZE (go-xkms coverage split): IN_IMAGE_COPY_OUT, a space-separated
+# list of paths relative to the checkout, is copied back out of the container
+# (docker cp into the path's parent on the runner) after the command ends,
+# whether or not it succeeded, so a coverage shard's profiles and a failing
+# shard's log reach actions/upload-artifact. The script still exits with the
+# command's status. Unset, nothing is copied out (the template's behaviour).
+# <<< CUSTOMIZE
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
@@ -232,4 +240,17 @@ guard='[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { echo "in-toolchain-image: scrat
 docker create "${args[@]}" "$image" sh -c "$guard; $*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
-docker start -a "$name"
+status=0
+docker start -a "$name" || status=$?
+# CUSTOMIZE (go-xkms coverage split): copy IN_IMAGE_COPY_OUT's paths back
+# out of the container, even when the command failed (see the header).
+for path in ${IN_IMAGE_COPY_OUT:-}; do
+  case $path in
+    /* | *..*) echo "in-toolchain-image: IN_IMAGE_COPY_OUT path must be relative to the checkout: $path" >&2; exit 2 ;;
+  esac
+  parent=$(dirname "$path")
+  mkdir -p "$parent"
+  docker cp "$name:/src/$path" "$parent/" ||
+    echo "in-toolchain-image: could not copy $path out of the container" >&2
+done
+exit "$status"
