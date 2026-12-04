@@ -16,7 +16,8 @@
 #   - A push to main (CI_PUBLISH=true): ci-images runs on the release runner
 #     and publishes each image, building and pushing it only when main has
 #     not published that hash yet. Every consumer pulls the printed digest; a
-#     consumer that cannot pull it fails rather than rebuild.
+#     consumer that cannot pull it, or gets no digest, builds the image on
+#     its own runner (DS-9239) rather than fail.
 #   - Any other event (a pull request, the schedule, a dispatch): ci-images
 #     resolves <hash>-main to a digest. When main published the same content,
 #     every consumer pulls it by digest; when it did not, or the registry
@@ -188,12 +189,27 @@ main_repo() {
 # private_config points DOCKER_CONFIG at a new directory removed on exit, so
 # a login reaches no other job and the host's credentials are never read.
 # The CLI plugins, buildx among them, stay reachable.
+#
+# #2243 Codex round 3 P1-1: pull_ref runs inside an if, where errexit is off,
+# so a failed mktemp must not leave DOCKER_CONFIG empty (Docker would read the
+# runner's config). make_private_config creates the directory and reports
+# failure; a caller runs it, checking its status, before private_config.
+private_cfg=""
+make_private_config() {
+  [ -z "$private_cfg" ] || return 0
+  local plugins=${DOCKER_CONFIG:-${HOME:-/nonexistent}/.docker}/cli-plugins dir
+  if ! dir=$(mktemp -d 2>/dev/null) || [ -z "$dir" ] || [ ! -d "$dir" ]; then
+    echo "==> cannot create a private Docker config" >&2
+    return 1
+  fi
+  private_cfg=$dir
+  cleanup+=("$private_cfg")
+  [ ! -d "$plugins" ] || ln -s "$plugins" "$private_cfg/cli-plugins" || true
+}
 private_config() {
-  local plugins=${DOCKER_CONFIG:-${HOME:-/nonexistent}/.docker}/cli-plugins
-  DOCKER_CONFIG=$(mktemp -d)
+  make_private_config || return 1
+  DOCKER_CONFIG=$private_cfg
   export DOCKER_CONFIG
-  cleanup+=("$DOCKER_CONFIG")
-  [ ! -d "$plugins" ] || ln -s "$plugins" "$DOCKER_CONFIG/cli-plugins"
 }
 
 # push_login logs in to host $1 to push: the release runner's credential on
@@ -547,7 +563,7 @@ publish() {
     warn "publish: RELEASE_REGISTRY ($host) is not the forge's registry ($(registry_host)), which pull requests resolve against: they will not find this image and build their own"
   fi
   scheme=$(registry_scheme "$host")
-  private_config
+  private_config || die "cannot create a private Docker config for the push"
   push_login "$host"
   remote_digest "$target" "$scheme" "$user" "$token" || rc=$?
   if [ "$rc" -eq 0 ]; then
@@ -601,6 +617,58 @@ resolve() {
 }
 
 # hold_name prints a hold's name for family $1, unique to this job.
+# #2299: the in-network registry of the self-hosted docker pool, from the
+# CI_IMAGE_REGISTRY secret (host[:port][/path]). It is never printed: every
+# message names the image as go-xkms-ci-<family>:<hash> alone.
+pool_registry() {
+  local reg=${CI_IMAGE_REGISTRY:-}
+  reg=${reg%/}
+  [ -n "$reg" ] || die "CI_IMAGE_REGISTRY is empty: the pool registry secret is not in the job's environment"
+  [[ $reg =~ ^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$ ]] || die "CI_IMAGE_REGISTRY does not name a registry"
+  # #2302 Codex round 4: Docker reads a single-label first component as a
+  # Docker Hub namespace, so the pool host has a dot or a port, or is
+  # localhost, as lan_ref requires.
+  local host=${reg%%/*}
+  [[ $host == *[.:]* || $host == localhost ]] || die "CI_IMAGE_REGISTRY is a single-label name: Docker would read it as a Docker Hub namespace"
+  printf '%s\n' "$reg"
+}
+
+# pool toolchain|it: on a same-repo pull request whose content main has not
+# published, ci-images builds the image once on the pool, always (an image
+# already under the tag is never reused), pushes
+# <CI_IMAGE_REGISTRY>/go-xkms-ci-<family>:<hash>, and prints the digest of
+# the image this run pushed as
+# go-xkms-ci-<family>@<digest> with no registry in it: a job output that
+# holds a secret is dropped, so each consumer's `use` adds the registry back.
+pool() {
+  [ $# -eq 1 ] || die "usage: pool toolchain|it"
+  check_family "$1"
+  [ "${CI_POOL:-}" = true ] || die "pool runs on a same-repo pull request alone, and CI_POOL is not true"
+  local family=$1 tag reg name label target digest="" d
+  tag=$(content_tag "$family")
+  reg=$(pool_registry)
+  name=go-xkms-ci-$family
+  label=$name:${tag##*:}
+  target=$reg/$label
+  # The pool registry is read and written anonymously: a private client
+  # config keeps the runner's stored credentials and helpers out of it.
+  private_config || die "cannot create a private Docker config for the pool registry"
+  # #2302 Codex round 5: the content tag is predictable and anyone who can
+  # write the pool registry can pre-populate it, so a tag already there is
+  # never trusted: this run always builds and pushes, and the digest printed
+  # is the one of the image it pushed.
+  echo "==> building $label on the pool and pushing it" >&2
+  build_local "$family" "$tag"
+  docker tag "$tag" "$target" || die "cannot tag $tag as the pool image $label"
+  docker push "$target" >&2 || die "the pool registry refused the push of $label"
+  while IFS= read -r d; do
+    case $d in "$reg/$name@"*) digest=${d#"$reg/$name@"} ;; esac
+  done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "the pool image $label has no digest"
+  echo "==> pool image $label is $digest" >&2
+  printf '%s@%s\n' "$name" "$digest"
+}
+
 hold_name() {
   local prefix=${CI_STACK_PREFIX:-} run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-1}
   [[ $prefix =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "CI_STACK_PREFIX does not name this repository's CI resources"
@@ -612,16 +680,45 @@ hold_name() {
 # pull_ref pulls digest reference $1 from main's namespace in this run's
 # registry, with the run's token on GHCR and anonymously on the forge
 # (read_login), and holds it as $2, in at most $attempts attempts.
-pull_ref() {
-  local ref=$1 hold=$2 host repos backoff=${CI_REGISTRY_BACKOFF:-10} n
+# check_main_ref dies unless $1 is a digest reference under the publishing
+# namespace of this run's registry. use calls it before the CI_IMAGE_REGISTRY
+# path too, so a LAN hit is no way around it (#2243, Codex round 2 P1-1).
+check_main_ref() {
+  local ref=$1 host owner
   check_ref "$ref"
-  [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
-  host=$(registry_host)
+  host=$(registry_host) || exit 1
   [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
+  owner=$(registry_owner) || exit 1
+  [[ $ref == "$host/$owner/"* ]] || die "'$ref' is not under $host/$owner/, where main publishes"
+}
+
+pull_ref() {
+  local ref=$1 hold=$2 host repos
+  check_main_ref "$ref"
+  host=$(registry_host) || exit 1
   repos=$host/$(registry_owner)/
   [[ $ref == "$repos"* ]] || die "'$ref' is not under $repos, where main publishes"
+  # make_private_config is checked first, so private_config cannot fail here.
+  make_private_config || return 1
   private_config
   read_login "$host"
+  pull_hold "$ref" "$hold"
+}
+
+# #2299: the pool image ci-images pushed on a same-repo pull request; the
+# pool runners reach the pool registry with no login.
+pull_pool() {
+  local ref=$1 hold=$2
+  check_ref "$ref"
+  [[ $ref == "$(pool_registry)/go-xkms-ci-"* ]] || die "the reference is not a pool image"
+  make_private_config || die "cannot create a private Docker config for the pool pull"
+  private_config
+  pull_hold "$ref" "$hold"
+}
+
+pull_hold() {
+  local ref=$1 hold=$2 backoff=${CI_REGISTRY_BACKOFF:-10} n
+  [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
   for ((n = 1; n <= attempts; n++)); do
     if docker pull --quiet "$ref" >/dev/null; then
       docker rm -f "$hold" >/dev/null 2>&1 || true
@@ -636,7 +733,8 @@ pull_ref() {
     echo "==> pull of $ref failed (attempt $n of $attempts); retrying" >&2
     sleep $((n * backoff))
   done
-  die "cannot pull $ref after $attempts attempts; a consumer never rebuilds an image main published"
+  # DS-9239: the caller falls back to a build on this runner.
+  return 1
 }
 
 # hold_local builds or reuses family $1's image on this runner, holds it as
@@ -660,21 +758,159 @@ hold_local() {
   die "$tag was removed before $hold could hold it"
 }
 
+# CI_IMAGE_REGISTRY (#2243, ruling 752): a LAN registry, plain HTTP and no
+# auth, that the runner env of some pools sets. `use` pulls
+# <CI_IMAGE_REGISTRY>/<content tag> before anything else and tags it to the
+# local content tag, so a pulled image is the one the build would make. A
+# miss builds (or pulls main's) as without it, then pushes. No credential is
+# used. The probe, the pull and the push are bounded (CI_IMAGE_TIMEOUT
+# seconds, default 900, for the transfers), and none of them fails the job.
+# lan_pull returns 0 on a hit, 2 on a miss, 1 when the registry is not used.
+lan_ref() {
+  local reg=${CI_IMAGE_REGISTRY:-}
+  [[ $reg =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$ ]] || return 1
+  # #2243 round 2 P1-3: Docker reads a single-label name as a Docker Hub
+  # namespace, so a registry host has a dot or a port, or is localhost.
+  [[ $reg == *[.:]* || $reg == localhost ]] || return 1
+  printf '%s/%s\n' "$reg" "$(content_tag "$1")"
+}
+
+lan_timeout() {
+  local t=${CI_IMAGE_TIMEOUT:-900}
+  [[ $t =~ ^[1-9][0-9]*$ ]] || t=900
+  printf '%s\n' "$t"
+}
+
+# lan_config: an empty private Docker config for the CI_IMAGE_REGISTRY pull
+# and push (no auth, so no credential of the runner's or the run's is ever
+# offered to it: #2243 Codex P1-2), made once, removed at exit. Only the
+# runner's CLI plugins are linked in.
+lan_cfg=""
+lan_config() {
+  [ -z "$lan_cfg" ] || return 0
+  local plugins=${DOCKER_CONFIG:-${HOME:-/nonexistent}/.docker}/cli-plugins
+  local dir
+  # #2243 round 2 P1-2: with no private dir, DOCKER_CONFIG would be empty and
+  # Docker would read the runner's credentials; the caller skips the LAN.
+  if ! dir=$(mktemp -d 2>/dev/null) || [ -z "$dir" ] || [ ! -d "$dir" ]; then
+    echo "==> cannot create a private Docker config for CI_IMAGE_REGISTRY; not used" >&2
+    return 1
+  fi
+  lan_cfg=$dir
+  cleanup+=("$lan_cfg")
+  [ ! -d "$plugins" ] || ln -s "$plugins" "$lan_cfg/cli-plugins" || true
+}
+
+# lan_pull <family> <hold> [ref]: 0 on a hit held, 1 when the registry is not
+# used, 2 on a miss. The hit must be the digest of the ref (#2243 Codex
+# P1-1); any other image is a miss, and its pulled name is dropped. With no
+# digest ref the registry is not used: nothing vouches for what it serves.
+lan_pull() {
+  local family=$1 hold=$2 ref=${3:-} lanref tag digest id want=""
+  [[ $ref != *@sha256:* ]] || want=${ref##*@}
+  if [[ ${CI_IMAGE_REGISTRY} =~ ^[A-Za-z0-9-]+$ && ${CI_IMAGE_REGISTRY} != localhost ]]; then
+    echo "::warning::ci-registry: CI_IMAGE_REGISTRY is a single-label name, which Docker reads as a Docker Hub namespace; not used" >&2
+    return 1
+  fi
+  if ! lanref=$(lan_ref "$family"); then
+    echo "==> CI_IMAGE_REGISTRY is not a host[:port]; not used" >&2
+    return 1
+  fi
+  # #2243 Codex: the LAN registry is unauthenticated HTTP, so the digest it
+  # serves proves nothing; a hit is taken only when it matches main's digest
+  # read from the forge. Without that digest the job pulls from the forge or
+  # builds on this runner.
+  [ -n "$want" ] || { echo "==> no digest of main's for $family; $CI_IMAGE_REGISTRY not used" >&2; return 1; }
+  if ! curl -fsS --max-time 5 -o /dev/null "http://${CI_IMAGE_REGISTRY}/v2/" 2>/dev/null; then
+    echo "==> CI_IMAGE_REGISTRY does not answer; not used" >&2
+    return 1
+  fi
+  tag=${lanref#"$CI_IMAGE_REGISTRY"/}
+  lan_config || return 1
+  [ -n "$lan_cfg" ] || return 1
+  timeout "$(lan_timeout)" env DOCKER_CONFIG="$lan_cfg" docker pull --quiet "$lanref" >/dev/null 2>&1 || return 2
+  digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$lanref" 2>/dev/null |
+    while IFS= read -r d; do [[ $d != "${lanref%:*}@"* ]] || { echo "${d##*@}"; break; }; done)
+  if [ "$digest" != "$want" ]; then
+    echo "==> $lanref is ${digest:-of no digest}, not the digest of $ref; not used" >&2
+    docker image rm "$lanref" >/dev/null 2>&1 || true
+    return 2
+  fi
+  # #2243 Codex round 3 P1-2: the tags are mutable (a concurrent lan_push or a
+  # rebuild can move them); the image ID is read once, from the checked
+  # digest, and every later step names that ID.
+  [ -n "$digest" ] || { echo "==> $lanref has no digest; not used" >&2; return 2; }
+  id=$(docker image inspect -f '{{.Id}}' "${lanref%:*}@$digest" 2>/dev/null) || return 2
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || return 2
+  docker tag "$id" "$tag" || return 2
+  docker rm -f "$hold" >/dev/null 2>&1 || true
+  docker create --pull never --name "$hold" "$id" true >/dev/null || return 2
+  image=$id
+  echo "==> pulled $lanref $digest" >&2
+  echo "==> $hold holds $tag ($id) until the job's teardown" >&2
+}
+
+lan_push() {
+  local family=$1 src=$2 lanref what="built"
+  lanref=$(lan_ref "$family") || return 0
+  [ "$src" = "${lanref#"$CI_IMAGE_REGISTRY"/}" ] || what="pulled from the forge"
+  if ! lan_config || [ -z "$lan_cfg" ]; then
+    echo "==> miss, $what, push failed" >&2
+    return 0
+  fi
+  if docker tag "$src" "$lanref" && timeout "$(lan_timeout)" env DOCKER_CONFIG="$lan_cfg" docker push "$lanref" >/dev/null 2>&1; then
+    echo "==> miss, $what and pushed $lanref" >&2
+  else
+    echo "==> miss, $what, push failed" >&2
+  fi
+  return 0
+}
+
 use() {
   [ $# -eq 2 ] || die "usage: use toolchain|it <ref>"
   check_family "$1"
-  local family=$1 ref=$2 hold var=TOOLCHAIN
+  local family=$1 ref=$2 hold var=TOOLCHAIN lan_rc=1
   [ "$family" = toolchain ] || var=IT
   hold=$(hold_name "$family")
   image=""
-  if [ -n "$ref" ]; then
-    pull_ref "$ref" "$hold"
+  # #2299: ci-images outputs a pool image with no registry in it (a job
+  # output that holds a secret is dropped); the secret supplies it here.
+  if [ -n "$ref" ] && [ "${CI_POOL:-}" = true ] && [[ $ref == "go-xkms-ci-$family@"* ]]; then
+    # Codex round 3 on #2302: the pool registry is on the LAN; a hosted
+    # runner's pull would time out, so name the workflow fault at once.
+    [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] ||
+      die "a pool image reference on a GitHub-hosted runner, which cannot reach the pool registry: ci-images hands one only when preflight puts every consumer on the pool"
+    ref=$(pool_registry)/$ref
+    pull_pool "$ref" "$hold" ||
+      die "cannot pull the pool $family image after $attempts attempts; a consumer never rebuilds the image ci-images built on the pool"
     image=$ref
-  elif [ "${CI_PUBLISH:-}" = true ]; then
-    die "no $family image reference on a push to main: a consumer runs the image ci-images published and never builds its own"
-  else
-    echo "==> no $family image of main's for this content; building it on this runner, with no push" >&2
-    hold_local "$family" "$hold"
+    printf '%s_IMAGE=%s\n%s_HOLD=%s\n' "$var" "$image" "$var" "$hold"
+    return 0
+  fi
+  if [ -z "$ref" ] && [ "${CI_PUBLISH:-}" != true ] && [ "${CI_POOL:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+    die "no $family image reference on a same-repo pull request: ci-images builds it once on the pool, and a consumer never builds its own"
+  fi
+  if [ -z "$ref" ] && [ "${CI_PUBLISH:-}" = true ]; then
+    # DS-9239: a missing reference never turns the job red.
+    echo "::warning::ci-registry: no $family image reference on a push to main; building it on this runner" >&2
+  fi
+  [ -z "$ref" ] || check_main_ref "$ref"
+  # #2243: CI_IMAGE_REGISTRY comes before the forge pull and the build.
+  if [ -n "${CI_IMAGE_REGISTRY:-}" ]; then
+    lan_pull "$family" "$hold" "$ref" && lan_rc=0 || lan_rc=$?
+  fi
+  if [ "$lan_rc" -ne 0 ]; then
+    if [ -n "$ref" ] && pull_ref "$ref" "$hold"; then
+      image=$ref
+    elif [ -n "$ref" ]; then
+      echo "==> cannot pull $ref; building it on this runner" >&2
+      ref=""
+      hold_local "$family" "$hold"
+    else
+      echo "==> no $family image of main's for this content; building it on this runner" >&2
+      hold_local "$family" "$hold"
+    fi
+    [ "$lan_rc" -ne 2 ] || lan_push "$family" "${ref:-$(content_tag "$family")}"
   fi
   printf '%s_IMAGE=%s\n%s_HOLD=%s\n' "$var" "$image" "$var" "$hold"
 }
@@ -815,12 +1051,13 @@ retain() {
 }
 
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|use|release|retain|handoff ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff ..."
   local cmd=$1
   shift
   case $cmd in
     publish) publish "$@" ;;
     resolve) resolve "$@" ;;
+    pool) pool "$@" ;;
     use) use "$@" ;;
     release) release "$@" ;;
     retain) retain "$@" ;;
