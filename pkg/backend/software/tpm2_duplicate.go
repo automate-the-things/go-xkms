@@ -32,7 +32,7 @@ import (
 
 // tpm2DuplicateMetaKey matches the tpm2 backend's WrappedKeyMaterial
 // metadata marker for a duplication blob.
-const tpm2DuplicateMetaKey = "tpm2_duplicate_blob"
+const tpm2DuplicateMetaKey = "tpm2_duplicate_blob" // gitleaks:allow (a metadata marker name, not a secret)
 
 // exportTPM2Duplicate wraps an asymmetric private key as a TCG duplication
 // blob for the TPM storage parent named in dstParams.ImportToken (its
