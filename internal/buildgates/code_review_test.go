@@ -17,7 +17,7 @@ func TestCITemplateV151Note(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.(5[1-9]|[6-9][0-9]) `),
+		regexp.MustCompile(`\A# ci-template: v1\.(5[1-9]|[6-9][0-9])(\.[0-9]+)? `),
 		regexp.MustCompile(`(?m)^# v1\.51 \(handbook c4de1f7d, #86\): `),
 	} {
 		if !want.Match(ci) {
@@ -41,7 +41,7 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.81 \(go-xkms\) on v1\.77 runner selection, v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.81\.1 — canonical CI for all first-party Go repos\.\n# v1\.81\.1 \(`),
 		regexp.MustCompile(`(?m)^# v1\.81 \(`),
 		regexp.MustCompile(`(?m)^# v1\.80 \(`),
 		regexp.MustCompile(`(?m)^# v1\.77 \(`),
