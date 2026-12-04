@@ -2431,10 +2431,13 @@ jobs:
   # union is that list, so no package can drop out of the total. Each
   # package's blocks come only from its own tests (no -coverpkg), so the
   # merged total is the number the single job computed. It also runs the
-  # advisory per-package report (#704), as make coverage did.
+  # advisory per-package report (#704), as make coverage did. It runs
+  # GitHub-hosted, as image-build does: the shard profiles come back through
+  # actions/download-artifact, which a pool job may not run (ruling 862, the
+  # LAN-proxy build gate). On Gitea its artifacts are served on the LAN.
   coverage-total:
     name: Devcontainer coverage total [merge, threshold]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, image-build, coverage]
     if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
     timeout-minutes: 60
@@ -2472,7 +2475,17 @@ jobs:
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
-      - name: Download the shard coverprofiles
+      # Two steps, one per forge, so neither can download on the pool.
+      - name: Download the shard coverprofiles (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+          path: build/coverage/shards
+
+      - name: Download the shard coverprofiles (Gitea, LAN)
+        if: github.server_url != 'https://github.com'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: coverage-shard-*
