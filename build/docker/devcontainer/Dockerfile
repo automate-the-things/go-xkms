@@ -46,12 +46,21 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+# grpcurl is built from source with the image's Go and a current grpc: its
+# release binaries (Go 1.21, grpc v1.57) failed the trivy publish gate
+# (DS-11341). The chain retries 3 times: one proxy.golang.org reset otherwise
+# fails an on-runner build.
 RUN . /tmp/tool-pins.sh && \
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION} && \
-    go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
-    go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOBUF_GO_VERSION} && \
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+    for attempt in 1 2 3; do \
+        go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION} && \
+        go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
+        go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
+        go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOBUF_GO_VERSION} && \
+        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} && \
+        go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} && break; \
+        [ "$attempt" -lt 3 ] || exit 1; \
+        echo "tools: go install attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done
 # gosec is built against XTOOLS_VERSION: the x/tools its own go.mod names
 # cannot read the export data Go 1.27 writes, so every import fails to
 # type-check. A throwaway module carries the upgraded requirement. The
@@ -74,11 +83,9 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) trivy_arch=64bit; trivy_sum=${TRIVY_SHA256_LINUX_AMD64}; \
-               grpcurl_arch=linux_x86_64; grpcurl_sum=${GRPCURL_SHA256_LINUX_AMD64}; \
                node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64}; \
                shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
         arm64) trivy_arch=ARM64; trivy_sum=${TRIVY_SHA256_LINUX_ARM64}; \
-               grpcurl_arch=linux_arm64; grpcurl_sum=${GRPCURL_SHA256_LINUX_ARM64}; \
                node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64}; \
                shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
         *) echo "no tool pins for architecture ${TARGETARCH}" >&2; exit 1 ;; \
@@ -88,10 +95,6 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
     echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
     tar -xzf "${trivy_tgz}" -C /out trivy && \
-    grpcurl_tgz="grpcurl_${GRPCURL_VERSION}_${grpcurl_arch}.tar.gz" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${grpcurl_tgz}" "https://github.com/fullstorydev/grpcurl/releases/download/v${GRPCURL_VERSION}/${grpcurl_tgz}" && \
-    echo "${grpcurl_sum}  ${grpcurl_tgz}" | sha256sum -c - && \
-    tar -xzf "${grpcurl_tgz}" -C /out grpcurl && \
     node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
@@ -100,7 +103,7 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
-    rm -f "${trivy_tgz}" "${grpcurl_tgz}" "${node_txz}" "${shellcheck_txz}"
+    rm -f "${trivy_tgz}" "${node_txz}" "${shellcheck_txz}"
 
 # ---------------------------------------------------------------------------
 # native: the libraries and tools built from source, staged for COPY.
@@ -318,7 +321,9 @@ RUN --mount=type=secret,id=gomodauth \
     else \
         echo "modules: no gomodauth secret; resolving through GO_BUILD_PROXY"; \
     fi && \
-    for m in . sdk/go xkey web/desktop; do (cd "$m" && go mod download) || exit 1; done && \
+    for m in . sdk/go xkey web/desktop; do \
+        (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
+    done && \
     wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
     GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
     rm -rf /tmp/wails
