@@ -14,15 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// simulatorIOTimeout bounds every read and write on a TCP connection to the
-// TPM simulator. A simulator that accepts a connection but never answers
-// (swtpm still serving another client, or wedged) must fail the test that
-// talks to it, not hang the test binary until the CI step is killed: the
-// nightly Integration job's step timeout (60 min) fires before go test's own
-// -timeout 30m alarm can print a goroutine dump, so an unbounded read left
-// the log ending at the last PASS line with nothing to say where it stopped.
-var simulatorIOTimeout = 2 * time.Minute
-
 // TestSimulatorStallIsBounded points both simulator dialers of this package
 // at a listener that accepts and swallows commands but never responds, and
 // requires a TPM command over each to return an error within a bounded time.
