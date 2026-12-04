@@ -571,13 +571,27 @@ func TestTenantCAKeyProviderOptions_NotOptedIn(t *testing.T) {
 
 func TestTenantCAKeyProviderOptions(t *testing.T) {
 	s := &Server{config: &config.Config{CA: ca.DefaultMultiIdentityCAConfigWithIntermediate()}}
-	withTenantLoginCAKeys()(s)
 	if opts := s.tenantCAKeyProviderOptions(); len(opts) != 1 {
 		t.Fatalf("tenantCAKeyProviderOptions() returned %d options, want 1", len(opts))
+	}
+	if s.tenantCAKeys == nil {
+		t.Fatal("tenantCAKeyProviderOptions() did not install the factory")
 	}
 	// No backend is loaded yet: the factory refuses until one is.
 	if _, err := s.tenantCAKeyBackend(); err == nil {
 		t.Fatal("tenantCAKeyBackend() resolved a backend on a server with none")
+	}
+	if s.releaseLoginCAKeyNames != nil {
+		s.releaseLoginCAKeyNames()
+	}
+
+	// Without the cluster CA the node keeps its own certificate provider.
+	noCA := &Server{config: &config.Config{}}
+	if opts := noCA.tenantCAKeyProviderOptions(); len(opts) != 0 {
+		t.Fatalf("tenantCAKeyProviderOptions() without the cluster CA returned %d options, want 0", len(opts))
+	}
+	if noCA.tenantCAKeys != nil {
+		t.Fatal("tenantCAKeyProviderOptions() installed the factory without the cluster CA")
 	}
 }
 
