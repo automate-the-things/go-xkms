@@ -113,7 +113,7 @@ phone the message, not a digest (`NewBackendSSHSigner`,
 `algorithm` is the SSH signature algorithm to sign with
 (`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
 When it is omitted or empty, an RSA key signs with `rsa-sha2-512`
-(`DefaultRSASignatureAlgorithm`, `sdk/go/client/ssh/algorithm.go`) and any
+(`DefaultRSASignatureAlgorithm`, `sdk/go/client/ssh/algorithm.go:79`) and any
 other key with its type's only algorithm (the signer's plain `Sign`).
 When it is set, the key must be able to sign with it: an RSA key accepts
 `rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
@@ -123,7 +123,7 @@ refused when the FIPS 140-3 module is enabled and, outside FIPS mode, unless
 `crypto.allow_weak_hashes` is true (`CheckSignatureAlgorithm`,
 `sdk/go/client/ssh/algorithm.go:59-75`). A set algorithm is never replaced
 by the default: a request the key or its backend cannot honour fails instead
-(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-109`).
+(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:86-120`).
 
 #### Recognising an algorithm refusal
 

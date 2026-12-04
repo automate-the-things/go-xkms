@@ -61,9 +61,13 @@ xkmsctl ssh keys delete --name laptop
 |---|---|---|
 | `--name` | — | Key name (required). |
 | `--data` | `xkmsctl-ssh-sign` | Data to sign (raw bytes of this string — no hashing applied by the CLI). |
+| `--algorithm` | — | SSH signature algorithm (`rsa-sha2-256`, `rsa-sha2-512`, `ssh-rsa`, or the key's own type such as `ssh-ed25519`). Empty signs an RSA key with `rsa-sha2-512` and any other key with its own algorithm. |
+
+The command prints `Format: <algorithm>` and `Signature: <base64 blob>` (`runXkmsctlSSHSign`, `cmd/xkmsctl/ssh.go:413-441`). An algorithm the key cannot use, or `ssh-rsa` when FIPS mode or the weak-hash policy (`crypto.allow_weak_hashes`) refuses SHA-1, exits non-zero with `sdk/ssh: signature algorithm <algorithm> is not usable with a <key type> key`; the CLI never falls back to another algorithm.
 
 ```bash
 xkmsctl ssh keys sign --name laptop --data "prove it"
+xkmsctl ssh keys sign --name build-rsa --algorithm rsa-sha2-256
 ```
 
 ### `import`
