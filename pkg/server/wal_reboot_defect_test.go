@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbsdkstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/require"
 
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
@@ -79,9 +80,11 @@ func walRebootExpectDefect(t *testing.T, repro string, scenario func(testing.TB)
 	t.Logf("encfs defect still reproduces: %s", strings.Join(obs.msgs, "; "))
 }
 
-func TestWALRebootDefect_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
-	walRebootExpectDefect(t, "TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop",
-		walRebootUnsyncedScenario)
+// (1b) Acknowledged but unsynced writes survive an unclean stop. go-qrdb
+// fixed this defect at the pinned version (row 2252), so its guard is gone
+// and the reproduction runs here in the default tag set.
+func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
+	walRebootUnsyncedScenario(t)
 }
 
 func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
@@ -217,12 +220,12 @@ func newWALRebootTestKEK(t testing.TB) *qrdbsdk.StorageBarrier {
 	return barrier
 }
 
-func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdk.PebbleStorage, error) {
+func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdkstorage.PebbleStorage, error) {
 	t.Helper()
-	cfg := qrdbsdk.TestPebbleConfig(dir)
+	cfg := qrdbsdkstorage.TestPebbleConfig(dir)
 	cfg.SyncWrites = true
-	cfg.FS = qrdbsdk.EncryptedPebbleConfig(dir, kek).FS
-	return qrdbsdk.NewPebbleStorage(cfg)
+	cfg.FS = qrdbsdkstorage.EncryptedPebbleConfig(dir, kek).FS
+	return qrdbsdkstorage.NewPebbleStorage(cfg)
 }
 
 func walRebootReadWAL(t testing.TB, dir string) (string, []byte) {
