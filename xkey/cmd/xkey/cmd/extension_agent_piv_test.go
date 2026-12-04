@@ -254,6 +254,9 @@ func withFilePIVStorage(t *testing.T) string {
 	cfg.PIV.Backend = string(PIVBackendSoftware)
 	cfg.PIV.Storage = string(PIVStorageTypeFile)
 	cfg.PIV.StoragePath = dir
+	// The software backend needs no TPM; a TPM device in the default
+	// config fails on hosts without one (DS-11413).
+	cfg.TPM.Device = ""
 	loadedConfig = cfg
 
 	t.Cleanup(func() { loadedConfig = previous })

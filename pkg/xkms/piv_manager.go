@@ -45,6 +45,10 @@ var (
 	// ErrPIVInvalidAlgorithm is returned when an invalid algorithm is specified.
 	ErrPIVInvalidAlgorithm = errors.New("piv: invalid algorithm")
 
+	// ErrPIVNoSigner is returned when a key generator reports success but
+	// returns no signer.
+	ErrPIVNoSigner = errors.New("piv: key generator returned no signer")
+
 	// ErrPIVInvalidSlot is returned when an invalid PIV slot is specified.
 	ErrPIVInvalidSlot = errors.New("piv: invalid slot")
 
