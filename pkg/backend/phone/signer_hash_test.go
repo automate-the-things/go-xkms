@@ -16,8 +16,11 @@ package phone
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -26,7 +29,57 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 )
+
+// TestPhoneSigner_SSHSendsMessage drives an ECDSA phone key through the SSH
+// backend signer with a mock that behaves as the phone app does (it hashes
+// the data it receives), and verifies the SSH signature against the key: a
+// signer that sent a digest would be hashed twice and fail to verify.
+func TestPhoneSigner_SSHSendsMessage(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+	var received [][]byte
+	sender := &mockSender{
+		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			raw, err := json.Marshal(req.Params)
+			if err != nil {
+				return nil, err
+			}
+			var params pairingproto.LocalSignParams
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, err
+			}
+			received = append(received, params.Data)
+			h := sha256.Sum256(params.Data)
+			sig, err := ecdsa.SignASN1(rand.Reader, key, h[:])
+			if err != nil {
+				return nil, err
+			}
+			return mockSuccessResponse(pairingproto.LocalSignResult{Signature: sig, Algorithm: params.Algorithm}), nil
+		},
+	}
+	b := newTestBackend(t, sender)
+	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
+
+	sshSigner, err := keys.NewBackendSSHSigner(signer)
+	if err != nil {
+		t.Fatalf("NewBackendSSHSigner: %v", err)
+	}
+	data := []byte("ssh session data")
+	sig, err := sshSigner.Sign(rand.Reader, data)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if len(received) != 1 || string(received[0]) != string(data) {
+		t.Fatalf("phone received %q, want the message %q", received, data)
+	}
+	if err := sshSigner.PublicKey().Verify(data, sig); err != nil {
+		t.Fatalf("ecdsa-sha2-nistp256 signature does not verify: %v", err)
+	}
+}
 
 // TestPhoneSigner_RefusesOtherHash checks that a phone key bound to one
 // signature algorithm (RS256) signs a digest of its own hash and refuses a
@@ -49,7 +102,10 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 				return nil, err
 			}
 			sent = append(sent, params.Algorithm)
-			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, params.Data)
+			// The phone app hashes the data it receives with the key's
+			// algorithm hash (SHA256withRSA for RS256) before it signs.
+			h := sha256.Sum256(params.Data)
+			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, h[:])
 			if err != nil {
 				return nil, err
 			}
@@ -72,9 +128,9 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 		t.Fatalf("SHA-512 digest: err = %v, want backend.ErrInvalidAlgorithm", err)
 	}
 
-	sshSigner, err := gossh.NewSignerFromSigner(signer)
+	sshSigner, err := keys.NewBackendSSHSigner(signer)
 	if err != nil {
-		t.Fatalf("NewSignerFromSigner: %v", err)
+		t.Fatalf("NewBackendSSHSigner: %v", err)
 	}
 	as := sshSigner.(gossh.AlgorithmSigner)
 	data := []byte("ssh session data")

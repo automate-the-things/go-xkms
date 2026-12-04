@@ -89,6 +89,7 @@ func newSSHCmd() *cobra.Command {
 	cmd.Flags().String("comment", "", "")
 	cmd.Flags().String("key-backend", "", "")
 	cmd.Flags().String("data", "xkmsctl-ssh-sign", "")
+	cmd.Flags().String("algorithm", "", "")
 	return cmd
 }
 
@@ -219,6 +220,50 @@ func TestSSHKeysLifecycle(t *testing.T) {
 	_ = getCmd2.Flags().Set("name", "deploy-key")
 	if err := runXkmsctlSSHGet(getCmd2, nil); err == nil {
 		t.Fatal("expected error getting a deleted key")
+	}
+}
+
+// TestRunXkmsctlSSHSign_Algorithm signs with an RSA key under each named
+// signature algorithm, and with none (the rsa-sha2-512 default), and checks
+// the reported format; the sign command registers the --algorithm flag.
+func TestRunXkmsctlSSHSign_Algorithm(t *testing.T) {
+	if sshKeysSignCmd.Flags().Lookup("algorithm") == nil {
+		t.Fatal("ssh keys sign has no --algorithm flag")
+	}
+	cfg := newSSHTestConfig(t)
+	withGlobalConfig(t, cfg)
+
+	genCmd := newSSHCmd()
+	_ = genCmd.Flags().Set("name", "rsa-key")
+	_ = genCmd.Flags().Set("type", "rsa")
+	_ = genCmd.Flags().Set("bits", "2048")
+	if err := runXkmsctlSSHGenerate(genCmd, nil); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+
+	for algorithm, want := range map[string]string{
+		"rsa-sha2-256": "rsa-sha2-256",
+		"rsa-sha2-512": "rsa-sha2-512",
+		"":             "rsa-sha2-512",
+	} {
+		signCmd := newSSHCmd()
+		_ = signCmd.Flags().Set("name", "rsa-key")
+		_ = signCmd.Flags().Set("algorithm", algorithm)
+		out := captureStdout(t, func() {
+			if err := runXkmsctlSSHSign(signCmd, nil); err != nil {
+				t.Fatalf("sign --algorithm %q: %v", algorithm, err)
+			}
+		})
+		if !strings.Contains(out, "Format: "+want+"\n") {
+			t.Errorf("sign --algorithm %q: output %q, want format %s", algorithm, out, want)
+		}
+	}
+
+	badCmd := newSSHCmd()
+	_ = badCmd.Flags().Set("name", "rsa-key")
+	_ = badCmd.Flags().Set("algorithm", "ssh-ed25519")
+	if err := runXkmsctlSSHSign(badCmd, nil); err == nil {
+		t.Fatal("sign --algorithm ssh-ed25519 on an RSA key: want an error")
 	}
 }
 

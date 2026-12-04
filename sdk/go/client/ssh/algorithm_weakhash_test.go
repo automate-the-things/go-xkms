@@ -52,48 +52,29 @@ func TestSignWithAlgorithm_SSHRSARefusedByDefaultWeakHashPolicy(t *testing.T) {
 	}
 }
 
-// An omitted algorithm on a software RSA key signs with the key's default,
-// ssh-rsa over SHA-1, so the weak-hash policy applies to it as it does to an
-// explicit ssh-rsa request.
-func TestSignWithAlgorithm_OmittedRSAAlgorithmRefusedByDefaultWeakHashPolicy(t *testing.T) {
-	setWeakHashPolicy(t, false)
-	signer := newSoftwareRSASigner(t)
+// An omitted algorithm on an RSA key signs with the defined default,
+// rsa-sha2-512, under either weak-hash policy: no request reaches SHA-1
+// unless it names ssh-rsa.
+func TestSignWithAlgorithm_OmittedRSAAlgorithmDefaultsToRSASHA2512(t *testing.T) {
+	for _, allowWeak := range []bool{false, true} {
+		setWeakHashPolicy(t, allowWeak)
+		signer := newSoftwareRSASigner(t)
+		data := []byte("data")
 
-	sig, err := sshclient.SignWithAlgorithm(signer, rand.Reader, []byte("data"), "")
-	var unsupported *sshclient.UnsupportedSignatureAlgorithmError
-	if !errors.As(err, &unsupported) {
-		t.Fatalf("omitted algorithm on an RSA key: sig = %v, err = %v (%T), want *UnsupportedSignatureAlgorithmError", sig, err, err)
-	}
-	if unsupported.Algorithm != gossh.KeyAlgoRSA || unsupported.KeyType != gossh.KeyAlgoRSA {
-		t.Fatalf("refusal = {%q, %q}, want {%q, %q}", unsupported.Algorithm, unsupported.KeyType, gossh.KeyAlgoRSA, gossh.KeyAlgoRSA)
-	}
-	if signer.calls != 0 {
-		t.Fatalf("omitted algorithm reached the signer %d times under the default policy", signer.calls)
+		sig, err := sshclient.SignWithAlgorithm(signer, rand.Reader, data, "")
+		if err != nil {
+			t.Fatalf("allow_weak_hashes=%v: omitted algorithm on an RSA key: %v", allowWeak, err)
+		}
+		if sig.Format != gossh.KeyAlgoRSASHA512 {
+			t.Fatalf("allow_weak_hashes=%v: format = %q, want %q", allowWeak, sig.Format, gossh.KeyAlgoRSASHA512)
+		}
+		if err := signer.PublicKey().Verify(data, sig); err != nil {
+			t.Fatalf("allow_weak_hashes=%v: verify: %v", allowWeak, err)
+		}
 	}
 }
 
-// Under the legacy policy the omitted algorithm keeps the key's default.
-func TestSignWithAlgorithm_OmittedRSAAlgorithmKeepsDefaultUnderLegacyPolicy(t *testing.T) {
-	if fips140.Enabled() {
-		t.Skip("ssh-rsa signs over SHA-1, which the FIPS 140-3 module refuses")
-	}
-	setWeakHashPolicy(t, true)
-	signer := newSoftwareRSASigner(t)
-
-	sig, err := sshclient.SignWithAlgorithm(signer, rand.Reader, []byte("data"), "")
-	if err != nil {
-		t.Fatalf("omitted algorithm under the legacy policy: %v", err)
-	}
-	if sig.Format != gossh.KeyAlgoRSA {
-		t.Fatalf("format = %q, want the key's default %q", sig.Format, gossh.KeyAlgoRSA)
-	}
-	if err := signer.PublicKey().Verify([]byte("data"), sig); err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-}
-
-// crypto.allow_weak_hashes: true is the documented legacy escape hatch: an
-// explicit ssh-rsa request then signs and verifies (outside FIPS mode).
+// Under the legacy policy an explicit ssh-rsa request is still honoured.
 func TestSignWithAlgorithm_SSHRSAPermittedByLegacyWeakHashPolicy(t *testing.T) {
 	if fips140.Enabled() {
 		t.Log("FIPS mode refuses ssh-rsa whatever the policy; covered by the FIPS test")
