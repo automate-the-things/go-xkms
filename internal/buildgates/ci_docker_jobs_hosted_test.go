@@ -33,8 +33,9 @@ var (
 	// 999 and 1024) routes by the preflight's runner_docker output on
 	// github.com: ubuntu-latest, or bigdiskDockerLabels when the preflight
 	// reports the hosted pool full, whatever the event. They replace the
-	// ruling 442 same-repository split. The coverage shards stay hosted.
-	poolJobs            = []string{"integration"}
+	// ruling 442 same-repository split. Since the 09665fc0 merge the coverage
+	// shards follow main's split coverage job's runner_docker routing too.
+	poolJobs            = []string{"coverage", "integration"}
 	bigdiskDockerLabels = []string{"self-hosted", "linux", "x64", "bigdisk-docker"}
 	hostedLabels        = []string{"ubuntu-latest"}
 	// otherForgeLabels is what both jobs select off github.com.
