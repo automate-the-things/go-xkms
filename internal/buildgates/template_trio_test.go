@@ -27,7 +27,7 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.70 ", []string{
+		{"ci.yml", "# ci-template: v1.80 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
