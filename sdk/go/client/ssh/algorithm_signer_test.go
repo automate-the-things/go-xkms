@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	gossh "golang.org/x/crypto/ssh"
 	googlegrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -33,6 +34,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -108,10 +110,32 @@ func remoteSignerClients(t *testing.T) map[string]sdkssh.Client {
 	_, rc, cleanup := newRESTFixture(t)
 	t.Cleanup(cleanup)
 	return map[string]sdkssh.Client{
-		"rest": rc,
-		"grpc": newGRPCSSHFixture(t),
-		"mcp":  newMCPSSHFixture(t),
+		"rest":     rc,
+		"grpc":     newGRPCSSHFixture(t),
+		"mcp":      newMCPSSHFixture(t),
+		"quic":     newQUICSSHFixture(t),
+		"embedded": newClient(t),
 	}
+}
+
+// newQUICSSHFixture serves the REST SSH handlers over HTTP/3 and returns a QUIC client to them.
+func newQUICSSHFixture(t *testing.T) sdkssh.Client {
+	t.Helper()
+	embedded := newClient(t)
+	handlers, err := rest.NewSSHHandlers(embedded, nil)
+	if err != nil {
+		t.Fatalf("NewSSHHandlers: %v", err)
+	}
+	r := chi.NewRouter()
+	handlers.Register(r)
+	serverTLS, clientTLS := newLoopbackTLS(t)
+	baseURL := startHTTP3(t, serverTLS, r)
+	client, err := sdkssh.NewQUIC(sdkssh.QUICOptions{BaseURL: baseURL, TLSConfig: clientTLS})
+	if err != nil {
+		t.Fatalf("NewQUIC: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }
 
 // TestRemoteSigners_RSAAuthenticatesToSHA2OnlyServer asserts each remote
@@ -201,6 +225,53 @@ func TestRemoteSigners_UnusableAlgorithmIsTypedError(t *testing.T) {
 				t.Fatalf("expected *UnsupportedSignatureAlgorithmError, got %T: %v", err, err)
 			}
 			if unsupported.Algorithm != gossh.KeyAlgoED25519 {
+				t.Errorf("error algorithm = %q", unsupported.Algorithm)
+			}
+		})
+	}
+}
+
+func TestRemoteSigners_Ed25519RefusesRSASHA2(t *testing.T) {
+	for transport, client := range remoteSignerClients(t) {
+		t.Run(transport, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			genned, err := client.Keys().Generate(ctx, sdkssh.GenerateRequest{
+				Scope: "user", Owner: "alice", Name: "ed25519-" + transport, Algorithm: "ed25519",
+			})
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			signer, err := client.Keys().Signer(ctx, sdkssh.GetKeyRequest{
+				Scope: "user", Owner: "alice", Name: genned.Name,
+			})
+			if err != nil {
+				t.Fatalf("Signer: %v", err)
+			}
+			algSigner, ok := signer.(gossh.AlgorithmSigner)
+			if !ok {
+				t.Fatalf("%s signer %T does not implement ssh.AlgorithmSigner", transport, signer)
+			}
+			data := []byte("data")
+			sig, err := algSigner.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoED25519)
+			if err != nil {
+				t.Fatalf("SignWithAlgorithm(%s): %v", gossh.KeyAlgoED25519, err)
+			}
+			if sig.Format != gossh.KeyAlgoED25519 {
+				t.Errorf("format = %q", sig.Format)
+			}
+			if err := signer.PublicKey().Verify(data, sig); err != nil {
+				t.Errorf("signature does not verify: %v", err)
+			}
+			sig, err = algSigner.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA256)
+			if sig != nil {
+				t.Errorf("unusable algorithm returned a signature with format %q", sig.Format)
+			}
+			var unsupported *sdkssh.UnsupportedSignatureAlgorithmError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("expected *UnsupportedSignatureAlgorithmError, got %T: %v", err, err)
+			}
+			if unsupported.Algorithm != gossh.KeyAlgoRSASHA256 {
 				t.Errorf("error algorithm = %q", unsupported.Algorithm)
 			}
 		})
