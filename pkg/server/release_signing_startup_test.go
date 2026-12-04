@@ -14,7 +14,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,7 +40,9 @@ func TestNew_ServesReleaseSigning(t *testing.T) {
 	// RBAC is the route gate's concern; this test exercises the store wiring.
 	svc.SetAuthorizer(nil)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	// The key is generated as its own tenant: a caller with no identity is
+	// the system tenant and may not name another tenant's key.
+	_, err = svc.GenerateKey(releasesigningtest.Context(releasesigningtest.Tenant), &transport.GenerateKeyRequest{
 		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing",
 		Algorithm: "ecdsa", Curve: "P-256", TenantID: releasesigningtest.Tenant,
 	})

@@ -110,17 +110,18 @@ func New(t testing.TB, keyTenant string, perms ...string) *Fixture {
 	appraiser, err := appraisal.NewAppraiser(store, appraisal.WithSigningKeySource(svc))
 	require.NoError(t, err)
 	svc.SetAttestationAppraiser(appraiser)
+	// The key is generated as its own tenant: a caller with no identity is
+	// the system tenant and may not name another tenant's key.
+	resp, err := svc.GenerateKey(Context(keyTenant), &transport.GenerateKeyRequest{
+		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing",
+		Algorithm: "ecdsa", Curve: "P-256", TenantID: keyTenant,
+	})
+	require.NoError(t, err)
 	g := grants{}
 	for _, p := range perms {
 		g[p] = true
 	}
 	svc.SetAuthorizer(auth.NewAuthorizer(g))
-
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
-		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing",
-		Algorithm: "ecdsa", Curve: "P-256", TenantID: keyTenant,
-	})
-	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
 	require.NotNil(t, block)
 	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
