@@ -74,7 +74,7 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
     for attempt in 1 2 3; do \
-        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} golang.org/x/net@v0.62.0 && break; \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@v0.62.0 && break; \
         [ "$attempt" -lt 3 ] || exit 1; \
         echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
     done && \

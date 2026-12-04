@@ -24,6 +24,9 @@ PROTOC_GEN_GO_GRPC_VERSION=v1.6.2
 # binaries carry the grpc and Go releases they were built with.
 GRPCURL_VERSION=1.9.4
 GRPCURL_GRPC_VERSION=v1.85.0
+# go-jose 4.1.4, which grpcurl's go.mod names, carries a HIGH finding fixed
+# in 4.1.6 that Trivy refuses in the toolchain image (DS-11403).
+GRPCURL_GO_JOSE_VERSION=v4.1.6
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
