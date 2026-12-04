@@ -85,7 +85,32 @@ func nightlyIntegrationProblems(ci, nightly []byte) []string {
 			problems = append(problems, "nightly.yml integration-test still runs a bare `make integration-test`")
 		}
 	}
+	problems = append(problems, nightlyIntegrationRunnerProblems(nightly)...)
 	slices.Sort(problems)
+	return problems
+}
+
+// nightlyIntegrationRunnerProblems: on GitHub the nightly integration job
+// takes bigdisk-docker, as ci.yml's runner_integration does (Tenant order
+// 2026-11-27 17:18Z, #2434): a hosted runner's disk is too small for the
+// integration image build.
+func nightlyIntegrationRunnerProblems(nightly []byte) []string {
+	var wf struct {
+		Jobs map[string]struct {
+			RunsOn string `yaml:"runs-on"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(nightly, &wf); err != nil {
+		return []string{"nightly.yml: " + err.Error()}
+	}
+	runsOn := wf.Jobs["integration-test"].RunsOn
+	var problems []string
+	if strings.Contains(runsOn, "ubuntu-") {
+		problems = append(problems, "nightly.yml integration-test runs on a hosted runner on GitHub: "+runsOn)
+	}
+	if !strings.Contains(runsOn, `"bigdisk-docker"`) {
+		problems = append(problems, "nightly.yml integration-test must take bigdisk-docker on GitHub: "+runsOn)
+	}
 	return problems
 }
 
@@ -120,8 +145,16 @@ func TestNightlyIntegrationProblems_CanFail(t *testing.T) {
 	if p := nightlyIntegrationProblems(ci, bad); len(p) < 3 {
 		t.Fatalf("serial nightly job: want missing-suite and bare-make problems, got %v", p)
 	}
+	hosted := []byte(`jobs:
+  integration-test:
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+`)
+	if p := nightlyIntegrationRunnerProblems(hosted); len(p) != 2 {
+		t.Fatalf("hosted nightly integration job: want 2 runner problems, got %v", p)
+	}
 	good := []byte(`jobs:
   integration-test:
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
     strategy:
       fail-fast: false
       matrix:
