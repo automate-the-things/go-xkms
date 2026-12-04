@@ -83,8 +83,15 @@ func TestCICoverageJobsTakeTheImageThroughTheFallback(t *testing.T) {
 			t.Errorf("ci.yml has no %s job", name)
 			continue
 		}
-		if !strings.Contains(job.RunsOn, "github.server_url == 'https://github.com' && 'ubuntu-latest'") {
-			t.Errorf("%s does not run on ubuntu-latest on GitHub (ruling 999): %s", name, job.RunsOn)
+		// Main's split image jobs win (ruling 1024, v1.48): coverage takes the
+		// preflight's runner_docker routing, hosted unless the pool is full;
+		// coverage-threshold stays on ubuntu-latest (ruling 999).
+		wantRunsOn := "github.server_url == 'https://github.com' && 'ubuntu-latest'"
+		if name == "coverage" {
+			wantRunsOn = devcontainerRunsOn
+		}
+		if !strings.Contains(job.RunsOn, wantRunsOn) {
+			t.Errorf("%s runs-on = %q, want %q", name, job.RunsOn, wantRunsOn)
 		}
 		took := false
 		for _, s := range job.Steps {
