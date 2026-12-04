@@ -26,8 +26,20 @@ const (
 	buildxExport   = "integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)"
 )
 
-// buildxDriverOpts are the driver options DS-11365 and DS-11374 require.
-var buildxDriverOpts = []string{"cgroup-parent=ci.slice", "default-load=true", "network=host"}
+// buildxDriverOpts are the driver options DS-11365 and DS-11374 require;
+// DS-11378 pins the BuildKit image by tag and digest.
+var buildxDriverOpts = []string{
+	"cgroup-parent=ci.slice", "default-load=true", "network=host",
+	"image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
+}
+
+// buildxNameParts must each appear in the builder's name (DS-11378), so
+// parallel matrix jobs and re-run attempts on one host never share a builder;
+// the teardown falls back to the same name when the setup step left no output.
+var buildxNameParts = []string{"github.run_id", "github.run_attempt", "strategy.job-index"}
+
+// buildxRemove is the teardown command that removes the job's builder.
+const buildxRemove = `docker buildx rm --force "$IT_BUILDER"`
 
 // buildxProblems lists each way the Integration job departs from the rule.
 func buildxProblems(body []byte) []string {
@@ -89,6 +101,20 @@ func buildxProblems(body []byte) []string {
 			problems = append(problems, "the builder has no driver-opt "+want)
 		}
 	}
+	for _, o := range opts {
+		if strings.HasPrefix(o, "image=") && o != buildxDriverOpts[3] {
+			problems = append(problems, "the builder pins "+o+", want "+buildxDriverOpts[3])
+		}
+	}
+	name := s.With["name"]
+	if name == "" {
+		problems = append(problems, "the builder step has no name input, so parallel jobs on one host may share a builder")
+	}
+	for _, part := range buildxNameParts {
+		if name != "" && !strings.Contains(name, part) {
+			problems = append(problems, "the builder name "+name+" does not contain "+part)
+		}
+	}
 	if s.With["use"] != "false" {
 		problems = append(problems, "the builder step sets use: "+s.With["use"]+"; the host's current builder is shared by every job on it, want use: false")
 	}
@@ -115,8 +141,17 @@ func buildxProblems(body []byte) []string {
 	if !strings.Contains(t.If, "always()") {
 		problems = append(problems, "the builder is removed in a step without if: always()")
 	}
-	if t.Env[buildxEnv] != output {
-		problems = append(problems, "the teardown's "+buildxEnv+" is "+t.Env[buildxEnv]+", want "+output)
+	tb := t.Env[buildxEnv]
+	if output != "" && !strings.HasPrefix(tb, strings.TrimSuffix(output, " }}")+" || ") {
+		problems = append(problems, "the teardown's "+buildxEnv+" is "+tb+", want "+strings.TrimSuffix(output, " }}")+" || <the builder name> }}")
+	}
+	for _, part := range buildxNameParts {
+		if !strings.Contains(tb, part) {
+			problems = append(problems, "the teardown's "+buildxEnv+" has no fallback on "+part+", so a failed setup step leaves its builder behind")
+		}
+	}
+	if !strings.Contains(t.Run, buildxRemove) {
+		problems = append(problems, "the teardown does not run "+buildxRemove)
 	}
 	return problems
 }
@@ -153,6 +188,8 @@ jobs:
             cgroup-parent=ci.slice
             default-load=true
             network=host
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          name: xkms-it-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
           use: false
           cleanup: false
       - name: make integration-test
@@ -164,7 +201,7 @@ jobs:
       - name: Tear down
         if: always()
         env:
-          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
         run: |
           [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
 `
@@ -184,6 +221,15 @@ func TestCIBuildxProblemsCatchEachBreak(t *testing.T) {
 		{"suites on the builder", `IMAGES_BUILDER="$IT_BUILDER" X=`, `IMAGES_BUILDER="$IT_BUILDER" BUILDX_BUILDER="$IT_BUILDER" X=`, "keep the default builder"},
 		{"builder never removed", `docker buildx rm --force "$IT_BUILDER"`, "true", "never removes the builder"},
 		{"removal not always", "        if: always()\n", "", "without if: always()"},
+		{"buildkit not pinned", "            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c\n", "", "no driver-opt image=moby/buildkit:v0.35.1@sha256:"},
+		{"buildkit by tag only", "image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c", "image=moby/buildkit:v0.35.1", "the builder pins image=moby/buildkit:v0.35.1,"},
+		{"builder has no name", "          name: xkms-it-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}\n", "", "no name input"},
+		{"name shared by matrix jobs", "-${{ strategy.job-index }}\n          use:", "\n          use:", "does not contain strategy.job-index"},
+		{"name shared by attempts", "-${{ github.run_attempt }}-${{ strategy.job-index }}\n", "-${{ strategy.job-index }}\n", "does not contain github.run_attempt"},
+		{"name shared by runs", "xkms-it-${{ github.run_id }}-", "xkms-it-", "does not contain github.run_id"},
+		{"teardown skips the output", "${{ steps.buildx.outputs.name || format(", "${{ format(", "the teardown's IT_BUILDER is"},
+		{"teardown has no fallback", " || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}", " }}", "has no fallback on github.run_id"},
+		{"teardown removes another builder", `docker buildx rm --force "$IT_BUILDER"`, `docker buildx rm --force xkms`, "does not run docker buildx rm"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
