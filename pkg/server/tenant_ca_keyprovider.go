@@ -2061,10 +2061,8 @@ func selfSignTenantLoginCA(tenantID string, signer crypto.Signer) (*x509.Certifi
 // under the same condition as the cluster CA provider. The boot pass binds the
 // factory to the server's default backend.
 func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
-	// An explicit opt-in: wiring the factory replaces the tenant login CAs
-	// go-qrdb already persisted, which would strand the login certificates
-	// they issued on an upgrade (see withTenantLoginCAKeys).
-	if !s.tenantLoginCAKeys || !s.trustedCAIsClusterCA() {
+	// Replaces go-qrdb's stored software login CAs; earlier login certificates must be re-issued.
+	if !s.trustedCAIsClusterCA() {
 		return nil
 	}
 	f := newTenantCAKeyFactory()
@@ -2075,19 +2073,6 @@ func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
 	// The login CA key names are the factory's, reserved and tenant-scoped, while it runs.
 	s.releaseLoginCAKeyNames = loginca.Own()
 	return []qrdbnode.NodeOption{qrdbnode.WithCertKeyProviderFactory(f)}
-}
-
-// withTenantLoginCAKeys is the node construction option (SPEC row
-// qrdb-crypto-provider-seam) that has the embedded qrdb node sign each
-// tenant's login CA with a tenant-scoped xkms key, passed to the node as its
-// cert key provider factory. Off by default: go-qrdb keeps the tenant login
-// CAs it already persisted. Turning it on replaces those CAs with fresh
-// xkms-held keys and certificates, so login certificates issued under the old
-// CAs stop chaining to a trusted issuer. Only meaningful when the TrustedCA is
-// the cluster CA. It is not exported: the SPEC row names no embedder option,
-// so no production caller turns it on until the row's scope does.
-func withTenantLoginCAKeys() Option {
-	return func(s *Server) { s.tenantLoginCAKeys = true }
 }
 
 // withTenantLoginCAFencedHolders is the recovery for a tenant login CA
