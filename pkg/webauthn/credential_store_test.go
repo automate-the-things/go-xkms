@@ -296,6 +296,259 @@ func TestNewCredentialStore_NilFactory(t *testing.T) {
 	require.ErrorIs(t, err, dao.ErrNilFactory)
 }
 
+// pastClaimLease returns a clock that reads after every first-credential
+// claim lease taken now has expired.
+func pastClaimLease() func() time.Time {
+	return func() time.Time { return time.Now().Add(firstCredentialClaimLease + time.Minute) }
+}
+
+// TestCredentialStore_CrashedFirstCredentialClaimIsRecovered is the Codex
+// round-4 P1 fault/restart regression (ruling 952): a ceremony claims the
+// account's first credential and crashes before the credential save — it
+// neither commits nor releases. A restarted store over the same datastore,
+// after the claim's lease, can claim again and enrol the first credential;
+// the orphan claim does not block the account for ever.
+func TestCredentialStore_CrashedFirstCredentialClaimIsRecovered(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	_, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	// crash: the claim is never committed nor released.
+
+	restarted := newTestCredentialStore(t, factory)
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a claim inside its lease may belong to a live ceremony")
+
+	restarted.now = pastClaimLease()
+	claim, err := restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err, "an expired, uncommitted claim must not block the account")
+	cred := &Credential{ID: []byte("recovered-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, cred))
+	require.NoError(t, claim.Commit(ctx, cred))
+
+	owned, err := restarted.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a committed claim is never recovered")
+}
+
+// A PIV activation that committed its fence and then crashed (or lost its
+// activation's answer) must not block the invitation forever: the next PIV
+// activation adopts the fence, a WebAuthn claim stays refused, and the
+// crashed holder's Release cannot drop the adopted fence (Codex round-8 P1).
+func TestCredentialStore_CrashedPIVFenceIsAdoptedByPIVOnly(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	crashed, err := newTestCredentialStore(t, factory).ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, crashed.Commit(ctx, nil))
+	// crash: the activation the fence guards never commits.
+
+	restarted := newTestCredentialStore(t, factory)
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "a WebAuthn claim never takes a PIV fence")
+
+	adopted, err := restarted.ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err, "a PIV activation must adopt a crashed PIV fence")
+	require.NoError(t, crashed.Release(ctx), "the crashed holder's release is a no-op")
+	require.NoError(t, adopted.Commit(ctx, nil), "the adopted fence must still be held")
+
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+}
+
+// A claim a WebAuthn finish committed, its passkey saved, is never adopted
+// by a PIV activation.
+func TestCredentialStore_WebAuthnCommittedClaimIsNotAdoptedByPIV(t *testing.T) {
+	ctx := context.Background()
+	store := newTestCredentialStore(t, newTestDAOFactory())
+
+	claim, err := store.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("passkey-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, cred))
+	require.NoError(t, claim.Commit(ctx, cred))
+
+	_, err = store.ClaimPIVFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+}
+
+// TestCredentialStore_RecoveredClaimFencesSlowClaimer proves the fence: a
+// live claimer slower than its lease, whose claim another ceremony
+// recovered, loses at commit, and the credential it saved is removed — the
+// account ends with exactly the recoverer's first credential.
+func TestCredentialStore_RecoveredClaimFencesSlowClaimer(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	slow := newTestCredentialStore(t, factory)
+	slowClaim, err := slow.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+
+	recoverer := newTestCredentialStore(t, factory)
+	recoverer.now = pastClaimLease()
+	claim, err := recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	won := &Credential{ID: []byte("recoverer-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, won))
+	require.NoError(t, claim.Commit(ctx, won))
+
+	late := &Credential{ID: []byte("slow-id"), UserID: uniquenessOwner}
+	require.NoError(t, slowClaim.Save(ctx, late))
+	require.ErrorIs(t, slowClaim.Commit(ctx, late), ErrFirstCredentialClaimed)
+
+	owned, err := slow.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	assert.Equal(t, won.ID, owned[0].ID)
+}
+
+// TestCredentialStore_StaleClaimerCrashAfterSaveLeavesNoCredential: a slow
+// claimer whose claim was recovered saves its credential and crashes before
+// Commit, so its cleanup never runs. A restarted store must still expose
+// only the recoverer's credential, whether the recoverer has committed or
+// is still mid-ceremony (Codex round-5 P1, ruling 968).
+func TestCredentialStore_StaleClaimerCrashAfterSaveLeavesNoCredential(t *testing.T) {
+	ctx := context.Background()
+	won := &Credential{ID: []byte("recoverer-id"), UserID: uniquenessOwner}
+	late := &Credential{ID: []byte("slow-id"), UserID: uniquenessOwner}
+
+	assertOnlyWinner := func(t *testing.T, s *daoCredentialStore) {
+		t.Helper()
+		owned, err := s.GetByUserID(ctx, uniquenessOwner)
+		require.NoError(t, err)
+		require.Len(t, owned, 1)
+		assert.Equal(t, won.ID, owned[0].ID)
+		_, err = s.GetByCredentialID(ctx, late.ID)
+		require.ErrorIs(t, err, ErrCredentialNotFound)
+		got, err := s.GetByCredentialID(ctx, won.ID)
+		require.NoError(t, err)
+		assert.Equal(t, won.ID, got.ID)
+		_, err = s.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the account keeps its committed first credential")
+	}
+
+	t.Run("recoverer committed first", func(t *testing.T) {
+		factory := newTestDAOFactory()
+		slow := newTestCredentialStore(t, factory)
+		slowClaim, err := slow.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.NoError(t, err)
+
+		recoverer := newTestCredentialStore(t, factory)
+		recoverer.now = pastClaimLease()
+		claim, err := recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.NoError(t, err)
+		require.NoError(t, claim.Save(ctx, won))
+		require.NoError(t, claim.Commit(ctx, won))
+
+		require.NoError(t, slowClaim.Save(ctx, late))
+		// crash: the slow claimer never reaches Commit or its cleanup.
+
+		restarted := newTestCredentialStore(t, factory)
+		restarted.now = pastClaimLease()
+		assertOnlyWinner(t, restarted)
+		require.ErrorIs(t, restarted.Update(ctx, late), ErrCredentialNotFound)
+	})
+
+	t.Run("recoverer still pending", func(t *testing.T) {
+		factory := newTestDAOFactory()
+		slow := newTestCredentialStore(t, factory)
+		slowClaim, err := slow.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.NoError(t, err)
+
+		recoverer := newTestCredentialStore(t, factory)
+		recoverer.now = pastClaimLease()
+		claim, err := recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.NoError(t, err)
+
+		require.NoError(t, slowClaim.Save(ctx, late))
+		// crash: the slow claimer never reaches Commit or its cleanup.
+
+		restarted := newTestCredentialStore(t, factory)
+		owned, err := restarted.GetByUserID(ctx, uniquenessOwner)
+		require.NoError(t, err)
+		require.Empty(t, owned, "a stale claimer's credential is never readable")
+		_, err = restarted.GetByCredentialID(ctx, late.ID)
+		require.ErrorIs(t, err, ErrCredentialNotFound)
+
+		require.NoError(t, claim.Save(ctx, won))
+		require.NoError(t, claim.Commit(ctx, won))
+		assertOnlyWinner(t, restarted)
+	})
+}
+
+// TestCredentialStore_ExpiredClaimWithCredentialIsNotRecovered proves a
+// ceremony that saved the credential but crashed before committing does not
+// let a second first credential in: the account already has a credential.
+func TestCredentialStore_ExpiredClaimWithCredentialIsNotRecovered(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	crashed := newTestCredentialStore(t, factory)
+	claim, err := crashed.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	saved := &Credential{ID: []byte("saved-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, saved))
+
+	restarted := newTestCredentialStore(t, factory)
+	restarted.now = pastClaimLease()
+	_, err = restarted.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+
+	// The crashed claimer's own claim is rolled forward: its credential is
+	// the account's first.
+	owned, err := restarted.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	assert.Equal(t, saved.ID, owned[0].ID)
+}
+
+// TestCredentialStore_CommitAfterRollForwardKeepsCredential: a ceremony that
+// saved its credential and stalled past its lease, whose claim another
+// ClaimFirstCredential rolled forward to committed, keeps its passkey when
+// its own Commit resumes.
+func TestCredentialStore_CommitAfterRollForwardKeepsCredential(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	stalled := newTestCredentialStore(t, factory)
+	claim, err := stalled.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	saved := &Credential{ID: []byte("stalled-id"), UserID: uniquenessOwner}
+	require.NoError(t, claim.Save(ctx, saved))
+
+	recoverer := newTestCredentialStore(t, factory)
+	recoverer.now = pastClaimLease()
+	_, err = recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+
+	require.NoError(t, claim.Commit(ctx, saved))
+
+	owned, err := stalled.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	assert.Equal(t, saved.ID, owned[0].ID)
+}
+
+// TestCredentialStore_ReleaseLeavesARecoveredClaim proves a slow claimer's
+// release cannot delete the claim another ceremony recovered from it.
+func TestCredentialStore_ReleaseLeavesARecoveredClaim(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	slowClaim, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+
+	recoverer := newTestCredentialStore(t, factory)
+	recoverer.now = pastClaimLease()
+	_, err = recoverer.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+
+	require.NoError(t, slowClaim.Release(ctx))
+	_, err = newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the recoverer's live claim must survive the slow release")
+}
+
 // TestFinishRegistration_RefusesCredentialOwnedByAnotherAccount drives the
 // attack end to end: a credential ID already enrolled on one account cannot
 // be enrolled on a second account through a real ceremony.

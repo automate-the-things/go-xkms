@@ -1958,6 +1958,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # #2299: the pool registry is a secret; mask it, and its host, before
       # any step prints an image reference.
@@ -2130,6 +2134,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2283,6 +2291,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2426,6 +2438,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2569,6 +2585,10 @@ jobs:
 
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Route the image build through Athens
         run: |
@@ -2577,11 +2597,22 @@ jobs:
           fi
 
       - name: Take the toolchain image
+        timeout-minutes: 30
         env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+        # Mask the pool registry, host:port and bare host before the first pull.
+        run: |
+          reg=${CI_IMAGE_REGISTRY%/}
+          if [ -n "$reg" ]; then
+            host=${reg%%/*}
+            echo "::add-mask::$reg"
+            echo "::add-mask::$host"
+            echo "::add-mask::${host%%:*}"
+          fi
+          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
       # Two steps, one per forge, so neither can download on the pool.
       - name: Download the shard coverprofiles (GitHub-hosted)
@@ -2674,6 +2705,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # A source check on the runner's shell: no make recipe runs here.
       - name: Does the Makefile define lint-gates?
@@ -3126,6 +3161,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -3304,6 +3343,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3434,6 +3477,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3523,6 +3570,17 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # A per-job TMPDIR (#2183): the runner's _work/_temp made t.TempDir Unix
+      # socket paths overflow sun_path, and runner units on one host share
+      # /tmp, so each job takes its own /tmp/XXXXXX (worst case 100 bytes with
+      # t.TempDir's 74 and /001/xkms.sock) and removes it in its last step.
+      - name: Per-job short TMPDIR (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          d="$(mktemp -d /tmp/XXXXXX)"
+          echo "TMPDIR=$d" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$d" >> "$GITHUB_ENV"
+
       - name: Backend-tagged binaries and the acme-client GUI (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -3556,6 +3614,10 @@ jobs:
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+      - name: Remove the per-job TMPDIR (native)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: case "$TMPDIR" in /tmp/??????) rm -rf "$TMPDIR" ;; esac
 
   # nested-module-build: sdk/go, xkey and web/desktop are separate modules
   # that `./...` from the root never enters, so they must still COMPILE on
@@ -3602,6 +3664,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3730,6 +3796,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3809,6 +3879,17 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # A per-job TMPDIR (#2183): the runner's _work/_temp made t.TempDir Unix
+      # socket paths overflow sun_path, and runner units on one host share
+      # /tmp, so each job takes its own /tmp/XXXXXX (worst case 100 bytes with
+      # t.TempDir's 74 and /001/xkms.sock) and removes it in its last step.
+      - name: Per-job short TMPDIR (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          d="$(mktemp -d /tmp/XXXXXX)"
+          echo "TMPDIR=$d" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$d" >> "$GITHUB_ENV"
+
       - name: sdk/go and web/desktop tests (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -3849,6 +3930,10 @@ jobs:
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+      - name: Remove the per-job TMPDIR (native)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: case "$TMPDIR" in /tmp/??????) rm -rf "$TMPDIR" ;; esac
 
   # build-raft: the default build is standalone; `-tags raft` is the
   # clustered configuration, and each leg tests a different half of
@@ -3901,6 +3986,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3959,6 +4048,17 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # A per-job TMPDIR (#2183): the runner's _work/_temp made t.TempDir Unix
+      # socket paths overflow sun_path, and runner units on one host share
+      # /tmp, so each job takes its own /tmp/XXXXXX (worst case 100 bytes with
+      # t.TempDir's 74 and /001/xkms.sock) and removes it in its last step.
+      - name: Per-job short TMPDIR (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          d="$(mktemp -d /tmp/XXXXXX)"
+          echo "TMPDIR=$d" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$d" >> "$GITHUB_ENV"
+
       - name: Build, vet and test (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -3976,11 +4076,26 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+      - name: Remove the per-job TMPDIR (native)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: case "$TMPDIR" in /tmp/??????) rm -rf "$TMPDIR" ;; esac
+
   # race: the race detector over every backend, FROST included, on SoftHSM
   # with a token at slot 0 and the trusted-firmware simulators (sdk/go/tfwsim;
   # a missing binary FAILS that test). -p 2 because under -race the
-  # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
-  # and eight in parallel OOM-killed the job (#1389). The PR tier's race
+  # password-vault packages (pkg/api/mcp, pkg/api/rest) once peaked near 7 GB
+  # each, and eight in parallel OOM-killed the job (#1389). GOMEMLIMIT=3GiB
+  # because on a hosted runner scripts/in-toolchain-image.sh caps the
+  # container at 8g, swap off: two test processes at 3GiB each fit with room
+  # for the race detector's shadow memory, which is outside the limit, and the
+  # build. 10GiB, above the container, never made the GC work before the OOM
+  # killer took pkg/fido2/authenticator (DS-7814). Measured under this job's
+  # tags in a 4-CPU, 8g, swap-off cgroup (2026-11-08), peak RSS per test
+  # binary: pkg/fido2/authenticator 2.77 GiB, pkg/api/rest 1.65, pkg/api/mcp
+  # 1.37; -p 2 over ./pkg/fido2/... ./pkg/api/... passed with no OOM kill.
+  # pkg/fido2/authenticator, the largest, runs alone in its own step with
+  # -p 1 -parallel 2 and is excluded from the all-backends step (DS-7817).
+  # The PR tier's race
   # check is make coverage (make test runs -race); this job adds the backend
   # tag set and stays full tier.
   # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
@@ -4035,6 +4150,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4117,6 +4236,17 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # A per-job TMPDIR (#2183): the runner's _work/_temp made t.TempDir Unix
+      # socket paths overflow sun_path, and runner units on one host share
+      # /tmp, so each job takes its own /tmp/XXXXXX (worst case 100 bytes with
+      # t.TempDir's 74 and /001/xkms.sock) and removes it in its last step.
+      - name: Per-job short TMPDIR (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          d="$(mktemp -d /tmp/XXXXXX)"
+          echo "TMPDIR=$d" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$d" >> "$GITHUB_ENV"
+
       # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
       # the two parts never share one token when a host runs both.
       - name: Race detector, all backends including FROST (native)
@@ -4145,6 +4275,10 @@ jobs:
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+      - name: Remove the per-job TMPDIR (native)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: case "$TMPDIR" in /tmp/??????) rm -rf "$TMPDIR" ;; esac
 
   # tpm2-simulator: pkg/tpm2 against the in-process TPM simulator
   # (go-tpm-tools, cgo against libcrypto); pkg/tpm2/vtpm supervises swtpm.
@@ -4190,6 +4324,10 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          # The pool registry is a secret: the script masks its host forms
+          # and resolved addresses, which Actions does not (Codex P1 #2296).
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4240,6 +4378,17 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # A per-job TMPDIR (#2183): the runner's _work/_temp made t.TempDir Unix
+      # socket paths overflow sun_path, and runner units on one host share
+      # /tmp, so each job takes its own /tmp/XXXXXX (worst case 100 bytes with
+      # t.TempDir's 74 and /001/xkms.sock) and removes it in its last step.
+      - name: Per-job short TMPDIR (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          d="$(mktemp -d /tmp/XXXXXX)"
+          echo "TMPDIR=$d" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$d" >> "$GITHUB_ENV"
+
       - name: pkg/tpm2 on the simulator (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
@@ -4252,6 +4401,10 @@ jobs:
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+      - name: Remove the per-job TMPDIR (native)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: case "$TMPDIR" in /tmp/??????) rm -rf "$TMPDIR" ;; esac
 
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until

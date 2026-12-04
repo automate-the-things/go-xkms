@@ -1,0 +1,6 @@
+# False positives of the CI gitleaks job (gitleaks git, default rules).
+# Each line is a finding fingerprint: <commit>:<file>:<rule>:<line>.
+#
+# tpm2DuplicateMetaKey is the metadata marker name "tpm2_duplicate_blob",
+# not a credential; the line itself now carries gitleaks:allow.
+489e3e3c859bbfd443db9b5f0e4eac42b4cf96f6:pkg/backend/software/tpm2_duplicate.go:generic-api-key:35
