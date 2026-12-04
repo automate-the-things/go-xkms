@@ -1431,11 +1431,13 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 		if err != nil {
 			return "", err
 		}
-		opened, used, err := unwrapFirstSuccessVersion(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
+		// Assigned straight to keyMaterial, which the deferred secure.Wipe
+		// above covers on every path.
+		var used uint32
+		keyMaterial, used, err = unwrapFirstSuccessVersion(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
 		if err != nil {
 			return "", &ErrKeyOperation{Operation: "unwrap key", KeyID: req.TargetKeyID, Err: err}
 		}
-		keyMaterial = opened
 		return keyVersionList(used), nil
 	})
 	if err != nil {
