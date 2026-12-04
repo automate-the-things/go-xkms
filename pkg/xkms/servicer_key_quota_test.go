@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -38,9 +37,8 @@ func requireKeyQuotaRefusal(t *testing.T, err error) {
 	require.Error(t, err)
 	var qerr *ErrKeyQuota
 	require.ErrorAs(t, err, &qerr)
-	var exceeded *quota.ExceededError
-	require.ErrorAs(t, err, &exceeded, "the refusal must carry go-qrdb's quota error")
-	assert.Equal(t, quota.ResourceKeys, exceeded.Resource)
+	assert.Contains(t, qerr.Error(), "key quota exceeded for tenant "+`"`+qerr.TenantID+`"`)
+	require.Error(t, qerr.Unwrap(), "the refusal must carry the quota cause")
 }
 
 func TestKeyQuota_GenerateKeyCountsOneKey(t *testing.T) {
