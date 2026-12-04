@@ -109,11 +109,18 @@
     }
   }
 
-  // The server answers 503 with its JSON error envelope when no CA is wired
-  // or the CA is not initialized. A 503 without the envelope (a proxy or
-  // gateway) stays a load failure.
+  // The CA handler's error table (pkg/api/rest/handlers_ca.go) answers 503
+  // with xkms.ErrNotConfigured when no CA is wired and ca.ErrNotInitialized
+  // (wrapped by the operation) when the CA is not initialized. Any other 503,
+  // including a gateway's own JSON body, stays a load failure.
+  const CA_NOT_CONFIGURED = "keystore: subsystem not configured";
+  const CA_NOT_INITIALIZED = "ca: not initialized";
+
   function isMissingCA(e: unknown): boolean {
-    return e instanceof XkmsApiError && e.status === 503 && e.envelope !== undefined;
+    if (!(e instanceof XkmsApiError) || e.status !== 503) return false;
+    const text = e.envelope?.error;
+    if (typeof text !== "string") return false;
+    return text === CA_NOT_CONFIGURED || text === CA_NOT_INITIALIZED || text.endsWith(`: ${CA_NOT_INITIALIZED}`);
   }
 
   async function issue(): Promise<void> {
