@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -44,6 +45,59 @@ func TestRepositorySigner_ReleaseKeyUnlessTheTenantNamedAnother(t *testing.T) {
 	signer, err = svc.RepositorySigner(ctx, "acme/other")
 	require.NoError(t, err)
 	assert.True(t, samePublicKey(t, release, signer), "the binding is per repository")
+}
+
+// signsUnder reports whether a signature by signer verifies under pub.
+func signsUnder(t *testing.T, signer crypto.Signer, pub crypto.PublicKey) bool {
+	t.Helper()
+	digest := sha256.Sum256([]byte("release artefact"))
+	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	key, ok := pub.(*ecdsa.PublicKey)
+	require.True(t, ok, "the test keys are ECDSA")
+	return ecdsa.VerifyASN1(key, digest[:], sig)
+}
+
+func TestRepositorySigner_DefaultsToReleaseKey(t *testing.T) {
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	release := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	app := generateSigningKey(t, svc, "tenant-a", "app-release")
+
+	signer, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	assert.True(t, signsUnder(t, signer, release), "an unbound repository's image signature verifies under the release key")
+	assert.False(t, signsUnder(t, signer, app), "and not under another key of the tenant")
+}
+
+func TestRepositorySigner_BindingOverridesReleaseKey(t *testing.T) {
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign", "attestation_signing_keys:bind")
+	release := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	app := generateSigningKey(t, svc, "tenant-a", "app-release")
+	payload := unsignedCoRIM(t)
+
+	_, err := svc.SetSigningKeyBinding(ctx, &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-release"})
+	require.NoError(t, err)
+	signer, err := svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	assert.True(t, signsUnder(t, signer, app), "a bound repository's images are signed by the named key")
+	assert.False(t, signsUnder(t, signer, release), "and no longer verify under the release key")
+	resp, err := svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: payload})
+	require.NoError(t, err)
+	assert.Equal(t, "app-release", resp.KeyID)
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: app})
+	require.NoError(t, err)
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: release})
+	require.ErrorIs(t, err, refvalue.ErrSignature)
+
+	require.NoError(t, svc.DeleteSigningKeyBinding(ctx, &appraisal.DeleteSigningKeyBindingRequest{Repository: "acme/app"}))
+	signer, err = svc.RepositorySigner(ctx, "acme/app")
+	require.NoError(t, err)
+	assert.True(t, signsUnder(t, signer, release), "after the binding is deleted the release key signs images again")
+	resp, err = svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: payload})
+	require.NoError(t, err)
+	assert.Equal(t, appraisal.ReleaseSigningKeyID, resp.KeyID)
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: release})
+	require.NoError(t, err)
 }
 
 func TestRepositorySigner_RetainedSignerRefusesARebinding(t *testing.T) {

@@ -99,6 +99,20 @@ func TestSignReleaseCoRIM_SignsWithTheRepositoryKey(t *testing.T) {
 	assert.Equal(t, "acme/app", m.Signer, "a bound key signs under the repository's name")
 }
 
+func TestSignReleaseCoRIM_DefaultsToReleaseKey(t *testing.T) {
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign")
+	release := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	other := generateSigningKey(t, svc, "tenant-a", "app-release")
+
+	resp, err := svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/unbound", CoRIM: unsignedCoRIM(t)})
+	require.NoError(t, err)
+	assert.Equal(t, appraisal.ReleaseSigningKeyID, resp.KeyID, "a repository with no binding is signed by the release key")
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: release})
+	require.NoError(t, err)
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: other})
+	require.ErrorIs(t, err, refvalue.ErrSignature)
+}
+
 // The response names the backend that signed even when the resolution chose
 // the default backend: the release key and a binding naming no backend.
 func TestSignReleaseCoRIM_NamesTheDefaultBackend(t *testing.T) {
