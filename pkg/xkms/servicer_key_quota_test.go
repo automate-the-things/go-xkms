@@ -231,6 +231,35 @@ func TestKeyQuota_EnforcesTenantServiceMaxKeys(t *testing.T) {
 	genKey(t, svc, "", "quota-qrdb-system", "ecdsa", 0)
 }
 
+// TestKeyQuota_UsesCallerTenant: the quota check uses the caller's tenant, so
+// a caller at its key limit cannot escape it through the request's tenant
+// field, neither by leaving it empty nor by naming another tenant.
+func TestKeyQuota_UsesCallerTenant(t *testing.T) {
+	svc := setupDeriveService(t)
+	svc.SetTenantService(newBindingTestService(t).tenantService)
+	_, err := svc.UpdateTenantQuotas(systemCtx(), &transport.UpdateTenantQuotasRequest{
+		TenantID: "tenant-a", Quotas: transport.TenantQuotas{MaxKeys: 1},
+	})
+	require.NoError(t, err)
+	genKey(t, svc, "tenant-a", "quota-caller-first", "ecdsa", 0)
+	before := keyUsage(t, svc, "tenant-a")
+
+	for _, field := range []string{"", "tenant-b"} {
+		_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+			Backend: "software", KeyID: "quota-caller-escape-" + field, KeyType: "signing", Algorithm: "ecdsa", TenantID: field,
+		})
+		require.Error(t, err, "tenant field %q", field)
+		var binding *TenantBindingError
+		require.ErrorAs(t, err, &binding, "tenant field %q", field)
+		_, err = svc.ImportKey(ctxFor("tenant-a"), &transport.ImportKeyRequest{
+			Backend: "software", KeyID: "quota-caller-import-" + field, TenantID: field,
+		})
+		require.ErrorAs(t, err, &binding, "import, tenant field %q", field)
+	}
+	require.Equal(t, before, keyUsage(t, svc, "tenant-a"))
+	require.Equal(t, int64(0), keyUsage(t, svc, "tenant-b"))
+}
+
 func unwrapQuotaRequest(wrappedKey []byte, kek, targetID string) *transport.UnwrapKeyByIDRequest {
 	return &transport.UnwrapKeyByIDRequest{
 		WrappedKey: wrappedKey, UnwrappingKeyID: kek, UnwrappingKeyBackend: "software", Algorithm: string(types.WrapAESKW),
