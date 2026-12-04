@@ -36,13 +36,19 @@ const (
 	// outputs the producer's outputs name.
 	publishStep = "publish"
 	resolveStep = "resolve"
+	// poolBuildStep builds the images main has not published once, on the pool,
+	// for a same-repo pull request (#2299).
+	poolBuildStep = "pool"
 	// producerRunsOn puts ci-images on the release runner for a push to main
 	// and on the pull-request pool otherwise.
-	producerRunsOn   = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk' }}"
+	// #2299: a same-repo pull request not from Dependabot runs it on the self-hosted docker pool,
+	// #2302 Codex round 5: only when the pool step runs (off github.com, or preflight self-hosted).
+	producerRunsOn   = `${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && (github.server_url != 'https://github.com' || (contains(needs.preflight.outputs.runner, 'self-hosted') && contains(needs.preflight.outputs.runner_docker, 'self-hosted')))) && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || (github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk') }}`
 	digestRefPattern = `^[^@ ]+@sha256:[0-9a-f]{64}$`
 	// consumerFloor is the number of jobs in ci.yml that run a stage in the
 	// toolchain image; a parse that finds fewer has stopped seeing them.
-	consumerFloor = 9
+	// #2261 split the image job into lint, image-build and coverage (+2).
+	consumerFloor = 11
 	// registryScript hands the images over; forgeNamespace stands for the
 	// forge's public namespace main publishes them under (go-xkms #1730),
 	// which only the repository variable CI_REGISTRY_OWNER names (ownerCond;
@@ -52,6 +58,10 @@ const (
 	// forgeAnonymous is read_credential's guard that reads any registry but
 	// GHCR, the forge's public namespace, with no credential (ruling 217).
 	forgeAnonymous = `[ "$host" = ghcr.io ] || return 0`
+	// lanNeedsDigest is lan_pull's refusal of a LAN hit when main's digest
+	// from the forge is unknown (#2243 Codex: the LAN registry is
+	// unauthenticated HTTP, so its own digest proves nothing).
+	lanNeedsDigest = `[ -n "$want" ] || { echo "==> no digest of main's for $family; $CI_IMAGE_REGISTRY not used" >&2; return 1; }`
 	ownerCond      = "${{ github.server_url != 'https://github.com' && vars.CI_REGISTRY_OWNER || '' }}"
 )
 
@@ -88,6 +98,10 @@ type imageFamily struct {
 	hold   string
 	stage  *regexp.Regexp
 	use    *regexp.Regexp
+	// pooled: the same-repo pull-request pool builds this image (step
+	// pool). Only the toolchain image is: no ci.yml job consumes the
+	// integration image's reference (#2302 Codex P2).
+	pooled bool
 }
 
 var imageFamilies = []imageFamily{
@@ -98,6 +112,7 @@ var imageFamilies = []imageFamily{
 		hold:   "TOOLCHAIN_HOLD",
 		stage:  regexp.MustCompile(`scripts/(in-toolchain-image|trim-ci-caches)\.sh`),
 		use:    regexp.MustCompile(`scripts/ci-registry\.sh use toolchain "\$([A-Z_]+)"`),
+		pooled: true,
 	},
 	{
 		name:   "it",
@@ -177,10 +192,15 @@ func producerProblems(job digestJob) []string {
 		add("has no packages: write to publish the images")
 	}
 	for _, fam := range imageFamilies {
-		// Both paths feed one output: publish on a push to main, resolve on
-		// any other event. A step counts only under its id, writing that
+		// The paths feed one output: publish on a push to main, the pool
+		// build on a same-repo pull request (pooled families only), resolve
+		// on any other event. A step counts only under its id, writing that
 		// output.
-		want := "${{ steps." + publishStep + ".outputs." + fam.output + " || steps." + resolveStep + ".outputs." + fam.output + " }}"
+		pool := ""
+		if fam.pooled {
+			pool = " || steps." + poolBuildStep + ".outputs." + fam.output
+		}
+		want := "${{ steps." + publishStep + ".outputs." + fam.output + pool + " || steps." + resolveStep + ".outputs." + fam.output + " }}"
 		if got := collapse(job.Outputs[fam.output]); got != want {
 			add("output %s is %q, want %q", fam.output, got, want)
 		}
@@ -303,6 +323,11 @@ func registryScriptProblems(src string) []string {
 	}
 	if !strings.Contains(funcs["resolve"], `read_credential "$host"`) {
 		add("resolve does not read GHCR with the run's token")
+	}
+	// #2243 Codex: the LAN registry is unauthenticated HTTP; a hit is taken
+	// only against main's digest from the forge.
+	if !strings.Contains(funcs["lan_pull"], lanNeedsDigest) {
+		add("lan_pull takes a LAN image without main's digest from the forge")
 	}
 	return problems
 }
@@ -435,17 +460,19 @@ func TestCIImageDigest_RevertedConsumerFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
-	take := `run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"`
-	revert := `run: docker image inspect "$TOOLCHAIN_REF" >/dev/null 2>&1 || make docker-build-toolchain TOOLCHAIN_IMAGE="$TOOLCHAIN_REF"`
+	// The take step's run is a block (#2302: it masks the registry first);
+	// the revert swaps its last line.
+	take := `scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"`
+	revert := `docker image inspect "$TOOLCHAIN_REF" >/dev/null 2>&1 || make docker-build-toolchain TOOLCHAIN_IMAGE="$TOOLCHAIN_REF"`
 	src := string(data)
 	if !strings.Contains(src, take) {
 		t.Fatalf("%s has no %q to revert", ciWorkflow, take)
 	}
 	src = strings.Replace(src, take, revert, 1)
 	problems := digestProblems(parseDigestWorkflow(t, []byte(src)), consumerFloor)
-	for _, want := range []string{"image: runs a toolchain stage without", "image: rebuilds or probes"} {
+	for _, want := range []string{"lint: runs a toolchain stage without", "lint: rebuilds or probes"} {
 		if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, want) }) {
-			t.Errorf("reverted image job: want a problem %q, got %q", want, problems)
+			t.Errorf("reverted lint job: want a problem %q, got %q", want, problems)
 		}
 	}
 }
@@ -457,12 +484,12 @@ env:
   CI_REGISTRY_OWNER: ${{ github.server_url != 'https://github.com' && vars.CI_REGISTRY_OWNER || '' }}
 jobs:
   ci-images:
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && (github.server_url != 'https://github.com' || (contains(needs.preflight.outputs.runner, 'self-hosted') && contains(needs.preflight.outputs.runner_docker, 'self-hosted')))) && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || (github.server_url == 'https://github.com' && 'ubuntu-latest' || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'release' || 'bigdisk') }}
     permissions:
       contents: read
       packages: write
     outputs:
-      toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
+      toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
       it_ref: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}
     steps:
       - id: publish
@@ -483,7 +510,7 @@ jobs:
           ref=$(scripts/ci-registry.sh resolve it)
           echo "it_ref=$ref" >> "$GITHUB_OUTPUT"
       - env:
-          TOOLCHAIN_REF: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
+          TOOLCHAIN_REF: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
           IT_REF: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}
         run: |
           re='^[^@ ]+@sha256:[0-9a-f]{64}$'
@@ -554,14 +581,15 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{"publish under a negation", "if: ${{ env.CI_PUBLISH == 'true' }}", "if: ${{ !(env.CI_PUBLISH == 'true') }}", "no step publishes the toolchain image"},
 		{"no resolve", "scripts/ci-registry.sh resolve it", "true", "no step resolves the it image"},
 		{"references not validated", "re='^[^@ ]+@sha256:[0-9a-f]{64}$'", "true", "no step validates"},
-		{"output not a step's", "toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "toolchain_ref: main", "output toolchain_ref"},
+		{"output not a step's", "toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "toolchain_ref: main", "output toolchain_ref"},
 		{"output drops the pull-request path", "it_ref: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}", "it_ref: ${{ steps.publish.outputs.it_ref }}", "output it_ref"},
-		{"output drops the main path", "toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "toolchain_ref: ${{ steps.resolve.outputs.toolchain_ref }}", "output toolchain_ref"},
+		{"output takes an integration image from the pool", "it_ref: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}", "it_ref: ${{ steps.publish.outputs.it_ref || steps.pool.outputs.it_ref || steps.resolve.outputs.it_ref }}", "output it_ref"},
+		{"output drops the main path", "toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "toolchain_ref: ${{ steps.resolve.outputs.toolchain_ref }}", "output toolchain_ref"},
 		{"publish step under another id", "- id: publish\n", "- id: push\n", "no step publishes the toolchain image"},
 		{"resolve step under another id", "- id: resolve\n", "- id: lookup\n", "no step resolves the it image"},
 		{"publish writes another output", "ref=$(scripts/ci-registry.sh publish toolchain)\n          echo \"toolchain_ref=$ref\"", "ref=$(scripts/ci-registry.sh publish toolchain)\n          echo \"toolchain=$ref\"", "no step publishes the toolchain image"},
 		{"resolve never writes its output", "ref=$(scripts/ci-registry.sh resolve it)\n          echo \"it_ref=$ref\" >> \"$GITHUB_OUTPUT\"", "ref=$(scripts/ci-registry.sh resolve it)\n          echo \"it_ref=$ref\"", "no step resolves the it image"},
-		{"validation reads the pull-request path alone", "TOOLCHAIN_REF: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "TOOLCHAIN_REF: ${{ steps.resolve.outputs.toolchain_ref }}", "no step validates TOOLCHAIN_REF"},
+		{"validation reads the pull-request path alone", "TOOLCHAIN_REF: ${{ steps.publish.outputs.toolchain_ref || steps.pool.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}", "TOOLCHAIN_REF: ${{ steps.resolve.outputs.toolchain_ref }}", "no step validates TOOLCHAIN_REF"},
 		{"validation without the integration image", "          IT_REF: ${{ steps.publish.outputs.it_ref || steps.resolve.outputs.it_ref }}\n", "", "no step validates IT_REF"},
 		{"consumer rebuilds", `run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"`, "run: make docker-build-toolchain", "lint: runs a toolchain stage without"},
 		{"consumer probes and rebuilds", `run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"`, `run: docker image inspect "$TOOLCHAIN_REF" >/dev/null 2>&1 || make docker-build-toolchain TOOLCHAIN_IMAGE="$TOOLCHAIN_REF"`, "lint: rebuilds or probes"},
@@ -634,6 +662,7 @@ func TestCIImageDigest_RegistryScriptCanFail(t *testing.T) {
 		{"resolve reads GHCR anonymously", "  read_credential \"$host\"\n  if [ -n \"$user\" ]; then", "  if [ -n \"$user\" ]; then", "resolve does not read GHCR with the run's token"},
 		{"read login ignores the credential", "  read_credential \"$host\"\n  [ -n \"$user\" ] || return 0", "  [ -n \"$user\" ] || return 0", "read_login does not take read_credential's credential"},
 		{"pull logs in itself", "  private_config\n  read_login \"$host\"\n", "  private_config\n  printf '%s' \"$CI_REGISTRY_TOKEN\" | docker login \"$host\" -u \"$CI_REGISTRY_USER\" --password-stdin\n", "pull_ref logs in"},
+		{"LAN hit without main's digest", "  " + lanNeedsDigest, "  true", "lan_pull takes a LAN image without main's digest"},
 		{"resolve returns to imagetools", `    remote_digest "$target" "$scheme" || rc=$?`, `  digest=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}') || rc=$?`, "resolve reads with buildx imagetools"},
 	}
 	for _, tc := range cases {

@@ -46,12 +46,18 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+# The chain retries 3 times: one proxy.golang.org reset otherwise
+# fails an on-runner build.
 RUN . /tmp/tool-pins.sh && \
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION} && \
-    go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
-    go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOBUF_GO_VERSION} && \
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}
+    for attempt in 1 2 3; do \
+        go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION} && \
+        go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
+        go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
+        go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOBUF_GO_VERSION} && \
+        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} && break; \
+        [ "$attempt" -lt 3 ] || exit 1; \
+        echo "tools: go install attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done
 # gosec is built against XTOOLS_VERSION: the x/tools its own go.mod names
 # cannot read the export data Go 1.27 writes, so every import fails to
 # type-check. A throwaway module carries the upgraded requirement. The
@@ -62,11 +68,16 @@ RUN . /tmp/tool-pins.sh && \
     go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
-# grpcurl is built from source the same way, against a current grpc: the
-# release archives carry the old grpc and Go they were built with.
+# grpcurl is built from source the same way, against a current grpc: its
+# release binaries (Go 1.21, grpc v1.57) failed the trivy publish gate
+# (DS-11341). go get retries like the tools chain above.
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
-    go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} golang.org/x/net@v0.62.0 && \
+    for attempt in 1 2 3; do \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} golang.org/x/net@v0.62.0 && break; \
+        [ "$attempt" -lt 3 ] || exit 1; \
+        echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done && \
     go install -ldflags "-X main.version=v${GRPCURL_VERSION}" github.com/fullstorydev/grpcurl/cmd/grpcurl && \
     rm -rf /tmp/grpcurl
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
@@ -328,7 +339,9 @@ RUN --mount=type=secret,id=gomodauth \
     else \
         echo "modules: no gomodauth secret; resolving through GO_BUILD_PROXY"; \
     fi && \
-    for m in . sdk/go xkey web/desktop; do (cd "$m" && go mod download) || exit 1; done && \
+    for m in . sdk/go xkey web/desktop; do \
+        (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
+    done && \
     tfwsim_version=$(go list -m -f '{{.Version}}' github.com/jeremyhahn/trusted-firmware/sdk/go) && \
     tfwsim_pin=$(awk -v v="${tfwsim_version}" '$1 !~ /^#/ && $2 == v' scripts/agsim.sum) && \
     set -- ${tfwsim_pin} && \
