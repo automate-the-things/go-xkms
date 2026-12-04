@@ -1732,6 +1732,7 @@ jobs:
             coverage=Devcontainer coverage [
             lint-gates=Lint Gates [
             integration=Integration [
+            integration-images=Integration images [
             gitleaks=Gitleaks [
             static-analysis=Static Analysis
             build=Build (all backends
@@ -2677,8 +2678,9 @@ jobs:
   integration-images:
     name: Integration images [build once, hand to the shards]
     needs: preflight
-    # Same condition as integration, v1.80 merge_group skip included.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    # Same condition as integration; the v1.80 merge_group skip keys on this
+    # job's own name (MQ_PROOF_JOBS), as CI Gate checks it.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration-images,') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # v1.48
     timeout-minutes: 120
     permissions:
