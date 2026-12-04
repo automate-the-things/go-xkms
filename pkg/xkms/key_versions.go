@@ -153,19 +153,13 @@ func recordTenant(tenantID string) string {
 	return tenantID
 }
 
-// versionsIn collects the backend keys in keys that are versions of keyID.
-// On an unscoped view the same key ID can belong to more than one tenant;
-// the tenant of the first match is the one resolved, exactly as findKeyAttrs
-// resolves a common name. A non-nil only restricts the match to that tenant
-// ("" is the system tenant).
-func versionsIn(keys []*types.KeyAttributes, keyID string, only *string) (tenant string, present map[uint32]*types.KeyAttributes) {
-	present = make(map[uint32]*types.KeyAttributes)
-	matched := false
-	if only != nil {
-		tenant, matched = *only, true
-	}
+// versionsIn collects the backend keys in keys that are versions of keyID
+// and belong to tenant ("" is the system tenant). The same key ID can belong
+// to more than one tenant on an unscoped view; only tenant's are kept.
+func versionsIn(keys []*types.KeyAttributes, keyID, tenant string) map[uint32]*types.KeyAttributes {
+	present := make(map[uint32]*types.KeyAttributes)
 	for _, attrs := range keys {
-		if attrs == nil {
+		if attrs == nil || recordTenant(attrs.TenantID) != tenant {
 			continue
 		}
 		n := uint32(1)
@@ -176,24 +170,17 @@ func versionsIn(keys []*types.KeyAttributes, keyID string, only *string) (tenant
 			}
 			n = version
 		}
-		t := recordTenant(attrs.TenantID)
-		if !matched {
-			tenant, matched = t, true
-		}
-		if t == tenant {
-			present[n] = attrs
-		}
+		present[n] = attrs
 	}
-	return tenant, present
+	return present
 }
 
 // versionsSelected is versionsIn over the keys sel selects (all when sel
 // is nil). With a selector, two keys of the key's tenant for one version
 // are ambiguous: the Key ID cannot say which is meant, so neither is used.
-func versionsSelected(keys []*types.KeyAttributes, keyID string, only *string, sel *types.KeyAttributes) (string, map[uint32]*types.KeyAttributes, error) {
+func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *types.KeyAttributes) (map[uint32]*types.KeyAttributes, error) {
 	if sel == nil {
-		tenant, present := versionsIn(keys, keyID, only)
-		return tenant, present, nil
+		return versionsIn(keys, keyID, tenant), nil
 	}
 	selected := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
@@ -201,7 +188,7 @@ func versionsSelected(keys []*types.KeyAttributes, keyID string, only *string, s
 			selected = append(selected, attrs)
 		}
 	}
-	tenant, present := versionsIn(selected, keyID, only)
+	present := versionsIn(selected, keyID, tenant)
 	seen := make(map[uint32]bool, len(present))
 	for _, attrs := range selected {
 		n := uint32(1)
@@ -216,11 +203,11 @@ func versionsSelected(keys []*types.KeyAttributes, keyID string, only *string, s
 			continue
 		}
 		if seen[n] {
-			return "", nil, &AmbiguousKeyError{KeyID: keyID, Version: n}
+			return nil, &AmbiguousKeyError{KeyID: keyID, Version: n}
 		}
 		seen[n] = true
 	}
-	return tenant, present, nil
+	return present, nil
 }
 
 // selects reports whether attrs is a key sel's type and algorithm name.
@@ -256,7 +243,7 @@ func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.Key
 	if err != nil {
 		return nil, err
 	}
-	_, present := versionsIn(keys, keyID, nil)
+	present := versionsIn(keys, keyID, viewTenant(b))
 	var highest uint32
 	for n := range present {
 		highest = max(highest, n)
@@ -275,15 +262,15 @@ func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.Key
 // has a backend key; its record is read from the version store, or is the
 // implicit one when the key has none or no store is wired.
 func (s *XKMSService) resolveKey(ctx context.Context, b Backend, backendName, keyID string) (*versionedKey, error) {
-	return s.resolveKeyOf(ctx, b, backendName, keyID, nil)
+	return s.resolveKeyOf(ctx, b, backendName, keyID, viewTenant(b))
 }
 
-// resolveKeyOf is resolveKey restricted, when only is non-nil, to the keys
-// of that tenant ("" is the system tenant). A key a caller owns by
-// convention rather than by name -- its default sealing key -- is resolved
-// this way, so an unscoped view never answers with another tenant's.
-func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, keyID string, only *string) (*versionedKey, error) {
-	return s.resolveKeySelected(ctx, b, backendName, keyID, only, nil)
+// resolveKeyOf is resolveKey for the keys of tenant ("" is the system
+// tenant) in b. A key a caller owns by convention rather than by name --
+// its default sealing key -- is resolved this way, so an unscoped view
+// never answers with another tenant's.
+func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, keyID, tenant string) (*versionedKey, error) {
+	return s.resolveKeySelected(ctx, b, backendName, keyID, tenant, nil)
 }
 
 // resolveKeySelected is resolveKeyOf narrowed by sel, the type and
@@ -291,7 +278,7 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 // select are not versions of the key, and two keys sel cannot tell apart
 // for one version are refused with an AmbiguousKeyError rather than
 // resolved to either.
-func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backendName, keyID string, only *string, sel *types.KeyAttributes) (*versionedKey, error) {
+func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backendName, keyID, tenant string, sel *types.KeyAttributes) (*versionedKey, error) {
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
@@ -299,7 +286,7 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 	if err != nil {
 		return nil, err
 	}
-	tenant, present, err := versionsSelected(keys, keyID, only, sel)
+	present, err := versionsSelected(keys, keyID, tenant, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +318,7 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 		if err != nil {
 			return nil, err
 		}
-		if _, k.present, err = versionsSelected(keys, keyID, &tenant, sel); err != nil {
+		if k.present, err = versionsSelected(keys, keyID, k.tenant, sel); err != nil {
 			return nil, err
 		}
 	}
@@ -350,9 +337,16 @@ func (k *versionedKey) listingMisses() bool {
 }
 
 // resolveKeyIn resolves keyID in the view of backendName for tenantID. An
-// empty backendName is the default backend.
-func (s *XKMSService) resolveKeyIn(ctx context.Context, backendName, tenantID, keyID string) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+// empty backendName is the default backend. A named tenant is admitted for
+// the caller on ctx through auth.AdmitTenant first, so a cross-tenant reach
+// is always a named, admitted tenant; the refusal is its
+// *qrdbsdk.CrossTenantDeniedError.
+func (s *XKMSService) resolveKeyIn(ctx context.Context, op, backendName, tenantID, keyID string) (*versionedKey, error) {
+	tenant, err := ownTenant(ctx, op, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
 	if err != nil {
 		return nil, err
 	}

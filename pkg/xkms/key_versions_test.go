@@ -855,6 +855,89 @@ func TestRotateKey_TenantScoped(t *testing.T) {
 	assert.Equal(t, uint32(2), sig.KeyVersion)
 }
 
+// TestOmittedTenant_CreateThenUseInCallerTenant proves a dedicated-tenant
+// caller that omits TenantID creates keys in its own tenant, the tenant its
+// later lookups resolve, for generate, OTA image keys and import.
+func TestOmittedTenant_CreateThenUseInCallerTenant(t *testing.T) {
+	svc := setupDeriveService(t)
+	acme := identityCtx("acme")
+	sys := context.Background()
+
+	_, err := svc.GenerateKey(acme, &transport.GenerateKeyRequest{Backend: "software", KeyID: "gen", KeyType: "signing", Algorithm: "ecdsa"})
+	require.NoError(t, err)
+	_, err = svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "gen", Data: []byte("d")})
+	require.NoError(t, err, "a key generated with no TenantID signs with no TenantID")
+	_, err = svc.Sign(sys, &transport.SignRequest{Backend: "software", KeyID: "gen", Data: []byte("d")})
+	assert.ErrorIs(t, err, ErrKeyNotFound, "the key is not in the system tenant")
+
+	created, err := svc.CreateOTAImageKey(acme, otaKey("software", "cm4"))
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("firmware image"))
+	_, err = svc.SignOTAImage(acme, &transport.OTAImageSignRequest{Backend: "software", BoardID: "cm4", Data: digest[:], DataIsDigest: true})
+	require.NoError(t, err, "an OTA image key created with no TenantID signs")
+	assert.NotEmpty(t, created.PublicKeyPEM)
+	_, err = svc.ExportOTAImagePublicKey(acme, otaKey("software", "cm4"))
+	require.NoError(t, err, "an OTA image key created with no TenantID exports")
+	_, err = svc.ExportOTAImagePublicKey(sys, otaKey("software", "cm4"))
+	assert.ErrorIs(t, err, ErrKeyNotFound, "the OTA image key is not in the system tenant")
+
+	exportable := true
+	_, err = svc.GenerateKey(acme, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "src", TenantID: "acme", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
+	})
+	require.NoError(t, err)
+	exp, err := svc.ExportKey(acme, &transport.ExportKeyRequest{
+		Backend: "software", KeyID: "src", TenantID: "acme", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
+	})
+	require.NoError(t, err)
+	_, err = svc.ImportKey(acme, &transport.ImportKeyRequest{
+		Backend: "software", KeyID: "imp", KeyType: "symmetric", KeySize: 256, Exportable: &exportable,
+		WrappedKeyMaterial: exp.WrappedKeyMaterial, Algorithm: exp.Algorithm, ImportToken: exp.ImportToken, Metadata: exp.Metadata,
+	})
+	require.NoError(t, err)
+	_, err = svc.ExportKeyMaterial(acme, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "imp"})
+	require.NoError(t, err, "a key imported with no TenantID is used with no TenantID")
+	_, err = svc.ExportKeyMaterial(sys, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "imp"})
+	assert.ErrorIs(t, err, ErrKeyNotFound, "the imported key is not in the system tenant")
+}
+
+// TestIdentityLessCreate_ForeignTenantRefused proves a caller with no
+// identity (the system tenant) cannot create or import a key in another tenant.
+func TestIdentityLessCreate_ForeignTenantRefused(t *testing.T) {
+	svc := setupDeriveService(t)
+	sys := context.Background()
+	var refused *TenantBindingError
+
+	_, err := svc.GenerateKey(sys, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "gen", TenantID: "acme", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.ErrorAs(t, err, &refused, "GenerateKey with no identity naming another tenant")
+
+	req := otaKey("software", "cm4")
+	req.TenantID = "acme"
+	_, err = svc.CreateOTAImageKey(sys, req)
+	require.ErrorAs(t, err, &refused, "CreateOTAImageKey with no identity naming another tenant")
+
+	exportable := true
+	_, err = svc.GenerateKey(sys, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "src", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
+	})
+	require.NoError(t, err)
+	exp, err := svc.ExportKey(sys, &transport.ExportKeyRequest{
+		Backend: "software", KeyID: "src", Algorithm: string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256),
+	})
+	require.NoError(t, err)
+	_, err = svc.ImportKey(sys, &transport.ImportKeyRequest{
+		Backend: "software", KeyID: "imp", TenantID: "acme", KeyType: "symmetric", KeySize: 256, Exportable: &exportable,
+		WrappedKeyMaterial: exp.WrappedKeyMaterial, Algorithm: exp.Algorithm, ImportToken: exp.ImportToken, Metadata: exp.Metadata,
+	})
+	require.ErrorAs(t, err, &refused, "ImportKey with no identity naming another tenant")
+
+	acme, err := svc.ListKeys(identityCtx("acme"), "software")
+	require.NoError(t, err)
+	assert.Empty(t, acme.Keys, "no key reached the foreign tenant")
+}
+
 // TestGenerateKey_TenantSymmetricKeyStaysInTenant proves a tenant's
 // symmetric key is created in the tenant -- visible to it and to no other
 // tenant -- so it can be listed, used and rotated there.
