@@ -768,6 +768,12 @@ func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (
 			"output_format", format, "error", err)
 		return nil, err
 	}
+	if signer == nil {
+		slog.Error("PIV generate key failed",
+			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
+			"output_format", format, "error", ErrPIVNoSigner)
+		return nil, ErrPIVNoSigner
+	}
 
 	// Encode public key.
 	pubKeyDER, err := x509.MarshalPKIXPublicKey(signer.Public())
