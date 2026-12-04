@@ -48,7 +48,7 @@ function user(over: Partial<UserInfo> = {}): UserInfo {
     id: "1",
     username: "alice",
     display_name: "Alice Admin",
-    role: "admin",
+    roles: ["admin"],
     enabled: true,
     created_at: "2026-01-01T00:00:00Z",
     ...over,
@@ -83,6 +83,26 @@ describe("UsersView", () => {
     expect(screen.getByText("Alice Admin")).toBeInTheDocument();
     expect(screen.getByText("admin")).toBeInTheDocument();
     expect(screen.getByText("yes")).toBeInTheDocument();
+  });
+
+  it("lists every role the API reports, and a dash when there is none", async () => {
+    await withPermissions({ "users:create": true, "users:update": true, "users:delete": true });
+    list.mockResolvedValue({
+      users: [
+        user({ roles: ["admin", "operator"] }),
+        user({ id: "2", username: "bob", display_name: "Bob", roles: [] }),
+      ],
+      page: 1,
+      page_size: 50,
+      total: 2,
+      has_more: false,
+    });
+
+    render(UsersView);
+
+    expect(await screen.findByText("admin, operator")).toBeInTheDocument();
+    expect(await screen.findByText("bob")).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
   });
 
   it("shows the empty state with no users", async () => {
