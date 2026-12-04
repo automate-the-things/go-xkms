@@ -183,7 +183,10 @@ jobs:
   # fails when they drift.
   integration-test:
     name: Integration Tests (${{ matrix.shard }})
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    # Ruling 999, measured reason: the integration image build does not fit a
+    # hosted runner's disk, so on GitHub this job takes bigdisk-docker, as
+    # ci.yml's runner_integration does (Tenant order 2026-11-27 17:18Z, #2434).
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
