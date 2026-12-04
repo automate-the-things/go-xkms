@@ -397,6 +397,16 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	if p := integrationShardProblems(split, []byte(splitCI)); len(p) != 0 {
 		t.Fatalf("split layout: %q", p)
 	}
+	// v1.80: each job carries its own merge queue skip key; the images job
+	// keys on itself where integration keys on integration.
+	keyed := strings.Replace(ci, "    if: ${{ c }}\n    runs-on: r\n    outputs:", "    if: ${{ c"+mqSkip(imagesJob)+" }}\n    runs-on: r\n    outputs:", 1)
+	keyed = strings.Replace(keyed, "    needs: [preflight, integration-images]\n    if: ${{ c }}", "    needs: [preflight, integration-images]\n    if: ${{ c"+mqSkip("integration")+" }}", 1)
+	if keyed == ci {
+		t.Fatal("keyed layout: fixture not rewritten")
+	}
+	if p := integrationShardProblems(good, []byte(keyed)); len(p) != 0 {
+		t.Fatalf("keyed layout: %q", p)
+	}
 	for name, tc := range map[string]struct{ mk, ci, want string }{
 		"suite in no shard":          {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
 		"suite in two shards":        {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
