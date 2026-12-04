@@ -2841,6 +2841,10 @@ jobs:
             cgroup-parent=ci.slice
             default-load=true
             network=host
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          # DS-11378: one builder per job and attempt, so parallel matrix
+          # jobs on one host never share it; the teardown removes this name.
+          name: xkms-it-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
           use: false
           cleanup: false
       # <<< CUSTOMIZE
@@ -2869,9 +2873,11 @@ jobs:
       - name: Tear down
         timeout-minutes: 10
         if: always()
-        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder.
+        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder. DS-11378:
+        # fall back to the builder's fixed name when the setup step failed
+        # before it set its output (rm of a missing builder is harmless).
         env:
-          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
         # <<< CUSTOMIZE
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
