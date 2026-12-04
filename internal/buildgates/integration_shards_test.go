@@ -504,10 +504,10 @@ func evalCondition(cond string, ctx map[string]any) (bool, error) {
 	if p.pos != len(p.toks) {
 		return false, fmt.Errorf("trailing tokens in %q: %q", s, p.toks[p.pos:])
 	}
-	return truthy(v), nil
+	return shardExprTruthy(v), nil
 }
 
-func truthy(v any) bool {
+func shardExprTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
 		return false
@@ -540,7 +540,7 @@ func (p *condParser) or() (any, error) {
 	for err == nil && p.peek() == "||" {
 		p.pos++
 		var r any
-		if r, err = p.and(); err == nil && !truthy(v) {
+		if r, err = p.and(); err == nil && !shardExprTruthy(v) {
 			v = r
 		}
 	}
@@ -552,7 +552,7 @@ func (p *condParser) and() (any, error) {
 	for err == nil && p.peek() == "&&" {
 		p.pos++
 		var r any
-		if r, err = p.unary(); err == nil && truthy(v) {
+		if r, err = p.unary(); err == nil && shardExprTruthy(v) {
 			v = r
 		}
 	}
@@ -563,7 +563,7 @@ func (p *condParser) unary() (any, error) {
 	if p.peek() == "!" {
 		p.pos++
 		v, err := p.unary()
-		return !truthy(v), err
+		return !shardExprTruthy(v), err
 	}
 	l, err := p.primary()
 	if err != nil {
