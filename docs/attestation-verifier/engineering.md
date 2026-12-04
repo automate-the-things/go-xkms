@@ -204,11 +204,11 @@ surface never exposes one that does that silently.
 | Symbol | Kind | Where |
 |---|---|---|
 | `ReleaseSigningKeyID` | const `"release-signing"` | `signing_keys.go:31` |
-| `SigningKeyBinding`, `SigningKeyResolution` | types | `signing_keys.go:44`, `:89` |
-| `ValidateRepository` | func | `signing_keys.go:101` |
-| `Appraiser.SetSigningKeyBinding` / `GetSigningKeyBinding` / `ListSigningKeyBindings` / `DeleteSigningKeyBinding` / `ResolveSigningKey` | methods | `signing_keys.go:125`–`:178` |
-| `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:195`, `:202` |
-| `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:208`, `:226` |
+| `SigningKeyBinding`, `SigningKeyResolution` | types | `signing_keys.go:44`, `:111` |
+| `ValidateRepository` | func | `signing_keys.go:123` |
+| `Appraiser.SetSigningKeyBinding` / `GetSigningKeyBinding` / `ListSigningKeyBindings` / `DeleteSigningKeyBinding` / `ResolveSigningKey` | methods | `signing_keys.go:147`–`:200` |
+| `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:217`, `:224` |
+| `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:230`, `:248` |
 | `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:136` |
 | `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:68`, `:62` |
 
@@ -223,10 +223,10 @@ Invariants:
   `Default: true`; resolution never returns not-found.
 - A repository's CoRIM verifies under the repository's key alone. The
   tenant's `reference-signer` endorsements do not apply to it
-  (`verifyReferenceValues`, `signing_keys.go:263`).
+  (`verifyReferenceValues`, `signing_keys.go:285`).
 - The Appraiser sees public keys only, through its `SigningKeySource`.
   Verifying a repository's signature without one is a `*ConfigError`
-  (`signing_keys.go:208`).
+  (`signing_keys.go:230`).
 - Every `XKMSService` signing-key verb authorizes
   `attestation_signing_keys:{bind,get,list}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
