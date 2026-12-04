@@ -155,10 +155,12 @@ type AuthorizationList struct {
 	// 503): the key may be used without any user authentication.
 	NoAuthRequired bool
 
-	// UserAuthType is the userAuthType bit mask (tag 504), UserAuthType*
-	// values OR-ed together. UserAuthTypeNone when the list carries no
-	// claim.
-	UserAuthType int
+	// UserAuthType is the userAuthType bit mask (tag 504): the
+	// HardwareAuthenticatorType values OR-ed together (UserAuthBiometric
+	// is the biometric bit); zero when the list carries no claim.
+	// HasUserAuthType tells an absent tag from a zero mask (go-xkms#132).
+	UserAuthType    int
+	HasUserAuthType bool
 
 	// AuthTimeout is the authTimeout (tag 505) in seconds, meaningful only
 	// when HasAuthTimeout is true. An absent authTimeout on a key that
@@ -393,6 +395,14 @@ func ParseKeyAttestation(cert *x509.Certificate) (*KeyDescription, error) {
 	// Parse authorization lists minimally. The AuthorizationList is an
 	// IMPLICIT tagged SEQUENCE with context-specific tags that varies across
 	// attestation versions. We extract RootOfTrust from teeEnforced if present.
+	// Each list is first decoded to its end, so no field reads as absent
+	// merely because the walk stopped short of it.
+	if err := validateAuthorizationList("teeEnforced", raw.TeeEnforced); err != nil {
+		return nil, err
+	}
+	if err := validateAuthorizationList("softwareEnforced", raw.SoftwareEnforced); err != nil {
+		return nil, err
+	}
 	desc.TeeEnforced = parseAuthorizationList(raw.TeeEnforced)
 	desc.SoftwareEnforced = parseAuthorizationList(raw.SoftwareEnforced)
 
@@ -421,6 +431,11 @@ const (
 	tagRootOfTrust              = 704
 	tagAttestationApplicationID = 709
 )
+
+// UserAuthBiometric is the FINGERPRINT bit of userAuthType (tag 504,
+// HardwareAuthenticatorType): the key needs a Class 3 biometric
+// (AUTH_BIOMETRIC_STRONG) authentication.
+const UserAuthBiometric = userAuthTypeFingerprint
 
 // Well-known key-origin values (KeyMint tag ORIGIN / keymaster_key_origin_t).
 // Origin records how the key came to exist inside the enforcement domain
@@ -451,16 +466,16 @@ const (
 // userAuthType (tag 504) carries: which kinds of user authentication may
 // unlock the key.
 const (
-	// UserAuthTypeNone is the value an AuthorizationList reads as when it
+	// userAuthTypeNone is the value an AuthorizationList reads as when it
 	// carries no userAuthType claim: no authenticator is bound to the key.
-	UserAuthTypeNone = 0
+	userAuthTypeNone = 0
 
-	// UserAuthTypePassword is the device credential: PIN, pattern or
+	// userAuthTypePassword is the device credential: PIN, pattern or
 	// password (AUTH_DEVICE_CREDENTIAL).
-	UserAuthTypePassword = 1
+	userAuthTypePassword = 1
 
-	// UserAuthTypeFingerprint is a Class 3 biometric (AUTH_BIOMETRIC_STRONG).
-	UserAuthTypeFingerprint = 2
+	// userAuthTypeFingerprint is a Class 3 biometric (AUTH_BIOMETRIC_STRONG).
+	userAuthTypeFingerprint = 2
 )
 
 // Well-known key-purpose values (KeyMint tag PURPOSE / keymaster_purpose_t).
@@ -538,6 +553,103 @@ func findAttestationApplicationID(data []byte) *AttestationApplicationID {
 	return nil
 }
 
+// validateAuthorizationList decodes every element of an AuthorizationList
+// SEQUENCE through to its end. The field lookups below stop at the first
+// element they cannot decode, so a list read only in part would report its
+// unread tags as absent; ParseKeyAttestation refuses such a list instead.
+func validateAuthorizationList(name string, rawVal asn1.RawValue) error {
+	if len(rawVal.FullBytes) == 0 {
+		return nil
+	}
+	var outer asn1.RawValue
+	rest, err := asn1.Unmarshal(rawVal.FullBytes, &outer)
+	if err != nil {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list: %v", name, err)}
+	}
+	if len(rest) > 0 {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: trailing data"}
+	}
+	if outer.Class != asn1.ClassUniversal || outer.Tag != asn1.TagSequence || !outer.IsCompound {
+		return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: not a SEQUENCE"}
+	}
+
+	remaining := outer.Bytes
+	userAuthTypes, authTimeouts := 0, 0
+	for len(remaining) > 0 {
+		var elem asn1.RawValue
+		remaining, err = asn1.Unmarshal(remaining, &elem)
+		if err != nil {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list element: %v", name, err)}
+		}
+		if elem.Class != asn1.ClassContextSpecific {
+			continue
+		}
+		if elem.Tag == tagAuthTimeout {
+			// A second authTimeout would leave the reported value to field
+			// order, so it is ambiguous evidence.
+			authTimeouts++
+			if authTimeouts > 1 {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: authTimeout repeated"}
+			}
+			// A present authTimeout that does not decode would otherwise
+			// read as an attested zero-second timeout.
+			if _, ok := decodeExplicitInt(elem); !ok {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: authTimeout is not one [505] EXPLICIT INTEGER"}
+			}
+			continue
+		}
+		if elem.Tag == tagNoAuthRequired || elem.Tag == tagAllowWhileOnBody {
+			// Both are EXPLICIT NULL; any other shape would otherwise read
+			// as an affirmative claim, since presence alone sets the flag.
+			if !isExplicitNull(elem) {
+				return &errs.Detail{Err: ErrExtensionParseFailed, Detail: fmt.Sprintf("%s authorization list: tag %d is not one [%d] EXPLICIT NULL", name, elem.Tag, elem.Tag)}
+			}
+			continue
+		}
+		if elem.Tag != tagUserAuthType {
+			continue
+		}
+		// userAuthType decides whether a key is biometric-only, so it is
+		// read only in its exact form: once, [504] EXPLICIT INTEGER.
+		userAuthTypes++
+		if userAuthTypes > 1 {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: userAuthType repeated"}
+		}
+		if _, ok := decodeExplicitInt(elem); !ok {
+			return &errs.Detail{Err: ErrExtensionParseFailed, Detail: name + " authorization list: userAuthType is not one [504] EXPLICIT INTEGER"}
+		}
+	}
+	return nil
+}
+
+// decodeExplicitInt reads a context-specific [tag] EXPLICIT INTEGER: a
+// constructed wrapper holding exactly one INTEGER and nothing after it.
+func decodeExplicitInt(elem asn1.RawValue) (value int, ok bool) {
+	if !elem.IsCompound {
+		return 0, false
+	}
+	rest, err := asn1.Unmarshal(elem.Bytes, &value)
+	if err != nil || len(rest) > 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+// isExplicitNull reports whether a context-specific element is a
+// constructed wrapper holding exactly one DER NULL and nothing else.
+func isExplicitNull(elem asn1.RawValue) bool {
+	if !elem.IsCompound {
+		return false
+	}
+	var inner asn1.RawValue
+	rest, err := asn1.Unmarshal(elem.Bytes, &inner)
+	if err != nil || len(rest) > 0 {
+		return false
+	}
+	return inner.Class == asn1.ClassUniversal && inner.Tag == asn1.TagNull &&
+		!inner.IsCompound && len(inner.Bytes) == 0
+}
+
 func parseAuthorizationList(rawVal asn1.RawValue) AuthorizationList {
 	authList := AuthorizationList{Origin: OriginUnknown}
 
@@ -573,14 +685,10 @@ func parseAuthorizationList(rawVal asn1.RawValue) AuthorizationList {
 	authList.Purpose = findPurpose(rawVal.FullBytes)
 
 	authList.NoAuthRequired = hasTag(rawVal.FullBytes, tagNoAuthRequired)
-	if authType, ok := findInt(rawVal.FullBytes, tagUserAuthType); ok {
-		authList.UserAuthType = authType
-	}
-	if timeout, ok := findInt(rawVal.FullBytes, tagAuthTimeout); ok {
-		authList.AuthTimeout = timeout
-	}
-	authList.HasAuthTimeout = hasTag(rawVal.FullBytes, tagAuthTimeout)
 	authList.AllowWhileOnBody = hasTag(rawVal.FullBytes, tagAllowWhileOnBody)
+	authList.UserAuthType, authList.HasUserAuthType = findInt(rawVal.FullBytes, tagUserAuthType)
+	authList.AuthTimeout, _ = findInt(rawVal.FullBytes, tagAuthTimeout)
+	authList.HasAuthTimeout = hasTag(rawVal.FullBytes, tagAuthTimeout)
 
 	return authList
 }
@@ -627,10 +735,7 @@ func findInt(data []byte, tag int) (value int, ok bool) {
 	if !found {
 		return 0, false
 	}
-	if _, err := asn1.Unmarshal(elem.Bytes, &value); err != nil {
-		return 0, false
-	}
-	return value, true
+	return decodeExplicitInt(elem)
 }
 
 // hasTag reports whether an AuthorizationList carries the tag at all. It
@@ -849,6 +954,11 @@ type AttestationExtensionOptions struct {
 
 	// AllowWhileOnBody encodes teeEnforced's allowWhileOnBody (tag 506) when
 	// true.
+	//
+	// These user-authentication claims are exported because the
+	// user-verification fixtures outside this package (pkg/attestation/
+	// userverify, xkey attesttest; ruling 180) build their evidence through
+	// them; userAuthOptions carries the same tags for the package's own tests.
 	AllowWhileOnBody bool
 
 	// ApplicationID is the attestationApplicationId, encoded as tag 709 in
@@ -972,9 +1082,59 @@ func BuildAttestationExtensionWithOptions(
 	uniqueID []byte,
 	opts *AttestationExtensionOptions,
 ) ([]byte, error) {
+	return buildAttestationExtensionWithUserAuth(version, attestSecLevel, kmVersion, kmSecLevel,
+		challenge, uniqueID, opts, userAuthOptions{})
+}
+
+// userAuthOptions are the user-authentication tags (503 to 506) a fixture
+// encodes. They are kept out of AttestationExtensionOptions so the
+// package's exported surface carries only the parsed tags; the package's
+// own tests build user-auth evidence through
+// buildAttestationExtensionWithUserAuth.
+type userAuthOptions struct {
+	// noAuthRequired encodes teeEnforced's noAuthRequired (tag 503) when
+	// true; softwareNoAuthRequired encodes it in softwareEnforced.
+	noAuthRequired         bool
+	softwareNoAuthRequired bool
+
+	// userAuthType is teeEnforced's userAuthType (tag 504), encoded when
+	// non-zero.
+	userAuthType int
+
+	// authTimeout is teeEnforced's authTimeout (tag 505) in seconds,
+	// encoded only when hasAuthTimeout is true.
+	authTimeout    int
+	hasAuthTimeout bool
+
+	// allowWhileOnBody encodes teeEnforced's allowWhileOnBody (tag 506)
+	// when true.
+	allowWhileOnBody bool
+}
+
+// buildAttestationExtensionWithUserAuth is BuildAttestationExtensionWithOptions
+// with the user-authentication tags of ua encoded as well.
+func buildAttestationExtensionWithUserAuth(
+	version int,
+	attestSecLevel SecurityLevel,
+	kmVersion int,
+	kmSecLevel SecurityLevel,
+	challenge []byte,
+	uniqueID []byte,
+	opts *AttestationExtensionOptions,
+	ua userAuthOptions,
+) ([]byte, error) {
 	if opts == nil {
 		opts = &AttestationExtensionOptions{}
 	}
+	ua.noAuthRequired = ua.noAuthRequired || opts.NoAuthRequired
+	ua.softwareNoAuthRequired = ua.softwareNoAuthRequired || opts.SoftwareNoAuthRequired
+	if ua.userAuthType == userAuthTypeNone {
+		ua.userAuthType = opts.UserAuthType
+	}
+	if !ua.hasAuthTimeout && opts.HasAuthTimeout {
+		ua.authTimeout, ua.hasAuthTimeout = opts.AuthTimeout, true
+	}
+	ua.allowWhileOnBody = ua.allowWhileOnBody || opts.AllowWhileOnBody
 
 	var teeEnforced bytes.Buffer
 
@@ -989,7 +1149,7 @@ func BuildAttestationExtensionWithOptions(
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.NoAuthRequired {
+	if ua.noAuthRequired {
 		tagged, err := marshalExplicitNull(tagNoAuthRequired)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal noAuthRequired", Err: err}
@@ -997,23 +1157,23 @@ func BuildAttestationExtensionWithOptions(
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.UserAuthType != UserAuthTypeNone {
-		tagged, err := marshalExplicitInt(tagUserAuthType, opts.UserAuthType)
+	if ua.userAuthType != userAuthTypeNone {
+		tagged, err := marshalExplicitInt(tagUserAuthType, ua.userAuthType)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal userAuthType", Err: err}
 		}
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.HasAuthTimeout {
-		tagged, err := marshalExplicitInt(tagAuthTimeout, opts.AuthTimeout)
+	if ua.hasAuthTimeout {
+		tagged, err := marshalExplicitInt(tagAuthTimeout, ua.authTimeout)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal authTimeout", Err: err}
 		}
 		teeEnforced.Write(tagged)
 	}
 
-	if opts.AllowWhileOnBody {
+	if ua.allowWhileOnBody {
 		tagged, err := marshalExplicitNull(tagAllowWhileOnBody)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal allowWhileOnBody", Err: err}
@@ -1055,7 +1215,7 @@ func BuildAttestationExtensionWithOptions(
 	}
 
 	var softwareEnforced bytes.Buffer
-	if opts.SoftwareNoAuthRequired {
+	if ua.softwareNoAuthRequired {
 		tagged, err := marshalExplicitNull(tagNoAuthRequired)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "android: failed to marshal software noAuthRequired", Err: err}

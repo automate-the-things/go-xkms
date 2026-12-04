@@ -272,7 +272,7 @@ func TestParseKeyAttestation_RealChainUserAuthentication(t *testing.T) {
 	if !sw.NoAuthRequired {
 		t.Error("softwareEnforced noAuthRequired = false, want true: the key was generated without user authentication")
 	}
-	if sw.UserAuthType != UserAuthTypeNone || sw.HasAuthTimeout || sw.AllowWhileOnBody {
+	if sw.UserAuthType != userAuthTypeNone || sw.HasAuthTimeout || sw.AllowWhileOnBody {
 		t.Errorf("softwareEnforced userAuthType=%d hasAuthTimeout=%v allowWhileOnBody=%v, want no claims",
 			sw.UserAuthType, sw.HasAuthTimeout, sw.AllowWhileOnBody)
 	}

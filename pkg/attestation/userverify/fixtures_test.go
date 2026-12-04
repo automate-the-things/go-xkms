@@ -33,6 +33,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 )
 
+// The KeyMint HardwareAuthenticatorType bits of userAuthType (tag 504):
+// pkg/attestation/android keeps its own constants unexported (row 1764).
+const (
+	userAuthTypePassword    = 1
+	userAuthTypeFingerprint = android.UserAuthBiometric
+)
+
 // appPackage and appDigest name the one application the fixture trust
 // allows; every fixture key attests under them.
 const appPackage = "com.automatethethings.xkey"
@@ -107,7 +114,7 @@ func uvkClaims() *android.AttestationExtensionOptions {
 			Packages:         []android.AttestationPackageInfo{{Name: appPackage, Version: 1}},
 			SignatureDigests: [][]byte{appDigest},
 		},
-		UserAuthType: android.UserAuthTypeFingerprint | android.UserAuthTypePassword,
+		UserAuthType: userAuthTypeFingerprint | userAuthTypePassword,
 		RootOfTrust: &android.RootOfTrust{
 			VerifiedBootKey:   []byte("verified-boot-key"),
 			DeviceLocked:      true,
