@@ -1958,6 +1958,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # #2299: the pool registry is a secret; mask it, and its host, before
       # any step prints an image reference.
@@ -2130,6 +2132,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2283,6 +2287,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2426,6 +2432,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2569,6 +2577,8 @@ jobs:
 
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Route the image build through Athens
         run: |
@@ -2577,11 +2587,22 @@ jobs:
           fi
 
       - name: Take the toolchain image
+        timeout-minutes: 30
         env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
           TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+        # Mask the pool registry, host:port and bare host before the first pull.
+        run: |
+          reg=${CI_IMAGE_REGISTRY%/}
+          if [ -n "$reg" ]; then
+            host=${reg%%/*}
+            echo "::add-mask::$reg"
+            echo "::add-mask::$host"
+            echo "::add-mask::${host%%:*}"
+          fi
+          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
       # Two steps, one per forge, so neither can download on the pool.
       - name: Download the shard coverprofiles (GitHub-hosted)
@@ -2674,6 +2695,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # A source check on the runner's shell: no make recipe runs here.
       - name: Does the Makefile define lint-gates?
@@ -2995,6 +3018,8 @@ jobs:
       - name: Mask the LAN addresses
         timeout-minutes: 2
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         timeout-minutes: 15
@@ -3126,6 +3151,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -3304,6 +3331,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3434,6 +3463,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3602,6 +3633,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3730,6 +3763,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3901,6 +3936,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4035,6 +4072,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4190,6 +4229,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
