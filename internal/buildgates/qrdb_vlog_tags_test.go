@@ -80,9 +80,23 @@ func TestQRDBVlogInXkmsdAndTestTagSets(t *testing.T) {
 			}
 			return false
 		})
+		// The race job splits the full suite into parts: a tags= list, then
+		// go test -tags="$tags" on that part's packages.
 		fullSuite := regexp.MustCompile(`-tags="[^"$]+"\s+\./\.\.\.`)
+		splitTags := regexp.MustCompile(`^\s*tags=[^\s"$]+$`)
 		requireVlogOnMatches(t, rel, "full-suite -tags list", lines, 2, func(i int) bool {
-			return fullSuite.MatchString(lines[i])
+			if fullSuite.MatchString(lines[i]) {
+				return true
+			}
+			if !splitTags.MatchString(lines[i]) {
+				return false
+			}
+			for j := i + 1; j < len(lines) && j <= i+5; j++ {
+				if strings.Contains(lines[j], `go test `) && strings.Contains(lines[j], `-tags="$tags"`) {
+					return true
+				}
+			}
+			return false
 		})
 	})
 
