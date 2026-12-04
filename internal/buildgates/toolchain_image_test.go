@@ -125,7 +125,8 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
 		"grep -qE \"$INTEGRATION_PATTERN\" || integration_paths=false\n",
 		"          echo \"integration_paths=$integration_paths\" >> \"$GITHUB_OUTPUT\"\n",
-		"needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}\n",
+		// v1.80: the merge queue skip follows the v1.76 clause.
+		"needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}\n",
 		"          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}\n",
 		"          PULL: ${{ github.event_name == 'pull_request' }}   # v1.76\n",
 		"elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n                  echo \"SKIP $1 (no changed file matches INTEGRATION_PATTERN)\"\n",
@@ -580,6 +581,8 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
 		"needs.preflight.outputs.full_paths", outputs["full_paths"],
+		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
+		"needs.preflight.outputs.mq_skip", "",
 	)
 
 	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
@@ -710,8 +713,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"docs_only=false lint_gates=true integration_paths=true\n", "docs_only=false lint_gates=true integration_paths=false\n",
 			"integration_paths is false on a push"},
 		{"integration limited to pull_request", "ci",
-			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}",
-			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && github.event_name == 'pull_request' }}",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && github.event_name == 'pull_request' }}",
 			"integration job"},
 		{"ci-images draft gate needs a PR payload", "ci",
 			"    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",

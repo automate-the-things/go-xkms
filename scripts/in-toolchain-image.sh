@@ -23,6 +23,12 @@
 # bound, a non-root user, no network. The root filesystem is writable only
 # because `docker cp` cannot write into a read-only one.
 #
+# IN_IMAGE_COPY_OUT (CUSTOMIZE, go-xkms coverage split) names a directory
+# under the checkout that the command writes, e.g. build/coverage/shards. The
+# container works on a copy, so after a successful run that directory is
+# copied back into the runner's checkout, where a later step can upload it.
+# It must be a relative path with no `..`. Unset, nothing is copied back.
+#
 # IN_IMAGE_NETWORK=bridge gives the container a network, for the stages that
 # must reach one: `make deps-check` asks the module proxy for the newest
 # releases, and `make security` fetches the vulnerability databases. Only then
@@ -289,3 +295,12 @@ docker create "${args[@]}" "$image" sh -c "$guard; $*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
 docker start -a "$name"
+# CUSTOMIZE (go-xkms coverage split): IN_IMAGE_COPY_OUT, above. set -e has
+# already exited on a failed command, so only a successful run copies back.
+if [ -n "${IN_IMAGE_COPY_OUT:-}" ]; then
+  case $IN_IMAGE_COPY_OUT in
+    /* | *..*) echo "in-toolchain-image: IN_IMAGE_COPY_OUT must be a relative path inside the checkout, not $IN_IMAGE_COPY_OUT" >&2; exit 2 ;;
+  esac
+  mkdir -p "$PWD/$IN_IMAGE_COPY_OUT"
+  docker cp "$name:/src/$IN_IMAGE_COPY_OUT/." "$PWD/$IN_IMAGE_COPY_OUT/"
+fi
