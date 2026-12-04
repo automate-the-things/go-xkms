@@ -104,12 +104,17 @@ bytes the peer will pass to `ssh.PublicKey.Verify`
 `rsa-sha2-256`, SHA-512 for `rsa-sha2-512`, the curve's hash for ECDSA — so a
 caller must **not** prehash them: a prehashed SSH authentication payload is
 signed as a double hash the peer cannot verify. `xkmsctl ssh keys sign
---data` passes the raw string through unhashed in the same way.
+--data` passes the raw string through unhashed in the same way, and
+`--algorithm` names the signature algorithm (`cmd/xkmsctl/ssh.go`). A phone
+key's app hashes the data it receives, so the backend SSH signer hands the
+phone the message, not a digest (`NewBackendSSHSigner`,
+`pkg/ssh/keys/signer.go`; `SignMessage`, `pkg/backend/phone/signer.go`).
 
 `algorithm` is the SSH signature algorithm to sign with
 (`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
-When it is omitted or empty, the key signs with its type's default
-algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:82-84`).
+When it is omitted or empty, an RSA key signs with `rsa-sha2-512`
+(`DefaultRSASignatureAlgorithm`, `sdk/go/client/ssh/algorithm.go`) and any
+other key with its type's only algorithm (the signer's plain `Sign`).
 When it is set, the key must be able to sign with it: an RSA key accepts
 `rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
 own type, for example `ssh-ed25519` (`signatureAlgorithms`,
