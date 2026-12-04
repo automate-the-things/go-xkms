@@ -2,7 +2,9 @@ package xkms
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -126,6 +128,70 @@ func TestKeyQuota_InFlightReservationCounts(t *testing.T) {
 	done2, err := svc.reserveKey(ctxFor("tenant-a"), "GenerateKey", "tenant-a")
 	require.NoError(t, err, "a finished reservation must free its slot")
 	done2()
+}
+
+// listGate holds every backend listing made for one tenant until released.
+type listGate struct {
+	tenant  string
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+// gatedListBackend blocks ListKeys for the gate's tenant.
+type gatedListBackend struct {
+	Backend
+	gate *listGate
+}
+
+func (b *gatedListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	if callerTenant(ctx) == b.gate.tenant {
+		b.gate.once.Do(func() { close(b.gate.entered) })
+		<-b.gate.release
+	}
+	return b.Backend.ListKeys(ctx)
+}
+
+func TestKeyQuota_TenantsReserveIndependently(t *testing.T) {
+	svc, _ := keyQuotaService(t, 10)
+	gate := &listGate{tenant: "tenant-a", entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate.release) }) }
+	t.Cleanup(release)
+	svc.mu.Lock()
+	for name, b := range svc.backends {
+		svc.backends[name] = &gatedListBackend{Backend: b, gate: gate}
+	}
+	svc.mu.Unlock()
+
+	reserve := func(tenant string, out chan<- error) {
+		done, err := svc.reserveKey(ctxFor(tenant), "GenerateKey", "")
+		if err == nil {
+			done()
+		}
+		out <- err
+	}
+	aErr := make(chan error, 1)
+	go reserve("tenant-a", aErr)
+	select {
+	case <-gate.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("tenant-a reservation never listed keys")
+	}
+
+	// Tenant A's reservation is blocked inside a backend listing; tenant
+	// B's reservation for its own tenant must not wait on it.
+	bErr := make(chan error, 1)
+	go reserve("tenant-b", bErr)
+	select {
+	case err := <-bErr:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("tenant-b reservation waited on tenant-a's key listing")
+	}
+	release()
+	require.NoError(t, <-aErr)
 }
 
 func TestKeyQuota_UnlimitedWithoutTenantService(t *testing.T) {
