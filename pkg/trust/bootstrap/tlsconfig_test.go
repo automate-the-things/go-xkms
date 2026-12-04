@@ -268,6 +268,35 @@ func TestNewSPKIPinTLSConfig_Success(t *testing.T) {
 	}
 }
 
+// TestNewSPKIPinTLSConfig_PinsLeafOnly: the config skips CA validation, so
+// the handshake only proves possession of the leaf's key. A chain whose leaf
+// is the attacker's and whose second certificate is the pinned (public)
+// certificate must be refused; upstream spkipin.VerifySPKIPin matches any
+// certificate in the chain.
+func TestNewSPKIPinTLSConfig_PinsLeafOnly(t *testing.T) {
+	pinned := newTestCert(t, "kms.example.com")
+	attacker := newTestCert(t, "kms.example.com")
+
+	cfg, err := NewSPKIPinTLSConfig(spkiSHA256Hex(pinned))
+	if err != nil {
+		t.Fatalf("NewSPKIPinTLSConfig: %v", err)
+	}
+	err = cfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{attacker, pinned},
+	})
+	if !errors.Is(err, spkipin.ErrSPKIPinMismatch) {
+		t.Fatalf("pinned cert behind a foreign leaf: err = %v, want ErrSPKIPinMismatch", err)
+	}
+	if err := cfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{pinned, attacker},
+	}); err != nil {
+		t.Fatalf("pinned leaf with a trailing certificate rejected: %v", err)
+	}
+	if err := cfg.VerifyConnection(tls.ConnectionState{}); !errors.Is(err, spkipin.ErrNoCertificates) {
+		t.Fatalf("no certificates: err = %v, want ErrNoCertificates", err)
+	}
+}
+
 func TestNewSPKIPinTLSConfig_EmptyPin(t *testing.T) {
 	_, err := NewSPKIPinTLSConfig("")
 	if !errors.Is(err, spkipin.ErrNoPinConfigured) {
