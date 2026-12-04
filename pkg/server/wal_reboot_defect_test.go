@@ -24,6 +24,9 @@ import (
 	"strings"
 	"testing"
 
+	qrdbfilesys "github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
+	qrdbpebble "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/stretchr/testify/require"
@@ -217,12 +220,15 @@ func newWALRebootTestKEK(t testing.TB) *qrdbsdk.StorageBarrier {
 	return barrier
 }
 
-func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdk.PebbleStorage, error) {
+func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbpebble.PebbleStorage, error) {
 	t.Helper()
-	cfg := qrdbsdk.TestPebbleConfig(dir)
+	cfg := qrdbpebble.TestConfig(dir)
 	cfg.SyncWrites = true
-	cfg.FS = qrdbsdk.EncryptedPebbleConfig(dir, kek).FS
-	return qrdbsdk.NewPebbleStorage(cfg)
+	// A nil base is vfs.Default: the OS filesystem under the encfs layer.
+	cfg.FS = qrdbpebble.WrapVFS(nil, func(base qrdbfilesys.FS) qrdbfilesys.FS {
+		return encfs.New(base, kek)
+	})
+	return qrdbpebble.New(cfg)
 }
 
 func walRebootReadWAL(t testing.TB, dir string) (string, []byte) {
