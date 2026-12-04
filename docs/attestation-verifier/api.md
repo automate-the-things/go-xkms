@@ -65,9 +65,9 @@ Appraiser wired, each returns `ErrNotConfigured`.
 
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
-parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1002`–`:1023`. MCP routes them in
-`pkg/api/mcp/server.go:535`–`:539`. The TypeScript SDK serves them as
+parameter (`pkg/api/rest/wire/signing_key.go:20`–`:30`). The gRPC methods
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1008`–`:1035`. MCP routes them in
+`pkg/api/mcp/server.go:536`–`:541`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
