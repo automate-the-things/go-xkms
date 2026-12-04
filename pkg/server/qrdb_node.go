@@ -266,8 +266,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
 	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
-	// the same condition as the cluster CA, and only when the operator opted
-	// in (the withTenantLoginCAKeys construction option).
+	// the same condition as the cluster CA.
 	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
 
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
