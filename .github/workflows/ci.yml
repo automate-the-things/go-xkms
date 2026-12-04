@@ -2361,7 +2361,11 @@ jobs:
   # a green job that runs no test and coverage-threshold runs the whole suite.
   coverage:
     name: Coverage shard ${{ matrix.shard }}/6
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    # v1.48 (ruling 1024): ubuntu-latest, or the bigdisk-docker pool when the
+    # preflight's `runner_docker` reports the hosted pool full; a fork pull
+    # request never overflows. The measured reason it may overflow: the
+    # unit suite under -race needs the 24 GB container (#2063).
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
     needs: [preflight, ci-images, image-build]
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
