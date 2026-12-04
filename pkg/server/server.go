@@ -707,7 +707,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// node's barrier (s.barrier) is unsealed and adopted.
 	if err := s.initializeQRDBStorage(); err != nil {
 		cancel()
-		return nil, &ErrServiceInit{Service: "qrdb storage", Err: err}
+		return nil, releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: err}, s.closeQRDBStorage)
 	}
 
 	// abortAfterStorage undoes initializeQRDBStorage when a later start-up

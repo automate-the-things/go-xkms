@@ -45,6 +45,14 @@ type EmbeddedServiceConfig struct {
 	// ring buffer (qrdbsdk.NewAuditRingBuffer); one that keeps it past the
 	// process passes qrdbsdk.NewAuditFileLogger.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
+
+	// KeyVersions is the key-version store the service rotates and states
+	// keys through. Nil leaves key versions unconfigured.
+	KeyVersions *KeyVersionStore
+
+	// KeyPolicies is the key-policy store the service enforces policies,
+	// rotation policies and safety limits from. Nil leaves them unconfigured.
+	KeyPolicies *KeyPolicyStore
 }
 
 // embeddedPublished runs the moment NewEmbeddedService has published the
@@ -112,6 +120,12 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	svc, err := pkgxkms.Get()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.KeyVersions != nil {
+		svc.SetKeyVersionStore(cfg.KeyVersions)
+	}
+	if cfg.KeyPolicies != nil {
+		svc.SetKeyPolicyStore(cfg.KeyPolicies)
 	}
 	return svc, nil
 }
