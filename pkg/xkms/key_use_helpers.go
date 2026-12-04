@@ -96,7 +96,7 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	}
 	// A full Key ID names the key's type and algorithm as well as its
 	// name; they select among keys sharing the name.
-	k, err := svc.resolveKeySelected(ctx, b, backendName, keyID, &tenant, kidSelector(attrs))
+	k, err := svc.resolveKeySelected(ctx, b, backendName, keyID, tenant, kidSelector(attrs))
 	if errors.Is(err, ErrKeyNotFound) {
 		// The helpers have always reported a missing key with the
 		// backend's sentinel; keep it in the chain.

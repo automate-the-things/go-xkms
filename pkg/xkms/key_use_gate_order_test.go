@@ -41,7 +41,7 @@ func TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded(t *testing.T) {
 	storeSymmetricKey(t, svc, "gate-order")
 	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "gate-order", MaxOperations: 1})
 	require.NoError(t, err)
-	k, err := svc.resolveKeyIn(ctx, "software", "", "gate-order")
+	k, err := svc.resolveKeyIn(ctx, "test", "software", "", "gate-order")
 	require.NoError(t, err)
 
 	for name, sink := range map[string]*audittest.Failing{"nil sink": nil, "failing sink": {Err: errors.New("audit chain unavailable")}} {
@@ -138,7 +138,7 @@ func TestKeyUseHelpers_ExportAndVersionRefusalsAreDenials(t *testing.T) {
 		require.Len(t, events, 1, keyID)
 		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome, keyID)
 		assert.Equal(t, reason, events[0].Details["reason"], keyID)
-		k, err := svc.resolveKeyIn(ctx, "software", "", keyID)
+		k, err := svc.resolveKeyIn(ctx, "test", "software", "", keyID)
 		require.NoError(t, err)
 		stored, _, err := svc.keyPolicies.load().Load(ctx, k.tenant, k.backendName, k.keyID)
 		require.NoError(t, err)

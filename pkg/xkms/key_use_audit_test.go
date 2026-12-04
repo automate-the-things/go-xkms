@@ -415,7 +415,7 @@ func TestKeyUseAudit_EventTenantIsTheKeyTenant(t *testing.T) {
 	svc.SetKeyUseAuditLogger(rec)
 	genKey(t, svc, "acme", "signer", "ecdsa", 0)
 
-	_, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", TenantID: "acme", Data: []byte("data")})
+	_, err := svc.Sign(identityCtx("acme"), &transport.SignRequest{Backend: "software", KeyID: "signer", TenantID: "acme", Data: []byte("data")})
 	require.NoError(t, err)
 
 	var tenants []string

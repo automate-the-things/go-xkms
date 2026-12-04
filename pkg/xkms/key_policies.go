@@ -370,7 +370,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// past (keyRotated runs after the new version is recorded), so the
 		// key is resolved again and the operation uses, and is charged to,
 		// the new version.
-		fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, &k.tenant, k.selector)
+		fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 		if err != nil {
 			return err
 		}
