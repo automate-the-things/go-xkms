@@ -445,11 +445,22 @@ func unwrapFirstSuccess(ctx context.Context, b Backend, versions []keyVersion, a
 }
 
 // unwrapFirstSuccessVersion is unwrapFirstSuccess that also returns the
-// number of the version that unwrapped the blob.
+// number of the version that unwrapped the blob. Like unwrapFirstSuccess it
+// spells firstSuccess out rather than handing it a closure, so the recovered
+// plaintext is returned from this function's own body and the securecopy
+// analyzer sees the caller take ownership of it.
 func unwrapFirstSuccessVersion(ctx context.Context, b Backend, versions []keyVersion, algorithm string, params wrapParams, wrapped []byte) ([]byte, uint32, error) {
-	return firstSuccess(versions, func(v keyVersion) ([]byte, error) {
-		return unwrapKeyMaterial(ctx, b, v.attrs, algorithm, params, wrapped)
-	})
+	var firstErr error
+	for _, v := range versions {
+		plaintext, err := unwrapKeyMaterial(ctx, b, v.attrs, algorithm, params, wrapped)
+		if err == nil {
+			return plaintext, v.number, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, 0, firstErr
 }
 
 // rawSymmetricWrappingKey returns the raw bytes of the symmetric key
