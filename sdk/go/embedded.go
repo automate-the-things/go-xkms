@@ -37,6 +37,14 @@ type EmbeddedServiceConfig struct {
 	// The attestation Verifier's endorsements and reference values live
 	// under KeyDir/attestation.
 	KeyStorage StorageBackend
+
+	// KeyVersions is the key-version store the service rotates and states
+	// keys through. Nil leaves key versions unconfigured.
+	KeyVersions *KeyVersionStore
+
+	// KeyPolicies is the key-policy store the service enforces policies,
+	// rotation policies and safety limits from. Nil leaves them unconfigured.
+	KeyPolicies *KeyPolicyStore
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -99,6 +107,12 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
+	}
+	if cfg.KeyVersions != nil {
+		svc.SetKeyVersionStore(cfg.KeyVersions)
+	}
+	if cfg.KeyPolicies != nil {
+		svc.SetKeyPolicyStore(cfg.KeyPolicies)
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
