@@ -1927,7 +1927,7 @@ func deleteTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xk
 			return fmt.Errorf("tenant login CA key factory: record deletion of tenant %q: %w", tenantID, err)
 		}
 	}
-	if err := base.DeleteKey(ctx, attrs); err != nil && !(resumed && errors.Is(err, backend.ErrKeyDestroyed)) {
+	if err := base.DeleteKey(ctx, attrs); err != nil && (!resumed || !errors.Is(err, backend.ErrKeyDestroyed)) {
 		return err
 	}
 	if err := retireListedTenantLoginCAKey(ctx, claims, base, tenantID); err != nil {
