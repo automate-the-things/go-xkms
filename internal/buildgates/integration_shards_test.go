@@ -33,6 +33,12 @@ var shardTestSetup = []string{"clean-test-containers", "integration-images-pull"
 // run and hands the images to every integration shard (#2525).
 const imagesJob = "integration-images"
 
+// isShardStep reports whether run is the integration group step (v1.80): it
+// pulls the handed images and runs the group's $SUITES.
+func isShardStep(run string) bool {
+	return strings.Contains(run, "make "+strings.Join(shardTestSetup, " ")+" $SUITES ")
+}
+
 // wantShards is the integration matrix, balanced by measured suite time (#2525).
 var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8"}
 
@@ -73,7 +79,12 @@ type shardWorkflow struct {
 		Strategy struct {
 			FailFast *bool `yaml:"fail-fast"`
 			Matrix   struct {
-				Shard []any `yaml:"shard"`
+				// v1.80: the integration groups, each a shard number and
+				// the suites (Makefile targets) the group's job runs.
+				Include []struct {
+					Shard  any    `yaml:"shard"`
+					Suites string `yaml:"suites"`
+				} `yaml:"include"`
 			} `yaml:"matrix"`
 		} `yaml:"strategy"`
 		Needs   needsList         `yaml:"needs"`
@@ -161,15 +172,53 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	if !ok {
 		return append(problems, "ci.yml: no integration job")
 	}
-	var matrix []string
-	for _, v := range job.Strategy.Matrix.Shard {
-		matrix = append(matrix, fmt.Sprint(v))
+	// v1.80: the integration job is a matrix of groups (shard + suites),
+	// not the Makefile's shard targets. Every suite a group names must be a
+	// Makefile target, and every suite of integration-test must be run by
+	// some group, directly or through all of its own integration-test-*
+	// suites (integration-test-api-all split over two groups).
+	inGroup := map[string]bool{}
+	var groups []string
+	for _, g := range job.Strategy.Matrix.Include {
+		n := fmt.Sprint(g.Shard)
+		if slices.Contains(groups, n) {
+			problems = append(problems, fmt.Sprintf("ci.yml: integration group %s twice", n))
+		}
+		groups = append(groups, n)
+		suites := strings.Fields(g.Suites)
+		if len(suites) == 0 {
+			problems = append(problems, fmt.Sprintf("ci.yml: integration group %s runs no suite", n))
+		}
+		for _, s := range suites {
+			if _, ok := makePrerequisites(mk, s); !ok {
+				problems = append(problems, fmt.Sprintf("ci.yml: integration group %s names %s, which is not a Makefile target", n, s))
+			}
+			inGroup[s] = true
+		}
 	}
-	a, b := slices.Clone(matrix), slices.Clone(shards)
-	sort.Strings(a)
-	sort.Strings(b)
-	if !slices.Equal(a, b) {
-		problems = append(problems, fmt.Sprintf("ci.yml: integration matrix.shard %q, Makefile shards %q", matrix, shards))
+	if len(groups) == 0 {
+		problems = append(problems, "ci.yml: integration matrix has no include groups")
+	}
+	var covered func(s string, depth int) bool
+	covered = func(s string, depth int) bool {
+		if inGroup[s] {
+			return true
+		}
+		sub, _ := integrationSuites(mk, s)
+		if len(sub) == 0 || depth > 8 {
+			return false
+		}
+		for _, x := range sub {
+			if !covered(x, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, s := range full {
+		if !covered(s, 0) {
+			problems = append(problems, fmt.Sprintf("ci.yml: %s is in integration-test but in no integration group", s))
+		}
 	}
 	if job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 		problems = append(problems, "ci.yml: integration strategy must set fail-fast: false")
@@ -181,7 +230,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	wantBinding := "${{ needs." + imagesJob + ".outputs." + refsOutput + " }}"
 	runs, handed := false, false
 	for _, s := range job.Steps {
-		if strings.Contains(s.Run, "make integration-test-shard-${{ matrix.shard }} ") {
+		if s.Env["SUITES"] == "${{ matrix.suites }}" && strings.Contains(s.Run, "make "+strings.Join(shardTestSetup, " ")+" $SUITES ") {
 			runs = true
 			handed = strings.Contains(s.Run, "INTEGRATION_IMAGE_REFS=")
 			got, bound := s.Env["INTEGRATION_IMAGE_REFS"]
@@ -200,7 +249,7 @@ func integrationShardProblems(mk string, ci []byte) []string {
 		}
 	}
 	if !runs {
-		problems = append(problems, "ci.yml: integration job has no make integration-test-shard-${{ matrix.shard }} step")
+		problems = append(problems, "ci.yml: integration job has no make "+strings.Join(shardTestSetup, " ")+" $SUITES step with SUITES: ${{ matrix.suites }}")
 	} else if !handed {
 		problems = append(problems, "ci.yml: the shard step does not pass INTEGRATION_IMAGE_REFS, the images the "+imagesJob+" job handed over")
 	}
@@ -287,17 +336,6 @@ func TestIntegrationShardsCoverIntegrationTest(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^INTEGRATION_SHARDS[ \t]*:=[ \t]*` + strings.Join(wantShards, " ") + `[ \t]*$`).MatchString(mk) {
 		t.Errorf("Makefile must set INTEGRATION_SHARDS := %s", strings.Join(wantShards, " "))
 	}
-	var wf shardWorkflow
-	if err := yaml.Unmarshal(ci, &wf); err != nil {
-		t.Fatal(err)
-	}
-	var matrix []string
-	for _, v := range wf.Jobs["integration"].Strategy.Matrix.Shard {
-		matrix = append(matrix, fmt.Sprint(v))
-	}
-	if !slices.Equal(matrix, wantShards) {
-		t.Errorf("ci.yml: integration matrix.shard %q, want %q", matrix, wantShards)
-	}
 }
 
 // TestIntegrationShardsPullTheHandedImages keeps the pull target a shard runs
@@ -326,7 +364,11 @@ func TestIntegrationShardsPullTheHandedImages(t *testing.T) {
 
 func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	const full = "integration-test: clean-test-containers integration-images integration-test-a integration-test-challenges integration-test-b\n" +
-		"integration-test: SUITE_BUILD :=\n"
+		"integration-test: SUITE_BUILD :=\n" +
+		"integration-test-a:\nintegration-test-b:\nintegration-test-challenges:\n"
+	// splitB defines integration-test-b as two suites; it goes before full,
+	// whose empty integration-test-b rule would otherwise be read first.
+	const splitB = "integration-test-b: integration-test-b1 integration-test-b2\nintegration-test-b1:\nintegration-test-b2:\n"
 	shard := func(n, suites string) string {
 		return "integration-test-shard-" + n + ": clean-test-containers integration-images-pull " + suites + "\n" +
 			"integration-test-shard-" + n + ": SUITE_BUILD :=\n"
@@ -337,23 +379,38 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"    steps:\n      - run: make integration-images IT_PROJECT=x\n" +
 		"      - id: handoff\n        shell: bash\n        run: |\n          set -euo pipefail\n          scripts/ci-registry.sh handoff publish a\n" +
 		"  integration:\n    needs: [preflight, integration-images]\n    if: ${{ c }}\n    runs-on: r\n" +
-		"    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2]\n" +
+		"    strategy:\n      fail-fast: false\n      matrix:\n        include:\n" +
+		"          - shard: 1\n            suites: integration-test-a integration-test-b\n" +
+		"          - shard: 2\n            suites: integration-test-challenges\n" +
 		"    env:\n      IT_PROJECT: p-${{ matrix.shard }}\n" +
-		"    steps:\n      - env:\n          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n" +
-		"        run: make integration-test-shard-${{ matrix.shard }} IT_PROJECT=x INTEGRATION_IMAGE_REFS=\"$INTEGRATION_IMAGE_REFS\"\n"
+		"    steps:\n      - env:\n          SUITES: ${{ matrix.suites }}\n" +
+		"          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n" +
+		"        run: make clean-test-containers integration-images-pull $SUITES IT_PROJECT=x INTEGRATION_IMAGE_REFS=\"$INTEGRATION_IMAGE_REFS\"\n"
 	good := full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
 	if p := integrationShardProblems(good, []byte(ci)); len(p) != 0 {
 		t.Fatalf("good layout: %q", p)
 	}
+	// A suite split over groups is covered when each of its suites is.
+	split := splitB + full +
+		shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
+	splitCI := strings.Replace(ci, "suites: integration-test-a integration-test-b\n", "suites: integration-test-a integration-test-b1\n          - shard: 3\n            suites: integration-test-b2\n", 1)
+	if p := integrationShardProblems(split, []byte(splitCI)); len(p) != 0 {
+		t.Fatalf("split layout: %q", p)
+	}
 	for name, tc := range map[string]struct{ mk, ci, want string }{
-		"suite in no shard":     {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
-		"suite in two shards":   {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
-		"challenges not alone":  {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
-		"suite not in full":     {full + shard("1", "integration-test-a integration-test-b integration-test-c") + shard("2", "integration-test-challenges"), ci, "does not run"},
-		"matrix misses a shard": {good, strings.Replace(ci, "[1, 2]", "[1]", 1), "matrix.shard"},
-		"full suite in ci":      {good, strings.Replace(ci, "make integration-test-shard-${{ matrix.shard }} ", "make integration-test ", 1), "no make integration-test-shard"},
-		"shared project":        {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
-		"shard lacks vars":      {full + "integration-test-shard-1: clean-test-containers integration-images-pull integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
+		"suite in no shard":          {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
+		"suite in two shards":        {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
+		"challenges not alone":       {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
+		"suite not in full":          {full + shard("1", "integration-test-a integration-test-b integration-test-c") + shard("2", "integration-test-challenges"), ci, "does not run"},
+		"suite in no group":          {good, strings.Replace(ci, "integration-test-a integration-test-b", "integration-test-a", 1), "integration-test-b is in integration-test but in no integration group"},
+		"group names no target":      {good, strings.Replace(ci, "integration-test-a integration-test-b", "integration-test-a integration-test-b integration-test-z", 1), "not a Makefile target"},
+		"group runs no suite":        {good, strings.Replace(ci, "suites: integration-test-challenges", "suites: \"\"", 1), "runs no suite"},
+		"no groups":                  {good, strings.Replace(ci, "        include:\n", "        x:\n", 1), "no include groups"},
+		"split suite partly covered": {splitB + full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges"), strings.Replace(ci, "integration-test-a integration-test-b", "integration-test-a integration-test-b1", 1), "integration-test-b is in integration-test but in no integration group"},
+		"full suite in ci":           {good, strings.Replace(ci, "make clean-test-containers integration-images-pull $SUITES ", "make integration-test ", 1), "runs the full make integration-test"},
+		"step not on the group":      {good, strings.Replace(ci, "${{ matrix.suites }}", "integration-test-a", 1), "no make clean-test-containers integration-images-pull $SUITES step"},
+		"shared project":             {good, strings.Replace(ci, "p-${{ matrix.shard }}", "p", 1), "IT_PROJECT"},
+		"shard lacks vars":           {full + "integration-test-shard-1: clean-test-containers integration-images-pull integration-test-a integration-test-b\n" + shard("2", "integration-test-challenges"), ci, "target-specific"},
 		"shard builds images": {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), "integration-images-pull", "integration-images", 1) +
 			shard("2", "integration-test-challenges"), ci, "builds integration-images itself"},
 		"shard skips pull":    {full + strings.Replace(shard("1", "integration-test-a integration-test-b"), " integration-images-pull", "", 1) + shard("2", "integration-test-challenges"), ci, "integration-images-pull"},
@@ -364,7 +421,7 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		"refs not passed":     {good, strings.Replace(ci, ` INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"`, "", 1), "INTEGRATION_IMAGE_REFS"},
 		"shard builds in ci":  {good, ci + "      - run: make integration-images IT_PROJECT=x\n", "builds the images"},
 		"no refs output":      {good, strings.Replace(ci, "    outputs:\n      refs: ${{ steps.handoff.outputs.refs }}\n", "", 1), "declares no output"},
-		"shard binding gone":  {good, strings.Replace(ci, "      - env:\n          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n        run:", "      - run:", 1), "does not bind"},
+		"shard binding gone":  {good, strings.Replace(ci, "          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}\n", "", 1), "does not bind"},
 		"literal binding":     {good, strings.Replace(ci, "INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}", "INTEGRATION_IMAGE_REFS: a@sha256:0", 1), "binds INTEGRATION_IMAGE_REFS to"},
 		"publish no pipefail": {good, strings.Replace(ci, "          set -euo pipefail\n", "", 1), "pipefail"},
 		"publish not bash":    {good, strings.Replace(ci, "        shell: bash\n", "", 1), "want bash"},
@@ -628,7 +685,7 @@ func imageHandoffPushProblems(wf shardWorkflow) []string {
 		j := wf.Jobs[name]
 		var pull = -1
 		for i, s := range j.Steps {
-			if strings.Contains(s.Run, "make integration-test-shard-") {
+			if isShardStep(s.Run) {
 				pull = i
 			}
 		}
@@ -647,7 +704,7 @@ func imageHandoffPushProblems(wf shardWorkflow) []string {
 		holds("shard job "+name+" pull step", s.If, shardCtx)
 	}
 	if shards == 0 {
-		problems = append(problems, "ci.yml: no shard job runs make integration-test-shard-")
+		problems = append(problems, "ci.yml: no shard job runs the integration group step (make "+strings.Join(shardTestSetup, " ")+" $SUITES)")
 	}
 	return problems
 }
@@ -693,13 +750,13 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 	shardName := ""
 	for name, j := range wf.Jobs {
 		for _, s := range j.Steps {
-			if strings.Contains(s.Run, "make integration-test-shard-") {
+			if isShardStep(s.Run) {
 				shardName = name
 			}
 		}
 	}
 	if shardName == "" {
-		t.Fatal("no job runs make integration-test-shard-")
+		t.Fatal("no job runs the integration group step (make " + strings.Join(shardTestSetup, " ") + " $SUITES)")
 	}
 	clone := func() shardWorkflow {
 		c := shardWorkflow{Jobs: maps.Clone(wf.Jobs)}
@@ -740,7 +797,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		"pull step skips on refs": {func(c shardWorkflow) {
 			j := c.Jobs[shardName]
 			for i := range j.Steps {
-				if strings.Contains(j.Steps[i].Run, "make integration-test-shard-") {
+				if isShardStep(j.Steps[i].Run) {
 					j.Steps[i].If = "${{ needs.integration-images.outputs.refs == '' }}"
 				}
 			}
@@ -748,7 +805,7 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		"refs not read": {func(c shardWorkflow) {
 			j := c.Jobs[shardName]
 			for i := range j.Steps {
-				if strings.Contains(j.Steps[i].Run, "make integration-test-shard-") {
+				if isShardStep(j.Steps[i].Run) {
 					j.Steps[i].Env = map[string]string{}
 				}
 			}
