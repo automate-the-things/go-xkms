@@ -275,7 +275,8 @@ func imagesJobProblems(wf shardWorkflow, itIf string, itRunsOn any, itNeeds []st
 	if !slices.Contains([]string(img.Needs), "preflight") {
 		problems = append(problems, "ci.yml: "+imagesJob+" does not need preflight")
 	}
-	if img.If != itIf {
+	// v1.80: the images job's merge queue skip key is its own name.
+	if strings.Replace(img.If, mqSkip(imagesJob), mqSkip("integration"), 1) != itIf {
 		problems = append(problems, fmt.Sprintf("ci.yml: %s if %q, integration has %q", imagesJob, img.If, itIf))
 	}
 	if fmt.Sprint(img.RunsOn) != fmt.Sprint(itRunsOn) {
