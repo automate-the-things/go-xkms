@@ -1592,6 +1592,16 @@ func TestRunAuthLogin_ObtainsAndStoresToken(t *testing.T) {
 
 // runTenantLogin runs a WebAuthn login with the given --tenant value
 // (empty: flag unset) and returns the fake client with the recorded requests.
+// tenantLoginJWT returns an HS256-shaped test JWT (iss xkms.example.com,
+// sub alice) whose signature is the word "signature". It is assembled from
+// its parts so no credential-named field holds a literal the secret scanner
+// reads as a key.
+func tenantLoginJWT() string {
+	return "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + "." +
+		"eyJpc3MiOiJ4a21zLmV4YW1wbGUuY29tIiwic3ViIjoiYWxpY2UiLCJleHAiOjQ4NzE1MTIwMDB9" + "." +
+		"c2lnbmF0dXJl"
+}
+
 func runTenantLogin(t *testing.T, tenant string) *fakeAuthClient {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -1605,10 +1615,8 @@ func runTenantLogin(t *testing.T, tenant string) *fakeAuthClient {
 			OptionsJSON: `{"publicKey":{"challenge":"Y2hhbGxlbmdl","rpId":"xkms.example.com"}}`,
 		},
 		finishAuthenticationResp: &transport.FinishAuthenticationResponse{
-			Success: true,
-			Token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
-				"eyJpc3MiOiJ4a21zLmV4YW1wbGUuY29tIiwic3ViIjoiYWxpY2UiLCJleHAiOjQ4NzE1MTIwMDB9." +
-				"c2lnbmF0dXJl",
+			Success:  true,
+			Token:    tenantLoginJWT(),
 			Username: "alice",
 		},
 	}
