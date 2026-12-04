@@ -1362,6 +1362,14 @@ test-server:
 	@echo "$(CYAN)→ Testing server package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/server/...
 
+.PHONY: test-wal-repro
+## test-wal-repro: Run the go-qrdb encfs WAL failure reproductions (expected red until go-qrdb fixes encfs)
+# These reproductions take crash copies without a clean close, so they exercise
+# the torn-tail and synced-prefix defects the ordinary reboot tests cannot reach.
+test-wal-repro:
+	@echo "$(CYAN)→ Running the encfs WAL failure reproductions (expected red)...$(RESET)"
+	@$(GOTEST) -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) wal_repro)" -run '^TestWALReboot_' ./pkg/server/
+
 .PHONY: test-server-fips
 ## test-server-fips: Run server package unit tests in a FIPS build (approved bootstrap suite only)
 # The `fips` build tag is what go-truststrap keys its X25519 refusal on, so this
