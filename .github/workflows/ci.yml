@@ -1730,6 +1730,7 @@ jobs:
             lint=Devcontainer lint [
             image-build=Devcontainer build [
             coverage=Devcontainer coverage [
+            coverage-total=Devcontainer coverage total [
             lint-gates=Lint Gates [
             integration=Integration [
             gitleaks=Gitleaks [
@@ -2274,8 +2275,16 @@ jobs:
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # CUSTOMIZE (go-xkms coverage split, Tenant Agent order 2026-12-03): the
+  # single make coverage job took 52.6 min (job 144614779015), 34.4 of them
+  # in test-go's 236 packages. It runs as four package shards of test-go
+  # (make coverage-unit-shard, scripts/coverage-shard-pkgs.sh) and one
+  # extras part (make coverage-extras: make test's other lanes), with
+  # make coverage's flags and tags. coverage-total below merges the shard
+  # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
+  # matrix's one result as before, and coverage-total's.
   coverage:
-    name: Devcontainer coverage [unit tests, race, threshold]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -2288,6 +2297,10 @@ jobs:
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
     timeout-minutes: 150      # CUSTOMIZE (go-xkms): the old image job's bound
+    strategy:                 # CUSTOMIZE (go-xkms coverage split)
+      fail-fast: false
+      matrix:
+        part: ['1', '2', '3', '4', extras]   # the shards: COVERAGE_SHARDS (4) in the Makefile
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -2367,14 +2380,36 @@ jobs:
       # COVERAGE_THRESHOLD (testing-guidelines.md), so the suite runs once.
       # Tags matter here too: without them tag-gated packages are neither
       # tested nor counted. The integration stage is its own job below.
-      - name: make coverage (unit tests and the threshold)
+      - name: make coverage (a unit shard, or the other lanes)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         # >>> CUSTOMIZE (go-xkms)
         # test-web runs `npm ci` against the npm registry.
         env:
           IN_IMAGE_NETWORK: bridge
+          PART: ${{ matrix.part }}   # go-xkms coverage split
         # <<< CUSTOMIZE
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD"
+        # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
+        # suite, or its other lanes; the threshold is coverage-total's.
+        run: |
+          if [ "$PART" = extras ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          else
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
+          fi
+
+      # CUSTOMIZE (go-xkms coverage split): the shard's profile and package
+      # lists, for coverage-total.
+      - name: Upload the shard's coverprofile
+        if: ${{ !cancelled() && matrix.part != 'extras' && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: coverage-shard-${{ matrix.part }}
+          path: |
+            build/coverage/shards/shard-${{ matrix.part }}.out
+            build/coverage/shards/shard-${{ matrix.part }}.pkgs
+            build/coverage/shards/all-${{ matrix.part }}.pkgs
+          if-no-files-found: error
+          retention-days: 3
 
       # v1.42 (ruling 742 (1)): `make security` (gosec, govulncheck, go mod
       # verify, trivy fs), `make deps-check` and the trivy image scans of the
@@ -2388,6 +2423,70 @@ jobs:
         if: always()
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+  # CUSTOMIZE (go-xkms coverage split): make coverage-total merges the four
+  # shard profiles into one and applies COVERAGE_THRESHOLD to the total. It
+  # fails first unless every shard saw the same package list (test-go's,
+  # `make unit-test-pkgs`), each package ran in exactly one shard, and their
+  # union is that list, so no package can drop out of the total. Each
+  # package's blocks come only from its own tests (no -coverpkg), so the
+  # merged total is the number the single job computed. It also runs the
+  # advisory per-package report (#704), as make coverage did.
+  coverage-total:
+    name: Devcontainer coverage total [merge, threshold]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    needs: [preflight, ci-images, image-build, coverage]
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - name: Route the image build through Athens
+        run: |
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+
+      - name: Take the toolchain image
+        env:
+          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      - name: Download the shard coverprofiles
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+          path: build/coverage/shards
+
+      - name: make coverage-total (merge and the threshold)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4"
+
+      - name: Tear down
+        if: always()
+        run: |
+          scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}"
 
   # v1.27 (Company Agent m1192 (6), item 27): a repository's `make lint-gates`
   # (its own gates beside `make lint`: script, workflow, generated-code and
@@ -4059,7 +4158,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4175,6 +4274,7 @@ jobs:
           check lint        "${{ needs.lint.result }}" pr
           check image-build "${{ needs.image-build.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
+          check coverage-total "${{ needs.coverage-total.result }}" code   # CUSTOMIZE (go-xkms coverage split)
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check integration "${{ needs.integration.result }}" full
           check soak        "${{ needs.soak.result }}" nightly
