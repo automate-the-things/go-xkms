@@ -20,13 +20,6 @@ XTOOLS_VERSION=v0.52.0
 GOVULNCHECK_VERSION=v1.8.0
 PROTOBUF_GO_VERSION=v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION=v1.6.2
-# grpcurl is built from source against GRPCURL_GRPC_VERSION: its release
-# binaries carry the grpc and Go releases they were built with.
-GRPCURL_VERSION=1.9.4
-GRPCURL_GRPC_VERSION=v1.85.0
-# go-jose 4.1.4, which grpcurl's go.mod names, carries a HIGH finding fixed
-# in 4.1.6 that Trivy refuses in the toolchain image (DS-11403).
-GRPCURL_GO_JOSE_VERSION=v4.1.6
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
@@ -40,6 +33,8 @@ STATICCHECK_VERSION=v0.8.2
 TRIVY_VERSION=v0.77.0
 TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+# grpcurl is go-installed in the image (its release binaries carry Go 1.21).
+GRPCURL_VERSION=1.9.4
 # actionlint runs shellcheck over every run: script, and its findings differ by
 # release: bookworm's apt shellcheck (0.9.0) reports an SC2015 that 0.11.0 does
 # not, in the fleet's code-review.yml (#1558). The image carries this release.
@@ -49,9 +44,6 @@ SHELLCHECK_SHA256_LINUX_ARM64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e2
 NODE_VERSION=v26.14.0
 NODE_SHA256_LINUX_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
-# The npm the image installs over the one bundled with NODE_VERSION, whose
-# own dependencies lag (module registry integrity covers it).
-NPM_VERSION=11.21.3
 
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0
