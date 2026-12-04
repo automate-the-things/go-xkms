@@ -1,0 +1,22 @@
+# gitleaks configuration, read by the CI job "Gitleaks [pull request diff]"
+# (.github/workflows/ci.yml). It keeps every default rule and clears one
+# known false positive; internal/buildgates/gitleaks_config_test.go pins it.
+
+[extend]
+useDefault = true
+
+# pkg/fido2/authenticator/so_pin.go: argon2IDKey is a function-valued test
+# seam (var argon2IDKey = argon2.IDKey), not a key. The regex clears only
+# that assignment, for the generic-api-key rule only.
+[[allowlists]]
+description = "argon2IDKey function seam in pkg/fido2/authenticator"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''^\s*(var\s+)?argon2IDKey\s*=\s*argon2\.IDKey\s*$''']
+
+# internal/buildgates/gitleaks_config_test.go holds made-up key-shaped
+# strings the test above must see refused; they are fixtures, not secrets.
+[[allowlists]]
+description = "fixture lines of the gitleaks config test"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/buildgates/gitleaks_config_test\.go$''']
