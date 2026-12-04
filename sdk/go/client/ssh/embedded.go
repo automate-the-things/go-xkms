@@ -15,6 +15,7 @@ package ssh
 
 import (
 	"context"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -298,7 +299,7 @@ func (c *embeddedKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gos
 		if serr != nil {
 			return nil, serr
 		}
-		return signer, nil
+		return &embeddedAlgorithmSigner{Signer: signer}, nil
 	}
 	signer, err := k.Signer()
 	if err != nil {
@@ -316,7 +317,17 @@ func (c *embeddedKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gos
 	// provides a SignerWithClose API, standalone callers should
 	// prefer Session (which owns Destroy) — this comment documents
 	// the constraint.
-	return signer, nil
+	return &embeddedAlgorithmSigner{Signer: signer}, nil
+}
+
+// embeddedAlgorithmSigner routes SignWithAlgorithm through the shared SignWithAlgorithm check.
+type embeddedAlgorithmSigner struct {
+	gossh.Signer
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner.
+func (s *embeddedAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return SignWithAlgorithm(s.Signer, rand, data, algorithm)
 }
 
 // embeddedKnownHostsClient implements KnownHostsClient.
