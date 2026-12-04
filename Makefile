@@ -1276,7 +1276,7 @@ coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
 ## packages with test-go's flags and write its coverprofile and package list
 ## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
-coverage-unit-shard: check-insecure-tls agsim
+coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
 	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
