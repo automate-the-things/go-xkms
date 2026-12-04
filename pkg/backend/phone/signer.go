@@ -93,17 +93,34 @@ func (s *phoneSigner) Public() crypto.PublicKey {
 	return s.pubKey
 }
 
-// Sign sends a local.sign JSON-RPC request to the phone and returns the
-// resulting signature. The rand and opts parameters are unused because the
-// phone's secure hardware controls the signing process. The digest is the
-// pre-hashed data to sign.
+// Compile-time assertion: the phone signs messages, not digests.
+var _ crypto.MessageSigner = (*phoneSigner)(nil)
+
+// SignMessage sends msg to the phone in a local.sign request. The phone app
+// hashes the data it receives with its key's algorithm hash (SHA256withECDSA
+// for ES256, and so on) and local.sign has no prehashed marker, so the
+// message, not its digest, is what it must receive. opts names the hash the
+// caller expects; a hash or padding other than the key's is refused.
+func (s *phoneSigner) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(msg, opts)
+}
+
+// Sign sends digest to the phone as local.sign data. The phone hashes what
+// it receives, so a hashed digest is signed over its own hash: callers that
+// hold the message must use SignMessage (crypto.SignMessage picks it).
 func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(digest, opts)
+}
+
+// sign sends data to the phone in a local.sign request and returns the
+// signature, refused unless the phone signed with the key's algorithm.
+func (s *phoneSigner) sign(data []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if err := s.checkHash(opts); err != nil {
 		return nil, err
 	}
 	params := pairingproto.LocalSignParams{
 		KeyID:     s.keyID,
-		Data:      digest,
+		Data:      data,
 		Algorithm: s.algorithm,
 	}
 

@@ -15,6 +15,8 @@ package keys
 
 import (
 	"context"
+	"crypto"
+	"errors"
 	"io"
 	"sync/atomic"
 
@@ -131,11 +133,70 @@ func (k *Key) BackendSigner(ctx context.Context, p BackendProvider) (ssh.Signer,
 	if err != nil {
 		return nil, &KeyMaterialError{Op: "resolve backend signer", Err: err}
 	}
-	sshSigner, err := ssh.NewSignerFromSigner(cs)
+	sshSigner, err := NewBackendSSHSigner(cs)
 	if err != nil {
 		return nil, &KeyMaterialError{Op: "ssh.NewSignerFromSigner", Err: err}
 	}
 	return sshSigner, nil
+}
+
+// NewBackendSSHSigner wraps a backend crypto.Signer as an ssh.Signer. A
+// signer that implements crypto.MessageSigner (a phone key, whose app hashes
+// the data it receives) is handed the SSH message itself rather than the
+// digest ssh.NewSignerFromSigner computes, so it is not hashed twice; any
+// other signer is wrapped by ssh.NewSignerFromSigner unchanged.
+func NewBackendSSHSigner(cs crypto.Signer) (ssh.Signer, error) {
+	s, err := ssh.NewSignerFromSigner(cs)
+	if err != nil {
+		return nil, err
+	}
+	ms, ok := cs.(crypto.MessageSigner)
+	if !ok {
+		return s, nil
+	}
+	return &messageSSHSigner{Signer: s, ms: ms}, nil
+}
+
+// messageSSHSigner is an ssh.AlgorithmSigner over a crypto.MessageSigner:
+// each sign binds the message to a one-call crypto.Signer, so
+// ssh.NewSignerFromSigner keeps choosing the hash and encoding the
+// signature while the backend receives the message.
+type messageSSHSigner struct {
+	ssh.Signer
+	ms crypto.MessageSigner
+}
+
+// Sign signs data with the key's default SSH algorithm.
+func (m *messageSSHSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	return m.SignWithAlgorithm(rand, data, "")
+}
+
+// SignWithAlgorithm signs data with the named SSH signature algorithm.
+func (m *messageSSHSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	s, err := ssh.NewSignerFromSigner(&boundMessageSigner{ms: m.ms, msg: data})
+	if err != nil {
+		return nil, err
+	}
+	as, ok := s.(ssh.AlgorithmSigner)
+	if !ok {
+		return nil, &KeyMaterialError{Op: "ssh.AlgorithmSigner", Err: errors.New("not an ssh.AlgorithmSigner")}
+	}
+	return as.SignWithAlgorithm(rand, data, algorithm)
+}
+
+// boundMessageSigner signs one message: its Sign ignores the digest it is
+// given and hands msg, with the caller's hash options, to SignMessage.
+type boundMessageSigner struct {
+	ms  crypto.MessageSigner
+	msg []byte
+}
+
+// Public returns the backend key's public key.
+func (b *boundMessageSigner) Public() crypto.PublicKey { return b.ms.Public() }
+
+// Sign signs the bound message.
+func (b *boundMessageSigner) Sign(rand io.Reader, _ []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return b.ms.SignMessage(rand, b.msg, opts)
 }
 
 // parseSealedPEM parses the PEM held in buf into an ssh.Signer, holding the

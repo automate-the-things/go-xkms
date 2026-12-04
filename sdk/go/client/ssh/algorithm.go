@@ -74,22 +74,25 @@ func CheckSignatureAlgorithm(pub gossh.PublicKey, algorithm string) error {
 	return nil
 }
 
+// DefaultRSASignatureAlgorithm is the signature algorithm an RSA key signs
+// with when a request names none.
+const DefaultRSASignatureAlgorithm = gossh.KeyAlgoRSASHA512
+
 // SignWithAlgorithm signs data with signer using algorithm, or the key's
-// default algorithm when algorithm is empty. An algorithm the key or signer
+// default algorithm when algorithm is empty (DefaultRSASignatureAlgorithm for
+// an RSA key). An algorithm the key or signer
 // cannot use returns *UnsupportedSignatureAlgorithmError; it never falls
 // back to the default.
 func SignWithAlgorithm(signer gossh.Signer, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
 	pub := signer.PublicKey()
 	if algorithm == "" {
-		// An RSA key's default is ssh-rsa over SHA-1: the weak-hash policy
-		// applies to that effective default as it does to an explicit
-		// ssh-rsa request.
-		if pub != nil && (pub.Type() == gossh.KeyAlgoRSA || pub.Type() == gossh.CertAlgoRSAv01) {
-			if err := CheckSignatureAlgorithm(pub, gossh.KeyAlgoRSA); err != nil {
-				return nil, err
-			}
+		// An omitted algorithm on an RSA key signs with the defined
+		// default, rsa-sha2-512: ssh-rsa over SHA-1 is used only when a
+		// request names it (and the weak-hash policy permits it).
+		if pub == nil || (pub.Type() != gossh.KeyAlgoRSA && pub.Type() != gossh.CertAlgoRSAv01) {
+			return signer.Sign(rand, data)
 		}
-		return signer.Sign(rand, data)
+		algorithm = DefaultRSASignatureAlgorithm
 	}
 	if err := CheckSignatureAlgorithm(pub, algorithm); err != nil {
 		return nil, err

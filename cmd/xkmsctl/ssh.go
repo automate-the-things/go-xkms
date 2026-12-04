@@ -232,6 +232,7 @@ func init() {
 	sshKeysDeleteCmd.Flags().String("name", "", "Key name (required)")
 	sshKeysSignCmd.Flags().String("name", "", "Key name (required)")
 	sshKeysSignCmd.Flags().String("data", "xkmsctl-ssh-sign", "Data to sign")
+	sshKeysSignCmd.Flags().String("algorithm", "", "Signature algorithm (e.g. rsa-sha2-256, rsa-sha2-512); empty uses the key's default (rsa-sha2-512 for RSA)")
 	sshKeysImportCmd.Flags().String("file", "", "Path to the PEM-encoded private key (required)")
 	sshKeysImportCmd.Flags().String("name", "", "Key name (defaults to the file base name)")
 	sshKeysImportCmd.Flags().String("comment", "", "Key comment")
@@ -415,6 +416,7 @@ func runXkmsctlSSHSign(cmd *cobra.Command, _ []string) error {
 	owner := fr.String("owner")
 	name := fr.String("name")
 	data := fr.String("data")
+	algorithm := fr.String("algorithm")
 	if err := fr.Err(); err != nil {
 		return err
 	}
@@ -430,7 +432,7 @@ func runXkmsctlSSHSign(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	sig, err := signer.Sign(rand.Reader, []byte(data))
+	sig, err := sshsdk.SignWithAlgorithm(signer, rand.Reader, []byte(data), algorithm)
 	if err != nil {
 		return err
 	}
