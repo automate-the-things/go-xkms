@@ -1443,9 +1443,8 @@ func TestVerifyCertificateChain_SelfSignedValidChain(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(caCert)
 
-	err := verifyCertificateChain([]*x509.Certificate{caCert}, roots, time.Time{})
-	if err != nil {
-		t.Errorf("verifyCertificateChain() unexpected error: %v", err)
+	if err := verifyCertificateChain([]*x509.Certificate{caCert}, roots, time.Time{}); err != nil {
+		t.Fatalf("verifyCertificateChain() unexpected error: %v", err)
 	}
 }
 
@@ -1857,6 +1856,76 @@ func TestParseAuthorizationList_WithOriginAndPurpose(t *testing.T) {
 	}
 }
 
+// mustMarshalExplicitNull encodes [tag] EXPLICIT NULL, the KeyMint form of the
+// boolean-presence tags (noAuthRequired, allowWhileOnBody).
+func mustMarshalExplicitNull(t *testing.T, tag int) []byte {
+	t.Helper()
+	out, err := asn1.Marshal(asn1.RawValue{
+		Class:      asn1.ClassContextSpecific,
+		Tag:        tag,
+		IsCompound: true,
+		Bytes:      asn1.NullBytes,
+	})
+	if err != nil {
+		t.Fatalf("marshal tagged NULL %d: %v", tag, err)
+	}
+	return out
+}
+
+func TestParseAuthorizationList_UserAuthTags(t *testing.T) {
+	userAuthType, err := marshalExplicitInt(tagUserAuthType, UserAuthBiometric)
+	if err != nil {
+		t.Fatalf("marshal tagged userAuthType: %v", err)
+	}
+	authTimeout, err := marshalExplicitInt(tagAuthTimeout, 0)
+	if err != nil {
+		t.Fatalf("marshal tagged authTimeout: %v", err)
+	}
+
+	var elements bytes.Buffer
+	elements.Write(mustMarshalExplicitNull(t, tagNoAuthRequired))
+	elements.Write(userAuthType)
+	elements.Write(authTimeout)
+	elements.Write(mustMarshalExplicitNull(t, tagAllowWhileOnBody))
+	rawVal := asn1.RawValue{FullBytes: wrapAuthorizationListElements(t, elements.Bytes())}
+
+	result := parseAuthorizationList(rawVal)
+	if !result.NoAuthRequired {
+		t.Error("NoAuthRequired = false, want true")
+	}
+	if !result.HasUserAuthType || result.UserAuthType != UserAuthBiometric {
+		t.Errorf("UserAuthType = %d (present %v), want %d (present)", result.UserAuthType, result.HasUserAuthType, UserAuthBiometric)
+	}
+	if !result.HasAuthTimeout || result.AuthTimeout != 0 {
+		t.Errorf("AuthTimeout = %d (present %v), want 0 (present)", result.AuthTimeout, result.HasAuthTimeout)
+	}
+	if !result.AllowWhileOnBody {
+		t.Error("AllowWhileOnBody = false, want true")
+	}
+}
+
+func TestParseAuthorizationList_UserAuthTagsAbsent(t *testing.T) {
+	originTagged, err := marshalExplicitInt(tagOrigin, OriginGenerated)
+	if err != nil {
+		t.Fatalf("marshal tagged origin: %v", err)
+	}
+	rawVal := asn1.RawValue{FullBytes: wrapAuthorizationListElements(t, originTagged)}
+
+	result := parseAuthorizationList(rawVal)
+	if result.NoAuthRequired {
+		t.Error("NoAuthRequired = true on a list without tag 503")
+	}
+	if result.HasUserAuthType {
+		t.Errorf("HasUserAuthType = true (UserAuthType %d) on a list without tag 504", result.UserAuthType)
+	}
+	if result.HasAuthTimeout {
+		t.Errorf("HasAuthTimeout = true (AuthTimeout %d) on a list without tag 505", result.AuthTimeout)
+	}
+	if result.AllowWhileOnBody {
+		t.Error("AllowWhileOnBody = true on a list without tag 506")
+	}
+}
+
 // TestBuildAttestationExtensionWithOptions_RoundTrip verifies that Origin,
 // Purpose and RootOfTrust all survive a build-then-parse round trip inside
 // teeEnforced, and that softwareEnforced stays empty (go-xkms#132).
@@ -1991,6 +2060,428 @@ func TestBuildAttestationExtensionWithOptions_NoApplicationID(t *testing.T) {
 	if desc.SoftwareEnforced.AttestationApplicationID != nil {
 		t.Errorf("softwareEnforced attestationApplicationId = %+v, want none",
 			desc.SoftwareEnforced.AttestationApplicationID)
+	}
+}
+
+// TestParseKeyAttestation_UserAuthenticationFields round-trips the
+// user-authentication tags 503-506 through the builder and the parser, in
+// the list each was encoded into and no other.
+func TestParseKeyAttestation_UserAuthenticationFields(t *testing.T) {
+	extBytes, err := buildAttestationExtensionWithUserAuth(
+		3, SecurityLevelTrustedEnvironment, 4, SecurityLevelTrustedEnvironment,
+		[]byte("user-auth"), []byte("unique-id"),
+		nil,
+		userAuthOptions{
+			noAuthRequired:         true,
+			softwareNoAuthRequired: true,
+			userAuthType:           userAuthTypePassword | userAuthTypeFingerprint,
+			hasAuthTimeout:         true,
+			authTimeout:            30,
+			allowWhileOnBody:       true,
+		},
+	)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("parse extension: %v", err)
+	}
+
+	tee := desc.TeeEnforced
+	if !tee.NoAuthRequired {
+		t.Error("teeEnforced noAuthRequired = false, want true")
+	}
+	if tee.UserAuthType != userAuthTypePassword|userAuthTypeFingerprint {
+		t.Errorf("teeEnforced userAuthType = %d, want %d", tee.UserAuthType, userAuthTypePassword|userAuthTypeFingerprint)
+	}
+	if !tee.HasAuthTimeout || tee.AuthTimeout != 30 {
+		t.Errorf("teeEnforced authTimeout = %d (present %v), want 30 (present)", tee.AuthTimeout, tee.HasAuthTimeout)
+	}
+	if !tee.AllowWhileOnBody {
+		t.Error("teeEnforced allowWhileOnBody = false, want true")
+	}
+
+	sw := desc.SoftwareEnforced
+	if !sw.NoAuthRequired {
+		t.Error("softwareEnforced noAuthRequired = false, want true")
+	}
+	if sw.UserAuthType != userAuthTypeNone || sw.HasAuthTimeout || sw.AllowWhileOnBody {
+		t.Errorf("softwareEnforced carries claims it was not given: %+v", sw)
+	}
+}
+
+// TestParseKeyAttestation_UserAuthenticationAbsent checks that a list without
+// tags 503-506 reads as making none of their claims.
+func TestParseKeyAttestation_UserAuthenticationAbsent(t *testing.T) {
+	extBytes, err := BuildAttestationExtensionWithOptions(
+		3, SecurityLevelTrustedEnvironment, 4, SecurityLevelTrustedEnvironment,
+		[]byte("no-user-auth"), []byte("unique-id"),
+		&AttestationExtensionOptions{HasOrigin: true, Origin: OriginGenerated},
+	)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("parse extension: %v", err)
+	}
+	tee := desc.TeeEnforced
+	if tee.NoAuthRequired || tee.UserAuthType != userAuthTypeNone || tee.HasAuthTimeout || tee.AllowWhileOnBody {
+		t.Errorf("teeEnforced reads user-authentication claims it does not carry: %+v", tee)
+	}
+}
+
+// TestParseKeyAttestation_MalformedAuthTimeoutRefused checks that an
+// authTimeout whose content is not an INTEGER fails the parse: reading it as
+// absent would make a timed key look per-use, and reading it as a zero
+// would report a timeout the evidence never supplied. A valid, explicitly
+// encoded zero still parses as a present zero-second timeout.
+func TestParseKeyAttestation_MalformedAuthTimeoutRefused(t *testing.T) {
+	body, err := asn1.Marshal([]byte("not-an-integer"))
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	tagged, err := asn1.Marshal(asn1.RawValue{
+		Class: asn1.ClassContextSpecific, Tag: tagAuthTimeout, IsCompound: true, Bytes: body,
+	})
+	if err != nil {
+		t.Fatalf("marshal tag: %v", err)
+	}
+
+	extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("bad-timeout"), []byte("unique-id"), nil, tagged)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if !errors.Is(err, ErrExtensionParseFailed) {
+		t.Fatalf("malformed authTimeout: err = %v (desc %+v), want ErrExtensionParseFailed", err, desc)
+	}
+
+	zero, err := marshalExplicitInt(tagAuthTimeout, 0)
+	if err != nil {
+		t.Fatalf("marshal zero authTimeout: %v", err)
+	}
+	extBytes, err = buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("zero-timeout"), []byte("unique-id"), nil, zero)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err = ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("valid zero authTimeout: %v", err)
+	}
+	if !desc.TeeEnforced.HasAuthTimeout || desc.TeeEnforced.AuthTimeout != 0 {
+		t.Errorf("valid zero authTimeout = %d (present %v), want 0 (present)",
+			desc.TeeEnforced.AuthTimeout, desc.TeeEnforced.HasAuthTimeout)
+	}
+}
+
+// TestParseKeyAttestation_MalformedNullTagsRefused pins Codex round 14 P1:
+// noAuthRequired (503) and allowWhileOnBody (506) are EXPLICIT NULL, so a
+// primitive wrapper, a wrapper around a non-NULL value or a wrapper with
+// trailing bytes is a parse failure, never an affirmative claim.
+func TestParseKeyAttestation_MalformedNullTagsRefused(t *testing.T) {
+	integerBody, err := asn1.Marshal(1)
+	if err != nil {
+		t.Fatalf("marshal integer: %v", err)
+	}
+	twoNulls := append(append([]byte{}, asn1.NullBytes...), asn1.NullBytes...)
+	nonEmptyNull := []byte{0x05, 0x01, 0x00}
+	bodies := []struct {
+		name     string
+		compound bool
+		body     []byte
+	}{
+		{name: "primitive", compound: false, body: nil},
+		{name: "primitive with NULL bytes", compound: false, body: asn1.NullBytes},
+		{name: "empty wrapper", compound: true, body: nil},
+		{name: "INTEGER inside", compound: true, body: integerBody},
+		{name: "two NULLs", compound: true, body: twoNulls},
+		{name: "NULL with content", compound: true, body: nonEmptyNull},
+	}
+	for _, tag := range []int{tagNoAuthRequired, tagAllowWhileOnBody} {
+		for _, bc := range bodies {
+			tagged, err := asn1.Marshal(asn1.RawValue{
+				Class: asn1.ClassContextSpecific, Tag: tag, IsCompound: bc.compound, Bytes: bc.body,
+			})
+			if err != nil {
+				t.Fatalf("tag %d %s: marshal: %v", tag, bc.name, err)
+			}
+			for _, list := range []string{"software", "tee"} {
+				var software, tee []byte
+				if list == "software" {
+					software = tagged
+				} else {
+					tee = tagged
+				}
+				extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+					SecurityLevelTrustedEnvironment, []byte("bad-null"), []byte("unique-id"), software, tee)
+				if err != nil {
+					t.Fatalf("tag %d %s: build extension: %v", tag, bc.name, err)
+				}
+				if _, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes)); !errors.Is(err, ErrExtensionParseFailed) {
+					t.Errorf("tag %d %s in %s list: err = %v, want ErrExtensionParseFailed",
+						tag, bc.name, list, err)
+				}
+			}
+		}
+
+		valid := mustMarshalExplicitNull(t, tag)
+		extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+			SecurityLevelTrustedEnvironment, []byte("good-null"), []byte("unique-id"), nil, valid)
+		if err != nil {
+			t.Fatalf("tag %d: build extension: %v", tag, err)
+		}
+		desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+		if err != nil {
+			t.Fatalf("tag %d valid EXPLICIT NULL refused: %v", tag, err)
+		}
+		got := desc.TeeEnforced.NoAuthRequired
+		if tag == tagAllowWhileOnBody {
+			got = desc.TeeEnforced.AllowWhileOnBody
+		}
+		if !got {
+			t.Errorf("tag %d valid EXPLICIT NULL not read as its claim", tag)
+		}
+	}
+}
+
+// TestParseKeyAttestation_RepeatedAuthTimeoutRefused pins Codex round 14
+// P1: two authTimeout (505) entries in one list are ambiguous evidence, so
+// the parse fails in either order rather than reporting the first value.
+func TestParseKeyAttestation_RepeatedAuthTimeoutRefused(t *testing.T) {
+	zero, err := marshalExplicitInt(tagAuthTimeout, 0)
+	if err != nil {
+		t.Fatalf("marshal zero authTimeout: %v", err)
+	}
+	thirty, err := marshalExplicitInt(tagAuthTimeout, 30)
+	if err != nil {
+		t.Fatalf("marshal 30 s authTimeout: %v", err)
+	}
+	orders := map[string][]byte{
+		"zero then 30": append(append([]byte{}, zero...), thirty...),
+		"30 then zero": append(append([]byte{}, thirty...), zero...),
+		"30 twice":     append(append([]byte{}, thirty...), thirty...),
+	}
+	for name, elems := range orders {
+		for _, list := range []string{"software", "tee"} {
+			var software, tee []byte
+			if list == "software" {
+				software = elems
+			} else {
+				tee = elems
+			}
+			extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+				SecurityLevelTrustedEnvironment, []byte("two-timeouts"), []byte("unique-id"), software, tee)
+			if err != nil {
+				t.Fatalf("%s: build extension: %v", name, err)
+			}
+			if _, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes)); !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("%s in %s list: err = %v, want ErrExtensionParseFailed", name, list, err)
+			}
+		}
+	}
+}
+
+// perUseVerdict builds a key description whose softwareEnforced and
+// teeEnforced SEQUENCEs hold exactly the given content bytes, parses it, and
+// returns the parse error or, when parsing succeeds, RequirePerUseUserAuth's
+// verdict on the parsed description.
+func perUseVerdict(t *testing.T, software, tee []byte) error {
+	t.Helper()
+	extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("per-use"), []byte("unique-id"), software, tee)
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		return err
+	}
+	return RequirePerUseUserAuth(desc)
+}
+
+// TestParseKeyAttestation_IncompleteAuthorizationListRefused checks that an
+// authorization list the parser cannot read to its end is a parse error, not
+// a list whose unread tags count as absent: a TEE list with a biometric-only
+// userAuthType followed by a malformed element, and an unreadable software
+// list beside a valid TEE list, are both refused.
+func TestParseKeyAttestation_IncompleteAuthorizationListRefused(t *testing.T) {
+	biometric, err := marshalExplicitInt(tagUserAuthType, UserAuthBiometric)
+	if err != nil {
+		t.Fatalf("marshal tagged userAuthType: %v", err)
+	}
+	if err := perUseVerdict(t, nil, biometric); err != nil {
+		t.Fatalf("well-formed biometric-only list refused: %v", err)
+	}
+
+	// A SEQUENCE header claiming five content bytes, followed by one.
+	malformed := []byte{0x30, 0x05, 0x02}
+	teeWithMalformed := append(append([]byte{}, biometric...), malformed...)
+
+	cases := []struct {
+		name     string
+		software []byte
+		tee      []byte
+	}{
+		{name: "tee list malformed after userAuthType", tee: teeWithMalformed},
+		{name: "software list unreadable", software: malformed, tee: biometric},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := perUseVerdict(t, tc.software, tc.tee)
+			if !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("err = %v, want ErrExtensionParseFailed", err)
+			}
+		})
+	}
+}
+
+// TestParseKeyAttestation_MalformedUserAuthTypeRefused checks that tag 504
+// counts only in its exact KeyMint form: one constructed [504] EXPLICIT
+// wrapper holding one INTEGER and nothing after it, appearing once. Trailing
+// bytes, a primitive wrapper, or a second conflicting 504 are each refused
+// rather than read as biometric-only.
+func TestParseKeyAttestation_MalformedUserAuthTypeRefused(t *testing.T) {
+	biometricInt, err := asn1.Marshal(UserAuthBiometric)
+	if err != nil {
+		t.Fatalf("marshal INTEGER: %v", err)
+	}
+	wrap := func(compound bool, content []byte) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(asn1.RawValue{
+			Class: asn1.ClassContextSpecific, Tag: tagUserAuthType, IsCompound: compound, Bytes: content,
+		})
+		if err != nil {
+			t.Fatalf("marshal tag 504: %v", err)
+		}
+		return out
+	}
+	biometric := wrap(true, biometricInt)
+	if err := perUseVerdict(t, nil, biometric); err != nil {
+		t.Fatalf("well-formed biometric-only userAuthType refused: %v", err)
+	}
+
+	mixed, err := marshalExplicitInt(tagUserAuthType, userAuthTypePassword|userAuthTypeFingerprint)
+	if err != nil {
+		t.Fatalf("marshal tagged userAuthType: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		tee  []byte
+	}{
+		{name: "trailing bytes after the INTEGER", tee: wrap(true, append(append([]byte{}, biometricInt...), asn1.NullBytes...))},
+		{name: "primitive wrapper", tee: wrap(false, biometricInt)},
+		{name: "two conflicting tags", tee: append(append([]byte{}, biometric...), mixed...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := perUseVerdict(t, nil, tc.tee)
+			if !errors.Is(err, ErrExtensionParseFailed) {
+				t.Errorf("err = %v, want ErrExtensionParseFailed", err)
+			}
+		})
+	}
+}
+
+// TestParseKeyAttestation_KeyMintWireValues pins the KeyMint wire encoding
+// with literal tag numbers and values, not the package's own constants, so a
+// wrong constant cannot hide behind a fixture built from it:
+// noAuthRequired 503, userAuthType 504, authTimeout 505, allowWhileOnBody 506,
+// and HardwareAuthenticatorType FINGERPRINT 2. A userAuthType of 3
+// (FINGERPRINT | PASSWORD) is refused as not biometric-only.
+func TestParseKeyAttestation_KeyMintWireValues(t *testing.T) {
+	explicit := func(tag int, content []byte) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(asn1.RawValue{
+			Class: asn1.ClassContextSpecific, Tag: tag, IsCompound: true, Bytes: content,
+		})
+		if err != nil {
+			t.Fatalf("marshal [%d]: %v", tag, err)
+		}
+		return out
+	}
+	integer := func(v int) []byte {
+		t.Helper()
+		out, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal INTEGER %d: %v", v, err)
+		}
+		return out
+	}
+
+	var all bytes.Buffer
+	all.Write(explicit(503, asn1.NullBytes))
+	all.Write(explicit(504, integer(2)))
+	all.Write(explicit(505, integer(0)))
+	all.Write(explicit(506, asn1.NullBytes))
+	extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+		SecurityLevelTrustedEnvironment, []byte("wire"), []byte("unique-id"), nil, all.Bytes())
+	if err != nil {
+		t.Fatalf("build extension: %v", err)
+	}
+	desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+	if err != nil {
+		t.Fatalf("parse extension: %v", err)
+	}
+	tee := desc.TeeEnforced
+	if !tee.NoAuthRequired {
+		t.Error("wire tag 503 not read as noAuthRequired")
+	}
+	if !tee.HasUserAuthType || tee.UserAuthType != 2 {
+		t.Errorf("wire tag 504 read as userAuthType %d (present %v), want 2", tee.UserAuthType, tee.HasUserAuthType)
+	}
+	if !tee.HasAuthTimeout || tee.AuthTimeout != 0 {
+		t.Errorf("wire tag 505 read as authTimeout %d (present %v), want 0", tee.AuthTimeout, tee.HasAuthTimeout)
+	}
+	if !tee.AllowWhileOnBody {
+		t.Error("wire tag 506 not read as allowWhileOnBody")
+	}
+
+	// 503 and 506 are both NULL tags, so each is pinned on its own: a fixture
+	// holding both cannot tell the two constants apart if they are swapped.
+	for _, tc := range []struct {
+		tag                    int
+		wantNoAuth, wantOnBody bool
+	}{
+		{tag: 503, wantNoAuth: true},
+		{tag: 506, wantOnBody: true},
+	} {
+		extBytes, err := buildAttestationExtension(3, SecurityLevelTrustedEnvironment, 4,
+			SecurityLevelTrustedEnvironment, []byte("wire-null"), []byte("unique-id"), nil, explicit(tc.tag, asn1.NullBytes))
+		if err != nil {
+			t.Fatalf("build extension [%d]: %v", tc.tag, err)
+		}
+		desc, err := ParseKeyAttestation(makeCertWithExtension(t, extBytes))
+		if err != nil {
+			t.Fatalf("parse extension [%d]: %v", tc.tag, err)
+		}
+		got := desc.TeeEnforced
+		if got.NoAuthRequired != tc.wantNoAuth || got.AllowWhileOnBody != tc.wantOnBody {
+			t.Errorf("wire tag %d alone: noAuthRequired %v, allowWhileOnBody %v; want %v, %v",
+				tc.tag, got.NoAuthRequired, got.AllowWhileOnBody, tc.wantNoAuth, tc.wantOnBody)
+		}
+	}
+
+	if err := perUseVerdict(t, nil, explicit(504, integer(2))); err != nil {
+		t.Errorf("wire userAuthType 2 alone refused: %v", err)
+	}
+	// softwareEnforced noAuthRequired refuses a biometric TEE key; the
+	// policy reads allowWhileOnBody only from teeEnforced, so a
+	// softwareEnforced 506 beside the same TEE claim does not.
+	if err := perUseVerdict(t, explicit(503, asn1.NullBytes), explicit(504, integer(2))); !errors.Is(err, ErrUserAuthNotPerUse) {
+		t.Errorf("software wire 503 beside TEE userAuthType 2: err = %v, want ErrUserAuthNotPerUse", err)
+	}
+	if err := perUseVerdict(t, explicit(506, asn1.NullBytes), explicit(504, integer(2))); err != nil {
+		t.Errorf("software wire 506 beside TEE userAuthType 2 refused: %v", err)
+	}
+	if err := perUseVerdict(t, nil, explicit(504, integer(3))); !errors.Is(err, ErrUserAuthNotPerUse) {
+		t.Errorf("wire userAuthType 3 (fingerprint | password): err = %v, want ErrUserAuthNotPerUse", err)
 	}
 }
 
