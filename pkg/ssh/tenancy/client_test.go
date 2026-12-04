@@ -256,6 +256,81 @@ func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	require.NoError(t, err, "a delete with an omitted owner left the caller's key")
 }
 
+// TestKeys_OmittedUserOwnerEverySurface runs each surface of #2284 with an omitted user-scope owner.
+func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
+	c, _ := newTestClient(t, false)
+	created := generate(t, c, aliceA, "user", "alice", "laptop")
+	generate(t, c, bobA, "user", "bob", "laptop")
+	own := sdkssh.GetKeyRequest{Scope: "user", Name: "laptop"}
+	h1, h2 := newHandshakeServer(t), newHandshakeServer(t)
+	pinHost(t, c, aliceA, "user", "alice", h1.hostLine)
+	pinHost(t, c, bobA, "user", "bob", h2.hostLine)
+
+	t.Run("key read", func(t *testing.T) {
+		got, err := c.Keys().Get(as(aliceA), own)
+		require.NoError(t, err)
+		assert.Equal(t, created.Fingerprint, got.Fingerprint)
+	})
+	t.Run("export", func(t *testing.T) {
+		got, err := c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest(own))
+		require.NoError(t, err)
+		want, err := c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("signing", func(t *testing.T) {
+		got, err := c.Keys().Signer(as(aliceA), own)
+		require.NoError(t, err)
+		want, err := c.Keys().Signer(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+		require.NoError(t, err)
+		assert.Equal(t, want.PublicKey().Marshal(), got.PublicKey().Marshal())
+	})
+	t.Run("known-host check", func(t *testing.T) {
+		line, pub := publicLine(t)
+		require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "kh.example.com", PublicKey: line}))
+		require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "", "kh.example.com", pub))
+		require.Error(t, c.KnownHosts().Verify(as(bobA), "user", "", "kh.example.com", pub), "bob's check read alice's pin")
+	})
+	t.Run("session host-key pin", func(t *testing.T) {
+		req := sdkssh.SessionDialRequest{KeyScope: "user", KeyName: "laptop", HostKeyScope: "user",
+			Host: "127.0.0.1", Port: h1.port, User: "u", TimeoutSeconds: 5}
+		session, err := c.Session().Dial(as(aliceA), req)
+		require.NoError(t, err, "the caller's H1 pin admits the handshake")
+		require.NoError(t, session.Close())
+		req.Port = h2.port
+		session, err = c.Session().Dial(as(aliceA), req)
+		requireHostKeyRefused(t, session, err)
+	})
+	t.Run("console host-key pin", func(t *testing.T) {
+		req := sdkssh.ConsoleConnectRequest{KeyScope: "user", KeyName: "laptop", Host: "127.0.0.1", Port: h1.port, User: "u"}
+		console, err := c.Console(as(aliceA), req, sdkssh.ConsoleConfig{})
+		require.NoError(t, err, "the caller's H1 pin admits the handshake")
+		require.NoError(t, console.Close())
+		req.Port = h2.port
+		console, err = c.Console(as(aliceA), req, sdkssh.ConsoleConfig{})
+		requireHostKeyRefused(t, console, err)
+	})
+	t.Run("authorized-key verification", func(t *testing.T) {
+		line, pub := publicLine(t)
+		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "ak", Line: line}))
+		_, err := c.AuthorizedKeys().Verify(as(aliceA), "user", "", pub)
+		require.NoError(t, err)
+		_, err = c.AuthorizedKeys().Verify(as(bobA), "user", "", pub)
+		require.Error(t, err, "bob's verification read alice's authorized key")
+	})
+	t.Run("authorized-key lookup by name refused", func(t *testing.T) {
+		line, _ := publicLine(t)
+		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "by-name", Line: line}))
+		_, err := c.AuthorizedKeys().Get(as(aliceA), "user", "", "by-name")
+		require.Error(t, err)
+	})
+	t.Run("isolation", func(t *testing.T) {
+		got, err := c.Keys().Get(as(bobA), own)
+		require.NoError(t, err)
+		assert.NotEqual(t, created.Fingerprint, got.Fingerprint, "bob's omitted owner reached alice's key")
+	})
+}
+
 // TestKeys_OmittedUserOwnerRefusesRemovals: the caller default covers lookup
 // and signing only. Deleting a key, removing a host-key pin and removing an
 // authorized-key entry with an omitted user-scope owner are refused and
