@@ -37,7 +37,7 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, "ListKeyVersions", req.Backend, req.TenantID, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +180,11 @@ func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID,
 // updateVersionsThen is updateVersions with a step, then, run after the
 // record write and still under the key lock (nil for none).
 func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+	tenant, err := ownTenant(ctx, "UpdateKeyVersions", tenantID)
+	if err != nil {
+		return nil, err
+	}
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
 	if err != nil {
 		return nil, err
 	}
