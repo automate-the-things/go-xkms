@@ -103,6 +103,11 @@ type Config struct {
 
 	// Logger receives server logs. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, supplied by the host. Required: New refuses a config
+	// without one rather than install a private sink the host cannot read.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // Server is the node-local sign-only server.
@@ -141,6 +146,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, &Error{Op: "open token store", Err: err}
 	}
 	service.SetPKCS11StateStore(state)
+	service.SetKeyUseAuditLogger(cfg.KeyUseAudit)
 
 	client, err := embedded.New(service)
 	if err != nil {
@@ -184,6 +190,8 @@ func validateConfig(cfg *Config) (map[string]map[string]struct{}, error) {
 		return nil, &Error{Op: "config", Err: ErrStateStorageRequired}
 	case len(cfg.Slots) == 0:
 		return nil, &Error{Op: "config", Err: ErrSlotsRequired}
+	case cfg.KeyUseAudit == nil:
+		return nil, &Error{Op: "config", Err: xkms.ErrKeyUseAuditNotConfigured}
 	}
 	if cfg.SocketMode == 0 {
 		cfg.SocketMode = DefaultSocketMode

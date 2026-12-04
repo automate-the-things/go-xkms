@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
@@ -37,7 +38,7 @@ func TestRetireKeyVersion_DeleteRecreateNeverLosesTheReplacement(t *testing.T) {
 	shared, err := base.LookupBackend("software")
 	require.NoError(t, err)
 	hook := &deleteHookBackend{Backend: shared}
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": hook}, DefaultBackend: "software"})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": hook}, DefaultBackend: "software"})
 	require.NoError(t, err)
 	store, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)

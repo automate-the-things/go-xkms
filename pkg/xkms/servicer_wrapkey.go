@@ -440,17 +440,27 @@ func unwrapKeyMaterial(ctx context.Context, b Backend, unwrappingAttrs *types.Ke
 // body, so it is plain to the reader -- and to the securecopy analyzer -- that
 // the caller now owns it and must wipe it.
 func unwrapFirstSuccess(ctx context.Context, b Backend, versions []keyVersion, algorithm string, params wrapParams, wrapped []byte) ([]byte, error) {
+	plaintext, _, err := unwrapFirstSuccessVersion(ctx, b, versions, algorithm, params, wrapped)
+	return plaintext, err
+}
+
+// unwrapFirstSuccessVersion is unwrapFirstSuccess that also returns the
+// number of the version that unwrapped the blob. Like unwrapFirstSuccess it
+// spells firstSuccess out rather than handing it a closure, so the recovered
+// plaintext is returned from this function's own body and the securecopy
+// analyzer sees the caller take ownership of it.
+func unwrapFirstSuccessVersion(ctx context.Context, b Backend, versions []keyVersion, algorithm string, params wrapParams, wrapped []byte) ([]byte, uint32, error) {
 	var firstErr error
 	for _, v := range versions {
 		plaintext, err := unwrapKeyMaterial(ctx, b, v.attrs, algorithm, params, wrapped)
 		if err == nil {
-			return plaintext, nil
+			return plaintext, v.number, nil
 		}
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
-	return nil, firstErr
+	return nil, 0, firstErr
 }
 
 // rawSymmetricWrappingKey returns the raw bytes of the symmetric key

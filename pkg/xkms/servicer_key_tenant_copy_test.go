@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -211,6 +212,7 @@ func TestCopyKeyAcrossDistinctSoftwareBackends(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software-a": srcBackend,
 			"software-b": dstBackend,
@@ -277,6 +279,7 @@ func TestCopyKeyExportToUnsupportedLeavesDestinationUntouched(t *testing.T) {
 	dstStore.backend = dstKP
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"hw-source":     srcStore,
 			"software-dest": dstStore,
@@ -329,6 +332,7 @@ func TestCopyKeyRefusesSubFloorRSASource(t *testing.T) {
 	dstStore.backend = dstKP
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"hw-source":     srcStore,
 			"software-dest": dstStore,

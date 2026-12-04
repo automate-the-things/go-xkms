@@ -99,6 +99,42 @@ func GetIdentity(ctx context.Context) *Identity {
 	return qrdbsdk.IdentityFromContext(ctx)
 }
 
+// LocalServiceSubject is the actor a key use is audited under when it comes
+// from a trusted in-process caller (the embedded transport, the package-level
+// helpers) that bound no identity of its own.
+const LocalServiceSubject = "xkms:local-service"
+
+// localCallerKey marks a context as coming from a trusted in-process caller.
+type localCallerKey struct{}
+
+// WithLocalCaller marks ctx as a trusted in-process call. The mark names the
+// audit actor only (LocalServiceSubject when ctx carries no identity); it
+// grants no role and changes no authorization decision.
+func WithLocalCaller(ctx context.Context) context.Context {
+	if IsLocalCaller(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, localCallerKey{}, true)
+}
+
+// IsLocalCaller reports whether ctx was marked by WithLocalCaller.
+func IsLocalCaller(ctx context.Context) bool {
+	local, _ := ctx.Value(localCallerKey{}).(bool)
+	return local
+}
+
+// AuditActor is the actor an audit event names for ctx: the bound identity's
+// subject, else LocalServiceSubject for a trusted in-process call, else empty.
+func AuditActor(ctx context.Context) string {
+	if id := GetIdentity(ctx); id != nil && id.Subject != "" {
+		return id.Subject
+	}
+	if IsLocalCaller(ctx) {
+		return LocalServiceSubject
+	}
+	return ""
+}
+
 // IsCrossTenant reports whether the identity has cross-tenant scope under
 // the system-tenant rule: an identity rooted in the reserved system tenant
 // is treated as platform-scoped, anything else is bound to its own tenant.

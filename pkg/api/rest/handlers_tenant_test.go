@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -76,6 +77,7 @@ func testTenantRegistry(t *testing.T) (*seal.BarrierRegistry, *xkms.XKMSService)
 
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "mem",
 	}))

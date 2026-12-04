@@ -318,18 +318,6 @@ func (s *XKMSService) Unseal(ctx context.Context, req *transport.UnsealRequest) 
 	if err != nil {
 		return nil, err
 	}
-	versions := []keyVersion{{attrs: attrs}}
-	if k != nil {
-		if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
-			return nil, err
-		}
-		// Every seal construction authenticates its ciphertext, so a blob
-		// that records no version can try each enabled one.
-		if versions, err = k.trialVersions(req.KeyVersion); err != nil {
-			return nil, err
-		}
-	}
-
 	sealed := &types.SealedData{
 		Backend:    b.KeyProvider().Type(),
 		Ciphertext: req.Ciphertext,
@@ -352,15 +340,44 @@ func (s *XKMSService) Unseal(ctx context.Context, req *transport.UnsealRequest) 
 		password = pw
 	}
 
-	plaintext, _, err := firstSuccess(versions, func(v keyVersion) ([]byte, error) {
-		return b.Unseal(ctx, sealed, &types.UnsealOptions{
-			AAD:           req.AAD,
-			KeyAttributes: v.attrs,
-			Password:      password,
+	unseal := func(versions []keyVersion) ([]byte, uint32, error) {
+		plaintext, used, err := firstSuccess(versions, func(v keyVersion) ([]byte, error) {
+			return b.Unseal(ctx, sealed, &types.UnsealOptions{
+				AAD:           req.AAD,
+				KeyAttributes: v.attrs,
+				Password:      password,
+			})
 		})
+		if err != nil {
+			return nil, 0, &ErrSealOperation{Operation: "unseal", Err: err}
+		}
+		return plaintext, used, nil
+	}
+
+	var plaintext []byte
+	if k == nil {
+		if plaintext, _, err = unseal([]keyVersion{{attrs: attrs}}); err != nil {
+			return nil, err
+		}
+		return &transport.UnsealResponse{Plaintext: plaintext}, nil
+	}
+	// Every seal construction authenticates its ciphertext, so a blob that
+	// records no version can try each enabled one; the audit event records
+	// the version that opened it.
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.trialVersions(req.KeyVersion)
+		if err != nil {
+			return "", err
+		}
+		opened, used, err := unseal(versions)
+		if err != nil {
+			return "", err
+		}
+		plaintext = opened
+		return keyVersionList(used), nil
 	})
 	if err != nil {
-		return nil, &ErrSealOperation{Operation: "unseal", Err: err}
+		return nil, err
 	}
 
 	return &transport.UnsealResponse{

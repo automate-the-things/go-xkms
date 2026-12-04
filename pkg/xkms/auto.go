@@ -16,6 +16,8 @@ package xkms
 import (
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -52,6 +54,11 @@ type AutoConfig struct {
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
 	BackendConfigs map[BackendType]map[string]interface{}
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to. When nil, none is installed and every key use fails closed
+	// with ErrKeyUseAuditNotConfigured; a key use never runs unaudited.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // AutoInitialize discovers compiled-in backends via the registry and
@@ -151,6 +158,11 @@ func AutoInitialize(config *AutoConfig) error {
 		Backends:       backends,
 		KeyProviders:   keyProviders,
 		DefaultBackend: defaultBackend,
+		// The host's sink is installed as given, in the one-time
+		// construction: a repeated call cannot redirect it. None is never
+		// replaced with a private sink the host cannot read: with none,
+		// every key use fails closed with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: config.KeyUseAudit,
 	})
 }
 
