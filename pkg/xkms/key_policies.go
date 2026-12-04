@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -261,7 +262,13 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 	// compare-and-swap against the record it was computed from, so a write by
 	// another instance in between (a revocation, a policy change) is never
 	// overwritten: the record is read again, checked again and charged again.
-	for range maxPolicyChargeAttempts {
+	// A busy key loses many swaps to other instances' uses; a permitted use
+	// is retried until it is saved or the request ends, never refused for
+	// the contention alone.
+	for attempt := 0; ; attempt++ {
+		if err := policyRetryWait(ctx, attempt, k); err != nil {
+			return err
+		}
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
 			return err
@@ -321,7 +328,6 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			return nil
 		}
 	}
-	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // updatePolicyRecord applies change to k's record under its lock and stores
@@ -339,8 +345,12 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 	// The lock serialises this process only. The change is saved with a
 	// compare-and-swap against the record it was applied to, as admission
 	// saves a charge, so a use another instance counted in between is never
-	// overwritten: the record is read again and the change applied again.
-	for range maxPolicyChargeAttempts {
+	// overwritten: the record is read again and the change applied again,
+	// until it is saved or the request ends.
+	for attempt := 0; ; attempt++ {
+		if err := policyRetryWait(ctx, attempt, k); err != nil {
+			return nil, err
+		}
 		// change may edit the record's maps and pointers in place, so the
 		// record the swap compares against is a second, separate read. Should
 		// another writer land between the two reads, the swap fails and the
@@ -388,8 +398,41 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 		// revocation), and an empty record enforces nothing.
 		return rec, nil
 	}
-	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
+
+// policyRetryWait runs before each read of a policy record whose guarded
+// save is retried: the first attempt goes at once, a retry waits a short
+// jittered backoff (so instances that lost to each other do not collide
+// again in step) and stops when the request ends.
+func policyRetryWait(ctx context.Context, attempt int, k *versionedKey) error {
+	if err := ctx.Err(); err != nil {
+		return policyRetryEnded(k, err)
+	}
+	if attempt == 0 {
+		return nil
+	}
+	ceiling := min(time.Millisecond<<min(attempt-1, 6), maxPolicyRetryBackoff)
+	// #nosec G404 -- backoff jitter, not a secret.
+	wait := ceiling/2 + rand.N(ceiling/2+1)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return policyRetryEnded(k, ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+// policyRetryEnded reports a guarded save given up because its request
+// ended: the context's error, so the caller sees a cancellation or a
+// deadline, not a refusal of the use.
+func policyRetryEnded(k *versionedKey, cause error) error {
+	return fmt.Errorf("xkms: key %s/%s policy record not saved: %w", k.backendName, k.keyID, cause)
+}
+
+// maxPolicyRetryBackoff caps the wait between two attempts of a guarded save.
+const maxPolicyRetryBackoff = 50 * time.Millisecond
 
 // deletePolicyRecord removes k's record once its backend keys are deleted,
 // so a key created again under the same tenant, backend and ID starts with
@@ -407,14 +450,17 @@ func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) e
 	return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
 }
 
-// maxPolicyChargeAttempts bounds how many times admitKey reads a key's
-// policy record again after another writer changed it between the read and
-// the guarded save of the use.
+// maxPolicyChargeAttempts bounds how many times a deletion's claim on a key's
+// policy record is read again after another writer changed it between the
+// read and the guarded save, and how many times a metadata read resolves a
+// rotating key again. Uses and policy changes are not bounded by it: they
+// retry until saved or the request ends (policyRetryWait).
 const maxPolicyChargeAttempts = 8
 
-// KeyPolicyConflictError reports a use whose charge to the key's policy
-// record lost every guarded save to concurrent writers of that record. The
-// use was not admitted; the caller may try again.
+// KeyPolicyConflictError reports a deletion claim on the key's policy record
+// that lost every guarded save to concurrent writers of that record, or a
+// metadata read that never caught the key's current version. Nothing was
+// changed; the caller may try again.
 type KeyPolicyConflictError struct {
 	KeyID   string
 	Backend string
