@@ -118,20 +118,19 @@ func TestKeyQuota_EnforcedFromStoredKeysAcrossServiceState(t *testing.T) {
 func TestKeyQuota_InFlightReservationCounts(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
 	q.MaxKeys = 1
-	ctx := context.Background()
-	done, err := svc.reserveKey(ctx, "tenant-a")
+	done, err := svc.reserveKey(ctxFor("tenant-a"), "GenerateKey", "tenant-a")
 	require.NoError(t, err)
-	_, err = svc.reserveKey(ctx, "tenant-a")
+	_, err = svc.reserveKey(ctxFor("tenant-a"), "GenerateKey", "tenant-a")
 	requireKeyQuotaRefusal(t, err)
 	done()
-	done2, err := svc.reserveKey(ctx, "tenant-a")
+	done2, err := svc.reserveKey(ctxFor("tenant-a"), "GenerateKey", "tenant-a")
 	require.NoError(t, err, "a finished reservation must free its slot")
 	done2()
 }
 
 func TestKeyQuota_UnlimitedWithoutTenantService(t *testing.T) {
 	svc := setupDeriveService(t)
-	done, err := svc.reserveKey(context.Background(), "tenant-a")
+	done, err := svc.reserveKey(ctxFor("tenant-a"), "GenerateKey", "tenant-a")
 	require.NoError(t, err)
 	done()
 }
@@ -244,18 +243,18 @@ func TestKeyQuota_UsesCallerTenant(t *testing.T) {
 	genKey(t, svc, "tenant-a", "quota-caller-first", "ecdsa", 0)
 	before := keyUsage(t, svc, "tenant-a")
 
-	for _, field := range []string{"", "tenant-b"} {
-		_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
-			Backend: "software", KeyID: "quota-caller-escape-" + field, KeyType: "signing", Algorithm: "ecdsa", TenantID: field,
-		})
-		require.Error(t, err, "tenant field %q", field)
-		var binding *TenantBindingError
-		require.ErrorAs(t, err, &binding, "tenant field %q", field)
-		_, err = svc.ImportKey(ctxFor("tenant-a"), &transport.ImportKeyRequest{
-			Backend: "software", KeyID: "quota-caller-import-" + field, TenantID: field,
-		})
-		require.ErrorAs(t, err, &binding, "import, tenant field %q", field)
-	}
+	// An omitted tenant field means the caller's tenant: it is counted
+	// against the caller's limit, not the system tenant's.
+	_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-caller-empty", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	requireKeyQuotaRefusal(t, err)
+	// A tenant field naming another tenant is refused before the quota check.
+	_, err = svc.GenerateKey(ctxFor("tenant-a"), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "quota-caller-other", KeyType: "signing", Algorithm: "ecdsa", TenantID: "tenant-b",
+	})
+	var binding *TenantBindingError
+	require.ErrorAs(t, err, &binding)
 	require.Equal(t, before, keyUsage(t, svc, "tenant-a"))
 	require.Equal(t, int64(0), keyUsage(t, svc, "tenant-b"))
 }

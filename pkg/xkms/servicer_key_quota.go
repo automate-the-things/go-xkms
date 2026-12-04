@@ -35,8 +35,14 @@ type keyQuota struct {
 
 // reserveKey admits one new key for the tenant against its go-qrdb MaxKeys
 // quota; the caller runs done when the creation has finished or failed.
-func (s *XKMSService) reserveKey(ctx context.Context, tenantID string) (done func(), err error) {
-	tenantID = recordTenant(tenantID)
+func (s *XKMSService) reserveKey(ctx context.Context, op, requested string) (done func(), err error) {
+	// The quota check uses the caller's tenant, never the request's tenant
+	// field. An empty field means the caller's tenant; a field naming
+	// another tenant is refused.
+	tenantID := recordTenant(callerTenant(ctx))
+	if requested != "" && recordTenant(requested) != tenantID {
+		return nil, refuseTenant(ctx, op, requested)
+	}
 	limit, err := s.tenantKeyLimit(ctx, tenantID)
 	if err != nil {
 		return nil, err
