@@ -1786,6 +1786,14 @@ jobs:
       - name: Code review config-only tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
+      # code-review v5.16.0 (Tenant Agent order 2026-12-05 09:46Z, ruling 1084 (2)):
+      # the carried v5.15.2 and v5.16.0 suites run against the workflow.
+      - name: Code review workflow tests (v5.15.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
       # The hold step, the guard and CI Gate's held step under bash, and
       # automerge's restart of a cleared hold (ci-template v1.69/v1.70, automerge v13.7).
       - name: Held run tests
@@ -1882,6 +1890,7 @@ jobs:
             coverage-total=Devcontainer coverage total [
             lint-gates=Lint Gates [
             integration=Integration [
+            integration-images=Integration images [
             gitleaks=Gitleaks [
             static-analysis=Static Analysis
             build=Build (all backends
@@ -2752,6 +2761,8 @@ jobs:
             echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
           fi
 
+      # Bounded and pool-aware as every take step (#2302): on github.com this
+      # job is hosted, so it takes the hosted reference, never the LAN one.
       - name: Take the toolchain image
         timeout-minutes: 30
         env:
@@ -3088,6 +3099,123 @@ jobs:
   # stack is named per run under the repo's prefix, the job reaps stale stacks
   # first (v1.18) and keeps its own teardown last under `if: always()`.
   # v1.23: full tier only (CI_FULL_TIER's expression); never on a plain PR.
+  # >>> CUSTOMIZE (go-xkms, #2525)
+  # Integration images: `make integration-images` once per run, on the
+  # integration job's runners and condition. Every shard used to rebuild the
+  # same images (42 to 47 of its 75 to 82 minutes). The pool hosts are
+  # separate, so the images cross hosts through the registry (ruling 169's
+  # path): scripts/ci-registry.sh handoff publish pushes each under a tag
+  # that carries the run id and attempt and outputs the digest refs; each
+  # shard pulls them (make integration-images-pull). Where the run's token
+  # cannot push (a fork pull request, or off github.com) the refs are empty
+  # and each shard builds the images itself, as before.
+  integration-images:
+    name: Integration images [build once, hand to the shards]
+    needs: preflight
+    # Same condition as integration; the v1.80 merge_group skip keys on this
+    # job's own name (MQ_PROOF_JOBS), as CI Gate checks it.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration-images,') }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # v1.48
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      refs: ${{ steps.handoff.outputs.refs }}
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 10
+
+      - name: Mask the forge credentials
+        timeout-minutes: 2
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in the integration job.
+      - name: Mask the LAN addresses
+        timeout-minutes: 2
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        timeout-minutes: 15
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Read the Alpine package index
+        timeout-minutes: 10
+        run: |
+          APK_BASE_IMAGES=$(. scripts/tool-pins.sh && printf '%s' "$GO_IMAGE")
+          export APK_BASE_IMAGES
+          sum=$(scripts/apk-index-sum.sh)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+
+      - name: Name the integration image
+        timeout-minutes: 15
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Write the module credential file
+        timeout-minutes: 2
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: make integration-images
+        timeout-minutes: 90
+        run: make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+
+      # Ruling 888: no image leaves this host carrying a private address.
+      - name: Check the images carry no private address
+        timeout-minutes: 20
+        if: ${{ runner.environment != 'github-hosted' }}
+        run: make check-run-images IT_IMAGE="$IT_IMAGE"
+
+      - name: Hand the images to the shards
+        id: handoff
+        timeout-minutes: 30
+        if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=$(make -s integration-images-list IT_PROJECT="$IT_PROJECT")
+          [ -n "$images" ] || { echo "::error::integration-images built no image of this run's tag"; exit 1; }
+          # A failed or partial publish fails the step: the shards never get
+          # empty or partial refs.
+          # shellcheck disable=SC2086 # one image per word
+          published=$(scripts/ci-registry.sh handoff publish $images)
+          refs=$(printf '%s\n' "$published" | tr '\n' ' ')
+          # shellcheck disable=SC2086 # count words
+          set -- $images
+          want=$#
+          # shellcheck disable=SC2086 # count words
+          set -- $refs
+          if [ "$#" -lt "$want" ]; then
+            echo "::error::handoff published $# refs for $want images"
+            exit 1
+          fi
+          echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      - name: Tear down
+        timeout-minutes: 15
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          make clean-test-containers IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" CLEAN_RUN_IMAGES=1
+          make devcontainer-clean IT_PROJECT="$IT_PROJECT"
+  # <<< CUSTOMIZE
+
   integration:
     name: Integration [integration image] (${{ matrix.shard }})   # CUSTOMIZE (go-xkms): one job per shard
     # >>> CUSTOMIZE (go-xkms)
@@ -3136,7 +3264,11 @@ jobs:
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
-    needs: preflight   # v1.34
+    needs: [preflight, integration-images]   # v1.34; CUSTOMIZE (go-xkms, #2525): the images built once
+    # CUSTOMIZE (go-xkms, #2525): packages: read pulls the handed images.
+    permissions:
+      contents: read
+      packages: read
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -3236,11 +3368,16 @@ jobs:
       # SUITES is word-split on purpose: one make target per word.
       - name: make integration-test (integration image)
         timeout-minutes: 150
+        # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
+        # integration-images job handed over; with no refs it builds them.
         env:
           SUITES: ${{ matrix.suites }}
+          INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+          make clean-test-containers integration-images-pull $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -4558,7 +4695,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4677,6 +4814,7 @@ jobs:
           check coverage-total "${{ needs.coverage-total.result }}" code   # CUSTOMIZE (go-xkms coverage split)
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check integration "${{ needs.integration.result }}" full
+          check integration-images "${{ needs.integration-images.result }}" full
           check soak        "${{ needs.soak.result }}" nightly
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
           # >>> CUSTOMIZE (go-xkms)
