@@ -53,11 +53,11 @@ describe("DashboardView", () => {
     render(DashboardView);
     expect(document.querySelector(".loading-spinner")).not.toBeNull();
 
-    await waitFor(() => expect(screen.getByText("ok")).toBeInTheDocument());
-    expect(screen.getByText("1.2.3")).toBeInTheDocument();
-    expect(screen.getByText("2")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Healthy")).toBeInTheDocument());
+    expect(screen.getByText("Version 1.2.3")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("2")).toBeInTheDocument());
     // Not a clustered deployment: standalone shown.
-    expect(screen.getByText("standalone")).toBeInTheDocument();
+    expect(screen.getByText("Standalone deployment")).toBeInTheDocument();
   });
 
   it("surfaces the health error while still attempting the best-effort panels", async () => {
@@ -66,23 +66,21 @@ describe("DashboardView", () => {
 
     render(DashboardView);
 
-    expect(await screen.findByText("health check failed")).toBeInTheDocument();
+    expect(await screen.findByText(/health check failed/)).toBeInTheDocument();
     // The backend panel is an independent try/catch block — a health failure
     // must not blank it.
     expect(backendsList).toHaveBeenCalledOnce();
   });
 
-  it("shows '—' for backends when their call fails, without an error banner", async () => {
+  it("shows the backends error inside its tile, without an error banner", async () => {
     health.mockResolvedValue({ status: "ok" });
     backendsList.mockRejectedValue(new Error("backends unreachable"));
 
     render(DashboardView);
 
-    await waitFor(() => expect(screen.getByText("ok")).toBeInTheDocument());
-    expect(screen.queryByText("backends unreachable")).toBeNull();
-    // StatCard renders the em-dash placeholder for the backend count.
-    const dashes = screen.getAllByText("—");
-    expect(dashes.length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => expect(screen.getByText("Healthy")).toBeInTheDocument());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(await screen.findByText(/Could not load backends: backends unreachable/)).toBeInTheDocument();
   });
 
   it("shows clustered when the deployment reports the cluster capability", async () => {
@@ -92,6 +90,6 @@ describe("DashboardView", () => {
 
     render(DashboardView);
 
-    expect(await screen.findByText("clustered")).toBeInTheDocument();
+    expect(await screen.findByText("Clustered deployment")).toBeInTheDocument();
   });
 });

@@ -1,0 +1,191 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/svelte";
+import type { HealthResponse } from "@go-xkms/sdk";
+
+const page = (total: number) => ({ page: 1, page_size: 50, total, has_more: false });
+
+const health = vi.fn<() => Promise<HealthResponse>>();
+const keysList = vi.fn<() => Promise<unknown>>();
+const certsList = vi.fn<() => Promise<unknown>>();
+const backendsList = vi.fn<() => Promise<unknown>>();
+
+vi.mock("../src/stores/sdkClient.ts", () => ({
+  getSDKClient: () => ({
+    health: { health },
+    keys: { list: keysList },
+    certs: { list: certsList },
+    backends: { list: backendsList },
+  }),
+  resetSDKClient: () => {},
+}));
+
+let granted = new Set<string>();
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: (resource: string, action: string) => granted.has(`${resource}:${action}`),
+  hasCapability: () => false,
+}));
+
+import DashboardView from "../src/views/DashboardView.svelte";
+
+const ALL = ["keys:list", "keys:create", "certs:list", "backends:list"];
+
+function populated(): void {
+  keysList.mockResolvedValue({ keys: [{}, {}, {}], pagination: page(3) });
+  certsList.mockResolvedValue({ certificates: [{}], pagination: page(1) });
+  backendsList.mockResolvedValue({ backends: [{}, {}], pagination: page(2) });
+}
+
+function empty(): void {
+  keysList.mockResolvedValue({ keys: [], pagination: page(0) });
+  certsList.mockResolvedValue({ certificates: [], pagination: page(0) });
+  backendsList.mockResolvedValue({ backends: [], pagination: page(0) });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  granted = new Set(ALL);
+});
+
+describe("DashboardView overview", () => {
+  it("announces loading while the health check runs", async () => {
+    health.mockReturnValue(new Promise(() => {}));
+    populated();
+    render(DashboardView);
+    expect(screen.getByText("Checking service health…")).toBeInTheDocument();
+  });
+
+  it("shows a healthy service by text, with its version", async () => {
+    health.mockResolvedValue({ status: "ok", version: "1.2.3" });
+    populated();
+    render(DashboardView);
+    const region = await screen.findByRole("region", { name: "Service health" });
+    await waitFor(() => expect(within(region).getByText("Healthy")).toBeInTheDocument());
+    expect(within(region).getByText("Version 1.2.3")).toBeInTheDocument();
+  });
+
+  it("shows a degraded service with what it reported and what to do", async () => {
+    health.mockResolvedValue({ status: "degraded" });
+    populated();
+    render(DashboardView);
+    const region = await screen.findByRole("region", { name: "Service health" });
+    await waitFor(() => expect(within(region).getByText("Degraded")).toBeInTheDocument());
+    expect(within(region).getByText(/reports "degraded"/)).toBeInTheDocument();
+    expect(within(region).getByText(/check the server logs/i)).toBeInTheDocument();
+  });
+
+  it("keeps the summary tiles when the health check fails, and retries it", async () => {
+    health.mockRejectedValueOnce(new Error("connection refused"));
+    populated();
+    render(DashboardView);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not reach the health check: connection refused");
+    expect(alert).toHaveTextContent(/try again/i);
+    const keys = await screen.findByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+
+    health.mockResolvedValueOnce({ status: "ok" });
+    screen.getByRole("button", { name: "Check again" }).click();
+    await waitFor(() => expect(screen.getByText("Healthy")).toBeInTheDocument());
+    expect(health).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows each tile's count with a link to its screen", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    render(DashboardView);
+    const keys = await screen.findByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+    expect(within(keys).getByRole("link", { name: "View keys" })).toHaveAttribute("href", "#/keys");
+    const certs = screen.getByRole("region", { name: "Certificates" });
+    await waitFor(() => expect(within(certs).getByText("1")).toBeInTheDocument());
+    expect(within(certs).getByRole("link", { name: "View certificates" })).toHaveAttribute("href", "#/certs");
+    const backends = screen.getByRole("region", { name: "Backends" });
+    await waitFor(() => expect(within(backends).getByText("2")).toBeInTheDocument());
+    expect(within(backends).getByRole("link", { name: "View backends" })).toHaveAttribute("href", "#/backends");
+  });
+
+  it("keeps the other tiles when one tile's call fails", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    certsList.mockRejectedValue(new Error("timeout"));
+    render(DashboardView);
+    const certs = await screen.findByRole("region", { name: "Certificates" });
+    await waitFor(() =>
+      expect(within(certs).getByText("Could not load certificates: timeout. Reload the page to try again.")).toBeInTheDocument(),
+    );
+    const keys = screen.getByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+    const backends = screen.getByRole("region", { name: "Backends" });
+    expect(within(backends).getByText("2")).toBeInTheDocument();
+  });
+
+  it("leaves out tiles the role lacks and makes no call for them", async () => {
+    granted = new Set(["keys:list"]);
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    render(DashboardView);
+    await screen.findByRole("region", { name: "Keys" });
+    expect(screen.queryByRole("region", { name: "Certificates" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Backends" })).toBeNull();
+    expect(certsList).not.toHaveBeenCalled();
+    expect(backendsList).not.toHaveBeenCalled();
+    expect(keysList).toHaveBeenCalledOnce();
+  });
+
+  it("says so when the role may see no summary at all", async () => {
+    granted = new Set();
+    health.mockResolvedValue({ status: "ok" });
+    render(DashboardView);
+    expect(await screen.findByText(/Your role has no keys, certificates or backends to show/)).toBeInTheDocument();
+    expect(keysList).not.toHaveBeenCalled();
+    expect(certsList).not.toHaveBeenCalled();
+    expect(backendsList).not.toHaveBeenCalled();
+  });
+
+  it("invites the next action on an empty system", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    empty();
+    render(DashboardView);
+    const next = await screen.findByRole("region", { name: "Get started" });
+    expect(within(next).getByText(/No keys yet/)).toBeInTheDocument();
+    expect(within(next).getByRole("link", { name: "Generate a key" })).toHaveAttribute("href", "#/keys");
+  });
+
+  it("disables the next action with its reason when the role cannot generate keys", async () => {
+    granted = new Set(["keys:list", "certs:list", "backends:list"]);
+    health.mockResolvedValue({ status: "ok" });
+    empty();
+    render(DashboardView);
+    const next = await screen.findByRole("region", { name: "Get started" });
+    const action = within(next).getByRole("button", { name: "Generate a key" });
+    expect(action).toBeDisabled();
+    const reason = "Your role cannot generate keys. Ask an administrator for the keys:create permission.";
+    expect(action).toHaveAttribute("title", reason);
+    const describedBy = action.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy as string)).toHaveTextContent(reason);
+    expect(within(next).queryByRole("link", { name: "Generate a key" })).toBeNull();
+  });
+
+  it("shows no next action when the system has keys", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    render(DashboardView);
+    const keys = await screen.findByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+    expect(screen.queryByRole("region", { name: "Get started" })).toBeNull();
+  });
+});
