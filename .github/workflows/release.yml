@@ -368,14 +368,6 @@ jobs:
       # complete set, so one leg's failure must not cancel the others: the
       # more legs that finish, the smaller the recovery run.
       fail-fast: false
-      # go-xkms#1026: caps how many of these four legs a self-hosted runner
-      # host builds at once. The legs were never contending on CPU alone --
-      # each `docker create` also hits that host's shared docker DAEMON, and
-      # the arm64/standard leg below hits it hardest (full apt install plus a
-      # static CGO cross-link). 2 keeps at most one CGO-heavy leg and one
-      # lighter leg in flight together without serialising the whole matrix
-      # (which would double this job's wall time for no reason).
-      max-parallel: 2
       matrix:
         include:
           # Standard builds. CGO_ENABLED=1 (tpm2, pkcs11, frost), statically
