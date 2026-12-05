@@ -213,9 +213,9 @@ surface never exposes one that does that silently.
 | `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:68`, `:62` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
-(`sdk/go/attestation_appraisal.go:46`–`:130`, `:182`–`:204`), plus
-`ImageSigningKeyResolver` and `ErrImageSigningKeyMismatch`
-(`sdk/go/image.go:101`, `:181`).
+(`sdk/go/attestation_appraisal.go:50`–`:132`, `:204`–`:227`), plus
+`ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:101`, `:124`, `:192`).
 
 Invariants:
 
@@ -228,12 +228,12 @@ Invariants:
   Verifying a repository's signature without one is a `*ConfigError`
   (`signing_keys.go:230`).
 - Every `XKMSService` signing-key verb authorizes
-  `attestation_signing_keys:{bind,get,list}` itself
+  `attestation_signing_keys:{bind,get,list,sign}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
-  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:155`
-  and `:268`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:155`.
+  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:155`,
+  `:268` and `:177`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
 
-Errors (`pkg/attestation/appraisal/errors.go:79`–`:121`):
+Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 
 - `ErrInvalidRepository` / `*RepositoryError`;
 - `ErrInvalidSigningKey` / `*SigningKeyError`, for a bad key ID or backend
@@ -242,7 +242,7 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:121`):
   another key;
 - in `pkg/xkms`, `ErrSigningKeyForbidden` / `*SigningKeyPermissionError`
   (`servicer_signing_keys.go:40`, `:45`);
-- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:182`).
+- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
 
 One table, `apierrors.SigningKeySentinelClasses`
 (`pkg/api/apierrors/tables.go:330`), classifies these errors for gRPC, MCP
