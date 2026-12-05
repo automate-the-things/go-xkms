@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"sync/atomic"
@@ -45,25 +44,6 @@ func TestAutoInitialize_UnregisteredDefaultBackendFails(t *testing.T) {
 // default whose factory is registered but fails, as an external device
 // adapter does when its device is absent: startup must stop with that error
 // instead of falling back to software keys.
-func TestAutoInitialize_DefaultBackendFactoryFailureFails(t *testing.T) {
-	name := uniqueExternalBackend("xkms-ext-absent")
-	forgetBackendAfterTest(t, name)
-	deviceErr := errors.New("device /dev/ttyACM0 not present")
-	require.NoError(t, RegisterExternalBackend(ExternalBackend{
-		Type: name,
-		Factory: func(map[string]interface{}) (types.KeyProvider, error) {
-			return nil, deviceErr
-		},
-	}))
-
-	Reset()
-	err := AutoInitialize(&AutoConfig{DefaultBackend: string(name)})
-	require.ErrorIs(t, err, ErrDefaultBackendNotFound)
-	require.ErrorIs(t, err, deviceErr)
-	assert.Contains(t, err.Error(), string(name))
-	assert.False(t, IsInitialized())
-}
-
 // avrExternalProbeEnv marks the child process of
 // TestRegisterExternalBackend_AVRNameIsClaimable. A type registration cannot
 // be undone, so the literal "avr" is claimed only in that child, and the

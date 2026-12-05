@@ -1,1 +1,0 @@
-- **A configured default backend must be available.** A configured default backend that is not available now stops startup with an error instead of falling back to software keys.
