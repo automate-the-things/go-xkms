@@ -73,7 +73,8 @@ func TestKeyUse_BusyKeyAdmitsEveryPermittedCall(t *testing.T) {
 			competed.Add(1)
 		}
 	}
-	// More lost writes than any fixed retry bound a single call could absorb.
+	// More lost writes than the claim bound (maxPolicyChargeAttempts) a
+	// single call could absorb, within the use bound (maxPolicyUseAttempts).
 	kv.losses.Store(3 * calls)
 
 	encrypt := func() error {

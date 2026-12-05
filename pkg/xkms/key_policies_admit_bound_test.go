@@ -18,7 +18,7 @@ func TestAdmitKeyUse_BoundedRetryUnderPermanentConflict(t *testing.T) {
 
 	// The hook stops losing after a generous number of saves, so an
 	// unbounded loop ends (and the test fails) instead of hanging.
-	const giveUpAfter = 40
+	const giveUpAfter = 2 * maxPolicyUseAttempts
 	saves := 0
 	testHookAdmitSwapLost = func() bool {
 		saves++
@@ -31,5 +31,5 @@ func TestAdmitKeyUse_BoundedRetryUnderPermanentConflict(t *testing.T) {
 	var conflict *KeyPolicyConflictError
 	require.ErrorAs(t, err, &conflict)
 	assert.Equal(t, "aead", conflict.KeyID)
-	assert.LessOrEqual(t, saves, maxPolicyChargeAttempts)
+	assert.Equal(t, maxPolicyUseAttempts, saves)
 }
