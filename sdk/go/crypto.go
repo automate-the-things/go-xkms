@@ -19,7 +19,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 
@@ -34,21 +33,12 @@ import (
 // Shamir secret sharing types and functions re-exported via go-qrdb/sdk/go.
 // These allow SDK consumers to split and reconstruct secrets without importing
 // the internal shamir package directly.
-type (
-	// ShamirProtectedShare is a single share in a Shamir secret sharing
-	// scheme, its value held in a memory enclave (go-qrdb v0.58 replaced the
-	// plain-bytes share with it).
-	ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
-)
-
+//
 // ShamirShare is the plain JSON shape a Shamir share is persisted and
 // distributed in. It is the SDK's original share type, kept so consumers
 // that name it keep compiling: go-qrdb v0.58 dropped its plain-bytes share
-// for ShamirProtectedShare, and Protect and ShamirShareFromProtected move a
-// share between the two. Value is the base64 [version:1][x:1][y...] payload.
-//
-// Deprecated: Value is a Go string and cannot be wiped; hold shares as
-// ShamirProtectedShare and convert at the persistence boundary only.
+// for a protected-memory one, and the SDK converts at its own boundary.
+// Value is the base64 [version:1][x:1][y...] payload.
 type ShamirShare struct {
 	Index     int               `json:"index"`
 	Threshold int               `json:"threshold"`
@@ -57,44 +47,43 @@ type ShamirShare struct {
 	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
-// Protect copies the share into protected memory. The caller owns the
-// returned share and must Destroy it.
-func (s *ShamirShare) Protect() (*ShamirProtectedShare, error) {
+// protect copies the share into protected memory. A nil share stays nil, so
+// the verifier reports it. The caller owns the returned share and must
+// Destroy it.
+func (s *ShamirShare) protect() (*qrdbsdk.ShamirProtectedShare, error) {
 	if s == nil {
-		return nil, errors.New("shamir: nil share")
+		return nil, nil
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("shamir: encode share: %w", err)
 	}
-	p := new(ShamirProtectedShare)
+	p := new(qrdbsdk.ShamirProtectedShare)
 	if err := p.UnmarshalJSON(raw); err != nil {
 		return nil, fmt.Errorf("shamir: protect share %d: %w", s.Index, err)
 	}
 	return p, nil
 }
 
-// ShamirShareFromProtected returns the plain JSON shape of a protected share.
-func ShamirShareFromProtected(p *ShamirProtectedShare) (*ShamirShare, error) {
-	if p == nil {
-		return nil, errors.New("shamir: nil share")
+// ShamirVerifyShare checks if a share is valid and consistent with other shares.
+func ShamirVerifyShare(share *ShamirShare, otherShares []*ShamirShare) error {
+	all := make([]*qrdbsdk.ShamirProtectedShare, 0, len(otherShares)+1)
+	defer func() {
+		for _, p := range all {
+			if p != nil {
+				p.Destroy()
+			}
+		}
+	}()
+	for _, s := range append([]*ShamirShare{share}, otherShares...) {
+		p, err := s.protect()
+		if err != nil {
+			return err
+		}
+		all = append(all, p)
 	}
-	raw, err := p.MarshalJSON()
-	if err != nil {
-		return nil, fmt.Errorf("shamir: encode protected share: %w", err)
-	}
-	var s ShamirShare
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("shamir: decode protected share: %w", err)
-	}
-	return &s, nil
+	return qrdbsdk.ShamirVerifyShare(all[0], all[1:])
 }
-
-// Shamir secret sharing functions.
-var (
-	// ShamirVerifyShare checks if a share is valid and consistent with other shares.
-	ShamirVerifyShare = qrdbsdk.ShamirVerifyShare
-)
 
 // Signing types re-exported from pkg/signing.
 type (
