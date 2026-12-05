@@ -241,6 +241,82 @@ func TestStore_PageAndLatestReadBoundedRecords(t *testing.T) {
 	}
 }
 
+// rivalRecords loses the next `losses` verdict claims: before each, another
+// writer stores its own verdict under the claimed sequence and leaves the
+// head behind, as a concurrent store whose head update is still to come.
+type rivalRecords struct {
+	verdictRecords
+	losses int
+}
+
+func (r *rivalRecords) SaveIfAbsent(ctx context.Context, e *verdictEntity) (bool, error) {
+	if r.losses > 0 && e.Key == verdictKey(e.Device, e.Seq) {
+		r.losses--
+		rival := e.Verdict
+		rival.Cause = "rival"
+		if _, err := r.verdictRecords.SaveIfAbsent(ctx, &verdictEntity{Key: e.Key, Device: e.Device, Verdict: rival, Seq: e.Seq}); err != nil {
+			return false, err
+		}
+	}
+	return r.verdictRecords.SaveIfAbsent(ctx, e)
+}
+
+// TestStore_SaveOutlastsMoreLostClaimsThanHeadCASAttempts drives one save
+// past more lost claims than the head's compare-and-swap bound: the claim
+// probe has its own, larger bound, so the save lands after every rival.
+func TestStore_SaveOutlastsMoreLostClaimsThanHeadCASAttempts(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	const lost = maxSequenceAttempts + 36
+	store.records = &rivalRecords{verdictRecords: store.records, losses: lost}
+
+	v := Verdict{Tenant: "acme", DeviceID: "dev-1", Verified: true, Cause: "mine", At: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)}
+	if err := store.SaveVerdict(ctx, v); err != nil {
+		t.Fatalf("SaveVerdict after %d lost claims: %v", lost, err)
+	}
+	all, err := store.ListVerdicts(ctx, "acme", "dev-1")
+	if err != nil {
+		t.Fatalf("ListVerdicts: %v", err)
+	}
+	if len(all) != lost+1 {
+		t.Fatalf("history holds %d verdicts, want %d", len(all), lost+1)
+	}
+	for i, got := range all[:lost] {
+		if got.Cause != "rival" {
+			t.Fatalf("verdict %d reason %q, want rival", i, got.Cause)
+		}
+	}
+	latest, err := store.LatestVerdict(ctx, "acme", "dev-1")
+	if err != nil {
+		t.Fatalf("LatestVerdict: %v", err)
+	}
+	if latest.Cause != "mine" {
+		t.Fatalf("latest reason %q, want mine", latest.Cause)
+	}
+}
+
+// TestStore_SaveFailsAfterClaimBound: a save that loses every claim up to
+// the probe's bound fails with a *StoreError and keeps every rival verdict.
+func TestStore_SaveFailsAfterClaimBound(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	store.records = &rivalRecords{verdictRecords: store.records, losses: maxClaimAttempts}
+
+	v := Verdict{Tenant: "acme", DeviceID: "dev-1", Verified: true, Cause: "mine", At: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)}
+	err := store.SaveVerdict(ctx, v)
+	var se *StoreError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "no free verdict sequence") {
+		t.Fatalf("SaveVerdict after %d lost claims = %v, want a *StoreError", maxClaimAttempts, err)
+	}
+	all, err := store.ListVerdicts(ctx, "acme", "dev-1")
+	if err != nil {
+		t.Fatalf("ListVerdicts: %v", err)
+	}
+	if len(all) != maxClaimAttempts {
+		t.Fatalf("history holds %d verdicts, want %d", len(all), maxClaimAttempts)
+	}
+}
+
 // scanGuardKV is the backing store of a test that must not walk a
 // collection: once armed, every Scan or List through it fails the test. It
 // embeds the memory store so the index, atomic and batch capabilities the
