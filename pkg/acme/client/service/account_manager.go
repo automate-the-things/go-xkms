@@ -319,9 +319,11 @@ func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
 		options[k] = fmt.Sprintf("%v", v)
 	}
 	return xkmsstorage.OpenEngine(xkmsstorage.EngineConfig{
-		Kind:     xkmsstorage.EngineObjstore,
-		Provider: provider,
-		Options:  options,
+		Kind:                 xkmsstorage.EngineObjstore,
+		Provider:             provider,
+		Options:              options,
+		CredentialKeyFile:    cfg.CredentialKeyFile,
+		CredentialSecretFile: cfg.CredentialSecretFile,
 	})
 }
 

@@ -384,9 +384,15 @@ type EngineConfig struct {
 	Provider string
 
 	// Options carries provider-specific settings for EngineObjstore, passed
-	// verbatim to go-objstore (e.g. "path" for local, bucket/region/credentials
-	// for cloud providers).
+	// verbatim to go-objstore (e.g. "path" for local, bucket/region for cloud
+	// providers).
 	Options map[string]string
+
+	// CredentialKeyFile and CredentialSecretFile name the objstore credential
+	// files qrdb reads for EngineObjstore (owned by the process user, mode
+	// 0600). qrdb refuses them for a provider that reads no credentials.
+	CredentialKeyFile    string
+	CredentialSecretFile string
 }
 
 // OpenEngine constructs a Backend backed by the go-qrdb storage engine selected
@@ -425,7 +431,14 @@ func OpenEngine(cfg EngineConfig) (Backend, error) {
 		if provider == "" {
 			provider = "local"
 		}
-		eng, err := qrdbstorage.NewObjStoreStorage(provider, cfg.Options)
+		var opts []qrdbstorage.ObjStoreOption
+		if cfg.CredentialKeyFile != "" || cfg.CredentialSecretFile != "" {
+			opts = append(opts, qrdbstorage.WithObjStoreCredentialFiles(qrdbstorage.ObjStoreCredentialFiles{
+				KeyFile:    cfg.CredentialKeyFile,
+				SecretFile: cfg.CredentialSecretFile,
+			}))
+		}
+		eng, err := qrdbstorage.NewObjStoreStorage(provider, cfg.Options, opts...)
 		if err != nil {
 			return nil, &EngineError{Op: "open-objstore", Key: provider, Err: err}
 		}
