@@ -556,6 +556,27 @@ func TestCreateUser_InviteStoreNotConfigured(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotConfigured)
 }
 
+// TestCreateUser_InviteUserClientNotConfigured covers the Codex P1 on #2296:
+// a user client without guarded activation leaves the invite routes
+// unconfigured, so CreateUser must refuse before it creates a pending
+// account nothing could ever activate.
+func TestCreateUser_InviteUserClientNotConfigured(t *testing.T) {
+	svc, _, _ := setupServiceWithUserClients(t)
+	plain := struct{ qrdbtransport.UserClient }{&mockUserClient{
+		createUser: func(context.Context, *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+			t.Fatal("CreateUser must not reach the store without an invite user client")
+			return nil, nil
+		},
+	}}
+	svc.SetUserClients(plain, &mockRoleClient{})
+	require.Nil(t, svc.inviteUserClient(), "precondition: no guarded invite user client")
+
+	_, err := svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+		Username: "x", Email: "x@example.com",
+	})
+	require.ErrorIs(t, err, ErrNotConfigured)
+}
+
 // TestCreateUser_SystemTenantInviteStillMinted is the other side of the
 // narrowing: an invited account of the system tenant, named explicitly, is
 // still created pending with an invitation.
