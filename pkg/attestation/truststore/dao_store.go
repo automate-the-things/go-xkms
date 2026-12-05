@@ -187,9 +187,13 @@ var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compa
 // already holds. It swaps only the record it read: a quarantine or delete
 // another server made in between is never overwritten. On a conflict it
 // re-reads, keeps the newer purpose and PEM, and seeds nothing once the root
-// is deleted or tombstoned.
+// is deleted or tombstoned. It stops with ctx's error once ctx is done and
+// with ErrConfigSeedConflict after maxConfigSeedAttempts lost swaps.
 func (s *DAOStore) markConfigSeeded(ctx context.Context, current *TrustCertEntity) error {
-	for {
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		next := *current
 		next.ConfigSeeded = true
 		swapped, err := s.dao.CompareAndSwap(ctx, current, &next)
@@ -209,6 +213,7 @@ func (s *DAOStore) markConfigSeeded(ctx context.Context, current *TrustCertEntit
 			return nil
 		}
 	}
+	return ErrConfigSeedConflict
 }
 
 // daoImporter adapts DAOStore.Add to the context-free certificateImporter

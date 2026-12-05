@@ -32,10 +32,13 @@ type TrustCertEntity struct {
 	// ConfigSeeded records that the attestation config file lists this
 	// root, whatever Source first added it: removing it leaves a tombstone
 	// so the next config import does not add it back.
-	ConfigSeeded bool `json:"config_seeded"`
+	// omitempty keeps an unset flag out of the stored bytes, so a record
+	// written before the field existed still matches its marshalled form in
+	// the DAO's CompareAndSwap.
+	ConfigSeeded bool `json:"config_seeded,omitempty"`
 	// Removed marks a removed config root's tombstone. Only Delete sets
 	// it; no import option reaches it.
-	Removed bool `json:"removed"`
+	Removed bool `json:"removed,omitempty"`
 }
 
 // EntityID returns the entity's unique identifier.
