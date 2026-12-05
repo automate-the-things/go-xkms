@@ -15,6 +15,9 @@ package xkms
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,4 +62,52 @@ func TestAutoInitialize_DefaultBackendFactoryFailureFails(t *testing.T) {
 	require.ErrorIs(t, err, deviceErr)
 	assert.Contains(t, err.Error(), string(name))
 	assert.False(t, IsInitialized())
+}
+
+// avrExternalProbeEnv marks the child process of
+// TestRegisterExternalBackend_AVRNameIsClaimable. A type registration cannot
+// be undone, so the literal "avr" is claimed only in that child, and the
+// other tests of this binary keep seeing it unregistered.
+const avrExternalProbeEnv = "XKMS_TEST_AVR_EXTERNAL_PROBE"
+
+// TestRegisterExternalBackend_AVRNameIsClaimable guards the external-adapter
+// seam of docs/SPEC.md: trusted-firmware registers its AVR adapter under the
+// name "avr", so no built-in may claim that name, and an "avr" key ID must
+// resolve to the adapter once it is registered and configured as default.
+func TestRegisterExternalBackend_AVRNameIsClaimable(t *testing.T) {
+	if os.Getenv(avrExternalProbeEnv) != "1" {
+		binary, err := os.Executable()
+		require.NoError(t, err, "the test binary must be locatable to re-execute it")
+		probe := exec.Command(binary, "-test.run=^"+t.Name()+"$", "-test.count=1")
+		probe.Env = append(os.Environ(), avrExternalProbeEnv+"=1")
+		output, err := probe.CombinedOutput()
+		require.NoError(t, err, "the child process must register and use the avr adapter:\n%s", output)
+		return
+	}
+
+	const name = BackendType("avr")
+	forgetBackendAfterTest(t, name)
+	var seen atomic.Pointer[map[string]interface{}]
+	require.NoError(t, RegisterExternalBackend(ExternalBackend{
+		Type:    name,
+		Factory: newExternalFactory(name, &seen),
+	}))
+	assert.True(t, name.IsValid())
+
+	Reset()
+	require.NoError(t, AutoInitialize(&AutoConfig{DefaultBackend: string(name)}))
+	require.NotNil(t, seen.Load(), "AutoInitialize did not construct the avr adapter")
+
+	def, err := DefaultBackend()
+	require.NoError(t, err)
+	assert.Equal(t, types.StoreType(name), def.Type())
+
+	attrs, err := ParseKeyIDToAttributes("avr:signing:ecdsa-p256:fw-identity")
+	require.NoError(t, err)
+	assert.Equal(t, types.StoreType(name), attrs.StoreType)
+	assert.Equal(t, string(name), attrs.Backend)
+
+	b, err := GetBackend(attrs.Backend)
+	require.NoError(t, err)
+	assert.Equal(t, types.StoreType(name), b.Type())
 }
