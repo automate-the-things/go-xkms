@@ -486,6 +486,23 @@ func TestCredentialStore_LookupDuringFenceKeepsDisplacedCredential(t *testing.T)
 	require.Len(t, owned, 1, "a lookup under the fence must not delete the displaced credential")
 }
 
+// Codex P1 on #2296: an account that already holds a credential saved
+// outside any claim has its first credential; creating the first claim
+// record for it is refused, not won.
+func TestCredentialStore_FirstClaimRefusedWhenCredentialExists(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	store := newTestCredentialStore(t, factory)
+	require.NoError(t, store.Save(ctx, &Credential{ID: []byte("existing-id"), UserID: uniquenessOwner}))
+
+	_, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed)
+
+	owned, err := store.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1, "the refused claim leaves the existing credential readable")
+}
+
 // TestCredentialStore_UpdatedCredentialStaysClaimBound: an Update of a
 // claimed credential keeps its claim, so a later Reclaim still hides it.
 func TestCredentialStore_UpdatedCredentialStaysClaimBound(t *testing.T) {
