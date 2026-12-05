@@ -664,22 +664,26 @@ func (s *daoCredentialStore) getRaw(ctx context.Context, credID []byte) (*creden
 func (s *daoCredentialStore) visible(ctx context.Context, userID string, entities []*credentialEntity) ([]*credentialEntity, error) {
 	out := make([]*credentialEntity, 0, len(entities))
 	var committed *string
+	var final bool
 	for _, e := range entities {
 		if e.ClaimToken == "" {
 			out = append(out, e)
 			continue
 		}
 		if committed == nil {
-			token, err := s.committedClaimToken(ctx, userID)
+			token, isFinal, err := s.committedClaimToken(ctx, userID)
 			if err != nil {
 				return nil, err
 			}
-			committed = &token
+			committed, final = &token, isFinal
 		}
 		switch {
 		case *committed == "":
 		case e.ClaimToken == *committed:
 			out = append(out, e)
+		case !final:
+			// A fence holds the claim: its Release may give the claim
+			// back to this credential, so hide it but keep it.
 		default:
 			// Its claim was committed under another token: remove it; it stays unreadable if this fails.
 			_, _ = s.creds.DeleteIfMatch(ctx, e)
@@ -690,19 +694,19 @@ func (s *daoCredentialStore) visible(ctx context.Context, userID string, entitie
 
 // committedClaimToken returns the token of the user's committed
 // first-credential claim, or "" when the claim is absent or pending.
-func (s *daoCredentialStore) committedClaimToken(ctx context.Context, userID string) (string, error) {
+func (s *daoCredentialStore) committedClaimToken(ctx context.Context, userID string) (string, bool, error) {
 	ctx = credentialScope(ctx)
 	claim, err := s.claims.GetByNaturalKey(ctx, userID)
 	if err != nil {
 		if qrdbsdk.IsDAONotFound(err) {
-			return "", nil
+			return "", false, nil
 		}
-		return "", WrapError("read first-credential claim", err)
+		return "", false, WrapError("read first-credential claim", err)
 	}
 	if claim.Pending {
-		return "", nil
+		return "", false, nil
 	}
-	return claim.Token, nil
+	return claim.Token, claim.ExpiresAt == 0, nil
 }
 
 // encodeID renders an arbitrary-byte credential or user ID in the lossless
