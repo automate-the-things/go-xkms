@@ -91,6 +91,25 @@ func TestQRDBRefreshStore_RevokeBySubjectIsTenantScoped(t *testing.T) {
 	require.NoError(t, err, "system-tenant alice stays signed in")
 }
 
+// TestIssuerMint_EmptyTenantPersistsSystemTenant covers a system identity
+// minted with an empty tenant: the new record must carry the canonical
+// system tenant, so revoking a same-named user in another tenant leaves the
+// session signed in (an empty stored tenant is the legacy any-tenant case).
+func TestIssuerMint_EmptyTenantPersistsSystemTenant(t *testing.T) {
+	store, err := NewQRDBRefreshStore(newGuardedMemoryKV(), WithCallContext(rbacServiceBind))
+	require.NoError(t, err)
+	issuer := newIssuerWithStore(t, store)
+
+	pair, err := issuer.Mint(context.Background(), &auth.Identity{Subject: "alice", Metadata: map[string]string{"username": "alice"}})
+	require.NoError(t, err)
+
+	tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
+	require.NoError(t, issuer.RevokeBySubject(tenantCtx, "tenant-a", "alice"))
+
+	_, err = issuer.Refresh(context.Background(), pair.RefreshToken)
+	require.NoError(t, err, "a system session minted with an empty tenant survives another tenant's revocation")
+}
+
 // TestRecordOwnedBy_TenantlessRecordFailsClosed: a record saved before Record
 // carried a tenant is owned by its subject in any tenant, so a revocation in
 // the subject's tenant never skips it. Records that carry a tenant stay
