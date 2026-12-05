@@ -90,6 +90,7 @@ func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 		Service:            svc,
 		Storage:            memoryStorage(t),
 		DAOs:               testutil.NewMemoryDAOFactory(),
+		VerdictDAOs:        testutil.NewMemoryDAOFactory(),
 		BarrierRegistry:    hostdeps.NewBarrierRegistry(t),
 		TenantStores:       testutil.NewTenantStores(),
 		PIN:                hostdeps.NewPINBackend(t, "so-pin-123456", "user-pin-654321"),
@@ -338,8 +339,11 @@ func TestBuilders_RejectNilDependencies(t *testing.T) {
 // feature's other dependency — the CA's for a CA configuration, the TPM policy
 // registry's for a TPM2 backend.
 func TestDatabases_FollowTheSuppliedDependencies(t *testing.T) {
-	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, appraisal.DatabaseName}
+	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName}
 	assert.Equal(t, always, Databases(Deps{}))
+	assert.NotContains(t, Databases(Deps{CA: hostdeps.NewCAConfig("Root"), TPMBackend: &tpm2backend.Backend{}}), appraisal.DatabaseName,
+		"the verdict database opens apart, so its failure cannot disable the other DAO features")
+	assert.Equal(t, []string{appraisal.DatabaseName}, VerdictDatabases())
 	assert.Equal(t, append(always, certstore.DatabaseName), Databases(Deps{CA: hostdeps.NewCAConfig("Root")}))
 	assert.Equal(t, append(always, tpmpolicy.DatabaseName, tpmstore.DatabaseName), Databases(Deps{TPMBackend: &tpm2backend.Backend{}}))
 	assert.Equal(t, append(always, certstore.DatabaseName, tpmpolicy.DatabaseName, tpmstore.DatabaseName),

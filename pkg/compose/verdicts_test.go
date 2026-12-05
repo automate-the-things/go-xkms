@@ -48,12 +48,29 @@ func TestBuild_VerdictsNeedTheDAOFactory(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	assert.Nil(t, st.Verdicts)
-	assert.Contains(t, reasonsFor(st, FeatureVerdicts), "DAO factory")
+	assert.Contains(t, reasonsFor(st, FeatureVerdicts), "verdict DAO factory")
 
 	full, err := Build(context.Background(), fullDeps(t, hostdeps.NewService(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, full.Close()) })
 	assert.NotNil(t, full.Verdicts)
+}
+
+// A verdict database the root could not open disables only the verdict
+// store: key versions, key policies and trust roots still build on DAOs.
+func TestBuild_MissingVerdictDatabaseDisablesOnlyVerdicts(t *testing.T) {
+	deps := fullDeps(t, hostdeps.NewService(t))
+	deps.VerdictDAOs = nil
+	st, err := Build(context.Background(), deps)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+
+	assert.Nil(t, st.Verdicts)
+	assert.Contains(t, reasonsFor(st, FeatureVerdicts), "verdict DAO factory")
+	assert.NotNil(t, st.KeyVersions)
+	assert.NotNil(t, st.KeyPolicies)
+	assert.NotNil(t, st.TrustRoots)
+	assert.Empty(t, reasonsFor(st, FeatureKeyVersions))
 }
 
 func TestWire_InstallsStoredVerdictsWithoutEngine(t *testing.T) {
