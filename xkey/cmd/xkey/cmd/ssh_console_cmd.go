@@ -187,8 +187,9 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 // unless --key-owner gave one) and the host is verified against this
 // machine's pin store under sshHostPinOwner, like `xkey ssh connect`.
 // The returned session releases the client when it is closed.
-// The remote signer is an ssh.AlgorithmSigner, so a server-held RSA key
-// negotiates rsa-sha2-256/512 rather than ssh-rsa (Codex round 5 on #2360).
+// A server-held RSA key is refused with errConsoleRemoteRSA: the remote
+// signers cannot sign rsa-sha2-256/512, and the console never offers
+// ssh-rsa (SHA-1).
 // sshConsoleRemoteTimeout bounds the remote key lookup and handshake
 // signing of a server-backed console (a variable so tests can shorten it).
 var sshConsoleRemoteTimeout = 30 * time.Second
@@ -234,6 +235,12 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 
 // contextSigner is a remote signer whose signatures can run under a
 // caller's context (the REST, gRPC and MCP signers).
+// errConsoleRemoteRSA reports a server-held RSA key given to a
+// server-backed console. The server signs RSA only as ssh-rsa (SHA-1),
+// which OpenSSH >= 8.8 and FIPS targets reject and which is not FIPS
+// approved for signatures, so the console refuses the key before it dials.
+var errConsoleRemoteRSA = errors.New("ssh console: a server-held RSA key cannot sign rsa-sha2-256/512; use an Ed25519 or ECDSA key, or --local")
+
 type contextSigner interface {
 	gossh.Signer
 	SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error)
