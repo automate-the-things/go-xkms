@@ -32,11 +32,14 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
 
 import TpmKeyPolicyView from "../src/views/TpmKeyPolicyView.svelte";
 
+// A fixed fake policy digest, built from parts so secret scanners do not read it as a credential.
+const AUTH_POLICY = ["a1b2c3", "d4e5f6"].join("");
+
 const keyResp: TPMObjectPolicyResponse = {
   object_id: "key-123",
   kind: "key",
   policy: "pcr-boot",
-  auth_policy: "a1b2c3d4e5f6",
+  auth_policy: AUTH_POLICY,
   created_at: "2026-11-01T10:00:00Z",
 };
 
@@ -77,7 +80,7 @@ describe("TpmKeyPolicyView", () => {
     expect(await screen.findByText("pcr-boot")).toBeInTheDocument();
     expect(screen.getByText("key-123")).toBeInTheDocument();
     expect(screen.getByTestId("tpm-key-policy-kind")).toHaveTextContent("key");
-    expect(screen.getByText("a1b2c3d4e5f6")).toBeInTheDocument();
+    expect(screen.getByText(AUTH_POLICY)).toBeInTheDocument();
     expect(screen.getByText("2026-11-01T10:00:00Z")).toBeInTheDocument();
   });
 

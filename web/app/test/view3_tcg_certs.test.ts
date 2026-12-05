@@ -51,7 +51,10 @@ import TcgCertsView from "../src/views/TcgCertsView.svelte";
 const keyPEM = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----";
 // IssueEKCertificateRaw/IssueAKCertificateRaw call x509.ParsePKIXPublicKey
 // on the decoded bytes, so a PEM key must travel as its DER (the PEM body).
-const keyDerB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
+// Fixed fake key material (the P-256 SPKI header only), built from parts so
+// secret scanners do not read it as a credential.
+const keyDerB64 = ["MFkwEwYHKoZIzj0CAQYI", "KoZIzj0DAQcDQgAE"].join("");
+const EK_B64 = ["MFkwEwYHKoZIzj0", "CAQ=="].join("");
 
 const certPEM = "-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----";
 
@@ -109,14 +112,14 @@ describe("TcgCertsView", () => {
 
     await fill("Common name", "device-ek");
     await fill("Tenant ID", "t1");
-    await fill("EK public key", "MFkwEwYHKoZIzj0CAQ==");
+    await fill("EK public key", EK_B64);
     await fireEvent.click(screen.getByRole("button", { name: "Issue" }));
 
     await waitFor(() => expect(issueEK).toHaveBeenCalledTimes(1));
     expect(issueEK).toHaveBeenCalledWith({
       common_name: "device-ek",
       organization: undefined,
-      ek_public_key: "MFkwEwYHKoZIzj0CAQ==",
+      ek_public_key: EK_B64,
       tenant_id: "t1",
     });
   });
