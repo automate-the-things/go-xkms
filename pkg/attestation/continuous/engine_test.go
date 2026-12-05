@@ -549,6 +549,56 @@ func TestRun_ContinuesAfterFailedPass(t *testing.T) {
 	<-done
 }
 
+// stallingSource never answers for the devices in stall until its context
+// ends, and quotes honestly for the rest.
+type stallingSource struct {
+	inner *fixtureSource
+	stall map[string]bool
+}
+
+func (s stallingSource) Collect(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AppraiseQuoteRequest, error) {
+	if s.stall[deviceID] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.inner.Collect(ctx, tenant, deviceID, nonce)
+}
+
+// TestPass_SlowDeviceDoesNotBlockOthers: Config.DeviceTimeout bounds one
+// device; its timeout verdict is stored and the pass goes on (Codex P1 on
+// #2111, engine.go:186).
+func TestPass_SlowDeviceDoesNotBlockOthers(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	pub := newRecordingPublisher(2)
+	engine := newEngine(t, w, Config{
+		Source:        stallingSource{inner: w.source, stall: map[string]bool{"dev-a": true}},
+		Store:         store,
+		Publishers:    []Publisher{pub},
+		Inventory:     staticInventory{"acme": {"dev-a", "dev-b"}},
+		Interval:      time.Minute,
+		DeviceTimeout: 20 * time.Millisecond,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := engine.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	slow, err := store.LatestVerdict(ctx, "acme", "dev-a")
+	if err != nil || slow.Verified || slow.Cause == "" {
+		t.Fatalf("dev-a = %+v, %v; want an unverified timeout verdict", slow, err)
+	}
+	if fast, err := store.LatestVerdict(ctx, "acme", "dev-b"); err != nil || !fast.Verified {
+		t.Fatalf("dev-b = %+v, %v; want verified after the stalled device", fast, err)
+	}
+	if len(pub.all()) != 2 {
+		t.Fatalf("published %d verdicts, want 2", len(pub.all()))
+	}
+	if _, err := NewEngine(Config{Source: w.source, Appraiser: w.app, Store: store, DeviceTimeout: -time.Second}); err == nil {
+		t.Fatal("a negative DeviceTimeout was accepted")
+	}
+}
+
 func TestEngine_PassStopsOnAReattestError(t *testing.T) {
 	w := newWorld(t)
 	engine := newEngine(t, w, Config{Inventory: staticInventory{"acme": {"bad device"}}, Interval: time.Minute})
