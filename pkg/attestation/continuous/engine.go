@@ -140,7 +140,9 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 // appraise collects and appraises evidence, returning the result and, when
 // the device is not verified, the cause.
 func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AttestationResult, string) {
-	req, err := e.cfg.Source.Collect(ctx, tenant, deviceID, nonce)
+	// Collect gets a copy: a fetcher reusing its input buffer must not
+	// change the challenge the quote is checked against.
+	req, err := e.cfg.Source.Collect(ctx, tenant, deviceID, append([]byte(nil), nonce...))
 	if err != nil {
 		return nil, "collect: " + err.Error()
 	}
