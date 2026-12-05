@@ -458,6 +458,66 @@ func TestEngine_PassStopsOnAReattestError(t *testing.T) {
 	}
 }
 
+// reusingSource quotes honestly, then reuses the nonce buffer it was given
+// as a decoder would, overwriting the challenge bytes.
+type reusingSource struct{ inner *fixtureSource }
+
+func (s reusingSource) Collect(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AppraiseQuoteRequest, error) {
+	req, err := s.inner.Collect(ctx, tenant, deviceID, nonce)
+	if err != nil {
+		return nil, err
+	}
+	req.Nonce = append([]byte(nil), nonce...)
+	for i := range nonce {
+		nonce[i] = 0
+	}
+	return req, nil
+}
+
+// TestEngine_FetcherMutatingItsNonceCannotChangeTheChallenge: the verifier
+// keeps its challenge private; Collect gets a copy (Codex P1 on #2111).
+func TestEngine_FetcherMutatingItsNonceCannotChangeTheChallenge(t *testing.T) {
+	w := newWorld(t)
+	engine := newEngine(t, w, Config{Source: reusingSource{inner: w.source}})
+	v, err := engine.Reattest(context.Background(), w.tenant, "dev-1")
+	if err != nil {
+		t.Fatalf("Reattest: %v", err)
+	}
+	if !v.Verified {
+		t.Fatalf("verdict = %+v, want verified: the challenge was overwritten through Collect", v)
+	}
+}
+
+// nilResultAppraiser returns no result and no error.
+type nilResultAppraiser struct{}
+
+func (nilResultAppraiser) AppraiseQuote(context.Context, string, *appraisal.AppraiseQuoteRequest) (*appraisal.AttestationResult, error) {
+	return nil, nil
+}
+
+// TestEngine_NilAppraisalIsAnUnverifiedVerdict: an appraiser that returns
+// nothing yields a stored, published unverified verdict, not a panic.
+func TestEngine_NilAppraisalIsAnUnverifiedVerdict(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	pub := newRecordingPublisher(1)
+	engine := newEngine(t, w, Config{Appraiser: nilResultAppraiser{}, Store: store, Publishers: []Publisher{pub}})
+	ctx := context.Background()
+	v, err := engine.Reattest(ctx, w.tenant, "dev-1")
+	if err != nil {
+		t.Fatalf("Reattest: %v", err)
+	}
+	if v.Verified || v.Cause == "" {
+		t.Fatalf("verdict = %+v, want unverified with a cause", v)
+	}
+	if stored, err := store.LatestVerdict(ctx, w.tenant, "dev-1"); err != nil || stored.Verified {
+		t.Fatalf("stored = %+v, %v; want the unverified verdict", stored, err)
+	}
+	if len(pub.all()) != 1 {
+		t.Fatal("the unverified verdict was not published")
+	}
+}
+
 func TestEngine_RunOnTheDefaultTicker(t *testing.T) {
 	w := newWorld(t)
 	pub := newRecordingPublisher(64)
