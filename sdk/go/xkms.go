@@ -674,6 +674,9 @@ type (
 	AttestationDeviceLister = continuous.Inventory
 	// AttestationVerdictAppraiser appraises quote evidence.
 	AttestationVerdictAppraiser = continuous.Appraiser
+	// AttestationEnrolledKeys names the attestation key the composing
+	// product enrolled for each device; a verdict is bound to it.
+	AttestationEnrolledKeys = continuous.EnrolledKeys
 	// AttestationVerdictStore keeps the verdicts.
 	AttestationVerdictStore = continuous.Store
 	// AttestationVerdictStoreConfig configures an AttestationVerdictStore.

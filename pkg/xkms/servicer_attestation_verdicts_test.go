@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -48,7 +49,7 @@ func verdictTenantContext(tenant string) context.Context {
 type verdictSource struct{}
 
 func (verdictSource) Collect(_ context.Context, _, _ string, _ []byte) (*appraisal.AppraiseQuoteRequest, error) {
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 // verdictAppraiser verifies every quote while verified is true.
@@ -73,7 +74,7 @@ func newVerdictService(t *testing.T, withEngine bool, verified bool) (*XKMSServi
 	if withEngine {
 		clock := &verdictClock{now: time.Unix(1_700_000_000, 0)}
 		var err error
-		engine, err = continuous.NewEngine(continuous.Config{
+		engine, err = continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{},
 			Store:     store,
 			Source:    verdictSource{},
 			Appraiser: verdictAppraiser{verified: verified},
@@ -205,7 +206,7 @@ type spySource struct{ collects atomic.Int32 }
 
 func (s *spySource) Collect(_ context.Context, _, _ string, _ []byte) (*appraisal.AppraiseQuoteRequest, error) {
 	s.collects.Add(1)
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 // verdictAuthorizer grants exactly grants through an RBAC-backed Authorizer.
@@ -230,7 +231,7 @@ func TestAttestationVerdicts_PermissionBeforeSubsystem(t *testing.T) {
 	spy := &spySource{}
 	store := newVerdictStore(t)
 	clock := &verdictClock{now: time.Unix(1_700_000_000, 0)}
-	engine, err := continuous.NewEngine(continuous.Config{
+	engine, err := continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{},
 		Store:     store,
 		Source:    spy,
 		Appraiser: verdictAppraiser{verified: true},

@@ -25,13 +25,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 type verdictSource struct{}
 
 func (verdictSource) Collect(context.Context, string, string, []byte) (*appraisal.AppraiseQuoteRequest, error) {
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 type verdictAppraiser struct{}
@@ -55,7 +56,7 @@ func newVerdictMCP(t *testing.T) *Server {
 		now = now.Add(time.Second)
 		return now
 	}
-	engine, err := continuous.NewEngine(continuous.Config{Store: store, Source: verdictSource{}, Appraiser: verdictAppraiser{}, Now: clock})
+	engine, err := continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{}, Store: store, Source: verdictSource{}, Appraiser: verdictAppraiser{}, Now: clock})
 	require.NoError(t, err)
 	server.xkmsService.SetContinuousAttestation(engine, store)
 	return server

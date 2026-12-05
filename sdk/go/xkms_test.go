@@ -22,6 +22,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/grpc"
@@ -1470,7 +1471,7 @@ func (f *sdkEvidenceFetcher) Collect(_ context.Context, tenant, deviceID string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.collected = append(f.collected, tenant+"/"+deviceID)
-	return &AppraiseAttestationQuoteRequest{}, nil
+	return &AppraiseAttestationQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 // sdkDeviceLister is the composing product's device inventory.
@@ -1505,7 +1506,7 @@ func TestContinuousAttestation_CallerFetcherAndLister(t *testing.T) {
 	fetcher := &sdkEvidenceFetcher{}
 	lister := sdkDeviceLister{"acme": {"dev-1", "dev-2"}, "globex": {"dev-9"}}
 	engine, err := NewContinuousAttestationEngine(
-		ContinuousAttestationConfig{Store: store, Appraiser: sdkVerifyingAppraiser{}},
+		ContinuousAttestationConfig{Store: store, Appraiser: sdkVerifyingAppraiser{}, EnrolledKeys: AttestationEnrolledKeys(continuoustest.EnrolledKeys{})},
 		WithAttestationEvidence(fetcher, lister),
 	)
 	if err != nil {
