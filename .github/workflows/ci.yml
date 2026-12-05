@@ -3252,16 +3252,24 @@ jobs:
       - name: Tear down
         timeout-minutes: 15
         if: always()
-        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder (fixed
-        # name when the setup step failed before it set its output).
-        env:
-          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-img-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
-        # <<< CUSTOMIZE
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           make clean-test-containers IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" CLEAN_RUN_IMAGES=1
           make devcontainer-clean IT_PROJECT="$IT_PROJECT"
+
+      # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder (fixed
+      # name when the setup step failed before it set its output). Its own
+      # always() step, so a failed tear-down make cannot skip it and leave
+      # the BuildKit container and state volume on the runner (setup-buildx
+      # cleanup is off). testdata/builder-teardown-tests.py holds the cases.
+      - name: Remove the image builder
+        timeout-minutes: 5
+        if: always()
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-img-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+        run: |
           [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
+      # <<< CUSTOMIZE
   # <<< CUSTOMIZE
 
   integration:
