@@ -155,8 +155,24 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 	// ChangeAuth proved the current auth value and installed the new one, so
 	// the credential is now known either way.
 	b.userPINSet.Store(true)
-	return b.cacheFIDO2Hash([]byte(newUserPIN))
+	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
+		return &PINChangeCommittedError{Err: err}
+	}
+	return nil
 }
+
+// PINChangeCommittedError reports a user PIN change that installed the new
+// PIN and then failed a follow-up step: the new PIN is in force, so a caller
+// keeping another credential in step must not roll it back.
+type PINChangeCommittedError struct {
+	Err error
+}
+
+func (e *PINChangeCommittedError) Error() string {
+	return "pintpm2: new user PIN installed, follow-up failed: " + e.Err.Error()
+}
+
+func (e *PINChangeCommittedError) Unwrap() error { return e.Err }
 
 // VerifySOPIN is not supported for the TPM2 backend.
 func (b *TPM2Backend) VerifySOPIN(_ string) error { return qrdbsdk.ErrPINNotSet }

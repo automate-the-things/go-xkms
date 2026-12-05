@@ -55,6 +55,10 @@ type TPMPlatformAuthProvider = pintpm2.PlatformAuthProvider
 // PlatformSRK's password auth), with no SO PIN of its own.
 type PINTPMBackend = pintpm2.TPM2Backend
 
+// PINChangeCommittedError reports a user PIN change that installed the new
+// PIN and then failed a follow-up step; the new PIN is in force.
+type PINChangeCommittedError = pintpm2.PINChangeCommittedError
+
 // NewPINTPMBackend creates a PINTPMBackend that delegates PIN verification
 // to the given TPMPlatformAuthProvider.
 var NewPINTPMBackend = pintpm2.NewTPM2Backend
