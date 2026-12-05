@@ -23,12 +23,18 @@ type toolchainImageWorkflow struct {
 	Permissions map[string]string    `yaml:"permissions"`
 	Jobs        map[string]struct {
 		Permissions map[string]string `yaml:"permissions"`
+		Needs       needsList         `yaml:"needs"`
+		Uses        string            `yaml:"uses"`
 	} `yaml:"jobs"`
 }
 
 // toolchainImageProblems lists what breaks the v1.77 shape: the workflow runs
 // on a push to main and a dispatch only, and `packages: write` sits on its
-// one job alone.
+// one publishing job alone. toolchain-image.yml v2 (ci-template v1.81) adds
+// the failure-issue job, a caller of failure-issue.yml that needs the publish
+// job and only files the workflow's issue: it is not a second publishing job,
+// and it must not hold packages: write (the template grants it issues: write
+// alone).
 func toolchainImageProblems(data []byte) []string {
 	var wf toolchainImageWorkflow
 	if err := yaml.Unmarshal(data, &wf); err != nil {
@@ -54,13 +60,23 @@ func toolchainImageProblems(data []byte) []string {
 	if v, ok := wf.Permissions["packages"]; ok && v != "read" && v != "none" {
 		problems = append(problems, "workflow-level permissions grant packages: "+v)
 	}
-	if len(wf.Jobs) != 1 {
-		problems = append(problems, "toolchain-image.yml must have exactly one job")
-	}
+	publishing := 0
 	for name, j := range wf.Jobs {
+		// v1.81: the failure-issue caller needs every other job and calls
+		// failure-issue.yml; nothing else is exempt.
+		if name == failureIssueJob && j.Uses == failureIssueWorkflow && len(j.Needs) == len(wf.Jobs)-1 && !slices.Contains(j.Needs, name) {
+			if v, ok := j.Permissions["packages"]; ok && v != "read" && v != "none" {
+				problems = append(problems, "job "+name+" grants packages: "+v)
+			}
+			continue
+		}
+		publishing++
 		if j.Permissions["packages"] != "write" {
 			problems = append(problems, "job "+name+" lacks packages: write")
 		}
+	}
+	if publishing != 1 {
+		problems = append(problems, "toolchain-image.yml must have exactly one job besides failure-issue")
 	}
 	return problems
 }
@@ -88,9 +104,19 @@ jobs:
     permissions:
       contents: read
       packages: write
+  failure-issue:
+    needs: [publish]
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
 `
 	cases := []struct{ name, old, new, want string }{
 		{"good", "", "", ""},
+		{"v1.77 shape without failure-issue", "  failure-issue:\n    needs: [publish]\n    permissions:\n      issues: write\n    uses: ./.github/workflows/failure-issue.yml\n", "", ""},
+		{"a second caller job", "  failure-issue:\n", "  failure-issue-2:\n", "exactly one job"},
+		{"failure-issue with packages: write", "      issues: write\n", "      issues: write\n      packages: write\n", "job failure-issue grants packages: write"},
+		{"failure-issue that runs steps", "    uses: ./.github/workflows/failure-issue.yml\n", "", "job failure-issue lacks packages: write"},
+		{"failure-issue that does not need publish", "    needs: [publish]\n", "", "job failure-issue lacks packages: write"},
 		{"pull_request trigger", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "triggers are"},
 		{"push on any branch", "    branches: [main]\n", "    branches: [main, dev]\n", "push is not limited"},
 		{"workflow-level write", "permissions:\n  contents: read\njobs", "permissions:\n  contents: read\n  packages: write\njobs", "workflow-level permissions"},
@@ -125,7 +151,8 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
 		"grep -qE \"$INTEGRATION_PATTERN\" || integration_paths=false\n",
 		"          echo \"integration_paths=$integration_paths\" >> \"$GITHUB_OUTPUT\"\n",
-		"needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}\n",
+		// v1.80: the merge queue skip follows the v1.76 clause.
+		"needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}\n",
 		"          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}\n",
 		"          PULL: ${{ github.event_name == 'pull_request' }}   # v1.76\n",
 		"elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n                  echo \"SKIP $1 (no changed file matches INTEGRATION_PATTERN)\"\n",
@@ -579,6 +606,8 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
+		"needs.preflight.outputs.mq_skip", "",
 	)
 
 	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
@@ -709,8 +738,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"docs_only=false lint_gates=true integration_paths=true\n", "docs_only=false lint_gates=true integration_paths=false\n",
 			"integration_paths is false on a push"},
 		{"integration limited to pull_request", "ci",
-			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}",
-			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && github.event_name == 'pull_request' }}",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}",
+			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && github.event_name == 'pull_request' }}",
 			"integration job"},
 		{"ci-images draft gate needs a PR payload", "ci",
 			"    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
