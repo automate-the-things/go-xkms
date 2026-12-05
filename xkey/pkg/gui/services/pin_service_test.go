@@ -696,14 +696,12 @@ func TestPINService_ChangeUserPIN_BarrierPassphraseDiffersFromPIN(t *testing.T) 
 	require.NoError(t, barrierSvc.Initialize("barrier-secret", "passphrase"))
 	svc.SetBarrierService(barrierSvc)
 
-	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	if err != nil {
-		require.ErrorIs(t, err, ErrBarrierResealFailed)
-		assert.Equal(t, int32(0), backend.changeUserCalls.Load(),
-			"the new PIN must not be committed when the barrier re-seal fails")
-	}
+	// The barrier holds its own credential, not the PIN: the PIN change goes
+	// through and the barrier keeps its passphrase.
+	require.NoError(t, svc.ChangeUserPIN("old-pin", "new-pin"))
+	assert.Equal(t, int32(1), backend.changeUserCalls.Load(),
+		"the new PIN is committed when the barrier holds an independent credential")
 
-	// The barrier credential is untouched either way.
 	require.NoError(t, barrierSvc.Seal())
 	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
 	require.NoError(t, svc2.Unseal("barrier-secret", "passphrase"))
