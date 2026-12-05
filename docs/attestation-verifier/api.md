@@ -97,8 +97,11 @@ receives verdicts through the engine's `Publisher`.
 | Re-attest now | `POST /api/v1/attestation/verdicts` with `{"device_id": ...}` | `ReattestDevice` | not yet | `attestation.verdict.reattest` | `ReattestDevice` | `attestation_verdicts:create` |
 
 The errors map through `apierrors.VerdictClassOf` on every transport: a
-missing device ID is invalid argument (400), an unknown device is not found
-(404), and no engine or a store failure is unavailable (503).
+missing device ID is invalid argument (400), a refused permission is
+permission denied (403; 401 without an identity), and no engine or a store
+failure is unavailable (503). A device the evidence source cannot reach or
+does not know gets an unverified verdict; the composing product checks
+enrolment before it asks for a re-attest.
 
 ## Host and container evidence (embedded)
 

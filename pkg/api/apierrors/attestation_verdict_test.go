@@ -15,10 +15,8 @@ package apierrors
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
