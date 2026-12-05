@@ -208,6 +208,72 @@ func TestNewClientForServerWith_ClientCertificateOnREST(t *testing.T) {
 	}
 }
 
+// TestNewClientForServerWith_ClientCertificateOverridesCallback covers a
+// caller TLS config that carries its own GetClientCertificate together with
+// explicit certificate files: the handshake presents the selected files'
+// identity, not the callback's.
+func TestNewClientForServerWith_ClientCertificateOverridesCallback(t *testing.T) {
+	dir := t.TempDir()
+	cred := writeClientCredential(t, dir, "admin")
+	other := writeClientCredential(t, dir, "other")
+	otherPair, err := tls.LoadX509KeyPair(other.certFile, other.keyFile)
+	if err != nil {
+		t.Fatalf("load other pair: %v", err)
+	}
+	clients := cred.pool.Clone()
+	clients.AppendCertsFromPEM(mustReadFile(t, other.certFile))
+	serverCert, serverPool := selfSignedLoopbackCert(t)
+
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		for _, c := range r.TLS.PeerCertificates {
+			seen = append(seen, c.Subject.CommonName)
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	srv.TLS = mtlsServerConfig(serverCert, clients)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	client, err := sdkssh.NewClientForServerWith(srv.URL, sdkssh.ServerOptions{
+		TLSConfig: &tls.Config{
+			RootCAs:    serverPool,
+			MinVersion: tls.VersionTLS13,
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return &otherPair, nil
+			},
+		},
+		TLSCertFile: cred.certFile,
+		TLSKeyFile:  cred.keyFile,
+	})
+	if err != nil {
+		t.Fatalf("NewClientForServerWith: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	_ = listKeysErr(client)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || seen[0] != "admin" {
+		t.Fatalf("server saw client certificates %v, want [admin]", seen)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
 // TestNewClientForServerWith_ClientCertificateRefusals proves a half pair, an
 // unreadable file and a mismatched pair are refused with a typed error when
 // the client is constructed, before any connection (the server address is
