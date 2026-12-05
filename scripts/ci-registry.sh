@@ -63,11 +63,13 @@
 # leaves is a stale container, which the reaper removes like any other. A
 # locally built image is held, and run, by its image ID.
 #
-# CI_REGISTRY_BACKOFF is the seconds between pull attempts, times the attempt
-# number (default 10: at most 10 s + 20 s of waiting across 3 attempts).
+# A pull is tried up to 6 times. By default each wait between attempts is a
+# fresh random 30-90 s, so concurrent jobs pulling the same layers spread out
+# instead of retrying in lockstep (DS-11652). CI_REGISTRY_BACKOFF, when set,
+# is a fixed wait in seconds instead (the tests set 0).
 set -euo pipefail
 
-readonly attempts=3
+readonly attempts=6
 readonly ref_re='^[^@ ]+@sha256:[0-9a-f]{64}$'
 readonly host_re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
 # forge_service is the service the forge's registry issues its tokens for
@@ -716,9 +718,26 @@ pull_pool() {
   pull_hold "$ref" "$hold"
 }
 
+# retry_wait_check dies unless CI_REGISTRY_BACKOFF is unset, empty or a
+# non-negative integer.
+retry_wait_check() {
+  [[ -z ${CI_REGISTRY_BACKOFF:-} || $CI_REGISTRY_BACKOFF =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+}
+
+# retry_wait sleeps between two pull attempts: CI_REGISTRY_BACKOFF seconds
+# when set, else a fresh random 30-90 s so concurrent jobs do not retry the
+# same layers in lockstep (DS-11652).
+retry_wait() {
+  local s=${CI_REGISTRY_BACKOFF:-}
+  if [ -z "$s" ]; then
+    s=$((30 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' \n') % 61))
+  fi
+  sleep "$s"
+}
+
 pull_hold() {
-  local ref=$1 hold=$2 backoff=${CI_REGISTRY_BACKOFF:-10} n
-  [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+  local ref=$1 hold=$2 n
+  retry_wait_check
   for ((n = 1; n <= attempts; n++)); do
     if docker pull --quiet "$ref" >/dev/null; then
       docker rm -f "$hold" >/dev/null 2>&1 || true
@@ -731,7 +750,7 @@ pull_hold() {
     fi
     [ "$n" -lt "$attempts" ] || break
     echo "==> pull of $ref failed (attempt $n of $attempts); retrying" >&2
-    sleep $((n * backoff))
+    retry_wait
   done
   # DS-9239: the caller falls back to a build on this runner.
   return 1
@@ -932,9 +951,9 @@ release() {
 # and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
 handoff() {
   [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>..."
-  local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
+  local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try
   shift
-  [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+  retry_wait_check
   case $cmd in
     publish)
       run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
@@ -980,7 +999,7 @@ handoff() {
           docker pull --quiet "$ref" >/dev/null && docker tag "$ref" "$image:$tag" && break
           [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
           echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
-          sleep $((try * backoff))
+          retry_wait
         done
         # Untag the digest reference, or pruning cannot reclaim the image. A
         # concurrent consumer may have untagged it already.
