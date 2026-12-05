@@ -33,11 +33,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -433,7 +433,7 @@ func TestGetInvite_NotConfigured(t *testing.T) {
 // context rather than the anonymous request context.
 func (f *inviteFixture) requireCallerIdentity() {
 	refuse := func(ctx context.Context) error {
-		if qrdbauth.IdentityFromContext(ctx) == nil {
+		if auth.GetIdentity(ctx) == nil {
 			return qrdbsdk.ErrUnauthenticated
 		}
 		return nil
@@ -464,7 +464,7 @@ func (f *inviteFixture) requireCallerIdentity() {
 		return addCert(ctx, userID, thumbprint, notAfterUnix)
 	}
 	f.svc.SetInviteCallContext(func(ctx context.Context) (context.Context, error) {
-		return qrdbauth.WithIdentity(ctx, qrdbauth.NewServicePrincipal("xkms-test", inviteFixtureTenant, nil)), nil
+		return auth.WithIdentity(ctx, &auth.Identity{Subject: "xkms-test", TenantID: inviteFixtureTenant}), nil
 	})
 }
 
