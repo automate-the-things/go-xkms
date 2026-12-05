@@ -1,7 +1,0 @@
-# gitleaks false positives, one fingerprint per finding (commit:path:rule:line).
-# Each line names a test fixture that is not a secret; add a reason above it.
-
-# pkg/encoding/jwe/alg_refusal_test.go: jsonJWE is a JSON-serialized
-# JWE test vector and jsonJWEKey is the literal test key "0123456789abcdef".
-dafddbff20da1427c89c57d26f8069103fb26ca3:pkg/encoding/jwe/alg_refusal_test.go:generic-api-key:39
-dafddbff20da1427c89c57d26f8069103fb26ca3:pkg/encoding/jwe/alg_refusal_test.go:generic-api-key:41
