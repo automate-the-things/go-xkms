@@ -1,0 +1,1 @@
+- **A PIV invite activation fences the first-credential claim before the account goes active.** A passkey that a WebAuthn invite finish committed after recovering the claim of a stalled PIV activation can no longer log in once the PIV activation makes the account active. If the activation does not commit, the displaced claim is restored.

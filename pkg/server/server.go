@@ -42,6 +42,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
@@ -465,11 +466,11 @@ type Server struct {
 	// extraModules holds additional qrdb ServiceModules to register on the
 	// embedded node's unified server alongside xkms's own module (the "xkms"
 	// ModuleName in pkg/apimodule). Set via WithExtraModules; consumed by
-	// initEmbeddedQRDBNode, which appends them into the same qrdbsdk.WithModule
+	// initEmbeddedQRDBNode, which appends them into the same qrdbserver.WithModule
 	// option list as xkmsModule. A composing binary (e.g. cmd/xkmsd mounting
 	// the admin surface) supplies its own ServiceModule this way instead of
 	// xkms hosting a second embedded node.
-	extraModules []qrdbsdk.ServiceModule
+	extraModules []qrdbserver.ServiceModule
 
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
@@ -583,11 +584,11 @@ func WithAuthenticatorDecorator(fn func(auth.Authenticator) auth.Authenticator) 
 // node's unified server, alongside xkms's own "xkms" module. It is additive:
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
-// initEmbeddedQRDBNode appends them into the same qrdbsdk.WithModule option
+// initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
 // list it builds for the xkms module. Registering a module under a name that
 // collides with an existing one fails node construction, exactly as
-// qrdbsdk.WithModule does for any other duplicate.
-func WithExtraModules(mods ...qrdbsdk.ServiceModule) Option {
+// qrdbserver.WithModule does for any other duplicate.
+func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
 }
 
@@ -944,6 +945,9 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
+			if src := s.nodeUserSource(); src != nil {
+				svc.SetInviteUserClient(auth.NewNodeUserClient(src))
+			}
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -1531,16 +1535,28 @@ func (s *Server) initializeWebAuthnService() error {
 
 	s.logger.Info("Initializing WebAuthn service...")
 
-	svc, err := rest.BuildWebAuthnService(rest.WebAuthnServiceParams{
+	params := rest.WebAuthnServiceParams{
 		Config:      s.webauthnConfig,
 		QRDBClient:  ds.Client(),
+		NodeUsers:   s.nodeUserSource(),
 		DAOFactory:  ds.DAOFactory(),
 		TenantID:    webAuthnSystemTenant,
 		CallContext: s.serviceCallContext(),
 		TokenIssuer: s.tokenIssuer,
 		Logger:      s.logger,
 		AuditLogger: s.auditLogger,
-	})
+	}
+	// The relying party's user store is xkms's own persistence, as the
+	// DAOs are: over the embedded node it runs as the node's service
+	// principal, since a WebAuthn login is anonymous (#2541). The
+	// principal gains no user permission for it: the ceremonies read,
+	// update and delete users through the node's user service (NodeUsers),
+	// and anonymous public registration is refused with 403 for want of
+	// users:create (CA ruling 602, go-xkms #2202).
+	if s.qrdbNode != nil {
+		params.CallContext = s.qrdbNode.ServiceContext
+	}
+	svc, err := rest.BuildWebAuthnService(params)
 	if err != nil {
 		return &ErrServiceInit{Service: "webauthn service", Err: err}
 	}
@@ -1684,6 +1700,19 @@ func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint stri
 		return nil, ErrQRDBNodeNotServing
 	}
 	return users.UserByCertThumbprint(ctx, thumbprint)
+}
+
+// nodeUserSource returns the embedded node as the user source the public
+// routes (WebAuthn ceremonies, invite redemption, the refresh re-check) look
+// users up through, the way nodeCertUsers resolves certificates: those
+// routes' request context carries no qrdb credentials, so the datastore
+// client's user calls are refused on a node that enforces authentication
+// (ruling 973). Nil when xkmsd hosts no embedded node.
+func (s *Server) nodeUserSource() auth.NodeUserSource {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return s.qrdbNode
 }
 
 // initializeKeyVersionStore builds the key-version record store through
@@ -2224,25 +2253,40 @@ func (s *Server) initializeCA() error {
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
 
-	// If TLS is enabled with a server_cn, auto-issue a TLS server certificate
-	// so that buildTLSConfig() can retrieve it for HTTPS/gRPC/QUIC.
-	if s.config.TLS.Enabled && s.config.TLS.ServerCN != "" {
-		// Boot-time issuance writes the key + certificate into the
-		// replicated store; on a cluster this races the initial leader
-		// election, so not-leader failures are retried (leader_retry.go).
-		if err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
-			return s.ensureTLSServerCert(trustedCA, keystoreType)
-		}); err != nil {
-			return &ErrTLSCertOp{Operation: "ensure TLS server certificate", Err: err}
-		}
-		// Swap the CA-issued certificate into the unified API server's
-		// rotating provider; until now it served the bootstrap material.
-		if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
-			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+	return s.adoptComposedCA(trustedCA, keystoreType)
+}
+
+// adoptComposedCA wires the composed CA into the unified API server. With a
+// server_cn it issues the TLS server certificate and swaps it in together
+// with the client-CA pool. Without one the operator's cert_file keeps
+// serving, but the pool must still gain the CA's bundle: the CA issues the
+// first-boot administrator certificate, and a listener that does not
+// advertise its issuer makes TLS clients withhold that certificate.
+func (s *Server) adoptComposedCA(trustedCA tlsBootstrapCA, keystoreType types.StoreType) error {
+	if !s.config.TLS.Enabled {
+		return nil
+	}
+	if s.config.TLS.ServerCN == "" {
+		if err := s.trustUnifiedCAClients(trustedCA); err != nil {
+			s.logger.Warn("unified API server: client-CA pool not upgraded",
 				slog.Any("error", err))
 		}
+		return nil
 	}
-
+	// Boot-time issuance writes the key + certificate into the
+	// replicated store; on a cluster this races the initial leader
+	// election, so not-leader failures are retried (leader_retry.go).
+	if err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
+		return s.ensureTLSServerCert(trustedCA, keystoreType)
+	}); err != nil {
+		return &ErrTLSCertOp{Operation: "ensure TLS server certificate", Err: err}
+	}
+	// Swap the CA-issued certificate into the unified API server's
+	// rotating provider; until now it served the bootstrap material.
+	if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
+		s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+			slog.Any("error", err))
+	}
 	return nil
 }
 
@@ -2673,6 +2717,7 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 // (pkg/apimodule), so both surfaces are built from identical wiring.
 func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	restConfig := &rest.Config{
+		Logger:          s.logger,
 		Host:            s.config.Server.Host,
 		Port:            s.config.Server.RESTPort,
 		Backends:        s.backends,

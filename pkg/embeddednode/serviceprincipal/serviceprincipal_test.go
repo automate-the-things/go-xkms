@@ -155,14 +155,14 @@ func TestGrant_IsLeastPrivilegeCopy(t *testing.T) {
 // TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet asserts the grant's
 // users permissions are exactly those the WebAuthn store's ceremonies call:
 // GetUser/GetUserByEmail (read), CreateUser (create), UpdateUser (update).
-func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
+func TestGrant_HoldsNoUsersPermission(t *testing.T) {
 	var users []string
 	for _, p := range Grant() {
 		if strings.HasPrefix(string(p), "users:") {
 			users = append(users, string(p))
 		}
 	}
-	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
+	assert.Empty(t, users, "WebAuthn reaches users through the node user service, not the principal")
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
@@ -190,4 +190,27 @@ func TestCeremonyGrant_IsLeastPrivilegeCopy(t *testing.T) {
 
 	got[0] = "admin:*"
 	assert.NotEqual(t, got[0], CeremonyGrant()[0], "CeremonyGrant returns a copy")
+}
+
+// TestPrincipal_HoldsNoUserDeletePermission checks no grant this package registers lets the service principal delete a user.
+func TestPrincipal_HoldsNoUserDeletePermission(t *testing.T) {
+	grants := map[string][]qrdbsdk.Permission{
+		"base":     Grant(),
+		"ceremony": CeremonyGrant(),
+	}
+	for name, grant := range grants {
+		for _, p := range []qrdbsdk.Permission{"users:delete", "users:*"} {
+			assert.NotContains(t, grant, p, "the %s grant", name)
+		}
+	}
+}
+
+// TestPrincipal_NoUserManagementBeyondTheCeremonySet checks the registered principal holds no users permission outside the WebAuthn ceremony set.
+func TestPrincipal_NoUserManagementBeyondTheCeremonySet(t *testing.T) {
+	_ = Option()
+	RegisterCeremonyGrant()
+
+	for _, p := range []qrdbsdk.Permission{"users:list", "users:delete", "users:*"} {
+		assert.False(t, qrdbsdk.HasPermissionRoleGrant(Name, p), "the service principal must not hold %s", p)
+	}
 }
