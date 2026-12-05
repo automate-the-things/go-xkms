@@ -321,17 +321,10 @@ COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY xkey/go.mod xkey/go.sum ./xkey/
 COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
-COPY scripts/agsim.sum ./scripts/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
 # everything resolves through GO_BUILD_PROXY. Besides each build list this fetches the
-# trusted-firmware source scripts/build-agsim.sh compiles and the wails CLI
-# `make check-wailsjs` runs, so the test stage needs no network for either.
-# The trusted-firmware source comes from git at the commit scripts/agsim.sum
-# pins, not from `go mod download`: the repository root has no go.mod, so the
-# Go proxy serves no version of it (only sdk/go). It lands in
-# /opt/agsim-src/<version>, where build-agsim.sh fetches it from and checks the
-# commit and tree again.
+# wails CLI `make check-wailsjs` runs, so the test stage needs no network for it.
 RUN --mount=type=secret,id=gomodauth \
     if [ -s /run/secrets/gomodauth ]; then \
         set -a; . /run/secrets/gomodauth; set +a; \
@@ -342,14 +335,6 @@ RUN --mount=type=secret,id=gomodauth \
     for m in . sdk/go xkey web/desktop; do \
         (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
     done && \
-    tfwsim_version=$(go list -m -f '{{.Version}}' github.com/jeremyhahn/trusted-firmware/sdk/go) && \
-    tfwsim_pin=$(awk -v v="${tfwsim_version}" '$1 !~ /^#/ && $2 == v' scripts/agsim.sum) && \
-    set -- ${tfwsim_pin} && \
-    tfwsim_src="/opt/agsim-src/${tfwsim_version}" && \
-    git init -q "${tfwsim_src}" && \
-    git -C "${tfwsim_src}" fetch -q --depth 1 "$1" "$3" && \
-    git -C "${tfwsim_src}" -c advice.detachedHead=false checkout -q FETCH_HEAD && \
-    test "$(git -C "${tfwsim_src}" rev-parse 'HEAD^{commit}') $(git -C "${tfwsim_src}" rev-parse 'HEAD^{tree}')" = "$3 $4" && \
     wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
     GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
     rm -rf /tmp/wails
@@ -517,8 +502,7 @@ RUN printf '%s\n' \
 # and test keys, and the skip must cover exactly this directory.
 ENV GOTOOLCHAIN=local CGO_ENABLED=1 GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod GOCACHE=/gocache
 COPY --from=modules /opt/go/mod /opt/go/mod
-COPY --from=modules /opt/agsim-src /opt/agsim-src
-RUN chmod -R a+rX /opt/go/mod /opt/agsim-src && \
+RUN chmod -R a+rX /opt/go/mod && \
     go build -race std && \
     chmod -R a+rwX /gocache
 ENV GOPROXY=off

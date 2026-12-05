@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"fmt"
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -65,6 +66,9 @@ type AutoConfig struct {
 // a BackendConfigs entry or DefaultBackend naming a backend this binary was
 // built without returns a *FeatureNotCompiledError, and a backend whose key
 // storage cannot be derived from Datastore returns a *BackendStorageError.
+// A configured DefaultBackend that fails to initialize is not skipped either:
+// it returns an error matching ErrDefaultBackendNotFound that wraps the
+// backend's own error, so startup never falls back to another store.
 //
 // Returns ErrNoBackendsAvailable if no backends could be initialized.
 // Returns an error from Initialize if the service is already initialized.
@@ -81,7 +85,8 @@ func AutoInitialize(config *AutoConfig) error {
 			return err
 		}
 	}
-	if bt := BackendType(config.DefaultBackend); bt.IsValid() {
+	if config.DefaultBackend != "" {
+		bt := BackendType(config.DefaultBackend)
 		if _, err := RequireBackend(bt); err != nil {
 			return err
 		}
@@ -103,6 +108,7 @@ func AutoInitialize(config *AutoConfig) error {
 	// go into keyProviders map.
 	backends := make(map[string]Backend, len(supported))
 	keyProviders := make(map[string]Backend)
+	failures := make(map[string]error)
 	for _, bt := range supported {
 		factory, reqErr := RequireBackend(bt)
 		if reqErr != nil {
@@ -119,6 +125,7 @@ func AutoInitialize(config *AutoConfig) error {
 			slog.Warn("failed to initialize backend, skipping",
 				"backend", string(bt),
 				"error", factoryErr)
+			failures[string(bt)] = factoryErr
 			continue
 		}
 
@@ -130,6 +137,7 @@ func AutoInitialize(config *AutoConfig) error {
 			slog.Warn("failed to create keystore for backend, skipping",
 				"backend", string(bt),
 				"error", newErr)
+			failures[string(bt)] = newErr
 			continue
 		}
 
@@ -137,6 +145,19 @@ func AutoInitialize(config *AutoConfig) error {
 			keyProviders[string(bt)] = ks
 		} else {
 			backends[string(bt)] = ks
+		}
+	}
+
+	// A configured default that could not be constructed (its factory or
+	// keystore failed, as an external device adapter does when the device
+	// is absent) stops startup: falling back would put every key created
+	// without an explicit backend in another store, such as software.
+	if config.DefaultBackend != "" {
+		if _, ok := backends[config.DefaultBackend]; !ok {
+			if cause, failed := failures[config.DefaultBackend]; failed {
+				return fmt.Errorf("%w: %s: %w", ErrDefaultBackendNotFound, config.DefaultBackend, cause)
+			}
+			return fmt.Errorf("%w: %s", ErrDefaultBackendNotFound, config.DefaultBackend)
 		}
 	}
 
