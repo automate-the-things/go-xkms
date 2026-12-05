@@ -24,10 +24,8 @@ import (
 // the embedded nil XKMSServicer panics on any other call.
 type verdictServicer struct {
 	XKMSServicer
-	list   *pkgtransport.ListAttestationVerdictsResponse
-	latest *pkgtransport.AttestationVerdict
-	fresh  *pkgtransport.AttestationVerdict
-	got    []*pkgtransport.AttestationVerdictRequest
+	fresh *pkgtransport.AttestationVerdict
+	got   []*pkgtransport.AttestationVerdictRequest
 }
 
 func (s *verdictServicer) ReattestDevice(_ context.Context, req *pkgtransport.AttestationVerdictRequest) (*pkgtransport.AttestationVerdict, error) {
@@ -48,9 +46,7 @@ func TestClient_AttestationVerdictVerbsThroughSDKConstructors(t *testing.T) {
 	}
 	for name, construct := range constructors {
 		svc := &verdictServicer{
-			list:   &pkgtransport.ListAttestationVerdictsResponse{},
-			latest: &pkgtransport.AttestationVerdict{},
-			fresh:  &pkgtransport.AttestationVerdict{},
+			fresh: &pkgtransport.AttestationVerdict{},
 		}
 		client, err := construct(svc)
 		if err != nil {
@@ -58,20 +54,12 @@ func TestClient_AttestationVerdictVerbsThroughSDKConstructors(t *testing.T) {
 		}
 		var _ pkgtransport.AttestationVerdictService = client
 		req := &pkgtransport.AttestationVerdictRequest{}
-		list, err := client.ListAttestationVerdicts(ctx, req)
-		if err != nil || list != svc.list {
-			t.Fatalf("%s: ListAttestationVerdicts = %v, %v; want the service's response", name, list, err)
-		}
-		latest, err := client.GetLatestAttestationVerdict(ctx, req)
-		if err != nil || latest != svc.latest {
-			t.Fatalf("%s: GetLatestAttestationVerdict = %v, %v; want the service's verdict", name, latest, err)
-		}
 		fresh, err := client.ReattestDevice(ctx, req)
 		if err != nil || fresh != svc.fresh {
 			t.Fatalf("%s: ReattestDevice = %v, %v; want the service's verdict", name, fresh, err)
 		}
-		if len(svc.got) != 3 {
-			t.Fatalf("%s: service saw %d calls, want 3", name, len(svc.got))
+		if len(svc.got) != 1 {
+			t.Fatalf("%s: service saw %d calls, want 1", name, len(svc.got))
 		}
 		for i, r := range svc.got {
 			if r != req {

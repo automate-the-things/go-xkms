@@ -94,12 +94,10 @@ func serveVerdict(router http.Handler, method, path, body string) *httptest.Resp
 	return w
 }
 
-func TestAttestationVerdictREST_ReattestLatestList(t *testing.T) {
+func TestAttestationVerdictREST_Reattest(t *testing.T) {
 	router := verdictRouter(verdictXKMS(t, true))
 
-	w := serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts/latest?device=dev-1", "")
-	assert.Equal(t, http.StatusNotFound, w.Code)
-
+	var w *httptest.ResponseRecorder
 	for range 2 {
 		w = serveVerdict(router, http.MethodPost, "/api/v1/attestation/verdicts", `{"device_id":"dev-1"}`)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -108,65 +106,27 @@ func TestAttestationVerdictREST_ReattestLatestList(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reattested))
 	assert.True(t, reattested.Verified)
 	assert.Equal(t, "dev-1", reattested.DeviceID)
-
-	w = serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts/latest?device=dev-1", "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var latest transport.AttestationVerdict
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &latest))
-	assert.True(t, latest.At.Equal(reattested.At))
-
-	w = serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1", "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var list transport.ListAttestationVerdictsResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
-	assert.Len(t, list.Verdicts, 2)
+	assert.False(t, reattested.At.IsZero())
 }
 
 // TestAttestationVerdictREST_ListPage pages the history through the limit
 // and offset query parameters and refuses a value that is not an integer.
-func TestAttestationVerdictREST_ListPage(t *testing.T) {
-	router := verdictRouter(verdictXKMS(t, true))
-	for range 3 {
-		w := serveVerdict(router, http.MethodPost, "/api/v1/attestation/verdicts", `{"device_id":"dev-1"}`)
-		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	}
-
-	w := serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1&limit=2&offset=1", "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var page transport.ListAttestationVerdictsResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
-	assert.Len(t, page.Verdicts, 2)
-	assert.EqualValues(t, 3, page.Total)
-
-	for _, q := range []string{"limit=x", "offset=1.5", "limit=99999999999"} {
-		w = serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1&"+q, "")
-		assert.Equal(t, http.StatusBadRequest, w.Code, q)
-	}
-	w = serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1&offset=-1", "")
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-}
-
 func TestAttestationVerdictREST_MapsErrors(t *testing.T) {
 	router := verdictRouter(verdictXKMS(t, true))
 	assert.Equal(t, http.StatusBadRequest, serveVerdict(router, http.MethodPost, "/api/v1/attestation/verdicts", "{").Code)
 	assert.Equal(t, http.StatusBadRequest, serveVerdict(router, http.MethodPost, "/api/v1/attestation/verdicts", `{}`).Code)
-	assert.Equal(t, http.StatusBadRequest, serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts", "").Code)
-	assert.Equal(t, http.StatusBadRequest, serveVerdict(router, http.MethodGet, "/api/v1/attestation/verdicts/latest?device=a/b", "").Code)
+	assert.Equal(t, http.StatusBadRequest, serveVerdict(router, http.MethodPost, "/api/v1/attestation/verdicts", `{"device_id":"a/b"}`).Code)
 
 	unconfigured := verdictRouter(&xkms.XKMSService{})
-	assert.Equal(t, http.StatusServiceUnavailable, serveVerdict(unconfigured, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1", "").Code)
-	assert.Equal(t, http.StatusServiceUnavailable, serveVerdict(unconfigured, http.MethodGet, "/api/v1/attestation/verdicts/latest?device=dev-1", "").Code)
+	assert.Equal(t, http.StatusServiceUnavailable, serveVerdict(unconfigured, http.MethodPost, "/api/v1/attestation/verdicts", `{"device_id":"dev-1"}`).Code)
 
 	storeOnly := verdictRouter(verdictXKMS(t, false))
 	assert.Equal(t, http.StatusServiceUnavailable, serveVerdict(storeOnly, http.MethodPost, "/api/v1/attestation/verdicts", `{"device_id":"dev-1"}`).Code)
-	assert.Equal(t, http.StatusOK, serveVerdict(storeOnly, http.MethodGet, "/api/v1/attestation/verdicts?device=dev-1", "").Code)
 }
 
 func TestAttestationVerdictREST_RoutePermissions(t *testing.T) {
 	want := map[string]string{
-		"GET /api/v1/attestation/verdicts":        auth.ActionList,
-		"GET /api/v1/attestation/verdicts/latest": auth.ActionGet,
-		"POST /api/v1/attestation/verdicts":       auth.ActionCreate,
+		"POST /api/v1/attestation/verdicts": auth.ActionCreate,
 	}
 	got := map[string]string{}
 	for _, spec := range Routes() {

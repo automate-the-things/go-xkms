@@ -755,8 +755,6 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.signing_key.list":    "attestation_signing_keys:list",
 	"attestation.signing_key.delete":  "attestation_signing_keys:bind",
 	"attestation.signing_key.resolve": "attestation_signing_keys:get",
-	"attestation.verdict.list":        "attestation_verdicts:list",
-	"attestation.verdict.latest":      "attestation_verdicts:get",
 	"attestation.verdict.reattest":    "attestation_verdicts:create",
 
 	// Attested-caller evidence.

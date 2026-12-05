@@ -56,11 +56,11 @@ func TestBuild_VerdictsNeedTheDAOFactory(t *testing.T) {
 	assert.NotNil(t, full.Verdicts)
 }
 
-func TestWire_ServesStoredVerdictsWithoutEngine(t *testing.T) {
+func TestWire_InstallsStoredVerdictsWithoutEngine(t *testing.T) {
 	svc := hostdeps.NewService(t)
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 
-	_, err := svc.ListAttestationVerdicts(platformCtx(), req)
+	_, err := svc.ReattestDevice(platformCtx(), req)
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 
 	st, err := Build(context.Background(), fullDeps(t, svc))
@@ -68,10 +68,7 @@ func TestWire_ServesStoredVerdictsWithoutEngine(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	st.Wire(svc)
 
-	resp, err := svc.ListAttestationVerdicts(platformCtx(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Empty(t, resp.Verdicts)
+	assert.False(t, svc.SetDefaultContinuousAttestation(st.Verdicts), "Wire did not install the composed store")
 
 	_, err = svc.ReattestDevice(platformCtx(), req)
 	assert.ErrorIs(t, err, xkms.ErrNotConfigured)

@@ -66,7 +66,7 @@ func (c *verdictClock) Now() time.Time {
 	return c.now
 }
 
-func newVerdictService(t *testing.T, withEngine bool, verified bool) *XKMSService {
+func newVerdictService(t *testing.T, withEngine bool, verified bool) (*XKMSService, *continuous.Store) {
 	t.Helper()
 	store := newVerdictStore(t)
 	var engine *continuous.Engine
@@ -85,68 +85,47 @@ func newVerdictService(t *testing.T, withEngine bool, verified bool) *XKMSServic
 	}
 	svc := &XKMSService{}
 	svc.SetContinuousAttestation(engine, store)
-	return svc
+	return svc, store
 }
 
 func TestAttestationVerdicts_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
 	ctx := verdictTenantContext("tenant-a")
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
-	if _, err := svc.ListAttestationVerdicts(ctx, req); !errors.Is(err, ErrNotConfigured) {
-		t.Fatalf("List: got %v, want ErrNotConfigured", err)
-	}
-	if _, err := svc.GetLatestAttestationVerdict(ctx, req); !errors.Is(err, ErrNotConfigured) {
-		t.Fatalf("Latest: got %v, want ErrNotConfigured", err)
-	}
 	if _, err := svc.ReattestDevice(ctx, req); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("Reattest: got %v, want ErrNotConfigured", err)
 	}
 }
 
 func TestAttestationVerdicts_StoreWithoutEngine(t *testing.T) {
-	svc := newVerdictService(t, false, true)
+	svc, store := newVerdictService(t, false, true)
 	ctx := verdictTenantContext("tenant-a")
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 	if _, err := svc.ReattestDevice(ctx, req); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("Reattest: got %v, want ErrNotConfigured", err)
 	}
-	resp, err := svc.ListAttestationVerdicts(ctx, req)
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(resp.Verdicts) != 0 {
-		t.Fatalf("List: got %d verdicts, want 0", len(resp.Verdicts))
+	var notFound *continuous.VerdictNotFoundError
+	if _, err := store.LatestVerdict(ctx, "tenant-a", "dev-1"); !errors.As(err, &notFound) {
+		t.Fatalf("store after a refused re-attest: got %v, want VerdictNotFoundError", err)
 	}
 }
 
 func TestAttestationVerdicts_EmptyDeviceID(t *testing.T) {
-	svc := newVerdictService(t, true, true)
+	svc, _ := newVerdictService(t, true, true)
 	ctx := verdictTenantContext("tenant-a")
-	req := &transport.AttestationVerdictRequest{}
 	var inputErr *continuous.InputError
-	if _, err := svc.ListAttestationVerdicts(ctx, req); !errors.As(err, &inputErr) {
-		t.Fatalf("List: got %v, want InputError", err)
-	}
-	if _, err := svc.GetLatestAttestationVerdict(ctx, req); !errors.As(err, &inputErr) {
-		t.Fatalf("Latest: got %v, want InputError", err)
-	}
-	if _, err := svc.ReattestDevice(ctx, req); !errors.As(err, &inputErr) {
+	if _, err := svc.ReattestDevice(ctx, &transport.AttestationVerdictRequest{}); !errors.As(err, &inputErr) {
 		t.Fatalf("Reattest: got %v, want InputError", err)
 	}
-	if _, err := svc.ListAttestationVerdicts(ctx, nil); !errors.As(err, &inputErr) {
-		t.Fatalf("List nil: got %v, want InputError", err)
+	if _, err := svc.ReattestDevice(ctx, nil); !errors.As(err, &inputErr) {
+		t.Fatalf("Reattest nil: got %v, want InputError", err)
 	}
 }
 
 func TestAttestationVerdicts_ReattestAndLatest(t *testing.T) {
-	svc := newVerdictService(t, true, true)
+	svc, store := newVerdictService(t, true, true)
 	ctx := verdictTenantContext("tenant-a")
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
-
-	var notFound *continuous.VerdictNotFoundError
-	if _, err := svc.GetLatestAttestationVerdict(ctx, req); !errors.As(err, &notFound) {
-		t.Fatalf("Latest before re-attest: got %v, want VerdictNotFoundError", err)
-	}
 
 	first, err := svc.ReattestDevice(ctx, req)
 	if err != nil {
@@ -163,24 +142,25 @@ func TestAttestationVerdicts_ReattestAndLatest(t *testing.T) {
 		t.Fatalf("Reattest 2 at %v is not after %v", second.At, first.At)
 	}
 
-	latest, err := svc.GetLatestAttestationVerdict(ctx, req)
+	// Each re-attestation's verdict is the one the engine stored.
+	latest, err := store.LatestVerdict(ctx, "tenant-a", "dev-1")
 	if err != nil {
-		t.Fatalf("Latest: %v", err)
+		t.Fatalf("LatestVerdict: %v", err)
 	}
 	if !latest.At.Equal(second.At) {
-		t.Fatalf("Latest at %v, want %v", latest.At, second.At)
+		t.Fatalf("LatestVerdict at %v, want %v", latest.At, second.At)
 	}
-	list, err := svc.ListAttestationVerdicts(ctx, req)
+	list, err := store.ListVerdicts(ctx, "tenant-a", "dev-1")
 	if err != nil {
-		t.Fatalf("List: %v", err)
+		t.Fatalf("ListVerdicts: %v", err)
 	}
-	if len(list.Verdicts) != 2 {
-		t.Fatalf("List: got %d verdicts, want 2", len(list.Verdicts))
+	if len(list) != 2 {
+		t.Fatalf("ListVerdicts: got %d verdicts, want 2", len(list))
 	}
 }
 
 func TestAttestationVerdicts_UnverifiedDevice(t *testing.T) {
-	svc := newVerdictService(t, true, false)
+	svc, _ := newVerdictService(t, true, false)
 	ctx := verdictTenantContext("tenant-a")
 	v, err := svc.ReattestDevice(ctx, &transport.AttestationVerdictRequest{DeviceID: "dev-1"})
 	if err != nil {
@@ -192,23 +172,31 @@ func TestAttestationVerdicts_UnverifiedDevice(t *testing.T) {
 }
 
 func TestAttestationVerdicts_TenantIsolation(t *testing.T) {
-	svc := newVerdictService(t, true, true)
+	svc, store := newVerdictService(t, true, true)
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
-	if _, err := svc.ReattestDevice(verdictTenantContext("tenant-a"), req); err != nil {
+	v, err := svc.ReattestDevice(verdictTenantContext("tenant-a"), req)
+	if err != nil {
 		t.Fatalf("Reattest as tenant A: %v", err)
+	}
+	if v.Tenant != "tenant-a" {
+		t.Fatalf("Reattest as tenant A: verdict tenant %q", v.Tenant)
 	}
 
 	ctxB := verdictTenantContext("tenant-b")
 	var notFound *continuous.VerdictNotFoundError
-	if _, err := svc.GetLatestAttestationVerdict(ctxB, req); !errors.As(err, &notFound) {
-		t.Fatalf("Latest as tenant B: got %v, want VerdictNotFoundError", err)
+	if _, err := store.LatestVerdict(ctxB, "tenant-b", "dev-1"); !errors.As(err, &notFound) {
+		t.Fatalf("tenant B's verdicts: got %v, want VerdictNotFoundError", err)
 	}
-	list, err := svc.ListAttestationVerdicts(ctxB, req)
+	b, err := svc.ReattestDevice(ctxB, req)
 	if err != nil {
-		t.Fatalf("List as tenant B: %v", err)
+		t.Fatalf("Reattest as tenant B: %v", err)
 	}
-	if len(list.Verdicts) != 0 {
-		t.Fatalf("List as tenant B: got %d verdicts, want 0", len(list.Verdicts))
+	if b.Tenant != "tenant-b" {
+		t.Fatalf("Reattest as tenant B: verdict tenant %q", b.Tenant)
+	}
+	list, err := store.ListVerdicts(ctxB, "tenant-a", "dev-1")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("tenant A's verdicts after tenant B re-attests: %d, %v; want 1", len(list), err)
 	}
 }
 
@@ -255,14 +243,6 @@ func TestAttestationVerdicts_PermissionBeforeSubsystem(t *testing.T) {
 
 	for name, svc := range map[string]*XKMSService{"unconfigured": unconfigured, "configured": configured} {
 		calls := map[string]func(*transport.AttestationVerdictRequest) error{
-			"attestation_verdicts:list": func(r *transport.AttestationVerdictRequest) error {
-				_, err := svc.ListAttestationVerdicts(ctx, r)
-				return err
-			},
-			"attestation_verdicts:get": func(r *transport.AttestationVerdictRequest) error {
-				_, err := svc.GetLatestAttestationVerdict(ctx, r)
-				return err
-			},
 			"attestation_verdicts:create": func(r *transport.AttestationVerdictRequest) error {
 				_, err := svc.ReattestDevice(ctx, r)
 				return err
