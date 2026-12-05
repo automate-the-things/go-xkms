@@ -101,7 +101,9 @@ func TestTPM2DuplicateAreas_RefusesWidePrime(t *testing.T) {
 		if err != nil {
 			t.Fatalf("rand.Prime: %v", err)
 		}
-		q, err := rand.Prime(rand.Reader, 949)
+		// rand.Prime sets the top two bits: 1100 + 948 bits always
+		// multiply to a 2048-bit modulus.
+		q, err := rand.Prime(rand.Reader, 948)
 		if err != nil {
 			t.Fatalf("rand.Prime: %v", err)
 		}
