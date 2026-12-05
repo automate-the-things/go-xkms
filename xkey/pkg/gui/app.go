@@ -122,6 +122,7 @@ type App struct {
 	sealService              *services.SealService
 	passwordProtectionSvc    *services.PasswordProtectionService
 	tpmPolicyService         *services.TPMPolicyService
+	acmeService              *services.ACMEService
 	autoUnsealService        *services.AutoUnsealService
 	barrierAutoUnsealService *services.BarrierAutoUnsealService
 	oidcService              *services.OIDCService
@@ -1799,6 +1800,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// ensureLocalTPMPolicies once the TPM and data directory are known), or
 	// on the connected server.
 	tpmPolicySvc := services.NewTPMPolicyService()
+	acmeSvc := services.NewACMEService()
 
 	// Create auto-unseal service (LUKS volumes).
 	autoUnsealSvc := services.NewAutoUnsealService(sealSvc, storageSvc)
@@ -2009,6 +2011,7 @@ func NewApp(cfg *GUIConfig) *App {
 		sealService:              sealSvc,
 		passwordProtectionSvc:    ppSvc,
 		tpmPolicyService:         tpmPolicySvc,
+		acmeService:              acmeSvc,
 		autoUnsealService:        autoUnsealSvc,
 		barrierAutoUnsealService: barrierAutoUnsealSvc,
 		oidcService:              oidcSvc,
@@ -2063,6 +2066,15 @@ func NewApp(cfg *GUIConfig) *App {
 	a.tpmAccessor = tpmAccessor
 	tpmSvc.SetTPMAccessor(tpmAccessor)
 	sealSvc.SetTPMAccessor(tpmAccessor)
+	acmeSvc.SetTPMSource(services.NewACMETPMSource(tpmAccessor, func() xkmssdk.TPMKeyBackend {
+		a.tpmMu.Lock()
+		factory := a.tpmStorageFactory
+		a.tpmMu.Unlock()
+		if factory == nil {
+			return nil
+		}
+		return factory.KeyBackend()
+	}))
 
 	// Apply persisted sealer backend selection (overrides auto-select).
 	if cfg.SealerBackend != "" {
@@ -2596,6 +2608,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	}
 	if factory != nil {
 		tpmParams.Backend = factory.KeyBackend()
+		tpmParams.CertStore = xkmssdk.NewTPMBlobCertStore(a.log, factory.KeyBackend())
 	}
 
 	tpm, err := a.newTPM(tpmParams)
@@ -2618,6 +2631,8 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		}
 		return nil
 	}
+	// A TPM the CLI provisioned holds its IAK under the CLI's handle.
+	xkmssdk.ResolveIAKHandle(tpm, tpmParams.Config)
 
 	// Attach the Platform Key Store so the Platform SRK is visible, through
 	// the same helper xkmsd uses. It auto-detects prior initialization by
@@ -2804,6 +2819,7 @@ func (a *App) Run() error {
 		a.pkcs11Service,
 		a.passwordProtectionSvc,
 		a.tpmPolicyService,
+		a.acmeService,
 		a.autoUnsealService,
 		a.oidcService,
 		a.oidcServerService,
@@ -2909,6 +2925,7 @@ func (a *App) startup(ctx context.Context) {
 	a.pkcs11Service.SetContext(ctx)
 	a.passwordProtectionSvc.SetContext(ctx)
 	a.tpmPolicyService.SetContext(ctx)
+	a.acmeService.SetContext(ctx)
 	a.autoUnsealService.SetContext(ctx)
 	a.oidcService.SetContext(ctx)
 	a.oidcServerService.SetContext(ctx)

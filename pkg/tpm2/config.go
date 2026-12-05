@@ -299,6 +299,39 @@ var (
 	}
 )
 
+// IAKHandles are the persistent IAK handles go-xkms clients provision:
+// DefaultConfig's and the xkey CLI's.
+var IAKHandles = []uint32{0x81020001, 0x81010002}
+
+// ResolveIAKHandle points config.IAK at the handle the TPM holds its IAK
+// under: the configured handle, else the first of IAKHandles whose persistent
+// object is a restricted signing key. When none is, config is unchanged. It
+// returns the resolved handle and must run before the TPM first reads its IAK.
+func ResolveIAKHandle(tpm TrustedPlatformModule, config *Config) uint32 {
+	if tpm == nil || config == nil || config.IAK == nil {
+		return 0
+	}
+	candidates := append([]uint32{config.IAK.Handle}, IAKHandles...)
+	for _, handle := range candidates {
+		_, public, err := tpm.ReadHandle(tpm2.TPMHandle(handle))
+		if err != nil {
+			continue
+		}
+		attrs := public.ObjectAttributes
+		if !attrs.Restricted || !attrs.SignEncrypt || attrs.Decrypt {
+			continue
+		}
+		if handle != config.IAK.Handle {
+			// Copy before writing: config.IAK may be shared with DefaultConfig.
+			iak := *config.IAK
+			iak.Handle = handle
+			config.IAK = &iak
+		}
+		return handle
+	}
+	return config.IAK.Handle
+}
+
 // PlatformPCRSelection selects the PCRs and bank of the built-in "platform"
 // policy: the board's sealing PCR set, read in the named bank, that every
 // platform policy binds to. It is the one definition every configuration

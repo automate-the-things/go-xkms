@@ -1,0 +1,2 @@
+- **xKey ACME renewal is bounded by a deadline.** GUI renewal (`timeoutSeconds`, default 2 minutes) and `xkey acme renew --timeout` stop polling a pending authorization at the deadline, so the http-01 listener is released and the call returns.
+- **xKey GUI and CLI enrollment can install the IAK certificate.** The shared GUI TPM and the CLI TPM opener (`localtpm.OpenDevice`) now carry a persistent certificate store over the TPM key store, so an issued IAK certificate is stored when the IAK config names no NV handle instead of failing with "certificate store not configured".
