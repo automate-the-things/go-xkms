@@ -18,8 +18,10 @@ import (
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -159,23 +161,57 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		PasskeyRelyingParty: m.passwordVaultRelyingParty(),
 		Logger:              slog.Default().With("module", ModuleName),
 	}
+	var client *qrdbsdk.Client
 	if m.resolveQRDBClient != nil {
-		if client := m.resolveQRDBClient(); client != nil {
-			// Without storage compose leaves every store-backed feature
-			// off and records why.
-			open, daos, err := m.hostStorage(client, compose.Databases(deps))
-			if err != nil {
-				deps.Logger.Warn("module host storage unavailable", "error", err)
+		client = m.resolveQRDBClient()
+	}
+	// The host gates each RPC through go-qrdb's RBAC, but some decisions
+	// are made below that gate (users:invite on CreateUser, ssh:service,
+	// ...); wire the same plane into the service so they are enforced
+	// instead of allowed by a nil authorizer. The host's target-aware
+	// authorizer (SetTenantTargetAuthorizer) decides on the caller's full
+	// identity, delegated grants included, and is installed whether or not
+	// the optional qrdb client was handed over; without it the SDK RBAC
+	// client decides on its projection. An authorizer the host set on the
+	// service already is its choice and is kept.
+	if x.Authorizer() == nil {
+		switch {
+		case m.authDisabled:
+			x.SetAuthorizer(auth.NewAuthorizer(nil))
+		case m.tenantTarget != nil:
+			var rbac qrdbtransport.RBACClient
+			if client != nil {
+				rbac = client.RBAC()
 			}
-			deps.Storage = open
-			deps.DAOs = daos
-			// The host node's lease primitive serializes OIDC credential
-			// refreshes and elects their scheduler across the host's
-			// cluster. A client whose transport carries no coordination
-			// leaves the feature off, with its reason recorded.
-			if coord, err := client.Coordination(); err == nil {
-				deps.Leases = coord
-			}
+			x.SetAuthorizer(auth.NewAuthorizer(hostRBAC{RBACClient: rbac, target: m.tenantTarget}))
+			x.SetTenantTargetAuthorizer(m.tenantTarget)
+		case client != nil:
+			x.SetAuthorizer(auth.NewAuthorizer(client.RBAC()))
+		}
+	}
+	if client != nil {
+		// The decisions the service enforces are audited on the host
+		// node's own audit plane, under the caller's tenant, whoever
+		// set the authorizer; a sink the host set already is kept,
+		// and a node built without an audit logger leaves auditing
+		// off.
+		if x.AuditLogger() == nil {
+			x.SetAuditLogger(hostAuditSink(client.Audit()))
+		}
+		// Without storage compose leaves every store-backed feature
+		// off and records why.
+		open, daos, err := m.hostStorage(client, compose.Databases(deps))
+		if err != nil {
+			deps.Logger.Warn("module host storage unavailable", "error", err)
+		}
+		deps.Storage = open
+		deps.DAOs = daos
+		// The host node's lease primitive serializes OIDC credential
+		// refreshes and elects their scheduler across the host's
+		// cluster. A client whose transport carries no coordination
+		// leaves the feature off, with its reason recorded.
+		if coord, err := client.Coordination(); err == nil {
+			deps.Leases = coord
 		}
 	}
 	if m.resolveBarrierRegistry != nil {
