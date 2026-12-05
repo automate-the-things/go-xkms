@@ -28,6 +28,19 @@ CONFIG="$(pwd)/${XKMS_E2E_CONFIG:-config.yaml}"
 PORT="${XKMS_E2E_PORT:-18463}"
 RUNTIME="${XKMS_E2E_RUNTIME:-.runtime}"
 
+# The data, storage and ca directories under RUNTIME are removed below: the
+# resolved runtime must sit strictly inside this fixture directory, so a
+# misconfigured run cannot delete real state through parent traversal.
+FIXTURE_DIR="$(pwd -P)"
+RUNTIME_DIR="$(realpath -m -- "./${RUNTIME}")"
+case "${RUNTIME_DIR}" in
+  "${FIXTURE_DIR}"/?*) ;;
+  *)
+    echo "[run-server] XKMS_E2E_RUNTIME=${RUNTIME} resolves outside ${FIXTURE_DIR}; refusing to clean it" >&2
+    exit 1
+    ;;
+esac
+
 XKMSD_BIN="${XKMS_XKMSD_BIN:-}"
 BUILD_TAGS="ui pkcs8 frost webauthn fido2 codec_cbor codec_json codec_msgpack"
 
