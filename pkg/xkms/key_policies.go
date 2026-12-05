@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -202,6 +203,42 @@ func (s *XKMSService) releaseDeletionClaim(ctx context.Context, k *versionedKey)
 			return
 		}
 	}
+}
+
+// guardedDelete runs del, the deletion of the backend key cn of tenantID in
+// the backend registered as backendName, behind the deletion-protection
+// check and deletion claim XKMSService.DeleteKey takes. Deletes that reach a
+// backend without the servicer -- the package-level DeleteKey and
+// DeleteKeyByID, PIV slot regeneration -- go through it, so a protected key
+// is refused with KeyDeletionProtectedError on every path. A version's
+// backend key ("K--v2") is guarded by its key K's record.
+func (s *XKMSService) guardedDelete(ctx context.Context, backendName, tenantID, cn string, del func() error) error {
+	keyID := cn
+	if base, _, ok := keyversion.Parse(cn); ok {
+		keyID = base
+	}
+	k := &versionedKey{backendName: backendName, keyID: keyID, tenant: recordTenant(tenantID)}
+	release, err := s.refuseProtectedDeletion(ctx, k)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return del()
+}
+
+// guardPackageDelete runs del, the package-level deletion of the backend key
+// attrs names, behind the initialized service's deletion protection. Before
+// Initialize there is no policy store, so nothing is protected.
+func guardPackageDelete(ctx context.Context, attrs *types.KeyAttributes, del func() error) error {
+	svc, err := Get()
+	if err != nil || attrs == nil {
+		return del()
+	}
+	name := attrs.Backend
+	if name == "" {
+		name = svc.DefaultBackendName()
+	}
+	return svc.guardedDelete(ctx, name, attrs.TenantID, attrs.CN, del)
 }
 
 func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*keypolicy.Record, error) {

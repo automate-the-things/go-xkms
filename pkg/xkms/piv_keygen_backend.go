@@ -88,6 +88,10 @@ var pivAlgorithmDispatch = map[string]pivAlgorithmBuilder{
 type backendPIVKeyGenerator struct {
 	backend   Backend
 	storeType types.StoreType
+
+	// guard, when set, runs a slot regeneration's delete of the slot's old
+	// key behind the key's deletion protection (XKMSService.guardedDelete).
+	guard func(ctx context.Context, attrs *types.KeyAttributes, del func() error) error
 }
 
 // newBackendPIVKeyGenerator creates a new backend-backed PIVKeyGenerator.
@@ -180,7 +184,14 @@ func (g *backendPIVKeyGenerator) deleteSlotKeys(ctx context.Context, cn string) 
 		if !isSystemTenantKey(ka) || ka.CN != cn {
 			continue
 		}
-		if err := g.backend.DeleteKey(ctx, ka); err != nil {
+		del := func() error { return g.backend.DeleteKey(ctx, ka) }
+		var err error
+		if g.guard != nil {
+			err = g.guard(ctx, ka, del)
+		} else {
+			err = del()
+		}
+		if err != nil {
 			return &PIVRekeyError{CN: cn, Err: err}
 		}
 	}
