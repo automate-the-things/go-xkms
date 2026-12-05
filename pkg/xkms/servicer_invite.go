@@ -512,11 +512,20 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// leaves it redeemable.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
-		releaseClaim()
-		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
-			return nil, ErrInviteUnusable
+		// An error can mean the binding committed and its acknowledgement
+		// was lost: the account is re-read before the claim is released, and
+		// stays fenced while the outcome is unknown (Codex P1).
+		committed, readErr := s.pivActivationCommitted(ctx, req.TenantID, userID, thumbprint)
+		if readErr != nil {
+			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: errors.Join(err, readErr)}
 		}
-		return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
+		if !committed {
+			releaseClaim()
+			if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
+				return nil, ErrInviteUnusable
+			}
+			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
+		}
 	}
 	if claim != nil {
 		err := claim.Finalize(context.WithoutCancel(ctx))
@@ -532,6 +541,26 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
+}
+
+// pivActivationCommitted re-reads the invited account after an
+// ActivateWithCertBinding error and reports whether the activation
+// committed regardless: the account is active and holds a binding for
+// thumbprint. A read error leaves the outcome unknown.
+func (s *XKMSService) pivActivationCommitted(ctx context.Context, tenantID string, userID uint64, thumbprint string) (bool, error) {
+	u, err := s.inviteUserClient().GetUser(context.WithoutCancel(ctx), tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecycleActive) {
+		return false, nil
+	}
+	for _, b := range u.CertBindings {
+		if b.Thumbprint == thumbprint {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // activateInviteUser transitions userID from pending to active, in a write
