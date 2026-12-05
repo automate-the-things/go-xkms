@@ -17,6 +17,11 @@ package cluster
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"os"
@@ -249,10 +254,15 @@ func TestCluster_LeaderSIGKILLKeepsAckedKey(t *testing.T) {
 	if err != nil || (code != http.StatusOK && code != http.StatusCreated) {
 		t.Fatalf("gen key on leader: status=%d err=%v body=%s", code, err, body)
 	}
+	// Keep the public key the leader acknowledged: every node must sign with
+	// exactly this key material afterwards.
+	ackedPub := ackedECDSAPublicKey(t, body)
 
 	// Acked: SIGKILL the leader at once (docker kill sends SIGKILL).
 	dockerAction(t, "kill", nodeContainer(t, leaderIdx))
 
+	// While the leader is still down, every survivor serves the key and signs
+	// with the acknowledged material.
 	for i, u := range nodes {
 		if i+1 == leaderIdx {
 			continue
@@ -262,6 +272,7 @@ func TestCluster_LeaderSIGKILLKeepsAckedKey(t *testing.T) {
 			return keyExists(ctx, u, keyID),
 				fmt.Sprintf("acked key %q missing on survivor node%d after leader node%d SIGKILL", keyID, nodeIdx, leaderIdx)
 		})
+		signsWithAckedKey(t, ctx, u, keyID, ackedPub)
 	}
 
 	startNode(t, ctx, nodes, leaderIdx)
@@ -270,5 +281,47 @@ func TestCluster_LeaderSIGKILLKeepsAckedKey(t *testing.T) {
 		return keyExists(ctx, restarted, keyID),
 			fmt.Sprintf("acked key %q missing on node%d after SIGKILL and restart", keyID, leaderIdx)
 	})
-	signAndVerifyRoundTrip(t, ctx, restarted, restarted, keyID)
+	signsWithAckedKey(t, ctx, restarted, keyID, ackedPub)
+}
+
+// ackedECDSAPublicKey decodes the public key of a key-generation response.
+func ackedECDSAPublicKey(t *testing.T, body []byte) *ecdsa.PublicKey {
+	t.Helper()
+	var resp struct {
+		PublicKeyPEM string `json:"public_key_pem"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode gen key response: %v body=%s", err, body)
+	}
+	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+	if block == nil {
+		t.Fatalf("gen key response carries no public key PEM: %s", body)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse acked public key: %v", err)
+	}
+	pub, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("acked public key is %T, want *ecdsa.PublicKey", parsed)
+	}
+	return pub
+}
+
+// signsWithAckedKey has baseURL sign a fresh payload with keyID and checks
+// the signature locally against the public key the leader acknowledged.
+func signsWithAckedKey(t *testing.T, ctx context.Context, baseURL, keyID string, want *ecdsa.PublicKey) {
+	t.Helper()
+	data := []byte(fmt.Sprintf("sigkill-acked-payload-%s-%d", keyID, time.Now().UnixNano()))
+	var sig []byte
+	poll(t, 60*time.Second, 1*time.Second, func() (bool, string) {
+		s, code, err := signData(ctx, baseURL, keyID, data)
+		sig = s
+		return err == nil && code == http.StatusOK && len(sig) > 0,
+			fmt.Sprintf("sign %q on %s: status=%d err=%v", keyID, baseURL, code, err)
+	})
+	digest := sha256.Sum256(data)
+	if !ecdsa.VerifyASN1(want, digest[:], sig) {
+		t.Fatalf("signature from %s for %q does not verify against the key the leader acknowledged", baseURL, keyID)
+	}
 }
