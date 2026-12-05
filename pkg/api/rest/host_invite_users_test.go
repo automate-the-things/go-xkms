@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,16 +25,20 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
-// unpublishedNodeUsers is a node whose user service is not serving yet.
-type unpublishedNodeUsers struct{}
+// unpublishedNodeUsers is a node whose user service is not serving yet; it
+// counts the reads that reach it.
+type unpublishedNodeUsers struct{ reads *atomic.Int32 }
 
-func (unpublishedNodeUsers) UserService() qrdbsdk.UserServicer { return nil }
+func (n unpublishedNodeUsers) UserService() qrdbsdk.UserServicer {
+	n.reads.Add(1)
+	return nil
+}
 
 // TestNewHostServer_NodeUsersServeInvites covers the Codex P1 on #2296: a
 // host built from HostConfig with NodeUsers reads invitations through that
@@ -56,13 +61,16 @@ func TestNewHostServer_NodeUsersServeInvites(t *testing.T) {
 	tok, _, err := inviteStore.Create(context.Background(), "1", "", time.Hour)
 	require.NoError(t, err)
 
-	req := &xkmstransport.GetInviteRequest{Token: tok}
+	req := &xkmstransport.GetInviteRequest{TenantID: webauthntest.TenantID, Token: tok}
 	_, err = svc.GetInvite(context.Background(), req)
 	require.ErrorIs(t, err, xkms.ErrNotConfigured, "precondition: no invite user client yet")
 
-	_, err = NewHostServer(context.Background(), &HostConfig{XKMSService: svc, NodeUsers: unpublishedNodeUsers{}})
+	node := unpublishedNodeUsers{reads: &atomic.Int32{}}
+	_, err = NewHostServer(context.Background(), &HostConfig{XKMSService: svc, NodeUsers: node})
 	require.NoError(t, err)
+	before := node.reads.Load()
 
 	_, err = svc.GetInvite(context.Background(), req)
-	require.ErrorIs(t, err, auth.ErrNodeUsersNotServing, "GetInvite must read through NodeUsers")
+	require.NotErrorIs(t, err, xkms.ErrNotConfigured)
+	require.Greater(t, node.reads.Load(), before, "GetInvite must read through NodeUsers")
 }
