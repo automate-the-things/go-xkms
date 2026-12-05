@@ -31,6 +31,8 @@ import (
 	"sync"
 	"time"
 
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
@@ -633,12 +635,16 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return ErrNotInitialized
 	}
 
-	if err := ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys); err != nil {
-		return err
+	// A recorded revocation stands whatever error follows it (a missing log
+	// entry, pending-append bookkeeping, or an earlier revocation of this
+	// serial), so its cleanup below still runs and that error is reported
+	// with the cleanup's errors.
+	committed, logErr := ca.recordRevocationCommitted(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys)
+	if !committed {
+		return logErr
 	}
-
 	if !opts.DeleteKeys {
-		return nil
+		return logErr
 	}
 
 	// The certificate is already revoked at this point: recordRevocation
@@ -648,6 +654,9 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// into the return rather than discarded (go-xkms#687), so a real
 	// storage failure is never silently swallowed.
 	var cleanupErrs []error
+	if logErr != nil {
+		cleanupErrs = append(cleanupErrs, logErr)
+	}
 
 	// Resolve the exact KeyAttributes the CA generated or resolved for this
 	// certificate's key at issuance (go-xkms#751): the certificate alone
@@ -666,12 +675,8 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
 	default:
-		if ca.keyStore == nil {
-			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		} else if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err})
-		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+		if err := ca.deleteRevokedKey(ctx, cert, attrs); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
@@ -682,7 +687,23 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// for issued certificates -- only ImportCertificate/ImportCertificatePEM
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
+	//
+	// The store is keyed by CN, so a replacement certificate issued under the
+	// same CN after this one was revoked sits at the same key. Every request
+	// -- first, retried after a fault, or repeated -- deletes only a stored
+	// certificate of this serial, whatever error the revocation record
+	// returned.
+	deleteCert := false
 	if ca.certStore != nil {
+		stored, err := ca.certStore.GetCertificate(cert.Subject.CommonName)
+		switch {
+		case err != nil && !errors.Is(err, certstore.ErrCertNotFound):
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore read certificate failed", Err: err})
+		case err == nil && stored != nil:
+			deleteCert = stored.SerialNumber != nil && stored.SerialNumber.Cmp(cert.SerialNumber) == 0
+		}
+	}
+	if deleteCert {
 		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
 		}
@@ -692,6 +713,40 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// deleteRevokedKey deletes the CA-held key recorded at attrs for the revoked
+// cert, then its issued-key record. The record names the key only by
+// attributes, and a certificate issued after the revocation under the same
+// CN and attributes stores its replacement key at the same ID: the key is
+// deleted only while it is still the one cert certifies (its public key). A
+// key already gone, or replaced, is not deleted; only the stale record is.
+func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
+	if ca.keyStore == nil {
+		return ErrKeyStoreRequired
+	}
+	held, err := ca.keyStore.Signer(ctx, attrs)
+	switch {
+	case err != nil && !errors.Is(err, backendpkg.ErrKeyNotFound):
+		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
+	case err == nil && sameRevokedPublicKey(held.Public(), cert.PublicKey):
+		if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+			return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
+		}
+	default:
+		slog.Info("ca: revoke delete-keys: the key at the recorded attributes is not the revoked certificate's; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	}
+	if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+		return &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err}
+	}
+	return nil
+}
+
+// sameRevokedPublicKey reports whether held is the public key certified.
+func sameRevokedPublicKey(held, certified crypto.PublicKey) bool {
+	eq, ok := held.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && certified != nil && eq.Equal(certified)
 }
 
 // =============================================================================
@@ -749,8 +804,16 @@ func revocationKey(serial *big.Int) string {
 // is what makes the second one refuse when the first already landed
 // elsewhere.
 func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) error {
+	_, err := ca.recordRevocationCommitted(ctx, serial, reason, deletedKeys)
+	return err
+}
+
+// recordRevocationCommitted is recordRevocation that also reports whether
+// serial is durably revoked, including when the returned error comes after
+// the revocation was recorded or names an existing revocation.
+func (ca *CA) recordRevocationCommitted(ctx context.Context, serial *big.Int, reason int, deletedKeys bool) (bool, error) {
 	if serial == nil {
-		return ErrInvalidCertificate
+		return false, ErrInvalidCertificate
 	}
 
 	key := serial.Text(10)
@@ -759,10 +822,22 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	// revocation attempt, never be treated as "not yet revoked".
 	existing, err := ca.lookupRevocation(ctx, serial)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if existing != nil {
-		return alreadyRevokedError(existing)
+		if err := ca.reconcileRevocationAppend(ctx, serial, existing.Reason); err != nil {
+			return true, err
+		}
+		return true, alreadyRevokedError(existing)
+	}
+
+	// The pending append is durable before the revocation, so a failed
+	// append or a stop between the writes leaves it for a retry to finish.
+	logged := ca.currentTransparencyLog() != nil
+	if logged {
+		if _, err := ca.revocationStore.PutIfAbsent(ctx, revocationPendingAppendKey(serial), []byte(key)); err != nil {
+			return false, &errs.Joined{Lead: ErrStorageError, Detail: "persist pending revocation append", Cause: err}
+		}
 	}
 
 	now := time.Now()
@@ -774,12 +849,12 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
-		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
 	}
 
 	stored, err := ca.putRevocationBlobIfAbsent(ctx, serial, buf)
 	if err != nil {
-		return &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation", Cause: err}
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "persist revocation", Cause: err}
 	}
 	if !stored {
 		// Another writer's record for this serial landed between our
@@ -789,9 +864,9 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		// already proves a record exists.
 		winner, lookupErr := ca.lookupRevocation(ctx, serial)
 		if lookupErr == nil && winner != nil {
-			return alreadyRevokedError(winner)
+			return true, alreadyRevokedError(winner)
 		}
-		return ErrAlreadyRevoked
+		return true, ErrAlreadyRevoked
 	}
 
 	ca.cacheRevocation(&RevocationInfo{
@@ -810,6 +885,51 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		slog.Warn("ca: failed to refresh crl after revocation", "serial", key, "err", err)
 	}
 
+	// Revoke and RevokeCert both record here, once. The revocation above is
+	// never undone: a failed append returns ErrTransparencyLogEntryMissing
+	// with the revocation and its pending append in place.
+	if !logged {
+		return true, nil
+	}
+	return true, ca.reconcileRevocationAppend(ctx, serial, reason)
+}
+
+// revocationPendingAppendPrefix keys the revocations whose transparency
+// log entry is not yet appended. It is outside revocationKeyPrefix, so
+// revocation listings never read these records.
+const revocationPendingAppendPrefix = "revocation-pending-append/"
+
+// revocationPendingAppendKey is the pending-append record key for serial.
+func revocationPendingAppendKey(serial *big.Int) string {
+	return revocationPendingAppendPrefix + serial.Text(10)
+}
+
+// reconcileRevocationAppend appends the revoked entry for serial when its
+// pending-append record exists, then removes the record, so each pending
+// append is made once. A failed read, append or removal is returned and the
+// record stays for the next retry, as it does while no log is attached.
+func (ca *CA) reconcileRevocationAppend(ctx context.Context, serial *big.Int, reason int) error {
+	ca.revocationAppendMu.Lock()
+	defer ca.revocationAppendMu.Unlock()
+
+	l := ca.currentTransparencyLog()
+	if l == nil {
+		return nil
+	}
+
+	key := revocationPendingAppendKey(serial)
+	if _, err := ca.revocationStore.Get(ctx, key); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return &errs.Joined{Lead: ErrStorageError, Detail: "read pending revocation append", Cause: err}
+	}
+	if err := appendRevokedTo(ctx, l, serial, reason); err != nil {
+		return err
+	}
+	if err := ca.revocationStore.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "remove pending revocation append", Cause: err}
+	}
 	return nil
 }
 

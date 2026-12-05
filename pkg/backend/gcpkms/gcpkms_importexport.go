@@ -229,6 +229,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	// Store metadata about the imported key
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      keyVersion.Name,
 		"algorithm":     keyVersion.Algorithm.String(),
 		"cn":            attrs.CN,

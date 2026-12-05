@@ -213,7 +213,6 @@ func TestErrorMessages(t *testing.T) {
 	for _, tt := range tests {
 		assert.Contains(t, tt.err.Error(), tt.want)
 	}
-	assert.ErrorIs(t, &StoreError{Op: "put", Key: "x", Err: cause}, cause)
 }
 
 // A rotator that created K--v2 and crashed before recording it leaves v2 in

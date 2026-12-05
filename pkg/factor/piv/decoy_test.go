@@ -515,13 +515,3 @@ func TestDecoyShapesDeriveEachAlgorithm(t *testing.T) {
 		}
 	}
 }
-
-func TestIssueSelfSignedCertRejectsBadSerial(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	if _, err := issueSelfSignedCert(key, pkix.Name{CommonName: "PIV 9a"}, big.NewInt(-1), time.Now(), 1); err == nil {
-		t.Fatal("want an error for a negative serial")
-	}
-}

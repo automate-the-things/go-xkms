@@ -506,6 +506,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// json.Marshal as a JSON number and silently fails ListKeys' .(string)
 	// type assertion, dropping the key's type on every read (go-xkms#705).
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"key_type":  attrs.KeyType.String(),
 		"cn":        attrs.CN,
@@ -814,6 +815,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	// Store metadata. See the identical comment in CreateKey: key_type must
 	// be attrs.KeyType.String(), not the raw KeyType value.
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"key_type":  attrs.KeyType.String(),
 		"cn":        attrs.CN,
@@ -977,6 +979,12 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// Extract key type
 		if keyTypeStr, ok := metadata["key_type"].(string); ok {
 			attrs.KeyType = types.ParseKeyType(keyTypeStr)
+		}
+
+		// The tenant the key was created for: the tenant-scoped view
+		// (xkms.TenantScopedBackend) keeps only the caller tenant's keys.
+		if tenantID, ok := metadata["tenant_id"].(string); ok {
+			attrs.TenantID = tenantID
 		}
 
 		// Extract key algorithm

@@ -588,6 +588,8 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		// integration image).
 		{"pool unset, merge_group", "false", "merge_group", queue, twelve,
 			[]string{"POOL="}, integSH, "ci-template v1.64", false},
+		{"pool unset, merge_group off a queue ref", "false", "merge_group", "refs/heads/main", twelve,
+			[]string{"POOL="}, hosted, "not a push to main, a pull request or a merge queue run", false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,

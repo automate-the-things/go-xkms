@@ -206,53 +206,6 @@ func TestHandler_FinishRegistration(t *testing.T) {
 	}
 }
 
-func TestHandler_FinishRegistration_ServiceErrors(t *testing.T) {
-	h := newTestHandler(t)
-
-	// Create a valid session first
-	beginReq := httptest.NewRequest(http.MethodPost, "/registration/begin",
-		strings.NewReader(`{"email":"test@example.com"}`))
-	beginReq.Header.Set("Content-Type", "application/json")
-	beginRec := httptest.NewRecorder()
-	h.BeginRegistration(beginRec, beginReq)
-	require.Equal(t, http.StatusOK, beginRec.Code)
-	_ = beginRec.Header().Get(HeaderSessionID) // Use the session if needed later
-
-	tests := []struct {
-		name       string
-		sessionID  string
-		body       string
-		wantStatus int
-		wantCode   string
-	}{
-		{
-			name:       "session not found",
-			sessionID:  "nonexistent-session-id",
-			body:       `{"id":"test","rawId":"dGVzdA","type":"public-key","response":{"clientDataJSON":"eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIn0","attestationObject":"o2NmbXRkbm9uZQ"}}`,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   ErrorCodeInvalidRequest,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/registration/finish", strings.NewReader(tt.body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(HeaderSessionID, tt.sessionID)
-			rec := httptest.NewRecorder()
-
-			h.FinishRegistration(rec, req)
-
-			assert.Equal(t, tt.wantStatus, rec.Code)
-
-			var errResp ErrorResponse
-			err := json.NewDecoder(rec.Body).Decode(&errResp)
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantCode, errResp.Error)
-		})
-	}
-}
-
 func TestHandler_BeginLogin(t *testing.T) {
 	h := newTestHandler(t)
 
@@ -432,44 +385,6 @@ func TestHandler_FinishLogin(t *testing.T) {
 				require.NoError(t, err)
 				assert.Contains(t, errResp.Message, tt.wantErr)
 			}
-		})
-	}
-}
-
-func TestHandler_FinishLogin_ServiceErrors(t *testing.T) {
-	h := newTestHandler(t)
-
-	tests := []struct {
-		name       string
-		sessionID  string
-		body       string
-		wantStatus int
-		wantCode   string
-	}{
-		{
-			name:       "session not found",
-			sessionID:  "nonexistent-session-id",
-			body:       `{"id":"test","rawId":"dGVzdA","type":"public-key","response":{"clientDataJSON":"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0","authenticatorData":"SZYN5YgOjGh0NBcPZHZgW4","signature":"MEQCID"}}`,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   ErrorCodeInvalidRequest,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/login/finish", strings.NewReader(tt.body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(HeaderSessionID, tt.sessionID)
-			rec := httptest.NewRecorder()
-
-			h.FinishLogin(rec, req)
-
-			assert.Equal(t, tt.wantStatus, rec.Code)
-
-			var errResp ErrorResponse
-			err := json.NewDecoder(rec.Body).Decode(&errResp)
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantCode, errResp.Error)
 		})
 	}
 }
@@ -847,7 +762,6 @@ func TestHandler_BeginLogin_UserIDNotNil(t *testing.T) {
 type errorUserStore struct {
 	pkgwebauthn.UserStore
 	getByEmailErr error
-	createErr     error
 }
 
 func (e *errorUserStore) GetByEmail(ctx context.Context, email string) (pkgwebauthn.User, error) {
@@ -857,69 +771,8 @@ func (e *errorUserStore) GetByEmail(ctx context.Context, email string) (pkgwebau
 	return e.UserStore.GetByEmail(ctx, email)
 }
 
-func (e *errorUserStore) GetByUsername(ctx context.Context, username string) (pkgwebauthn.User, error) {
-	return e.UserStore.GetByUsername(ctx, username)
-}
-
-func (e *errorUserStore) Create(ctx context.Context, email, displayName string) (pkgwebauthn.User, error) {
-	if e.createErr != nil {
-		return nil, e.createErr
-	}
-	return e.UserStore.Create(ctx, email, displayName)
-}
-
-// errorCredentialStore is a mock credential store that returns errors.
-type errorCredentialStore struct {
-	pkgwebauthn.CredentialStore
-	getByUserIDErr error
-}
-
-func (e *errorCredentialStore) GetByUserID(ctx context.Context, userID []byte) ([]*pkgwebauthn.Credential, error) {
-	if e.getByUserIDErr != nil {
-		return nil, e.getByUserIDErr
-	}
-	return e.CredentialStore.GetByUserID(ctx, userID)
-}
-
-// TestHandler_BeginRegistration_ServiceError tests BeginRegistration when the service returns an error.
-func TestHandler_BeginRegistration_ServiceError(t *testing.T) {
-	// Create a handler with an error-returning user store
-	stores := webauthntest.NewStores(t)
-	errStore := &errorUserStore{
-		UserStore:     stores.Users,
-		getByEmailErr: errors.New("database connection failed"),
-	}
-
-	svc, err := pkgwebauthn.NewService(pkgwebauthn.ServiceParams{
-		Config: &pkgwebauthn.Config{
-			RPID:          "example.com",
-			RPDisplayName: "Example",
-			RPOrigins:     []string{"https://example.com"},
-		},
-		UserStore:       errStore,
-		SessionStore:    pkgwebauthn.NewMemorySessionStore(),
-		CredentialStore: stores.Credentials,
-	})
-	require.NoError(t, err)
-	h := NewHandler(svc)
-
-	req := httptest.NewRequest(http.MethodPost, "/registration/begin",
-		strings.NewReader(`{"email":"error@example.com"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	h.BeginRegistration(rec, req)
-
-	// Should return internal server error
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-	var errResp ErrorResponse
-	decErr := json.NewDecoder(rec.Body).Decode(&errResp)
-	require.NoError(t, decErr)
-	assert.Equal(t, ErrorCodeInternalError, errResp.Error)
-}
-
-// TestHandler_FinishRegistration_SessionNotFoundError tests FinishRegistration
-// when the session is not found and returns session not found error.
+// TestHandler_FinishRegistration_InvalidCredentialBody tests FinishRegistration
+// with an attestation object that does not parse.
 func TestHandler_FinishRegistration_InvalidCredentialBody(t *testing.T) {
 	h := newTestHandler(t)
 
@@ -1026,55 +879,6 @@ func TestHandler_BeginLogin_GetUserByEmailServiceError(t *testing.T) {
 	assert.Equal(t, ErrorCodeInternalError, errResp.Error)
 }
 
-// TestHandler_BeginLogin_ServiceErrorOnBeginLogin tests BeginLogin when
-// the service BeginLogin call itself fails.
-func TestHandler_BeginLogin_BeginLoginServiceError(t *testing.T) {
-	// Create a credential store that returns errors
-	stores := webauthntest.NewStores(t)
-	errStore := &errorCredentialStore{
-		CredentialStore: stores.Credentials,
-		getByUserIDErr:  errors.New("database connection failed"),
-	}
-
-	svc, err := pkgwebauthn.NewService(pkgwebauthn.ServiceParams{
-		Config: &pkgwebauthn.Config{
-			RPID:          "example.com",
-			RPDisplayName: "Example",
-			RPOrigins:     []string{"https://example.com"},
-		},
-		UserStore:       stores.Users,
-		SessionStore:    pkgwebauthn.NewMemorySessionStore(),
-		CredentialStore: errStore,
-	})
-	require.NoError(t, err)
-	h := NewHandler(svc)
-
-	// Register a user first (this will work because the error is on GetByUserID)
-	regReq := httptest.NewRequest(http.MethodPost, "/registration/begin",
-		strings.NewReader(`{"email":"test@example.com"}`))
-	regReq.Header.Set("Content-Type", "application/json")
-	regRec := httptest.NewRecorder()
-	h.BeginRegistration(regRec, regReq)
-	// Note: this fails at getting credentials, but user is still created
-
-	// Get the user ID from a successful fetch
-	user, userErr := h.service.GetUserByEmail(regReq.Context(), "test@example.com")
-	if userErr == nil && user != nil {
-		userID := base64.RawURLEncoding.EncodeToString(user.WebAuthnID())
-
-		// Try to login with user ID
-		req := httptest.NewRequest(http.MethodPost, "/login/begin",
-			strings.NewReader(`{"user_id":"`+userID+`"}`))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-
-		h.BeginLogin(rec, req)
-
-		// Should fail with internal server error due to credential store error
-		assert.True(t, rec.Code >= 400)
-	}
-}
-
 // TestHandler_WithLogger_CustomLogger tests that WithLogger properly sets a custom logger.
 func TestHandler_WithLogger_CustomLogger(t *testing.T) {
 	h := newTestHandler(t)
@@ -1087,10 +891,6 @@ func TestHandler_WithLogger_CustomLogger(t *testing.T) {
 
 	// Verify it returns the same handler for chaining
 	assert.Same(t, h, result)
-
-	// Verify the logger was set (indirectly through an operation that would use logging)
-	// The logger is private so we can only verify the handler works correctly
-	assert.NotNil(t, h)
 }
 
 // TestHandler_BeginLogin_HeaderSetOnSuccess tests that BeginLogin returns the

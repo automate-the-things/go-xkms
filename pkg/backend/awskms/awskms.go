@@ -347,6 +347,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// the raw uint8) so ListKeys can read it back with types.ParseKeyType,
 	// the same convention GenerateSymmetricKey uses (go-xkms#705).
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"alias":     aliasName,
 		"key_spec":  keySpec,
@@ -777,6 +778,13 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// (go-xkms#705).
 		if keyTypeStr, ok := metadata["key_type"].(string); ok {
 			attrs.KeyType = types.ParseKeyType(keyTypeStr)
+		}
+
+		// The tenant the key was created for: the tenant-scoped view
+		// (xkms.TenantScopedBackend) keeps only the caller tenant's keys, so
+		// a key listed without it is invisible to every tenant.
+		if tenantID, ok := metadata["tenant_id"].(string); ok {
+			attrs.TenantID = tenantID
 		}
 
 		// Extract key algorithm from key_spec
