@@ -408,55 +408,61 @@ certificate chains to.
 
 A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
-publishes each verdict (docs/SPEC.md:81). The xkms service serves its
-verdicts on REST, gRPC, the Unix socket and MCP (below); QUIC and
-compose wiring are later work.
+publishes each verdict (docs/SPEC.md:81). The xkms service re-attests a
+device on request on REST, QUIC, gRPC, the Unix socket and MCP (below);
+reading stored verdicts back is a library call, not a wire verb.
 
-- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:119)
+- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:146)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
   with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:528).
-- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:196)
-  makes one `Pass` (pkg/attestation/continuous/engine.go:168) per `Interval`
+- **Bound to the enrolled key.** Before appraisal, `bindDevice`
+  (pkg/attestation/continuous/engine.go:232) compares the public key of the
+  evidence's AK certificate with the key `EnrolledKeys`
+  (pkg/attestation/continuous/engine.go:34) names for the device; a quote
+  from another device's key is an unverified verdict.
+- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:289)
+  makes one `Pass` (pkg/attestation/continuous/engine.go:259) per `Interval`
   tick of an injected `Ticker`: every enrolled device of every tenant the
   `Inventory` lists, once. Tests drive the ticker by hand; nothing sleeps.
 - **No silent skip.** A failed collection, a failed appraisal call or
   evidence that fails appraisal is still a `Verdict`
-  (pkg/attestation/continuous/engine.go:45) with `Verified=false` and a
-  `Cause` (pkg/attestation/continuous/engine.go:142).
+  (pkg/attestation/continuous/engine.go:56) with `Verified=false` and a
+  `Cause` (pkg/attestation/continuous/engine.go:71).
 - **Stored per tenant.** `Store.SaveVerdict`
-  (pkg/attestation/continuous/store.go:72) keeps every verdict in the
+  (pkg/attestation/continuous/store.go:102) keeps every verdict in the
   `attestation_verdicts` DAO of the appraisal database, keyed under the
   tenant's scope prefix like the appraisal records;
-  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:88) and
-  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:121) read one
-  device of one tenant only.
+  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:265) and
+  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:336) read one
+  device of one tenant only. A host opens that database apart from the other
+  DAO databases (`compose.VerdictDatabases`), so a failure to open it turns
+  off only the verdict store.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
-- **Served as verbs.** `XKMSService.SetContinuousAttestation`
+- **Served as a verb.** `XKMSService.SetContinuousAttestation`
   (pkg/xkms/servicer_attestation_verdicts.go:34) wires an engine and its
-  store. `ListAttestationVerdicts` (:56), `GetLatestAttestationVerdict`
-  (:70) and `ReattestDevice` (:79) always act for `callerTenant(ctx)`
-  (pkg/xkms/tenant_binding.go:65); the request
-  (pkg/api/transport/types_attestation_verdicts.go) names only the device.
-  With no store wired every verb is `ErrNotConfigured`; with a store but no
-  engine only `ReattestDevice` is.
-- **On the wire.** REST serves `GET /api/v1/attestation/verdicts?device=`
-  (attestation_verdicts:list), `GET /api/v1/attestation/verdicts/latest?device=`
-  (attestation_verdicts:get) and `POST /api/v1/attestation/verdicts` with
+  store. `ReattestDevice` (pkg/xkms/servicer_attestation_verdicts.go:100)
+  always acts for `callerTenant(ctx)` (pkg/xkms/tenant_binding.go:64); the
+  request (pkg/api/transport/types_attestation_verdicts.go) names only the
+  device. With no store, or a store but no engine, it is
+  `ErrNotConfigured`.
+- **On the wire.** REST serves `POST /api/v1/attestation/verdicts` with
   `{"device_id": ...}` (attestation_verdicts:create), gated at
-  pkg/api/rest/routes.go:485-487. gRPC, and the Unix socket over the same
-  Service, serves `ListAttestationVerdicts`, `GetLatestAttestationVerdict`
-  and `ReattestDevice` (pkg/api/grpc/service_attestation_verdicts.go) on the
-  same pairs; MCP serves `attestation.verdict.list`, `.latest` and
-  `.reattest` (pkg/api/mcp/server.go:544-546). The gRPC, Unix and MCP client
-  transports implement `transport.AttestationVerdictService`.
+  pkg/api/rest/routes.go:485; QUIC serves the same route, HTTP/3 on the REST
+  port (pkg/server/qrdb_node.go:58). gRPC, and the Unix socket over the same
+  Service, serves `ReattestDevice`
+  (pkg/api/grpc/service_attestation_verdicts.go:59) on the same permission;
+  MCP serves `attestation.verdict.reattest` (pkg/api/mcp/server.go:544).
+  The REST, QUIC, gRPC, Unix and MCP client transports implement
+  `transport.AttestationVerdictService`.
   `apierrors.VerdictClassOf` (pkg/api/apierrors/tables.go:360) maps an
-  `InputError` to 400 (InvalidArgument), a `VerdictNotFoundError` to 404
-  (NotFound), and `ErrNotConfigured` or a `StoreError` to 503 (Unavailable)
-  on every transport. The three permissions are ScopeSelf
-  (pkg/apimodule/module_scopes.go).
+  `InputError` to 400 (InvalidArgument), a `DeviceNotFoundError` to 404
+  (NotFound), a `VerdictPermissionError` to 403 (PermissionDenied; 401 without an
+  identity), and
+  `ErrNotConfigured` or a `StoreError` to 503 (Unavailable) on every
+  transport. The permission is ScopeSelf (pkg/apimodule/module_scopes.go:162).
 
 ## What this feature deliberately does not do
 
