@@ -161,6 +161,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [SPEC](docs/SPEC.md#features) — open
+- **imx-edgelock** — NXP EdgeLock Enclave (i.MX 95) key backend, moved from go-enclave (ruling 697) — [#2227](../../issues/2227) — open
+- **se051** — NXP EdgeLock SE051 secure element key backend over I2C (ruling 697) — [#2228](../../issues/2228) — open
 - **kmip-backend** — KMIP client key backend for third-party network HSMs, sharing the escrow KMIP client — [SPEC](docs/SPEC.md#features) — open
 - **kmip-server** — xkmsd serves KMIP TTLV over mTLS on the existing service layer — [SPEC](docs/SPEC.md#features) — open
 - **media-signing** — multi-signer photo and video signing — [xkey/docs/roadmap/media.md](xkey/docs/roadmap/media.md) — open
