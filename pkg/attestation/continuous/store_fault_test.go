@@ -76,6 +76,26 @@ func TestStore_SaveRecoversAfterFailedHeadUpdates(t *testing.T) {
 	}
 }
 
+// TestEngine_StoredVerdictIsPublishedWhenTheHeadWriteFails: a verdict whose
+// record is written is published even when the head update fails, so a
+// later save that reconciles the head over it never hides it from
+// subscribers (Codex P1 on #2111, store.go:119).
+func TestEngine_StoredVerdictIsPublishedWhenTheHeadWriteFails(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	store.records = &headFaultRecords{verdictRecords: store.records, failHead: true}
+	pub := newRecordingPublisher(1)
+	engine := newEngine(t, w, Config{Store: store, Publishers: []Publisher{pub}})
+	v, err := engine.Reattest(context.Background(), w.tenant, "dev-1")
+	if !errors.Is(err, errInjectedHead) {
+		t.Fatalf("Reattest = %v, want the injected head failure", err)
+	}
+	published := pub.all()
+	if len(published) != 1 || published[0].At != v.At {
+		t.Fatalf("published %+v, want the stored verdict %+v", published, v)
+	}
+}
+
 func TestStore_SaveAdvancesHeadOverOrphanedSequences(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
