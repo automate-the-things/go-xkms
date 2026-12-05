@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -39,29 +40,20 @@ func newLegacyEmbedded(t *testing.T, store qrdbstorage.Storage) *Backend {
 	return newOwnedBackend(kv, &embeddedCloser{client: client, fsm: fsm, store: store}, guarded)
 }
 
-// TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates writes a file and a
-// Pebble store with the previous FastStateMachine stack, then opens each
-// through the current constructors: every key acknowledged before the
-// upgrade reads back, accepts a plain and a guarded update, and the updates
-// survive a further reopen.
+// TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates opens the file and
+// Pebble stores that qrdb v0.51.0-alpha (the release before #2252) wrote
+// through FastStateMachine, committed under testdata/legacy-v0.51.0 by
+// testdata/legacygen, with the current constructors: every key acknowledged
+// before the upgrade reads back, accepts a plain and a guarded update, and
+// the updates survive a further reopen. Each fixture is copied into a
+// temporary directory first, because Pebble and the file store write to it.
 func TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates(t *testing.T) {
 	engines := []struct {
-		name   string
-		legacy func(path string) (qrdbstorage.Storage, error)
-		open   func(path string) (*Backend, error)
+		name string
+		open func(path string) (*Backend, error)
 	}{
-		{
-			name:   "file",
-			legacy: func(path string) (qrdbstorage.Storage, error) { return qrdbstorage.NewFileStorage(path) },
-			open:   NewFile,
-		},
-		{
-			name: "pebble",
-			legacy: func(path string) (qrdbstorage.Storage, error) {
-				return qrdbstorage.NewPebbleStorage(qrdbstorage.TestPebbleConfig(path))
-			},
-			open: NewPebble,
-		},
+		{name: "file", open: NewFile},
+		{name: "pebble", open: NewPebble},
 	}
 	keys := map[string][]byte{
 		"keys/default/legacy-a": []byte("material-a"),
@@ -73,19 +65,9 @@ func TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates(t *testing.T) {
 		t.Run(eng.name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), eng.name)
-
-			store, err := eng.legacy(path)
-			if err != nil {
-				t.Fatalf("open legacy %s storage: %v", eng.name, err)
-			}
-			legacy := newLegacyEmbedded(t, store)
-			for k, v := range keys {
-				if err := legacy.Put(ctx, k, v); err != nil {
-					t.Fatalf("legacy put %s: %v", k, err)
-				}
-			}
-			if err := legacy.Close(); err != nil {
-				t.Fatalf("close legacy %s backend: %v", eng.name, err)
+			fixture := filepath.Join("testdata", "legacy-v0.51.0", eng.name)
+			if err := os.CopyFS(path, os.DirFS(fixture)); err != nil {
+				t.Fatalf("copy v0.51.0-alpha %s fixture: %v", eng.name, err)
 			}
 
 			current := mustOpen(t, eng.open, path)
