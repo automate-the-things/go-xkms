@@ -247,6 +247,7 @@ func newInviteFixtureIn(t *testing.T, tenant string) *inviteFixture {
 				return nil, notPending(u)
 			}
 			bindings[userID] = append(bindings[userID], thumbprint)
+			u.CertBindings = append(append([]qrdbtransport.CertBinding(nil), u.CertBindings...), qrdbtransport.CertBinding{Thumbprint: thumbprint})
 			u.Lifecycle = string(qrdbsdk.LifecycleActive)
 			return snapshot(u), nil
 		},
