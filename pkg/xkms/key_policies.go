@@ -361,11 +361,18 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 		if err != nil {
 			return err
 		}
+		if testHookAdmitSwapLost != nil && testHookAdmitSwapLost() {
+			swapped = false
+		}
 		if swapped {
 			return nil
 		}
 	}
 }
+
+// testHookAdmitSwapLost, when set by a test and returning true, makes
+// admitKeyUse treat its guarded save as lost to a concurrent writer.
+var testHookAdmitSwapLost func() bool
 
 // updatePolicyRecord applies change to k's record under its lock and stores
 // the result: a record left with nothing to store is deleted, so the key
