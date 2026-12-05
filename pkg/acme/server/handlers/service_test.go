@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -1101,6 +1103,115 @@ func TestParseJWS_MissingURL(t *testing.T) {
 	assert.Nil(t, parsedPayload)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "JWS url header does not match request URL")
+}
+
+// compactJWSRequest signs payload like createJWSRequest but sends the JWS in
+// compact serialization, which RFC 8555 section 6.2 does not allow.
+func compactJWSRequest(t *testing.T, service *RestService, key *TestKey, url string, useKID bool, accountID uint64) (*http.Request, []byte) {
+	t.Helper()
+	nonce, err := service.GetNonceService().Generate()
+	require.NoError(t, err)
+	opts := &jose.SignerOptions{
+		NonceSource:  &staticNonceSource{nonce: nonce},
+		ExtraHeaders: map[jose.HeaderKey]interface{}{"url": url},
+	}
+	if useKID {
+		opts.ExtraHeaders["kid"] = fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, accountID)
+	} else {
+		opts.EmbedJWK = true
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key.PrivateKey}, opts)
+	require.NoError(t, err)
+	jws, err := signer.Sign([]byte(`{"test":"data"}`))
+	require.NoError(t, err)
+	compact, err := jws.CompactSerialize()
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(compact))
+	req.Header.Set("Content-Type", "application/jose+json")
+	return req, []byte(compact)
+}
+
+// TestParseSignedRequest_FlattenedJSONOnly pins RFC 8555 section 6.2: the ACME
+// handlers accept the flattened JSON serialization and reject a compact JWS.
+func TestParseSignedRequest_FlattenedJSONOnly(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	key := generateTestKey(t)
+	url := service.baseRESTURI + "/acme/new-account"
+
+	_, _, err := service.parseJWS(createJWSRequest(t, service, key, url, map[string]interface{}{"test": "data"}, false, 0))
+	require.NoError(t, err, "flattened JSON JWS must be accepted")
+
+	req, _ := compactJWSRequest(t, service, key, url, false, 0)
+	_, _, err = service.parseJWS(req)
+	require.Error(t, err, "compact JWS must be rejected by parseJWS")
+
+	account := createTestAccount(t, service, key)
+	orderURL := service.baseRESTURI + "/acme/new-order"
+	req, body := compactJWSRequest(t, service, key, orderURL, true, account.ID)
+	_, _, err = service.parseKID(req.Context(), req)
+	require.Error(t, err, "compact JWS must be rejected by parseKID")
+
+	_, ok := peekJWSKeyID(body)
+	require.False(t, ok, "peekJWSKeyID must not read a kid from a compact JWS")
+}
+
+// generalJWS re-serializes a correctly signed flattened JWS as the general
+// JSON serialization: the same protected header, payload and signature,
+// under a one-entry "signatures" array.
+func generalJWS(t *testing.T, flattened []byte) []byte {
+	t.Helper()
+	var flat map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(flattened, &flat))
+	entry := map[string]json.RawMessage{"protected": flat["protected"], "signature": flat["signature"]}
+	if header, ok := flat["header"]; ok {
+		entry["header"] = header
+	}
+	general, err := json.Marshal(map[string]any{"payload": flat["payload"], "signatures": []any{entry}})
+	require.NoError(t, err)
+	return general
+}
+
+// TestParseSignedRequest_RefusesGeneralJSON pins RFC 8555 section 6.2: a
+// correctly signed general JSON JWS with one signature is still not the
+// flattened serialization ACME requires, in the shared request path, the
+// tenant kid lookup and the key-change inner JWS alike.
+func TestParseSignedRequest_RefusesGeneralJSON(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	key := generateTestKey(t)
+	url := service.baseRESTURI + "/acme/new-account"
+
+	flat, err := io.ReadAll(createJWSRequest(t, service, key, url, map[string]interface{}{"test": "data"}, false, 0).Body)
+	require.NoError(t, err)
+	general := generalJWS(t, flat)
+	parsed, err := jose.ParseSignedJSON(string(general), server.AllowedJOSEAlgorithms)
+	require.NoError(t, err, "the fixture must be a valid general JSON JWS")
+	_, err = parsed.Verify(key.PrivateKey.Public())
+	require.NoError(t, err, "the fixture must verify")
+
+	req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(general))
+	req.Header.Set("Content-Type", "application/jose+json")
+	_, _, err = service.parseJWS(req)
+	require.Error(t, err, "general JSON JWS must be rejected by parseJWS")
+
+	account := createTestAccount(t, service, key)
+	orderURL := service.baseRESTURI + "/acme/new-order"
+	flat, err = io.ReadAll(createJWSRequest(t, service, key, orderURL, map[string]interface{}{"test": "data"}, true, account.ID).Body)
+	require.NoError(t, err)
+	general = generalJWS(t, flat)
+	req = httptest.NewRequest(http.MethodPost, orderURL, bytes.NewReader(general))
+	req.Header.Set("Content-Type", "application/jose+json")
+	_, _, err = service.parseKID(req.Context(), req)
+	require.Error(t, err, "general JSON JWS must be rejected by parseKID")
+
+	_, ok := peekJWSKeyID(general)
+	require.False(t, ok, "peekJWSKeyID must not read a kid from a general JSON JWS")
+
+	_, err = parseFlattenedJWS(general)
+	require.Error(t, err, "the key-change inner JWS parser must reject general JSON")
+	_, err = parseFlattenedJWS(flat)
+	require.NoError(t, err, "the key-change inner JWS parser must accept flattened JSON")
 }
 
 // Helper functions
