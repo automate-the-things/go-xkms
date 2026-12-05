@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	sdkstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/require"
 
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
@@ -217,12 +218,12 @@ func newWALRebootTestKEK(t testing.TB) *qrdbsdk.StorageBarrier {
 	return barrier
 }
 
-func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*qrdbsdk.PebbleStorage, error) {
+func walRebootOpenEncryptedStore(t testing.TB, dir string, kek *qrdbsdk.StorageBarrier) (*sdkstorage.PebbleStorage, error) {
 	t.Helper()
-	cfg := qrdbsdk.TestPebbleConfig(dir)
+	cfg := sdkstorage.TestPebbleConfig(dir)
 	cfg.SyncWrites = true
-	cfg.FS = qrdbsdk.EncryptedPebbleConfig(dir, kek).FS
-	return qrdbsdk.NewPebbleStorage(cfg)
+	cfg.FS = sdkstorage.EncryptedPebbleConfig(dir, kek).FS
+	return sdkstorage.NewPebbleStorage(cfg)
 }
 
 func walRebootReadWAL(t testing.TB, dir string) (string, []byte) {

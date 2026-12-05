@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -13,7 +14,7 @@ import (
 // which reads the full identity auth.Authorizer binds into ctx.
 type hostRBAC struct {
 	qrdbtransport.RBACClient
-	target qrdbsdk.TenantTargetAuthorizer
+	target qrdbapimodule.TenantTargetAuthorizer
 }
 
 // Authorize decides resource:action in the identity's own tenant.

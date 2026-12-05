@@ -46,6 +46,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
@@ -447,7 +448,7 @@ type Module struct {
 	// (SetTenantTargetAuthorizer), the self-built service's default
 	// decider (hostStores). Nil when the host's auth is disabled or the
 	// host hands none over.
-	tenantTarget qrdbsdk.TenantTargetAuthorizer
+	tenantTarget qrdbapimodule.TenantTargetAuthorizer
 
 	// authDisabled is set when the host hands over a nil tenant-target
 	// authorizer, which the contract defines as authentication disabled.
@@ -455,14 +456,14 @@ type Module struct {
 }
 
 // Module receives the host's target-aware authorizer.
-var _ qrdbsdk.ModuleTenantTargetAware = (*Module)(nil)
+var _ qrdbapimodule.ModuleTenantTargetAware = (*Module)(nil)
 
-// SetTenantTargetAuthorizer implements qrdbsdk.ModuleTenantTargetAware: the
+// SetTenantTargetAuthorizer implements qrdbapimodule.ModuleTenantTargetAware: the
 // unified server hands over its AuthMiddleware once, before any Register*
 // hook runs. The self-built service decides on it (hostStores), so a
 // delegated caller's grants (ScopePermissions, RoleBindings) count below the
 // host's gate as they do at it.
-func (m *Module) SetTenantTargetAuthorizer(a qrdbsdk.TenantTargetAuthorizer) {
+func (m *Module) SetTenantTargetAuthorizer(a qrdbapimodule.TenantTargetAuthorizer) {
 	m.tenantTarget = a
 	m.authDisabled = a == nil
 }
