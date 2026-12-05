@@ -112,8 +112,8 @@ services:
       # Sharing the same named volume (rather than copying the files) means
       # there is nothing to keep in sync if they are regenerated.
       - acme-data:/data:ro
-    # Bound go test to 8 CPUs so a large host's threads are not all taken.
-    cpus: 8
+    # Bound go test to 4 CPUs: the hosted runner has 4 (issue #2559).
+    cpus: 4
     environment:
       - CGO_ENABLED=1
       - GOMAXPROCS=${GOMAXPROCS:-8}

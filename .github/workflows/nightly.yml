@@ -1,4 +1,72 @@
-# Nightly scans (ci-template v1.9; nightly-template v1.13's `scans` job).
+# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
+# failed job is never silent. The new `failure-issue` job needs every other
+# job and, on every schedule or dispatch run on main on github.com, calls
+# failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+# issue, listing the failed jobs, labelled `main-fix` and `task:ready`, on
+# the milestone "Dev complete"; the next green run closes it. `scans`
+# (scans.yml's deps bump and security scan) passes the scan and `security`
+# issues it wrote as its output `issue` (scans.yml v1.1.1), and the failure
+# issue links them instead of opening a second one. `issues: write` is on
+# that job only. nightly.yml has no concurrency group, so nothing cancels a
+# nightly run.
+# v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): a `scans`
+# job calls the reusable scans.yml (v1.1.0) on the schedule and on
+# workflow_dispatch, on `main` only, on github.com only. scans.yml has no cron
+# of its own, so the bump and the nightly security scan (`make security` and
+# `trivy image`, moved off the pull request pipeline in ci.yml v1.80) run once
+# a night from here. The job grants the union of the permissions scans.yml's
+# jobs request; a called workflow cannot raise them. The trivy job below is
+# unchanged.
+# v1.12 (2026-11-13): a timeout-minutes on the trivy job (ruling 580), so a hung run ends itself.
+# v1.11 (2026-11-08, Tenant Agent m2226 item 2, ci-template v1.34.1): the
+# GO_BUILD_PROXY chain has no trailing `direct` (dependency-resolution.md,
+# "No direct fetch, anywhere").
+# v1.10 (2026-11-08, Tenant Agent m2101 item 2): CI_IMAGE_NAMESPACE is the
+# repository Actions variable of that name; no namespace is written here.
+# v1.9 (2026-10-31, Tenant Agent m1804, ci-template v1.30 fix 2): a
+# `lint-sweeps` job runs the repository's `make -k lint-sweeps` in its
+# toolchain image, nightly and on dispatch only, when the Makefile (or a
+# tracked *.mk) defines the target; without one it prints OK and passes. A
+# repository's lint sweeps never run in ci.yml: go-qrdb's ran in its PR lint
+# job at a 72-hour p95 of 87 minutes. It runs on bigdisk and needs the
+# scripts ci.yml ships (in-toolchain-image.sh, ci-image-cache.sh,
+# trim-ci-caches.sh). timeout-minutes is CUSTOMIZE, ceil(1.5 x the 72-hour p95).
+# v1.8 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
+# fixed in go1.27.3), with the portfolio-wide toolchain bump.
+# v1.7 (handbook#44): third-party actions pinned by commit (devops.md §9).
+# v1.6 (2026-09-27, automatethethings#189): GO_VERSION 1.26.7 -> 1.27.1, in
+# lockstep with ci-template v1.13.
+# v1.5 (2026-08-28, go-blockstore #22 round 2): the "Resolve pinned trivy version"
+# step reads .trivy-version as ONE bare token via awk and FAILS on a malformed
+# file, matching the Makefile parser and install-trivy.sh. The old
+# `tr -d ' \t\n\r'` scrubbed whitespace, so `0.74 .0` silently normalised to a
+# version nobody pinned and fed it to the trivy-action `version:` inputs. Ships
+# with the refreshed install-trivy.sh (idempotency fast-path removed — an
+# existing binary is no longer trusted on its own `--version` string).
+# v1.4: pin aquasecurity/trivy-action to a commit SHA (it was `@master`, twice —
+# a mutable third-party ref executing on a runner that holds security-events:
+# write) and wire its `version:` input from .trivy-version.
+# v1.4: replace `curl .../contrib/install.sh | sh` on the Gitea path with
+# scripts/install-trivy.sh — a pinned, checksum-verified installer that ships
+# with this template and is the SAME script `make install-tools` runs.
+# v1.4: run the misconfiguration scan on BOTH hosts. v1.3 conditioned it on
+# Gitea only while the two trivy-action steps scan vuln,secret, so on the GitHub
+# mirror the "portfolio-wide" misconfig scan (devops.md §8) ran nowhere.
+# All three found 2026-08-27, go-blockstore #7 Codex review.
+# v1.3: declare `permissions: security-events: write` (plus contents: read).
+# v1.2 uploaded SARIF via codeql-action/upload-sarif with no permissions
+# block, so under read-only default token permissions on the GitHub mirror
+# the upload fails with an authorization error — only on the side nobody
+# watches (found 2026-08-27, go-blockstore #6 Codex review).
+# v1.2: declare the workflow-level env block. v1.1 referenced
+# ${{ env.GO_VERSION }} in the fips job's setup-go step without ever declaring
+# it, so setup-go received an empty version (found 2026-08-27 wiring
+# go-blockstore #6). Repos that copied v1.1 have the same latent defect.
+# v1.1: .trivyignore now SHIPS WITH this template (same directory) and MUST be
+# copied to the repo root with it — trivy treats a missing ignore file as a
+# FATAL flag error and never scans (measured go-enclave 2026-08-26, 10 HIGH
+# CVEs hidden behind the FATAL; go-enclave PR #5).
 #
 # v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): the
 # `scans` job calls the reusable scans.yml on this schedule and on
@@ -40,7 +108,7 @@ permissions:
   contents: read
   security-events: write
 
-# The integration-test job below interpolates env.GO_VERSION into
+# Jobs below interpolate env.GO_VERSION into
 # actions/setup-go. This block did not exist, so that expression evaluated to
 # the empty string and the step failed on every run since the job moved here
 # (2026-08-21):
@@ -170,152 +238,174 @@ jobs:
   # returns to ci.yml (with its ci-gate entry restored to `check`, not
   # `advisory`) once it has passed there.
   # Job 2: Integration Tests
+  # DS-11357: the integration suites as ci.yml's integration job runs them,
+  # in the integration image, one matrix job per suite group. This job used
+  # to run `XKMS_COMPOSE_SERVER=1 make integration-test` on the runner itself
+  # (every suite serially, no integration image, no MODULE_ENV_FILE) and
+  # failed every scheduled run from 11-29 with exit 2 after 37-80 min, while
+  # ci.yml's shard groups stayed green.
+  #
+  # ci.yml is never a workflow_call (see the template note there), so the
+  # groups are copied. THE SUITE LISTS MUST MATCH ci.yml's integration
+  # matrix group for group: internal/buildgates/nightly_integration_test.go
+  # fails when they drift.
   integration-test:
-    name: Integration Tests
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    name: Integration Tests (${{ matrix.shard }})
+    # Ruling 999, measured reason: the integration image build does not fit a
+    # hosted runner's disk, so on GitHub this job takes bigdisk-docker, as
+    # ci.yml's runner_integration does (Tenant order 2026-11-27 17:18Z, #2434).
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
+          - shard: 2
+            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+          - shard: 3
+            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
+          - shard: 4
+            suites: integration-test-challenges
+          - shard: 5
+            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+          - shard: 6
+            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+          - shard: 7
+            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+          - shard: 8
+            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+          - shard: 9
+            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      # The suite also runs against a live xkmsd in compose (task 3129).
+      XKMS_COMPOSE_SERVER: "1"
+      # ci.yml's workflow-level value.
+      GO_BUILD_TAGS: ""
 
     steps:
-      # DELIBERATE divergence from ci-template v1: the template's
-      # `sudo docker system prune -af --volumes` is gone and must not come
-      # back. Our Actions hosts are SHARED between repositories, and that
-      # prune is host-global -- it deletes every image no running container
-      # holds plus every unused named volume, i.e. other repos' images, not
-      # just ours. On 2026-08-17 it repeatedly destroyed the codex-review
-      # job image on two shared hosts and failed 16 review runs
-      # portfolio-wide (go-xkms#2). Docker cleanup is scoped to this
-      # repository's own resources and happens in the suite's pre-run
-      # `clean-test-containers` step -- see the note at the end of this job
-      # for why there is no end-of-job teardown.
+      # DELIBERATE divergence from ci-template v1: no
+      # `sudo docker system prune -af --volumes`. Our Actions hosts are
+      # SHARED between repositories, and that prune is host-global (go-xkms#2).
+      # `image prune -f` (no -a) removes only dangling images; never widen it
+      # to -a and never add --volumes. `builder prune -af` drops build cache
+      # only, a pure performance resource.
       - name: Free up disk space
+        timeout-minutes: 15
         run: |
-          echo "=== Disk space before cleanup ==="
           df -h
-          # Remove unnecessary tools and packages to free up disk space
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /usr/local/lib/android
           sudo rm -rf /opt/ghc
           sudo rm -rf /opt/hostedtoolcache/CodeQL
-          # This used to be `docker system prune -af --volumes`, which on a
-          # shared runner host deleted the tagged images, stopped containers
-          # and volumes of every OTHER job running at the same time --
-          # breaking their runs to free disk for this one.
-          #
-          # `image prune -f` (no -a) removes only DANGLING images, so it can
-          # never take an image another job is about to run. Do not widen it
-          # to -a, and never add --volumes: both reach into live jobs.
-          #
-          # `builder prune -af` is aggressive on purpose. Build cache is a
-          # pure performance resource -- dropping it can slow a concurrent
-          # job's build but cannot change what that job produces or tests --
-          # and this step exists because the runner does run out of disk.
           docker image prune -f || true
           docker builder prune -af || true
-          echo "=== Disk space after cleanup ==="
           df -h
 
-      - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 10
 
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: ${{ runner.environment != 'self-hosted' }}
-
-      - name: Install dependencies
-        run: go mod download
-
-      # docker/setup-buildx-action@v3 spins up a NEW docker-container-driver
-      # buildkitd (pull moby/buildkit:buildx-stable-1 + boot a container) on
-      # every run -- needed for the multi-platform builds the release/docker
-      # jobs do, but this job's builds are all single-arch --load (make
-      # docker-build and everything make integration-test's docker
-      # compose/buildx sub-targets do), which the runner's already-running
-      # built-in BuildKit (the default `docker` buildx driver) handles
-      # without bootstrapping anything. Runner-log-proven (task 2975): under
-      # load, that bootstrap took 83.9s and then failed outright --
-      # "failed to list workers ... buildkitd.sock: no such file or
-      # directory" -- before make docker-build ever ran. Skipping the setup
-      # step removes that failure mode entirely rather than just retrying it.
-      - name: Build Docker image
-        run: make docker-build
-
-      # Redacted: prints GOPROXY/GOFLAGS/GOMODCACHE/GOPRIVATE, GIT_CONFIG_COUNT,
-      # whether GIT_CONFIG_KEY_0 is set (yes/no, never its value) and which
-      # first-party modules the devcontainer's module cache already holds --
-      # the evidence for where private modules resolve from (go-xkms#1055).
-      - name: Devcontainer module resolution
-        run: make devcontainer-module-env
-        continue-on-error: true
-
-      - name: Run integration tests
-        # XKMS_COMPOSE_SERVER=1 forces the compose xkms-server (grpc/quic/mcp
-        # network listeners) to build and start unconditionally. The default
-        # `auto` mode only starts it when a go-xkms-server:dev image already
-        # exists locally -- a local-dev convenience that never holds on a
-        # fresh runner, so `auto` silently degrades to the in-devcontainer
-        # unix-socket-only fallback (scripts/start-test-xkmsd.sh) and every
-        # grpc/quic/mcp subtest fails with "protocol grpc is not reachable at
-        # xkms-server:9443" (task 3129).
-        run: XKMS_COMPOSE_SERVER=1 make integration-test
-        timeout-minutes: 60
-
-      # Unconditional: the compose stacks are torn down whether the suite
-      # passed, failed, timed out or the job was cancelled. Cleanup used to
-      # exist only on the success path inside the make recipes, so a crashed
-      # or cancelled run left its containers on the host forever and every
-      # later run on that host failed to start with a name conflict.
-      #
-      # Safe to run concurrently with another job's: every stack is namespaced
-      # by repository AND run id (Makefile: COMPOSE_NS / XKMS_IMAGE_TAG), and
-      # image removal is additionally bounded to the image names this harness
-      # builds, so these targets can only ever name this run's own containers,
-      # networks, volumes and image tags.
-      - name: Tear down integration test stacks
-        if: always()
+      # As in ci.yml: mask the forge credentials before any other step.
+      - name: Mask the forge credentials
+        timeout-minutes: 2
         run: |
-          make clean-test-containers || true
-          make devcontainer-clean || true
-          make clean-run-images || true
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887 (as in ci.yml).
+      - name: Mask the LAN addresses
+        timeout-minutes: 2
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        timeout-minutes: 15
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Read the Alpine package index
+        timeout-minutes: 10
+        run: |
+          APK_BASE_IMAGES=$(. scripts/tool-pins.sh && printf '%s' "$GO_IMAGE")
+          export APK_BASE_IMAGES
+          sum=$(scripts/apk-index-sum.sh)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+
+      - name: Name the integration image
+        timeout-minutes: 15
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # A lease on the integration image, as in ci.yml: a created,
+      # never-started container keeps another run's reap step off it.
+      - name: Lease the integration image
+        timeout-minutes: 5
+        run: |
+          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then
+            lease="${CI_STACK_PREFIX}lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+            docker create --name "$lease" "$IT_IMAGE" true >/dev/null && echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
+          fi
+
+      - name: Write the module credential file
+        timeout-minutes: 2
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      # This job's suite group. SUITES is word-split on purpose: one make
+      # target per word.
+      - name: Run integration tests (integration image)
+        timeout-minutes: 150
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: |
+          # shellcheck disable=SC2086
+          make clean-test-containers integration-images $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+
+      # Ruling 888 (as in ci.yml).
+      - name: Check the images carry no private address
+        timeout-minutes: 20
+        if: ${{ !cancelled() && runner.environment != 'github-hosted' }}
+        run: make check-run-images IT_IMAGE="$IT_IMAGE"
 
       - name: Upload integration test results
         if: always() && github.server_url == 'https://github.com'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: integration-test-results
+          name: integration-test-results-${{ matrix.shard }}
           path: |
             *.out
             *.log
             build/test-results/
           retention-days: 7
 
-      # NO end-of-job Docker teardown here, deliberately. Cleanup of this
-      # repository's containers/networks/volumes/images happens at the START
-      # of the suite instead: `make integration-test` depends on
-      # `clean-test-containers`, which under CI runs in `project` scope --
-      # this repo's own compose projects and `go-xkms-*` containers only, no
-      # port sweep, no substring sweep, no prune of any kind.
-      #
-      # An `if: always()` teardown at the end of the job would be
-      # repository-scoped but not RUN-scoped: compose project names,
-      # container names and image tags are fixed, so it could tear down a
-      # second, concurrent run of this repository that was mid-suite: a push
-      # to an open PR triggers both a `push` and a `pull_request` run, and
-      # those carry DIFFERENT refs, so they key into different `concurrency:`
-      # groups and never serialize against each other. (This comment once
-      # claimed Gitea cancels any job carrying a concurrency group even when
-      # the group is unoccupied; that premise was wrong -- a workflow-level
-      # `concurrency:` block cancels only a SUPERSEDED head on the same ref,
-      # exactly as designed, see ci.yml and #392/#394. The conclusion that no
-      # cross-event serialization exists still holds, for the correct reason.)
-      # Per-run isolation (run-id-derived project names, tags and ports) plus
-      # the job-scoped teardown it would make safe are tracked in #15 for the
-      # owner to approve.
-      #
-      # What this job leaves behind is therefore bounded by the next run's
-      # pre-suite cleanup rather than reclaimed immediately -- an acceptable
-      # trade against deleting a sibling run's or another repository's
-      # resources. Daemon-level image/build-cache GC stays a host concern.
+      # Tear down as ci.yml does. Every stack is namespaced by this shard's
+      # IT_PROJECT (run id, attempt and shard), so these steps name only this
+      # job's own containers, networks, volumes and image tags.
+      - name: Tear down
+        timeout-minutes: 10
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          GO_QUICRAFT_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
+          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
+
+      - name: Tear down the integration stacks
+        timeout-minutes: 15
+        if: always()
+        run: make clean-test-containers IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" CLEAN_RUN_IMAGES=1
+
+      - name: Tear down the devcontainer
+        timeout-minutes: 10
+        if: always()
+        run: make devcontainer-clean IT_PROJECT="$IT_PROJECT"
 
   # xkey/pkg/pkcs11's unit suite, on the nightly cadence rather than on every
   # PR (#147). It is pure Go over the IPC transport and needs nothing from the
@@ -364,3 +454,16 @@ jobs:
       packages: read        # main's CI images (ruling 169)
       issues: write         # the `security` issue
     uses: ./.github/workflows/scans.yml
+
+  # v1.14 (ci-template v1.81): the workflow's ONE failure issue, listing the
+  # failed jobs, opened or updated by a failed run and closed by a green one;
+  # never on a pull request.
+  failure-issue:
+    name: Failure issue
+    needs: [trivy, integration-test, xkey-pkcs11-unit, scans]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
