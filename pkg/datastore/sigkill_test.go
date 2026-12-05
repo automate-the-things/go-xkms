@@ -102,55 +102,61 @@ func nodeSIGKILLChild() int {
 		fmt.Fprintln(os.Stderr, "open:", err)
 		return 2
 	}
-	for _, database := range nodeSIGKILLDatabases {
-		pub, _, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "keygen:", err)
-			return 2
-		}
-		if err := nodeSIGKILLPut(ctx, ds, database, pub); err != nil {
-			fmt.Fprintf(os.Stderr, "put %s: %v\n", database, err)
-			return 2
-		}
-		fmt.Printf("acked %s %s\n", database, hex.EncodeToString(pub))
+	// One database per child: the parent kills this process on its single
+	// acknowledgment, so no later write can flush the acknowledged one.
+	database := os.Getenv(nodeSIGKILLDatabaseEnv)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "keygen:", err)
+		return 2
 	}
+	if err := nodeSIGKILLPut(ctx, ds, database, pub); err != nil {
+		fmt.Fprintf(os.Stderr, "put %s: %v\n", database, err)
+		return 2
+	}
+	fmt.Printf("acked %s\n", hex.EncodeToString(pub))
 	select {}
 }
 
+// nodeSIGKILLDatabaseEnv names the one database the child writes.
+const nodeSIGKILLDatabaseEnv = "XKMS_DATASTORE_SIGKILL_DATABASE"
+
 func TestStandaloneNodeSIGKILLKeepsAckedWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "node")
-	want := runNodeSIGKILLChild(t, path)
-
-	ds, err := Open(t.Context(), nodeSIGKILLConfig(path), testLogger())
-	if err != nil {
-		t.Fatalf("reopen standalone datastore after SIGKILL: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := ds.Close(); err != nil {
-			t.Errorf("close datastore: %v", err)
-		}
-	})
-
 	for _, database := range nodeSIGKILLDatabases {
-		got, err := nodeSIGKILLGet(t.Context(), ds, database)
-		if err != nil {
-			t.Errorf("acknowledged write to %s lost after SIGKILL: %v", database, err)
-			continue
-		}
-		if !bytes.Equal(got, want[database]) {
-			t.Errorf("%s value after SIGKILL = %x, want %x", database, got, want[database])
-		}
+		t.Run(database, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "node")
+			want := runNodeSIGKILLChild(t, path, database)
+
+			ds, err := Open(t.Context(), nodeSIGKILLConfig(path), testLogger())
+			if err != nil {
+				t.Fatalf("reopen standalone datastore after SIGKILL: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := ds.Close(); err != nil {
+					t.Errorf("close datastore: %v", err)
+				}
+			})
+
+			got, err := nodeSIGKILLGet(t.Context(), ds, database)
+			if err != nil {
+				t.Fatalf("acknowledged write to %s lost after SIGKILL: %v", database, err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("%s value after SIGKILL = %x, want %x", database, got, want)
+			}
+		})
 	}
 }
 
-// runNodeSIGKILLChild starts the child, waits for an "acked" line per
-// database, kills it with SIGKILL and returns the acknowledged values.
-func runNodeSIGKILLChild(t *testing.T, path string) map[string][]byte {
+// runNodeSIGKILLChild starts a child that writes one database, kills it with
+// SIGKILL on its first "acked" line and returns the acknowledged value.
+func runNodeSIGKILLChild(t *testing.T, path, database string) []byte {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Env = append(os.Environ(),
 		nodeSIGKILLChildEnv+"=1",
 		nodeSIGKILLPathEnv+"="+path,
+		nodeSIGKILLDatabaseEnv+"="+database,
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -162,46 +168,39 @@ func runNodeSIGKILLChild(t *testing.T, path string) map[string][]byte {
 		t.Fatal(err)
 	}
 
-	lines := make(chan string, len(nodeSIGKILLDatabases))
+	lines := make(chan string, 1)
 	go func() {
 		defer close(lines)
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
 			if rest, ok := strings.CutPrefix(sc.Text(), "acked "); ok {
 				lines <- rest
+				return
 			}
 		}
 	}()
 
-	acked := make(map[string][]byte, len(nodeSIGKILLDatabases))
-	deadline := time.After(60 * time.Second)
-	for len(acked) < len(nodeSIGKILLDatabases) {
-		select {
-		case line, ok := <-lines:
-			if !ok {
-				_ = cmd.Wait()
-				t.Fatalf("child exited after %d acks: %s", len(acked), stderr.String())
-			}
-			database, hexValue, found := strings.Cut(line, " ")
-			if !found {
-				t.Fatalf("malformed acked line %q", line)
-			}
-			value, err := hex.DecodeString(hexValue)
-			if err != nil {
-				t.Fatalf("decode acked value for %s: %v", database, err)
-			}
-			acked[database] = value
-		case <-deadline:
-			_ = cmd.Process.Kill()
+	var acked []byte
+	select {
+	case line, ok := <-lines:
+		// Kill first, decode after: nothing may run in the child between
+		// its acknowledgment and the SIGKILL.
+		if !ok {
 			_ = cmd.Wait()
-			t.Fatalf("child acked %d of %d writes within 60s: %s",
-				len(acked), len(nodeSIGKILLDatabases), stderr.String())
+			t.Fatalf("child exited before acknowledging %s: %s", database, stderr.String())
 		}
+		if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatalf("SIGKILL child: %v", err)
+		}
+		_ = cmd.Wait()
+		acked, err = hex.DecodeString(line)
+		if err != nil {
+			t.Fatalf("decode acked value for %s: %v", database, err)
+		}
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("child did not acknowledge %s within 60s: %s", database, stderr.String())
 	}
-
-	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatalf("SIGKILL child: %v", err)
-	}
-	_ = cmd.Wait()
 	return acked
 }

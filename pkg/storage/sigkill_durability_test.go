@@ -84,6 +84,11 @@ func TestStandaloneSIGKILLKeepsAckedKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reopen %s store after SIGKILL: %v", name, err)
 			}
+			t.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					t.Errorf("close reopened %s store: %v", name, err)
+				}
+			})
 			got, err := store.Get(context.Background(), sigkillKeyName)
 			if err != nil {
 				t.Fatalf("acknowledged key lost after SIGKILL (%s): %v", name, err)
