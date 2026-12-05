@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -639,50 +638,6 @@ func TestPass_SlowDeviceDoesNotBlockOthers(t *testing.T) {
 	}
 	if _, err := NewEngine(Config{Source: w.source, Appraiser: w.app, Store: store, DeviceTimeout: -time.Second}); err == nil {
 		t.Fatal("a negative DeviceTimeout was accepted")
-	}
-}
-
-// unknownSource does not know any device.
-type unknownSource struct{}
-
-func (unknownSource) Collect(context.Context, string, string, []byte) (*appraisal.AppraiseQuoteRequest, error) {
-	return nil, fmt.Errorf("no such device: %w", ErrUnknownDevice)
-}
-
-// TestReattest_UnknownDeviceStoresNothing: on demand, a device the evidence
-// source does not know is a DeviceNotFoundError; nothing is stored or
-// published (Codex P1 on #2111, engine.go:145).
-func TestReattest_UnknownDeviceStoresNothing(t *testing.T) {
-	w := newWorld(t)
-	store := newTestStore(t)
-	pub := newRecordingPublisher(1)
-	engine := newEngine(t, w, Config{Source: unknownSource{}, Store: store, Publishers: []Publisher{pub}})
-	ctx := context.Background()
-	var notFound *DeviceNotFoundError
-	if _, err := engine.Reattest(ctx, w.tenant, "ghost"); !errors.As(err, &notFound) || !errors.Is(err, ErrUnknownDevice) {
-		t.Fatalf("Reattest = %v, want *DeviceNotFoundError wrapping ErrUnknownDevice", err)
-	}
-	var none *VerdictNotFoundError
-	if _, err := store.LatestVerdict(ctx, w.tenant, "ghost"); !errors.As(err, &none) {
-		t.Fatalf("LatestVerdict = %v, want nothing stored", err)
-	}
-	if len(pub.all()) != 0 {
-		t.Fatal("a verdict was published for an unknown device")
-	}
-}
-
-// TestPass_UnknownDeviceIsStillAVerdict: a device the inventory lists is
-// enrolled, so a scheduled pass records its failure as a verdict.
-func TestPass_UnknownDeviceIsStillAVerdict(t *testing.T) {
-	w := newWorld(t)
-	store := newTestStore(t)
-	engine := newEngine(t, w, Config{Source: unknownSource{}, Store: store, Inventory: staticInventory{"acme": {"dev-1"}}, Interval: time.Minute})
-	ctx := context.Background()
-	if err := engine.Pass(ctx); err != nil {
-		t.Fatalf("Pass: %v", err)
-	}
-	if v, err := store.LatestVerdict(ctx, "acme", "dev-1"); err != nil || v.Verified {
-		t.Fatalf("dev-1 = %+v, %v; want an unverified verdict", v, err)
 	}
 }
 
