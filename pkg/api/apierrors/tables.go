@@ -361,7 +361,6 @@ func VerdictClassOf(err error) (Class, bool) {
 	var (
 		inputErr    *continuous.InputError
 		notFoundErr *continuous.VerdictNotFoundError
-		deviceErr   *continuous.DeviceNotFoundError
 		storeErr    *continuous.StoreError
 		permErr     *xkms.VerdictPermissionError
 	)
@@ -372,7 +371,7 @@ func VerdictClassOf(err error) (Class, bool) {
 		return ClassPermissionDenied, true
 	case errors.As(err, &inputErr):
 		return ClassInvalidArgument, true
-	case errors.As(err, &notFoundErr), errors.As(err, &deviceErr):
+	case errors.As(err, &notFoundErr):
 		return ClassNotFound, true
 	case errors.As(err, &storeErr):
 		return ClassUnavailable, true
