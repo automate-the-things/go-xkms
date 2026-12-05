@@ -1,4 +1,4 @@
-# scans-template: v1.0.0 (customized) — the scheduled scans on main.
+# scans-template: v1.0.0 (customized) + v1.1.1 issue output — the scheduled scans on main.
 # ci-template v1.42 makes the CI Gate hermetic (owner ruling 742 (1)), so
 # every check that fails on the state of the world rather than on a change
 # runs here, and only here: `make deps-check`, `make security` (gosec,
@@ -43,6 +43,11 @@ on:
   # a night. A called workflow sees the caller's event and ref, so the
   # main-only guards below hold.
   workflow_call:
+    # v1.1.1: the issue this run wrote, for failure-issue.yml.
+    outputs:
+      issue:
+        description: 'the scan or security issue number this run wrote'
+        value: ${{ jobs.security-issue.outputs.issue }}
   workflow_dispatch:
 
 permissions:
@@ -193,6 +198,8 @@ jobs:
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      issue: ${{ steps.security-issue.outputs.number }}   # v1.1.1
     permissions:
       issues: write
     env:
@@ -200,6 +207,7 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - name: Open or comment on the security issue
+        id: security-issue
         if: ${{ needs.scans.result != 'success' || needs.scans.outputs.fired != '' }}
         env:
           FIRED: ${{ needs.scans.outputs.fired }}
@@ -230,6 +238,7 @@ jobs:
             jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
             echo "commented on #$issue"
           fi
+          echo "number=$issue" >> "$GITHUB_OUTPUT"   # v1.1.1
           # Read it back: the label must have stuck.
           gh api "repos/$REPO/issues/$issue" --jq '.labels[].name' | grep -qx "$SCAN_ISSUE_LABEL" ||
             gh api "repos/$REPO/issues/$issue/labels" -f "labels[]=$SCAN_ISSUE_LABEL" >/dev/null
