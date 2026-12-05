@@ -852,17 +852,56 @@ run_script 1 use toolchain "ghcr.io/jeremyhahn/go-xkms-ci-toolchain@$DIGEST" -- 
 stderr_has "is not in this run's registry, $FORGE"
 not_called "docker pull"
 
-start_case "use: a failed pull tries three times, then builds on this runner (DS-9239)"
+start_case "use: a failed pull tries six times, then builds on this runner (DS-9239, DS-11652)"
 run_script 0 use toolchain "$TOOLCHAIN_REPO@$DIGEST" -- "${RUN_TOKEN[@]}" FAKE_PULL_RC=1
-stderr_has "failed (attempt 2 of 3)"
+stderr_has "failed (attempt 5 of 6)"
 stderr_has "cannot pull $TOOLCHAIN_REPO@$DIGEST; building it on this runner"
 called "docker-build-toolchain"
-if [ "$(grep -c '^docker pull ' "$CALL_LOG")" -eq 3 ]; then
-  pass "three pull attempts"
+if [ "$(grep -c '^docker pull ' "$CALL_LOG")" -eq 6 ]; then
+  pass "six pull attempts"
 else
-  fail "$(grep -c '^docker pull ' "$CALL_LOG") pull attempts, want 3"
+  fail "$(grep -c '^docker pull ' "$CALL_LOG") pull attempts, want 6"
 fi
 called "make --no-print-directory docker-build-toolchain"
+
+# DS-11652: with CI_REGISTRY_BACKOFF unset, each wait between pull attempts is
+# a fresh random 30-90 s, so concurrent shards do not retry in lockstep. A
+# fake sleep, on PATH only for these cases, logs the wait instead.
+SLEEP_BIN="$WORK_DIR/sleep-bin"
+mkdir -p "$SLEEP_BIN"
+cat >"$SLEEP_BIN/sleep" <<'FAKE'
+#!/bin/bash
+echo "sleep $*" >>"$FAKE_LOG"
+FAKE
+chmod +x "$SLEEP_BIN/sleep"
+JITTER_ENV=(PATH="$SLEEP_BIN:$FAKE_BIN:/usr/bin:/bin" CI_REGISTRY_BACKOFF=)
+
+# waits_jittered <n>: the call log holds n sleeps, each an integer in [30, 90].
+waits_jittered() {
+  local want=$1 got=0 bad=0 s
+  while read -r _ s; do
+    got=$((got + 1))
+    if ! [[ $s =~ ^[0-9]+$ ]] || [ "$s" -lt 30 ] || [ "$s" -gt 90 ]; then
+      bad=$((bad + 1))
+      fail "wait of '$s' s is not an integer in [30, 90]"
+    fi
+  done < <(grep '^sleep ' "$CALL_LOG")
+  if [ "$got" -eq "$want" ]; then
+    pass "$got waits between attempts"
+  else
+    fail "$got waits between attempts, want $want"
+  fi
+  [ "$bad" -ne 0 ] || pass "every wait is an integer in [30, 90] s"
+}
+
+start_case "use: the waits between failed pulls are jittered 30-90 s (DS-11652)"
+run_script 0 use toolchain "$TOOLCHAIN_REPO@$DIGEST" -- "${RUN_TOKEN[@]}" FAKE_PULL_RC=1 "${JITTER_ENV[@]}"
+stderr_has "failed (attempt 5 of 6)"
+waits_jittered 5
+
+start_case "use: CI_REGISTRY_BACKOFF that is not a number of seconds fails"
+run_script 1 use toolchain "$TOOLCHAIN_REPO@$DIGEST" -- "${RUN_TOKEN[@]}" FAKE_PULL_RC=1 CI_REGISTRY_BACKOFF=-5
+stderr_has "CI_REGISTRY_BACKOFF is not a number of seconds"
 
 start_case "use: no reference on a pull request builds locally, with no push, held by image ID"
 run_script 0 use it "" -- "${RUN_TOKEN[@]}"
@@ -1162,6 +1201,18 @@ stdout_is ""
 start_case "handoff use: gives up when the reference keeps disappearing"
 run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always
 stderr_has "cannot pull and tag $HANDOFF_REF"
+stderr_has "failed (attempt 5 of 6)"
+stderr_has "after 6 attempts"
+if [ "$(grep -c "^docker pull --quiet $HANDOFF_REF\$" "$CALL_LOG")" -eq 6 ]; then
+  pass "six pull attempts"
+else
+  fail "pulled $(grep -c "^docker pull" "$CALL_LOG") time(s), want 6"
+fi
+
+start_case "handoff use: the waits between failed pulls are jittered 30-90 s (DS-11652)"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always "${JITTER_ENV[@]}"
+stderr_has "cannot pull and tag $HANDOFF_REF"
+waits_jittered 5
 
 start_case "an unknown command"
 run_script 1 push toolchain
