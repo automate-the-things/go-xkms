@@ -94,6 +94,36 @@ func mqSkip(name string) string {
 	return " && !contains(needs.preflight.outputs.mq_skip, '," + name + ",')"
 }
 
+// failureIssueJob is the ci-template v1.81 job that reports a failed
+// schedule run: a reusable-workflow caller of failureIssueWorkflow that
+// needs every job, CI Gate included, so it runs after the gate and cannot be
+// in the gate's needs or have a check line there.
+const failureIssueJob = "failure-issue"
+
+// failureIssueWorkflow is the workflow failureIssueJob calls (failure-issue.yml
+// v1, shipped with ci-template v1.81).
+const failureIssueWorkflow = "./.github/workflows/failure-issue.yml"
+
+// localWorkflowPrefix starts the `uses:` of a job that calls a reusable
+// workflow of this repository.
+const localWorkflowPrefix = "./.github/workflows/"
+
+// reportsAfterGate reports whether name is the ci-template v1.81
+// failure-issue job: named failureIssueJob, calling failureIssueWorkflow, and
+// needing the gate. Only that job is exempt from the gate's needs and check
+// lines; any other job, or a failure-issue job of another shape, is not.
+func reportsAfterGate(name string, j job) bool {
+	return name == failureIssueJob && j.Uses == failureIssueWorkflow && slices.Contains(j.Needs, gateJob)
+}
+
+// callsLocalWorkflow reports whether j is a reusable-workflow caller of a
+// workflow in this repository. GitHub refuses timeout-minutes (and runs-on)
+// on a `uses:` job (ci-template v1.81's failure-issue job is one); the bound
+// belongs to the called workflow's own jobs, which TestCIJobsAreBounded reads.
+func callsLocalWorkflow(j job) bool {
+	return strings.HasPrefix(j.Uses, localWorkflowPrefix)
+}
+
 // gateLine matches one `check <job> "${{ needs.<job>.result }}" <tier>` line
 // of CI Gate's script.
 var gateLine = regexp.MustCompile(
@@ -113,6 +143,7 @@ type job struct {
 	If             string    `yaml:"if"`
 	Needs          needsList `yaml:"needs"`
 	TimeoutMinutes int       `yaml:"timeout-minutes"`
+	Uses           string    `yaml:"uses"`
 	Steps          []struct {
 		If  string            `yaml:"if"`
 		Env map[string]string `yaml:"env"`
@@ -230,7 +261,10 @@ func tierProblems(wf workflow) []string {
 
 	names := make([]string, 0, len(wf.Jobs))
 	for name := range wf.Jobs {
-		if name != gateJob {
+		// ci-template v1.81: the failure-issue job needs the gate, so it
+		// reports after it and is neither in its needs nor checked by it
+		// (checked below).
+		if name != gateJob && !reportsAfterGate(name, wf.Jobs[name]) {
 			names = append(names, name)
 		}
 	}
@@ -302,13 +336,16 @@ func tierProblems(wf workflow) []string {
 	}
 
 	for name := range tiers {
-		if _, ok := wf.Jobs[name]; !ok || name == gateJob {
+		if j, ok := wf.Jobs[name]; !ok || name == gateJob || reportsAfterGate(name, j) {
 			problems = append(problems, fmt.Sprintf("CI Gate checks %s, which is not a gated job", name))
 		}
 	}
 	for _, need := range gate.Needs {
-		if _, ok := wf.Jobs[need]; !ok {
+		j, ok := wf.Jobs[need]
+		if !ok {
 			problems = append(problems, fmt.Sprintf("%s needs %s, which is not a job", gateJob, need))
+		} else if reportsAfterGate(need, j) {
+			problems = append(problems, fmt.Sprintf("%s needs %s, which needs it", gateJob, need))
 		}
 	}
 	return problems
@@ -331,9 +368,10 @@ var untimedJobs = map[string]bool{
 const releasabilityRef = "$RELEASABILITY_TEST"
 
 // boundProblems reports every job without a timeout-minutes, other than
-// untimedJobs, and every go test invocation without a -timeout (#1587): an
-// unbounded job or test binary hangs until the runner's implicit limit
-// instead of failing. A line naming releasabilityRef is read with the
+// untimedJobs and callers of a local reusable workflow (callsLocalWorkflow,
+// ci-template v1.81), and every go test invocation without a -timeout
+// (#1587): an unbounded job or test binary hangs until the runner's implicit
+// limit instead of failing. A line naming releasabilityRef is read with the
 // workflow's value in its place, and skipped when that value is empty.
 func boundProblems(wf workflow) []string {
 	releasability := wf.Env["RELEASABILITY_TEST"]
@@ -346,7 +384,7 @@ func boundProblems(wf workflow) []string {
 	var problems []string
 	for _, name := range names {
 		j := wf.Jobs[name]
-		if j.TimeoutMinutes <= 0 && !untimedJobs[name] {
+		if j.TimeoutMinutes <= 0 && !untimedJobs[name] && !callsLocalWorkflow(j) {
 			problems = append(problems, fmt.Sprintf("%s has no timeout-minutes", name))
 		}
 		for _, step := range j.Steps {
@@ -443,6 +481,12 @@ jobs:
           check lint-gates "${{ needs.lint-gates.result }}" scoped
           check gitleaks "${{ needs.gitleaks.result }}" diff   # v1.80
           check preflight "${{ needs.preflight.result }}" pr
+  failure-issue:
+    needs: [lint, build, race, soak, lint-gates, gitleaks, preflight, ci-gate]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
 `
 
 func TestCIGateTiersCatchEachMismatch(t *testing.T) {
@@ -494,6 +538,13 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"CI_FULL_TIER drifts from the full tier", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request' &&", "CI_FULL_TIER: ${{ (github.event_name == 'push' &&", "env.CI_FULL_TIER is"},
 		{"CI_FULL_TIER takes a dispatch off main", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'))", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request')", "env.CI_FULL_TIER is"},
 		{"NIGHTLY drifts from the nightly if", "NIGHTLY: ${{ github.event_name == 'schedule' || ", "NIGHTLY: ${{ ", "CI Gate NIGHTLY is"},
+		// ci-template v1.81: only the failure-issue caller that needs the
+		// gate reports after it.
+		{"failure-issue checked by the gate", "          check preflight \"${{ needs.preflight.result }}\" pr\n", "          check preflight \"${{ needs.preflight.result }}\" pr\n          check failure-issue \"${{ needs.failure-issue.result }}\" pr\n", "CI Gate checks failure-issue, which is not a gated job"},
+		{"gate needs failure-issue", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight, failure-issue]", "ci-gate needs failure-issue, which needs it"},
+		{"failure-issue that does not need the gate", "preflight, ci-gate]", "preflight]", "failure-issue is not in ci-gate needs"},
+		{"failure-issue that runs steps", "    uses: ./.github/workflows/failure-issue.yml\n", "    runs-on: x\n", "failure-issue is not in ci-gate needs"},
+		{"failure-issue that calls another workflow", "uses: ./.github/workflows/failure-issue.yml", "uses: ./.github/workflows/scans.yml", "failure-issue is not in ci-gate needs"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -526,8 +577,28 @@ func TestCIJobsAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
-	for _, p := range boundProblems(parseWorkflow(t, data)) {
+	wf := parseWorkflow(t, data)
+	for _, p := range boundProblems(wf) {
 		t.Error(p)
+	}
+	// A caller of a local reusable workflow carries no timeout-minutes
+	// (ci-template v1.81's failure-issue job), so the called workflow's own
+	// jobs must be bounded.
+	called := map[string]bool{}
+	for _, j := range wf.Jobs {
+		if callsLocalWorkflow(j) {
+			called[j.Uses] = true
+		}
+	}
+	for uses := range called {
+		path := "../../" + strings.TrimPrefix(uses, "./")
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		for _, p := range boundProblems(parseWorkflow(t, b)) {
+			t.Errorf("%s: %s", path, p)
+		}
 	}
 }
 
@@ -541,6 +612,10 @@ func TestCIBoundsCatchEachMissingBound(t *testing.T) {
 		{"none", "", "", ""},
 		{"job without timeout-minutes", "    timeout-minutes: 30\n", "", "race has no timeout-minutes"},
 		{"template job without timeout-minutes is exempt", "    timeout-minutes: 5\n", "", ""},
+		// ci-template v1.81: a `uses:` job cannot carry timeout-minutes; a
+		// job that runs steps can.
+		{"failure-issue that runs steps without timeout-minutes", "    uses: ./.github/workflows/failure-issue.yml\n", "    runs-on: x\n", "failure-issue has no timeout-minutes"},
+		{"caller of a remote workflow without timeout-minutes", "uses: ./.github/workflows/failure-issue.yml", "uses: example/repo/.github/workflows/x.yml@v1", "failure-issue has no timeout-minutes"},
 		{"go test without -timeout", "go test -timeout 15m ./...", "go test ./...", "build runs go test without -timeout"},
 		{"releasability test set without -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "./test/releasability/..."`, "build runs go test without -timeout"},
 		{"releasability test set with -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "-timeout 5m ./test/releasability/..."`, ""},
