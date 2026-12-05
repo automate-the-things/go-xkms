@@ -550,6 +550,23 @@ type AuthenticatorParams struct {
 	// QRDBClient, when set, contributes an mTLS authenticator resolving
 	// client certificates against the qrdb identity plane.
 	QRDBClient *qrdbsdk.Client
+
+	// CallContext binds the JWT authenticator's pre-authentication user-record lookups; nil uses the caller's context.
+	CallContext CallContextFunc
+}
+
+// boundUserRecords runs each user-record lookup on the context bind derives.
+type boundUserRecords struct {
+	inner auth.UserRecordLookup
+	bind  CallContextFunc
+}
+
+func (b boundUserRecords) LookupUserRecord(ctx context.Context, tenantID, username string) (*auth.UserRecord, error) {
+	c, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.LookupUserRecord(c, tenantID, username)
 }
 
 // AuthenticatorBuildError reports a session authenticator construction
@@ -581,11 +598,19 @@ func BuildAuthenticator(p AuthenticatorParams) (auth.Authenticator, error) {
 	var chain []auth.Authenticator
 
 	if p.TokenIssuer != nil {
+		var users auth.UserRecordLookup
+		if p.QRDBClient != nil {
+			users = auth.UserClientRecords(p.QRDBClient.Users())
+			if p.CallContext != nil {
+				users = boundUserRecords{inner: users, bind: p.CallContext}
+			}
+		}
 		jwtAuth, err := auth.NewJWTAuthenticator(&auth.JWTConfig{
 			PublicKey:  p.TokenIssuer.PublicKey(),
 			Issuer:     p.TokenIssuer.IssuerName(),
 			Audience:   p.TokenIssuer.Audience(),
 			HeaderName: "Authorization",
+			Users:      users,
 		})
 		if err != nil {
 			return nil, &AuthenticatorBuildError{Err: err}
@@ -865,6 +890,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 	authenticator, authErr := BuildAuthenticator(AuthenticatorParams{
 		TokenIssuer: cfg.TokenIssuer,
 		QRDBClient:  hc.QRDBClient,
+		CallContext: CallContextFunc(hc.ServiceCallContext),
 	})
 	if authErr != nil {
 		return nil, authErr

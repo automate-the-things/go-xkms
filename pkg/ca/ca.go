@@ -71,9 +71,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -82,6 +85,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -90,6 +94,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -98,6 +103,7 @@ import (
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // Params contains the parameters for creating a new CA instance.
@@ -146,7 +152,7 @@ type Params struct {
 	// and tpm_enrollment.go. If nil, features that require an object store
 	// return ErrObjectStoreRequired when invoked.
 	// Optional.
-	ObjectStore qrdbsdk.Storage
+	ObjectStore qrdbstorage.Storage
 
 	// RevocationStore durably persists certificate revocations and the
 	// derived CRL artifact in the datastore so both survive restarts and
@@ -204,6 +210,11 @@ type Params struct {
 	// audit logging for the CA entirely (opt-in wiring) and is not itself a
 	// failure. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+
+	// TransparencyLog, when set, receives a cert-issued entry for every
+	// issued certificate and a revoked entry for every revocation
+	// (docs/SPEC.md, transparency-log). Nil appends nothing.
+	TransparencyLog tlog.Appender
 }
 
 // Validate checks that all required parameters are present.
@@ -272,7 +283,7 @@ type CA struct {
 	// objectStore is the optional blob store for cross-signed certs, AIA
 	// trust-chain cache, and attestation evidence. May be nil; features that
 	// require it return ErrObjectStoreRequired in that case.
-	objectStore qrdbsdk.Storage
+	objectStore qrdbstorage.Storage
 
 	// revocationStore durably persists revocation records and the derived CRL
 	// artifact in the datastore so both survive restarts (and replicate under
@@ -280,6 +291,14 @@ type CA struct {
 	// nil RevocationStore. There is no fallback to objectStore or to
 	// in-memory-only tracking.
 	revocationStore storage.Backend
+	// revocationLogMu serialises completion of pending revocation-log appends.
+	revocationLogMu sync.Mutex
+	// revocationLogAppended holds the claims this CA appended but has not cleared yet.
+	revocationLogAppended map[string]struct{}
+	// deferredIssuanceMu serialises writing and flushing deferred issuance entries.
+	deferredIssuanceMu sync.Mutex
+	// deferredIssuanceFlushed is set once this process found the deferred issuance backlog empty.
+	deferredIssuanceFlushed atomic.Bool
 
 	// Serial number generator
 	serialGen SerialGenerator
@@ -315,6 +334,10 @@ type CA struct {
 	// auditLogger records CA lifecycle events (see Params.AuditLogger and
 	// pkg/ca/audit.go). nil disables audit logging for this CA instance.
 	auditLogger qrdbsdk.NodeAuditLogger
+
+	// transparencyLog receives the CA's transparency-log entries (see
+	// Params.TransparencyLog); nil appends nothing.
+	transparencyLog tlog.Appender
 
 	// secondaryKeyErr records the error from the most recent
 	// initSecondaryKeys call during Init, or nil if every secondary key
@@ -562,6 +585,7 @@ func New(params *Params) (TrustedCA, error) {
 		revocationStore: params.RevocationStore,
 		revocations:     make(map[string]*RevocationInfo),
 		auditLogger:     params.AuditLogger,
+		transparencyLog: params.TransparencyLog,
 	}
 
 	// Set up serial generator (use memory storage if not provided)
@@ -609,7 +633,7 @@ type MultiIdentityParams struct {
 	// ObjectStore provides blob storage for cross-signed certificates, AIA
 	// trust-chain cache, and attestation evidence.
 	// Optional. If nil, features that require it return ErrObjectStoreRequired.
-	ObjectStore qrdbsdk.Storage
+	ObjectStore qrdbstorage.Storage
 
 	// RevocationStore durably persists certificate revocations and the
 	// derived CRL artifact in the datastore so both survive restarts.
@@ -626,6 +650,11 @@ type MultiIdentityParams struct {
 	// AuditLogger records CA lifecycle events. See Params.AuditLogger.
 	// Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+
+	// TransparencyLog, when set, receives a cert-issued entry for every
+	// issued certificate and a revoked entry for every revocation
+	// (docs/SPEC.md, transparency-log). Nil appends nothing.
+	TransparencyLog tlog.Appender
 }
 
 // NewFromMultiIdentityConfig creates a new CA from a MultiIdentityCAConfig.
@@ -691,6 +720,7 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 		BackendForStore:    mp.BackendForStore,
 		RequireKeyPassword: mp.Config.RequireKeyPassword,
 		AuditLogger:        mp.AuditLogger,
+		TransparencyLog:    mp.TransparencyLog,
 	})
 }
 
@@ -750,6 +780,7 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		revocationStore: mp.RevocationStore,
 		revocations:     make(map[string]*RevocationInfo),
 		auditLogger:     mp.AuditLogger,
+		transparencyLog: mp.TransparencyLog,
 	}
 	if mp.SerialGen != nil {
 		instance.serialGen = mp.SerialGen
@@ -768,7 +799,7 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 // Used by CA-adjacent features (cross-signing, AIA cache, attestation
 // evidence, CRL snapshots) that need blob storage beyond the CN-keyed
 // CertStore. Callers should check for nil and surface ErrObjectStoreRequired.
-func (ca *CA) ObjectStore() qrdbsdk.Storage {
+func (ca *CA) ObjectStore() qrdbstorage.Storage {
 	return ca.objectStore
 }
 
@@ -1565,7 +1596,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	}
 
 	ca.rootCert = cert
-	return nil
+	return ca.recordCAIssued(ctx, cert)
 }
 
 // createIntermediateCertificates generates intermediate CA certificates.
@@ -1747,7 +1778,9 @@ func (ca *CA) createSingleIntermediateCertificate(
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create intermediate certificate", Err: err}
 	}
-
+	if err := ca.recordCAIssued(ctx, cert); err != nil {
+		return nil, err
+	}
 	return cert, nil
 }
 
@@ -2256,6 +2289,20 @@ func (ca *CA) issueSignedSpec(
 		return cert, nil
 	}
 
+	// Every issued certificate is appended to the issuance transparency
+	// log (docs/SPEC.md, transparency-log); a failed append fails the
+	// issuance with an *tlog.AppendError. The append comes before the
+	// certificate is stored, so a failed append commits nothing and a retry
+	// of the same common name issues afresh instead of finding a stored
+	// certificate that was never logged.
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
+		return nil, err
+	}
+
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
@@ -2276,6 +2323,96 @@ func (ca *CA) issueSignedSpec(
 	}
 
 	return cert, nil
+}
+
+// recordIssued appends a cert-issued entry for cert to the issuance
+// transparency log; every issuance path calls it with its final certificate.
+func (ca *CA) recordIssued(ctx context.Context, cert *x509.Certificate, profile, tenantID string) error {
+	if err := ca.flushDeferredIssuance(ctx); err != nil {
+		return err
+	}
+	return tlog.AppendEntry(ctx, ca.transparencyLog, issuedEntry(cert, profile, tenantID))
+}
+
+// issuedEntry is the cert-issued log entry for cert.
+func issuedEntry(cert *x509.Certificate, profile, tenantID string) tlog.CertIssued {
+	sum := sha256.Sum256(cert.Raw)
+	return tlog.CertIssued{
+		SHA256:  hex.EncodeToString(sum[:]),
+		Serial:  cert.SerialNumber.Text(16),
+		Profile: profile,
+		Tenant:  tenantID,
+	}
+}
+
+// deferredIssuanceKeyPrefix keys the CA-certificate issuance entries waiting for the log.
+const deferredIssuanceKeyPrefix = "tlog-deferred/issuance/"
+
+// recordCAIssued appends the issuance of a CA certificate made while the CA
+// initializes; when the log cannot append yet, the entry is stored and appended
+// before the next issuance.
+func (ca *CA) recordCAIssued(ctx context.Context, cert *x509.Certificate) error {
+	if ca.transparencyLog == nil {
+		return nil
+	}
+	entry := issuedEntry(cert, ProfileNameCA, "")
+	if err := ca.flushDeferredIssuance(ctx); err == nil {
+		if err = tlog.AppendEntry(ctx, ca.transparencyLog, entry); err == nil {
+			return nil
+		}
+	}
+	buf, err := json.Marshal(entry)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: marshal deferred issuance entry", Err: err}
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	seq := ca.now().UTC().Format("20060102T150405.000000000Z")
+	if err := ca.revocationStore.Put(ctx, deferredIssuanceKeyPrefix+seq+"-"+entry.Serial, buf); err != nil {
+		return &errs.Wrapped{Msg: "ca: persist deferred issuance entry", Err: err}
+	}
+	ca.deferredIssuanceFlushed.Store(false)
+	return nil
+}
+
+// flushDeferredIssuance appends the stored deferred issuance entries in order,
+// deleting each once appended; it scans the store once per process after the
+// backlog is empty.
+func (ca *CA) flushDeferredIssuance(ctx context.Context) error {
+	if ca.transparencyLog == nil || ca.revocationStore == nil || ca.deferredIssuanceFlushed.Load() {
+		return nil
+	}
+	ca.deferredIssuanceMu.Lock()
+	defer ca.deferredIssuanceMu.Unlock()
+	if ca.deferredIssuanceFlushed.Load() {
+		return nil
+	}
+	type pending struct {
+		key   string
+		entry tlog.CertIssued
+	}
+	var backlog []pending
+	if err := ca.revocationStore.Scan(ctx, deferredIssuanceKeyPrefix, func(key string, value []byte) error {
+		var e tlog.CertIssued
+		if err := json.Unmarshal(value, &e); err != nil {
+			return &errs.Wrapped{Msg: "ca: decode deferred issuance entry " + key, Err: err}
+		}
+		backlog = append(backlog, pending{key: key, entry: e})
+		return nil
+	}); err != nil {
+		return &errs.Wrapped{Msg: "ca: scan deferred issuance entries", Err: err}
+	}
+	sort.Slice(backlog, func(i, j int) bool { return backlog[i].key < backlog[j].key })
+	for _, p := range backlog {
+		if err := tlog.AppendEntry(ctx, ca.transparencyLog, p.entry); err != nil {
+			return err
+		}
+		if err := ca.revocationStore.Delete(ctx, p.key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Wrapped{Msg: "ca: delete deferred issuance entry", Err: err}
+		}
+	}
+	ca.deferredIssuanceFlushed.Store(true)
+	return nil
 }
 
 // =============================================================================

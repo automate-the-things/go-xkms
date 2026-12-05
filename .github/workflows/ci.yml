@@ -3842,7 +3842,7 @@ jobs:
               exit 1
             fi
             rm -f "$probe"
-            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
             go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
             go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
             (cd xkey && go build -tags="$TAGS" -o ../build/xkey ./cmd/xkey)
@@ -3884,7 +3884,7 @@ jobs:
             exit 1
           fi
           rm -f "$probe"
-          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
           go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
           go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
           (cd xkey && go build -tags="$TAGS" -o ../build/xkey ./cmd/xkey)
@@ -4439,7 +4439,7 @@ jobs:
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
             export TFWSIM_DIR=/src/build/agsim
             make agsim
-            tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+            tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost,qrdb_vlog
             pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
             [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
             GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
@@ -4475,7 +4475,7 @@ jobs:
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
           export TFWSIM_DIR="$GITHUB_WORKSPACE/build/agsim"
           make agsim
-          tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+          tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost,qrdb_vlog
           pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
           [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
           # shellcheck disable=SC2086

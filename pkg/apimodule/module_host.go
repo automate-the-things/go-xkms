@@ -219,6 +219,9 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	if m.resolveTenantStores != nil {
 		deps.TenantStores = m.resolveTenantStores()
 	}
+	if m.resolveNodeCredentials != nil {
+		deps.NodeCredentials = m.resolveNodeCredentials()
+	}
 
 	// Build fails only for a nil Service, which the callers have already
 	// excluded; every feature failure is recorded in Stores.Disabled.

@@ -42,6 +42,8 @@ type JWTAuthenticator struct {
 	audience []string
 	// headerName is the HTTP header containing the token (default: "Authorization")
 	headerName string
+	// users resolves a subject's go-qrdb user record, the source of its roles
+	users UserRecordLookup
 }
 
 // JWTConfig configures the JWT authenticator.
@@ -54,6 +56,9 @@ type JWTConfig struct {
 	Audience []string
 	// HeaderName is the HTTP header name (default: "Authorization")
 	HeaderName string
+	// Users binds each token subject to its go-qrdb user record, the only
+	// source of the identity's roles.
+	Users UserRecordLookup
 }
 
 // NewJWTAuthenticator creates a new JWT authenticator.
@@ -81,6 +86,7 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 		issuer:       config.Issuer,
 		audience:     config.Audience,
 		headerName:   headerName,
+		users:        config.Users,
 	}, nil
 }
 
@@ -228,10 +234,6 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		Metadata: make(map[string]string),
 	}
 
-	// Extract roles. Prefer the multi-role "roles" claim; fall back to a
-	// single-role "role" claim for OAuth2 deployments that emit one role.
-	identity.Roles = extractRolesClaim(claims)
-
 	// Extract username if present
 	if username, ok := claims["username"].(string); ok {
 		identity.Metadata["username"] = username
@@ -261,7 +263,25 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata["attest_level"] = level
 	}
 
+	// The subject kind decides how bindUserRecord checks the user record's identity.
+	if kind, present := claims[SubjectKindMetadataKey]; present {
+		k, _ := kind.(string)
+		if k != SubjectKindUsername && k != SubjectKindUserHandle {
+			return nil, &errs.Message{Msg: "invalid sub_kind claim"}
+		}
+		identity.Metadata[SubjectKindMetadataKey] = k
+	}
+
+	if err := a.bindUserRecord(identity); err != nil {
+		return nil, err
+	}
 	return identity, nil
+}
+
+// bindUserRecord sets identity's roles from the go-qrdb user record its
+// username (or, without one, its subject) names; no record means no role.
+func (a *JWTAuthenticator) bindUserRecord(identity *Identity) error {
+	return bindToUserRecord(context.Background(), a.users, identity)
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

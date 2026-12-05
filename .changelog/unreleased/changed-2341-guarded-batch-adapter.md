@@ -1,0 +1,1 @@
+- The seal barrier adapter now passes go-qrdb's guarded multi-key batch (`PutAllIfAllUnchanged`) to storage backends with the new optional `storage.GuardedBatcher` capability (the in-memory engine backend, the prefix wrapper and the qrdb KV store backend). Backends without it are refused with `GuardedBatchUnsupportedError` and never written one key at a time.

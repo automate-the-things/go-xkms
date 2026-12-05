@@ -113,6 +113,14 @@ func (m *restMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.L
 	return m.listUsers(ctx, req)
 }
 
+func (m *restMockUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (m *restMockUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (m *restMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
 }
@@ -186,6 +194,10 @@ func (m *restMockRoleClient) ListPermissions(ctx context.Context) (*qrdbtranspor
 // this mock reports the verb as unused exactly as its other unexercised methods
 // do. The convergence itself is go-qrdb's, served by its transports.
 func (m *restMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
+	return nil, errRestMockUnused
+}
+
+func (m *restMockRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
 	return nil, errRestMockUnused
 }
 

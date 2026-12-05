@@ -33,7 +33,7 @@ func newSecretKey(t *testing.T) *secretKey {
 	s := &secretKey{}
 	var err error
 	for _, e := range []**enclave.MemoryEnclave{&s.key, &s.exact, &s.swapped} {
-		if *e, err = enclave.NewMemoryEnclaveSized(derivedKeySize); err != nil {
+		if *e, err = enclave.NewMemorySized(derivedKeySize); err != nil {
 			t.Fatalf("NewMemoryEnclaveSized: %v", err)
 		}
 	}

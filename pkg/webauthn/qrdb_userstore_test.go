@@ -193,6 +193,14 @@ func (f *fakeUserClient) ListUsers(ctx context.Context, req *qrdbtransport.ListU
 	return nil, errors.New("not implemented in stub")
 }
 
+func (f *fakeUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (f *fakeUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (f *fakeUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }

@@ -18,11 +18,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 )
 
 // go-xkms's qrdb ServiceModule surface, re-exported so downstream hosts
 // (go-quicbaas, go-trusted-platform) that embed a qrdb node can register the
-// xkms hardware crypto + identity plane via qrdbsdk.WithModule without
+// xkms hardware crypto + identity plane via qrdbserver.WithModule without
 // importing go-xkms/pkg. The stack-wide convention is one module per provider
 // project, named after the project; xkms's registers as ModuleName ("xkms").
 
@@ -190,8 +191,8 @@ const ServiceModuleHostStoragePrefix = apimodule.HostStoragePrefix
 type ServiceModuleBarrierRegistryResolver = apimodule.BarrierRegistryResolver
 
 // WithServiceModuleBarrierRegistry supplies the host's tenant barrier
-// registry: it backs the "barrier" credential strategy and
-// WithServiceModuleBarrierRoutes.
+// registry: it backs the "barrier" credential strategy (together with
+// WithServiceModuleNodeCredentials) and WithServiceModuleBarrierRoutes.
 var WithServiceModuleBarrierRegistry = apimodule.WithBarrierRegistry
 
 // ServiceModuleTenantStoresResolver returns the host's per-tenant store
@@ -218,9 +219,21 @@ var WithServiceModulePlatformSealer = apimodule.WithPlatformSealer
 
 // WithServiceModuleCredentialStrategy selects the backend credential
 // service's seal strategy: "manual" (default), "barrier" (needs
-// WithServiceModuleBarrierRegistry) or a platform strategy (needs
-// WithServiceModulePlatformSealer).
+// WithServiceModuleBarrierRegistry and WithServiceModuleNodeCredentials) or
+// a platform strategy (needs WithServiceModulePlatformSealer).
 var WithServiceModuleCredentialStrategy = apimodule.WithCredentialStrategy
+
+// ServiceModuleNodeCredentials is the host qrdb node's credential service
+// the "barrier" credential strategy reads and writes through.
+type ServiceModuleNodeCredentials = credentials.NodeCredentials
+
+// ServiceModuleNodeCredentialsResolver returns the host qrdb node's
+// credential service, or nil when the host has none.
+type ServiceModuleNodeCredentialsResolver = apimodule.NodeCredentialsResolver
+
+// WithServiceModuleNodeCredentials supplies the host qrdb node's credential
+// service, which the "barrier" credential strategy requires.
+var WithServiceModuleNodeCredentials = apimodule.WithNodeCredentials
 
 // WithServiceModuleCA enables the Certificate Authority from a
 // TrustedCAMultiIdentityConfig; each CA key lives in the XKMSService
