@@ -171,7 +171,10 @@ func signingKeyFixture(t *testing.T) *releasesigningtest.Fixture {
 // generateAppKey makes the tenant key a binding names and returns its public key.
 func generateAppKey(t *testing.T, f *releasesigningtest.Fixture) crypto.PublicKey {
 	t.Helper()
-	resp, err := f.Service.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	// Generated as the key's own tenant, as releasesigningtest.New does: a
+	// caller with no identity is the system tenant and may not name another
+	// tenant's key.
+	resp, err := f.Service.GenerateKey(releasesigningtest.Context(releasesigningtest.Tenant), &transport.GenerateKeyRequest{
 		KeyID: signingKeyAppKey, Backend: "software", KeyType: "signing",
 		Algorithm: "ecdsa", Curve: "P-256", TenantID: releasesigningtest.Tenant,
 	})
