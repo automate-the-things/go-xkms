@@ -2037,12 +2037,19 @@ integration-test: XKMS_SERVER_UP_BUILD :=
 integration-test: SUITE_BUILD :=
 
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
-INTEGRATION_SHARDS := 1 2 3 4 5
-integration-test-shard-1: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-2: clean-test-containers integration-images integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-4: clean-test-containers integration-images integration-test-api-all
-integration-test-shard-5: clean-test-containers integration-images integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+# The integration-images job builds the images once per run and hands them
+# over; each shard pulls them (integration-images-pull) instead of building
+# them (#2525). The eight shards are balanced by measured suite time, with
+# challenges alone and bootstrap first in its shard (ruling 981).
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-all
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2053,6 +2060,12 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
+integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-6: SUITE_BUILD :=
+integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -3093,6 +3106,28 @@ integration-images:
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
 	$(API_COMPOSE) build
+
+# The images integration-images built for this run, one <repository>:<tag> per
+# line: the integration-images CI job hands these to the shards (#2525).
+.PHONY: integration-images-list
+## integration-images-list: Print the images of this run's tag (what integration-images built)
+integration-images-list:
+	@$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done
+
+# A shard loads the images the integration-images CI job handed over: each
+# <image>=<digest ref> of INTEGRATION_IMAGE_REFS is pulled and tagged with this
+# run's XKMS_IMAGE_TAG. With none (a local run, or a run that could not
+# publish), it builds them itself, as integration-test does.
+INTEGRATION_IMAGE_REFS ?=
+.PHONY: integration-images-pull
+## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
+integration-images-pull:
+	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
+		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS); \
+	else \
+		echo "$(YELLOW)No handed-over images; building them (integration-images)$(RESET)"; \
+		$(MAKE) --no-print-directory integration-images; \
+	fi
 
 .PHONY: integration-gocache
 ## integration-gocache: Create the Go build cache volume the suite containers share
