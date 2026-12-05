@@ -166,7 +166,7 @@ func TestService_UpdateBranchFromReferenceValues(t *testing.T) {
 	require.Error(t, err, "an image the CoRIM does not register stays refused")
 
 	boot(t, f.tpm.Transport(), registeredImage[:])
-	captured, err := f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	captured, err := f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	assert.Nil(t, captured.Branches[1].Reference, "a live capture drops the reference")
 }
