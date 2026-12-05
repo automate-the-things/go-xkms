@@ -1613,14 +1613,13 @@ func (s *TenantAwareAdminService) SetAuthorizer(authorizer *auth.Authorizer) {
 }
 
 // platformGrantContext returns the context CreateTenantRole creates the role
-// in. go-qrdb checks a grant in the target tenant, where a platform
-// (system-tenant) caller's roles do not resolve. So for a platform caller
-// naming another tenant, every requested permission is first authorised
-// against the caller's system-tenant roles; only when all pass is the role
-// created as system work, with no caller identity, which qrdb's grant check
-// admits. A refusal unwraps to ErrForbidden. Every other caller, a
-// permission that does not parse, or a service with no enforcing authorizer
-// keeps ctx unchanged, so qrdb's own grant check still applies.
+// in. For a platform (system-tenant) caller naming another tenant, every
+// requested permission is first authorised against the caller's
+// system-tenant roles; a refusal unwraps to ErrForbidden and keeps qrdb's
+// *PermissionDeniedError. The role is always written as the authenticated
+// caller (docs/SPEC.md tenant isolation): qrdb then decides the grant in the
+// target tenant, where a system-tenant caller's roles do not resolve, so
+// this check only narrows what qrdb would admit, never widens it.
 func (s *TenantAwareAdminService) platformGrantContext(ctx context.Context, tenantID string, perms []string) (context.Context, error) {
 	identity := auth.GetIdentity(ctx)
 	if identity == nil || !qrdbsdk.IdentityIsSystemTenant(identity) || !s.authorizer.Enabled() {
@@ -1648,7 +1647,7 @@ func (s *TenantAwareAdminService) platformGrantContext(ctx context.Context, tena
 		}
 		return nil, fmt.Errorf("create tenant role: authorize grant: %w", err)
 	}
-	return qrdbsdk.WithIdentity(ctx, nil), nil
+	return ctx, nil
 }
 
 // GetTenantRole retrieves a role by ID within a tenant. A role of another
