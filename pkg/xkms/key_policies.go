@@ -299,10 +299,12 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 	// compare-and-swap against the record it was computed from, so a write by
 	// another instance in between (a revocation, a policy change) is never
 	// overwritten: the record is read again, checked again and charged again.
-	// A busy key loses many swaps to other instances' uses; a permitted use
-	// is retried until it is saved or the request ends, never refused for
-	// the contention alone.
-	for attempt := 0; ; attempt++ {
+	// A lost swap is retried with backoff, at most maxPolicyChargeAttempts
+	// times: the lock is held throughout, so an unbounded retry under a
+	// context with no deadline would block every other use of the key in
+	// this process. A use that loses every attempt is refused with
+	// KeyPolicyConflictError, and the caller may retry it.
+	for attempt := range maxPolicyChargeAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
 			return err
 		}
@@ -368,6 +370,7 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			return nil
 		}
 	}
+	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // testHookAdmitSwapLost, when set by a test and returning true, makes
