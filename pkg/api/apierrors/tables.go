@@ -346,8 +346,7 @@ func SigningKeyClassOf(err error) (Class, bool) {
 }
 
 // VerdictSentinelClasses classifies the sentinel errors of the continuous
-// attestation verdict verbs (pkg/xkms ListAttestationVerdicts,
-// GetLatestAttestationVerdict, ReattestDevice, go-xkms#2088): a server
+// attestation re-attest verb (pkg/xkms ReattestDevice, go-xkms#2088): a server
 // without a verdict store, or without an engine for a re-attest, has
 // nothing to answer with.
 var VerdictSentinelClasses = []SentinelClass{
