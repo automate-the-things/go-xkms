@@ -17,14 +17,15 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // The attestation Verifier service layer. Each method appraises or manages
 // the reference material of the caller's tenant (callerTenant) and delegates
 // to the wired appraisal.Appraiser, which validates the request and returns
 // its typed errors. Every method returns ErrNotConfigured when no Appraiser
-// is wired. The permission each operation requires is named on the method;
-// the wire layers enforce it before calling in.
+// is wired. The permission each operation requires is named on the method
+// and checked here, so the embedded path enforces it as the REST router does.
 
 // SetAttestationAppraiser wires the Appraiser the Verifier methods delegate
 // to. A server without a Verifier wires none, and every method returns
@@ -53,6 +54,9 @@ func (s *XKMSService) PutAttestationEndorsement(ctx context.Context, req *apprai
 	if err != nil {
 		return nil, err
 	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationEndorsements, auth.ActionCreate); err != nil {
+		return nil, err
+	}
 	return appraiser.PutEndorsement(ctx, tenant, req)
 }
 
@@ -63,6 +67,9 @@ func (s *XKMSService) PutAttestationEndorsement(ctx context.Context, req *apprai
 func (s *XKMSService) ListAttestationEndorsements(ctx context.Context, req *appraisal.ListEndorsementsRequest) (*appraisal.ListEndorsementsResponse, error) {
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationEndorsements, auth.ActionList); err != nil {
 		return nil, err
 	}
 	return appraiser.ListEndorsements(ctx, tenant, req)
@@ -77,6 +84,9 @@ func (s *XKMSService) DeleteAttestationEndorsement(ctx context.Context, req *app
 	if err != nil {
 		return err
 	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationEndorsements, auth.ActionDelete); err != nil {
+		return err
+	}
 	return appraiser.DeleteEndorsement(ctx, tenant, req)
 }
 
@@ -87,6 +97,9 @@ func (s *XKMSService) DeleteAttestationEndorsement(ctx context.Context, req *app
 func (s *XKMSService) PutAttestationReferenceValues(ctx context.Context, req *appraisal.PutReferenceValuesRequest) (*appraisal.ReferenceValues, error) {
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationReferenceValues, auth.ActionCreate); err != nil {
 		return nil, err
 	}
 	return appraiser.PutReferenceValues(ctx, tenant, req)
@@ -101,6 +114,9 @@ func (s *XKMSService) GetAttestationReferenceValues(ctx context.Context, req *ap
 	if err != nil {
 		return nil, err
 	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationReferenceValues, auth.ActionGet); err != nil {
+		return nil, err
+	}
 	return appraiser.GetReferenceValues(ctx, tenant, req)
 }
 
@@ -113,6 +129,9 @@ func (s *XKMSService) ListAttestationReferenceValues(ctx context.Context) (*appr
 	if err != nil {
 		return nil, err
 	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationReferenceValues, auth.ActionList); err != nil {
+		return nil, err
+	}
 	return appraiser.ListReferenceValues(ctx, tenant)
 }
 
@@ -123,6 +142,9 @@ func (s *XKMSService) ListAttestationReferenceValues(ctx context.Context) (*appr
 func (s *XKMSService) DeleteAttestationReferenceValues(ctx context.Context, req *appraisal.DeleteReferenceValuesRequest) error {
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationReferenceValues, auth.ActionDelete); err != nil {
 		return err
 	}
 	return appraiser.DeleteReferenceValues(ctx, tenant, req)
@@ -138,5 +160,38 @@ func (s *XKMSService) AppraiseAttestationQuote(ctx context.Context, req *apprais
 	if err != nil {
 		return nil, err
 	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationVerifier, auth.ActionVerify); err != nil {
+		return nil, err
+	}
 	return appraiser.AppraiseQuote(ctx, tenant, req)
+}
+
+// AppraiseAndroidKeyAttestation appraises an Android key attestation chain
+// under the caller's tenant's android-root endorsements. The caller needs
+// attestation_verifier:verify; evidence that fails is refused with
+// appraisal.ErrEvidenceRefused.
+func (s *XKMSService) AppraiseAndroidKeyAttestation(ctx context.Context, req *appraisal.AppraiseAndroidKeyAttestationRequest) (*appraisal.AttestationResult, error) {
+	appraiser, tenant, err := s.attestationAppraiser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationVerifier, auth.ActionVerify); err != nil {
+		return nil, err
+	}
+	return appraiser.AppraiseAndroidKeyAttestation(ctx, tenant, req)
+}
+
+// AppraiseEKCertificate appraises a TPM endorsement key certificate under
+// the caller's tenant's ek-root endorsements. The caller needs
+// attestation_verifier:verify; evidence that fails is refused with
+// appraisal.ErrEvidenceRefused.
+func (s *XKMSService) AppraiseEKCertificate(ctx context.Context, req *appraisal.AppraiseEKCertificateRequest) (*appraisal.AttestationResult, error) {
+	appraiser, tenant, err := s.attestationAppraiser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationVerifier, auth.ActionVerify); err != nil {
+		return nil, err
+	}
+	return appraiser.AppraiseEKCertificate(ctx, tenant, req)
 }
