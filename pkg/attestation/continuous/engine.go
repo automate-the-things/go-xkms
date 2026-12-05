@@ -156,6 +156,9 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	if err != nil {
 		return nil, "appraise: " + err.Error()
 	}
+	if result == nil {
+		return nil, "appraise: no result returned"
+	}
 	switch {
 	case result.Verified:
 		return result, ""
