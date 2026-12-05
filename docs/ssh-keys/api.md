@@ -63,7 +63,7 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 | `GET` | `/keys/{scope}/{owner}/{name}` | `Keys().Get` | `ssh:read` |
 | `DELETE` | `/keys/{scope}/{owner}/{name}` | `Keys().Delete` | `ssh:delete` |
 | `GET` | `/keys/{scope}/{owner}/{name}/public` | `Keys().ExportPublic` | `ssh:read` |
-| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:use` |
+| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:write` |
 | `GET` | `/caller/keys/{scope}/{name}` | `Keys().Get` with no owner | `ssh:read` |
 | `GET` | `/caller/keys/{scope}/{name}/public` | `Keys().ExportPublic` with no owner | `ssh:read` |
 | `POST` | `/caller/keys/{scope}/{name}/sign` | `Keys().Signer` with no owner (one signature) | `ssh:write` |
