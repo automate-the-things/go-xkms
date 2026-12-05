@@ -33,6 +33,11 @@ var (
 	// ErrKeyAlreadyExists is returned when attempting to generate a key that already exists.
 	ErrKeyAlreadyExists = errors.New("backend: key already exists")
 
+	// ErrKeyDestroyed is returned when deleting a key whose resource a cloud
+	// KMS retains but whose every version is already destroyed or scheduled
+	// for destruction: the key material is gone, the name still lists.
+	ErrKeyDestroyed = errors.New("backend: key already destroyed")
+
 	// ErrInvalidKeyType is returned when an invalid or unsupported key type is provided.
 	ErrInvalidKeyType = errors.New("backend: invalid key type")
 

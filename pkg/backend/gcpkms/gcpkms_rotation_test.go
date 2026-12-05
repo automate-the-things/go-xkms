@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // rsaPubKeyPEMV1 and rsaPubKeyPEMV2 are distinct RSA public keys used to
@@ -58,7 +61,7 @@ eQIDAQAB
 // primary version can be advanced with rotate(), simulating GCP KMS
 // RotateKey behavior: CreateCryptoKeyVersion followed by
 // UpdateCryptoKeyPrimaryVersion.
-func newRotationBackend(t *testing.T, keyID string) (*Backend, *sync.Mutex, *string) {
+func newRotationBackend(t *testing.T, keyID string) (*Backend, *rotationFake) {
 	t.Helper()
 
 	config := &Config{
@@ -69,25 +72,34 @@ func newRotationBackend(t *testing.T, keyID string) (*Backend, *sync.Mutex, *str
 		CertStorage: storage.New(),
 	}
 
-	var mu sync.Mutex
-	primaryVersion := "1"
-
 	cryptoKeyName := "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/" + keyID
+	fake := &rotationFake{versions: 1}
 
+	// The fake follows Cloud KMS's contract for ASYMMETRIC_SIGN keys: the
+	// CryptoKey carries no primary version, UpdateCryptoKeyPrimaryVersion is
+	// rejected, and a new version starts in PENDING_GENERATION.
 	mockClient := &MockKMSClient{
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-			mu.Lock()
-			v := primaryVersion
-			mu.Unlock()
-			return &kmspb.CryptoKey{
-				Name:    req.Name,
-				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
-				Primary: &kmspb.CryptoKeyVersion{
-					Name:      req.Name + "/cryptoKeyVersions/" + v,
+			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+		},
+		ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			out := make([]*kmspb.CryptoKeyVersion, 0, fake.versions)
+			for i := 1; i <= fake.versions; i++ {
+				out = append(out, &kmspb.CryptoKeyVersion{
+					Name:      req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(i),
 					State:     kmspb.CryptoKeyVersion_ENABLED,
 					Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
-				},
-			}, nil
+				})
+			}
+			return out, nil
+		},
+		GetCryptoKeyVersionFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+			fake.mu.Lock()
+			fake.versionPolls++
+			fake.mu.Unlock()
+			return &kmspb.CryptoKeyVersion{Name: req.Name, State: kmspb.CryptoKeyVersion_ENABLED}, nil
 		},
 		GetPublicKeyFunc: func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
 			pem := rsaPubKeyPEMV1
@@ -107,25 +119,20 @@ func newRotationBackend(t *testing.T, keyID string) (*Backend, *sync.Mutex, *str
 			}, nil
 		},
 		CreateCryptoKeyVersionFunc: func(ctx context.Context, req *kmspb.CreateCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			fake.versions++
 			return &kmspb.CryptoKeyVersion{
-				Name:      req.Parent + "/cryptoKeyVersions/2",
-				State:     kmspb.CryptoKeyVersion_ENABLED,
+				Name:      req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(fake.versions),
+				State:     kmspb.CryptoKeyVersion_PENDING_GENERATION,
 				Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
 			}, nil
 		},
 		UpdateCryptoKeyPrimaryVersionFunc: func(ctx context.Context, req *kmspb.UpdateCryptoKeyPrimaryVersionRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-			mu.Lock()
-			primaryVersion = req.CryptoKeyVersionId
-			mu.Unlock()
-			return &kmspb.CryptoKey{
-				Name:    req.Name,
-				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
-				Primary: &kmspb.CryptoKeyVersion{
-					Name:      req.Name + "/cryptoKeyVersions/" + req.CryptoKeyVersionId,
-					State:     kmspb.CryptoKeyVersion_ENABLED,
-					Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
-				},
-			}, nil
+			fake.mu.Lock()
+			fake.primaryUpdates++
+			fake.mu.Unlock()
+			return nil, status.Error(codes.FailedPrecondition, "asymmetric keys have no primary version")
 		},
 	}
 
@@ -134,14 +141,125 @@ func newRotationBackend(t *testing.T, keyID string) (*Backend, *sync.Mutex, *str
 		t.Fatalf("NewBackendWithClient() unexpected error: %v", err)
 	}
 
-	return b, &mu, &primaryVersion
+	return b, fake
+}
+
+// rotationFake records the version state of the Cloud KMS fake built by
+// newRotationBackend.
+type rotationFake struct {
+	mu             sync.Mutex
+	versions       int
+	versionPolls   int
+	primaryUpdates int
+}
+
+// TestBackend_RotateKey_AsymmetricNoPrimaryUpdate proves rotation of an
+// asymmetric key never calls UpdateCryptoKeyPrimaryVersion (which Cloud KMS
+// rejects for asymmetric keys), waits for the new version to be enabled and
+// selects it, and that a fresh backend without the cache resolves the same
+// version from the version list.
+func TestBackend_RotateKey_AsymmetricNoPrimaryUpdate(t *testing.T) {
+	b, fake := newRotationBackend(t, "asym-key")
+	attrs := &types.KeyAttributes{CN: "asym-key", KeyAlgorithm: x509.ECDSA}
+
+	for i := 0; i < 2; i++ {
+		if err := b.RotateKey(context.Background(), attrs); err != nil {
+			t.Fatalf("RotateKey() #%d unexpected error: %v", i+1, err)
+		}
+	}
+
+	fake.mu.Lock()
+	updates, polls, versions := fake.primaryUpdates, fake.versionPolls, fake.versions
+	fake.mu.Unlock()
+	if updates != 0 {
+		t.Errorf("UpdateCryptoKeyPrimaryVersion called %d times, want 0", updates)
+	}
+	if polls == 0 {
+		t.Error("RotateKey() did not wait for the pending version to be enabled")
+	}
+	if versions != 3 {
+		t.Errorf("versions = %d, want 3", versions)
+	}
+
+	sig, err := b.Sign(attrs, make([]byte, 32), crypto.SHA256)
+	if err != nil {
+		t.Fatalf("Sign() after rotation unexpected error: %v", err)
+	}
+	want := "signed-by:projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/asym-key/cryptoKeyVersions/3"
+	if string(sig) != want {
+		t.Errorf("Sign() after rotation signature = %q, want %q", sig, want)
+	}
+}
+
+// TestBackend_Delete_RetainedKeyClassification proves a repeated delete of a
+// retained asymmetric CryptoKey reports backend.ErrKeyDestroyed only when
+// every version is confirmed destroyed or scheduled for destruction; a
+// disabled (restorable) version keeps ErrNoUsableVersion.
+func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		states []kmspb.CryptoKeyVersion_CryptoKeyVersionState
+		want   error
+	}{
+		{name: "all destroyed", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED}, want: backend.ErrKeyDestroyed},
+		{name: "disabled version", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROY_SCHEDULED, kmspb.CryptoKeyVersion_DISABLED}, want: ErrNoUsableVersion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			client := &MockKMSClient{
+				GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+				},
+				ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+					calls++
+					out := make([]*kmspb.CryptoKeyVersion, 0, len(tc.states))
+					for i, state := range tc.states {
+						out = append(out, &kmspb.CryptoKeyVersion{Name: req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(i+1), State: state})
+					}
+					return out, nil
+				},
+				DestroyCryptoKeyVersionFunc: func(ctx context.Context, req *kmspb.DestroyCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+					t.Fatalf("DestroyCryptoKeyVersion(%s) called on a key without an enabled version", req.Name)
+					return nil, nil
+				},
+			}
+			b, err := NewBackendWithClient(&Config{ProjectID: "p", LocationID: "l", KeyRingID: "r", KeyStorage: storage.New(), CertStorage: storage.New()}, client)
+			if err != nil {
+				t.Fatalf("NewBackendWithClient() unexpected error: %v", err)
+			}
+			err = b.Delete(&types.KeyAttributes{CN: "retained"})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Delete() error = %v, want %v", err, tc.want)
+			}
+			if calls < 2 {
+				t.Errorf("versions listed %d times, want the resolve and the destroyed check", calls)
+			}
+		})
+	}
+}
+
+// TestBackend_Delete_DropsCachedVersion proves a destroyed version is not
+// served from the cache to a later delete.
+func TestBackend_Delete_DropsCachedVersion(t *testing.T) {
+	b, _ := newRotationBackend(t, "drop-key")
+	attrs := &types.KeyAttributes{CN: "drop-key", KeyAlgorithm: x509.RSA}
+	if _, err := b.Sign(attrs, make([]byte, 32), crypto.SHA256); err != nil {
+		t.Fatalf("Sign() unexpected error: %v", err)
+	}
+	if err := b.Delete(attrs); err != nil {
+		t.Fatalf("Delete() unexpected error: %v", err)
+	}
+	if _, ok := b.versionCache.Load("drop-key"); ok {
+		t.Error("Delete() left the destroyed version in the cache")
+	}
 }
 
 // TestBackend_RotateKey_OperationsUseNewVersion verifies that Sign, Get, and
 // Signer all resolve to the new primary key version once RotateKey has
 // promoted it, instead of remaining pinned to version 1 forever (H11).
 func TestBackend_RotateKey_OperationsUseNewVersion(t *testing.T) {
-	b, _, _ := newRotationBackend(t, "rotating-key")
+	b, _ := newRotationBackend(t, "rotating-key")
 
 	attrs := &types.KeyAttributes{
 		CN:           "rotating-key",
@@ -211,7 +329,7 @@ func TestBackend_RotateKey_OperationsUseNewVersion(t *testing.T) {
 // matches the version used to sign even after the backend's primary version
 // moves on.
 func TestBackend_Signer_PinnedVersionSurvivesRotation(t *testing.T) {
-	b, _, _ := newRotationBackend(t, "pinned-key")
+	b, _ := newRotationBackend(t, "pinned-key")
 
 	attrs := &types.KeyAttributes{
 		CN:           "pinned-key",

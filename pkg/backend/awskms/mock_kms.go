@@ -23,9 +23,13 @@ import (
 
 // KMSClient defines the interface for AWS KMS operations.
 // This interface allows us to mock KMS operations for testing. It lists
-// exactly the operations Backend calls; ListAliases, UpdateAlias,
-// DeleteAlias and the KMS ListKeys API were removed (go-xkms#705) because no
-// Backend method ever called them -- an unused interface method can only be
+// exactly the operations Backend calls; ListAliases, UpdateAlias, DeleteAlias and
+// the KMS ListKeys API were removed (go-xkms#705) because no Backend method
+// ever called them. Delete now releases a key's alias through DeleteAlias,
+// but that stays behind the unexported aliasDeleter interface so custom
+// clients written against this contract and MockKMSClient keep satisfying it
+// without it -- an unused
+// interface method can only be
 // covered by a test that calls it directly with no Backend behavior to
 // assert, which is coverage padding, not a real test.
 type KMSClient interface {
