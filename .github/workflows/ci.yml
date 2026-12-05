@@ -3227,15 +3227,60 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # >>> CUSTOMIZE (go-xkms)
+      # DS-11365 / DS-11374: on a self-hosted runner the integration-images
+      # builds run on a per-job docker-container builder. Its BuildKit runs
+      # under cgroup-parent=ci.slice, so the host's CI slice bounds the build's
+      # CPU and memory as it bounds the job, where the daemon's default builder
+      # runs outside that slice. default-load=true loads every built image into
+      # the daemon, so the suites start them by tag; network=host keeps the
+      # build's package fetches on the host's network, as on the default
+      # builder. A docker-container builder cannot see the daemon's local
+      # images, so only builds whose FROM images all come from a registry move
+      # (DS-11374). Every integration-images service qualifies:
+      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   suite compose: suite, suite-softhsm (golang)
+      #   challenges: acme-server, test (golang)
+      #   bootstrap: xkms-server, zone-generator (golang)
+      #   api: xkms-server, swtpm, softhsm, integration-tests (golang, alpine)
+      # Local directories reach them only as build contexts, never as a FROM.
+      # The suites' own make targets keep the default builder (BUILDX_BUILDER
+      # is set on the integration-images call alone). The builder is not made
+      # the host's current builder (use: false), since that setting is shared
+      # by every job on the runner host. A hosted runner keeps the default
+      # builder.
+      - name: Set up the image builder (self-hosted)
+        id: buildx
+        if: ${{ runner.environment == 'self-hosted' }}
+        timeout-minutes: 10
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver: docker-container
+          driver-opts: |
+            cgroup-parent=ci.slice
+            default-load=true
+            network=host
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          # DS-11378: one builder per job and attempt, so parallel matrix
+          # jobs on one host never share it; the teardown removes this name.
+          name: xkms-it-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          use: false
+          cleanup: false
+      # <<< CUSTOMIZE
+
       # CUSTOMIZE (go-xkms): this job's suite group (v1.80, see the matrix).
       # SUITES is word-split on purpose: one make target per word.
+      # DS-11365: IMAGES_BUILDER puts integration-images alone on the job's
+      # builder when the step above made one (Makefile integration-images);
+      # the suites keep the default builder.
       - name: make integration-test (integration image)
         timeout-minutes: 150
         env:
           SUITES: ${{ matrix.suites }}
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+          make clean-test-containers integration-images $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -3247,10 +3292,17 @@ jobs:
       - name: Tear down
         timeout-minutes: 10
         if: always()
+        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder. DS-11378:
+        # fall back to the builder's fixed name when the setup step failed
+        # before it set its output (rm of a missing builder is harmless).
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+        # <<< CUSTOMIZE
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           GO_QUICRAFT_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
+          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
       # >>> CUSTOMIZE (go-xkms)
       # The suite's stacks are <IT_PROJECT>-<suite> projects, so the
       # template's `down -p "$IT_PROJECT"` matches none of them.
