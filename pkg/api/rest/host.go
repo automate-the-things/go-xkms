@@ -822,6 +822,13 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 		cfg.DefaultBackend = hc.XKMSService.DefaultBackendName()
 	}
 
+	// The public invite routes carry no qrdb credentials: they read and
+	// activate the invited account through the embedded node, as the
+	// WebAuthn ceremonies and the refresh re-check do.
+	if hc.NodeUsers != nil {
+		hc.XKMSService.SetInviteUserClient(auth.NewNodeUserClient(hc.NodeUsers))
+	}
+
 	session := hc.Session
 	if session == nil {
 		session = &SessionOptions{}
