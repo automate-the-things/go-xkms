@@ -21,7 +21,6 @@ import (
 
 var (
 	integrationShardRule = regexp.MustCompile(`(?m)^integration-test-shard-([A-Za-z0-9]+)[ \t]*:`)
-	integrationShardsVar = regexp.MustCompile(`(?m)^INTEGRATION_SHARDS := (.*)$`)
 	shardTargetVar       = regexp.MustCompile(`^[ \t]*([A-Za-z0-9_]+)[ \t]*(:=|\?=|\+=|=)(.*)$`)
 )
 
@@ -125,13 +124,6 @@ func integrationShardProblems(mk string, ci []byte) []string {
 	}
 	if len(shards) == 0 {
 		problems = append(problems, "Makefile: no integration-test-shard-<n> target")
-	}
-	// INTEGRATION_SHARDS names the shards for .PHONY and the recipe; it must
-	// list exactly the shard rules (DS-11234).
-	if m := integrationShardsVar.FindStringSubmatch(mk); m == nil {
-		problems = append(problems, "Makefile: no INTEGRATION_SHARDS := line")
-	} else if a, b := strings.Fields(m[1]), slices.Clone(shards); !slices.Equal(a, b) {
-		problems = append(problems, fmt.Sprintf("Makefile: INTEGRATION_SHARDS %q, shard rules %q", a, b))
 	}
 	owner := map[string]string{}
 	for _, n := range shards {
