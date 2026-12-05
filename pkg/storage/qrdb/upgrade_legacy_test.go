@@ -2,57 +2,34 @@ package qrdb
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
-	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
-	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
 // newLegacyEmbedded is the embedded stack as it was before #2252: writes go
 // through FastStateMachine, and Pebble runs the small-footprint config with
 // SyncWrites off. It exists to write fixtures the way an installation that
 // predates the synchronous state machine wrote them.
-func newLegacyEmbedded(t *testing.T, store qrdbstorage.Storage) *Backend {
-	t.Helper()
-	fsm := qrdbsm.NewFastStateMachine(1, 1, store)
-	host := qrdbbackend.NewLocalBackend(fsm)
-	tr, err := embedded.New(qrdbsdk.NewKVService(host, 1), qrdbsdk.NewAdminService(host))
-	if err != nil {
-		t.Fatalf("legacy embedded transport: %v", err)
-	}
-	client, err := qrdbsdk.NewClient(tr)
-	if err != nil {
-		t.Fatalf("legacy client: %v", err)
-	}
-	if err := client.Connect(context.Background()); err != nil {
-		t.Fatalf("legacy connect: %v", err)
-	}
-	kv := client.KV()
-	_, guarded := kv.(transport.GuardedKVClient)
-	return newOwnedBackend(kv, &embeddedCloser{client: client, fsm: fsm, store: store}, guarded)
-}
-
 // TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates opens the file and
 // Pebble stores that qrdb v0.51.0-alpha (the release before #2252) wrote
 // through FastStateMachine, committed under testdata/legacy-v0.51.0 by
 // testdata/legacygen, with the current constructors: every key acknowledged
 // before the upgrade reads back, accepts a plain and a guarded update, and
-// the updates survive a further reopen. Each fixture is copied into a
-// temporary directory first, because Pebble and the file store write to it.
+// the updates survive a further reopen. The file engine's on-disk format
+// moved from version 3 to 4 after v0.51.0-alpha and qrdb ships no migration
+// (pre-release: old data fails with a clear error, no compatibility path),
+// so a v0.51.0-alpha file store must be refused at open, never half-read.
+// Each fixture is copied into a temporary directory first, because Pebble
+// and the file store write to it.
 func TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates(t *testing.T) {
 	engines := []struct {
-		name string
-		open func(path string) (*Backend, error)
+		name    string
+		open    func(path string) (*Backend, error)
+		refused bool // the open must fail
 	}{
-		{name: "file", open: NewFile},
+		{name: "file", open: NewFile, refused: true},
 		{name: "pebble", open: NewPebble},
 	}
 	keys := map[string][]byte{
@@ -68,6 +45,15 @@ func TestUpgrade_LegacyFastStateMachineStoreReadsAndUpdates(t *testing.T) {
 			fixture := filepath.Join("testdata", "legacy-v0.51.0", eng.name)
 			if err := os.CopyFS(path, os.DirFS(fixture)); err != nil {
 				t.Fatalf("copy v0.51.0-alpha %s fixture: %v", eng.name, err)
+			}
+
+			if eng.refused {
+				b, err := eng.open(path)
+				if err == nil {
+					_ = b.Close()
+					t.Fatalf("v0.51.0-alpha %s store opened, want the open refused", eng.name)
+				}
+				return
 			}
 
 			current := mustOpen(t, eng.open, path)
