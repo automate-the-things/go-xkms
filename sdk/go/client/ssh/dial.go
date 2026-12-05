@@ -14,6 +14,7 @@
 package ssh
 
 import (
+	"context"
 	"crypto/tls"
 	"net/http"
 	"net/url"
@@ -56,6 +57,13 @@ func NewClientForServer(server, tlsCA, token string) (Client, error) {
 // opts.TLSConfig is used on every TLS transport and opts.Token rides every
 // transport. Callers own Close() on the returned client.
 func NewClientForServerWith(server string, opts ServerOptions) (Client, error) {
+	return newClientForServerContext(context.Background(), server, opts)
+}
+
+// newClientForServerContext is NewClientForServerWith with any network
+// setup the constructor performs (the MCP session initialisation and
+// health probe) bound by ctx.
+func newClientForServerContext(ctx context.Context, server string, opts ServerOptions) (Client, error) {
 	if server == "" {
 		return nil, &NilInputError{Field: "server"}
 	}
@@ -92,7 +100,7 @@ func NewClientForServerWith(server string, opts ServerOptions) (Client, error) {
 		if u.Scheme == "mcps" {
 			mcpOpts.TLSConfig = tlsCfg
 		}
-		return NewMCP(mcpOpts)
+		return newMCPContext(ctx, mcpOpts)
 	default:
 		return nil, &ProtocolError{Message: "unsupported server scheme: " + u.Scheme}
 	}

@@ -273,6 +273,29 @@ describe('FrostClient / PivClient', () => {
 });
 
 describe('SshClient', () => {
+  it('routes empty-owner reads and signing through the caller route', async () => {
+    const fake = newFakeFetch({ body: { scope: 'user', owner: 'alice', name: 'id1' } });
+    const c = make(fake);
+    await c.ssh.getKey('user', '', 'id1');
+    expect(fake.calls[0]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1`);
+
+    fake.respond({ body: { line: 'ssh-ed25519 AAAA' } });
+    await c.ssh.exportPublic('user', '', 'id1');
+    expect(fake.calls[1]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1/public`);
+
+    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    await c.ssh.sign('user', '', 'id1', { digest: 'ZGln' });
+    expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/caller/keys/user/id1/sign`);
+
+    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    expect(fake.calls[3]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+
+    fake.respond({ status: 204 });
+    await c.ssh.deleteKey('user', 'alice', 'id1');
+    expect(fake.calls[4]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1`);
+  });
+
   it('routes key, known-host, and authorized-key endpoints', async () => {
     const fake = newFakeFetch({ body: { items: [] } });
     const c = make(fake);

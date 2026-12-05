@@ -19,6 +19,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshclientbridge"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -36,6 +37,9 @@ type keysClient struct {
 // owner the caller owns; otherwise nothing is generated -- not even on a
 // hardware backend -- and the refusal is the not-found answer for the key.
 func (k *keysClient) Generate(ctx context.Context, req sdkssh.GenerateRequest) (*sdkssh.Key, error) {
+	// A key write needs an explicit owner: the caller default (ownerOf)
+	// is for lookup and signing only, so an ownerless create can never
+	// replace a stored key.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -48,6 +52,7 @@ func (k *keysClient) Generate(ctx context.Context, req sdkssh.GenerateRequest) (
 
 // Import implements sdkssh.KeysClient, bound as Generate is.
 func (k *keysClient) Import(ctx context.Context, req sdkssh.ImportRequest, provider secure.PassphraseProvider) (*sdkssh.Key, error) {
+	// A key write needs an explicit owner, as Generate.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -60,6 +65,7 @@ func (k *keysClient) Import(ctx context.Context, req sdkssh.ImportRequest, provi
 
 // Get implements sdkssh.KeysClient.
 func (k *keysClient) Get(ctx context.Context, req sdkssh.GetKeyRequest) (*sdkssh.Key, error) {
+	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -93,6 +99,8 @@ func (k *keysClient) List(ctx context.Context, req sdkssh.ListKeysRequest) ([]*s
 
 // Delete implements sdkssh.KeysClient.
 func (k *keysClient) Delete(ctx context.Context, req sdkssh.DeleteKeyRequest) error {
+	// A removal needs an explicit owner: the caller default (ownerOf) is
+	// for lookup and signing only.
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -105,6 +113,7 @@ func (k *keysClient) Delete(ctx context.Context, req sdkssh.DeleteKeyRequest) er
 
 // ExportPublic implements sdkssh.KeysClient.
 func (k *keysClient) ExportPublic(ctx context.Context, req sdkssh.ExportRequest) (*sdkssh.PublicKey, error) {
+	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -119,6 +128,7 @@ func (k *keysClient) ExportPublic(ctx context.Context, req sdkssh.ExportRequest)
 // Signer implements sdkssh.KeysClient. The signer resolves a backend-backed
 // key in the partition tenant's backend namespace.
 func (k *keysClient) Signer(ctx context.Context, req sdkssh.GetKeyRequest) (gossh.Signer, error) {
+	req.Owner = k.c.ownerOf(ctx, req.Scope, req.Owner)
 	p, err := k.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return nil, err
@@ -150,6 +160,8 @@ type knownHostsClient struct {
 // owner the caller owns; otherwise the refusal is the not-found answer for
 // the pin.
 func (h *knownHostsClient) Add(ctx context.Context, req sdkssh.AddKnownHostRequest) error {
+	// A pin write needs an explicit owner, like every other write: the
+	// caller default (ownerOf) is for lookup and signing only.
 	p, err := h.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -183,6 +195,7 @@ func (h *knownHostsClient) List(ctx context.Context, req sdkssh.ListKnownHostsRe
 
 // Remove implements sdkssh.KnownHostsClient.
 func (h *knownHostsClient) Remove(ctx context.Context, req sdkssh.RemoveKnownHostRequest) error {
+	// A removal needs an explicit owner (see keysClient.Delete).
 	p, err := h.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -195,6 +208,7 @@ func (h *knownHostsClient) Remove(ctx context.Context, req sdkssh.RemoveKnownHos
 
 // Verify implements sdkssh.KnownHostsClient.
 func (h *knownHostsClient) Verify(ctx context.Context, scope, owner, host string, received gossh.PublicKey) error {
+	owner = h.c.ownerOf(ctx, scope, owner)
 	p, err := h.c.serve(ctx, scope, owner)
 	if err != nil {
 		return err
@@ -208,6 +222,7 @@ func (h *knownHostsClient) Verify(ctx context.Context, scope, owner, host string
 // Callback implements sdkssh.KnownHostsClient. A callback over pins the
 // caller does not own rejects every host as unpinned.
 func (h *knownHostsClient) Callback(ctx context.Context, scope, owner string) gossh.HostKeyCallback {
+	owner = h.c.ownerOf(ctx, scope, owner)
 	p, err := h.c.serve(ctx, scope, owner)
 	if err != nil {
 		return func(string, net.Addr, gossh.PublicKey) error { return err }
@@ -235,6 +250,8 @@ type authorizedKeysClient struct {
 // its own key login to another tenant's or user's account -- and the refusal
 // is the not-found answer for the entry.
 func (a *authorizedKeysClient) Add(ctx context.Context, req sdkssh.AddAuthorizedKeyRequest) error {
+	// An authorized-key write needs an explicit owner, like every other
+	// write: the caller default (ownerOf) is for lookup and signing only.
 	p, err := a.c.serve(ctx, req.Scope, req.Owner)
 	if err != nil {
 		return err
@@ -248,6 +265,9 @@ func (a *authorizedKeysClient) Add(ctx context.Context, req sdkssh.AddAuthorized
 
 // Get implements sdkssh.AuthorizedKeysClient.
 func (a *authorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*sdkssh.AuthorizedEntry, error) {
+	// A lookup by name needs an explicit owner: the REST and QUIC clients
+	// carry it as a path segment, so the caller default (ownerOf) could
+	// not cross them.
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return nil, err
@@ -281,6 +301,7 @@ func (a *authorizedKeysClient) List(ctx context.Context, req sdkssh.ListAuthoriz
 
 // Remove implements sdkssh.AuthorizedKeysClient.
 func (a *authorizedKeysClient) Remove(ctx context.Context, scope, owner, name string) error {
+	// A removal needs an explicit owner (see keysClient.Delete).
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return err
@@ -300,6 +321,7 @@ func (a *authorizedKeysClient) Emit(ctx context.Context, req sdkssh.EmitRequest)
 
 // Verify implements sdkssh.AuthorizedKeysClient.
 func (a *authorizedKeysClient) Verify(ctx context.Context, scope, owner string, received gossh.PublicKey) (*sdkssh.AuthorizedEntry, error) {
+	owner = a.c.ownerOf(ctx, scope, owner)
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return nil, err
@@ -325,17 +347,25 @@ type sessionClient struct {
 // the caller's, and must live in one partition: a session never combines one
 // tenant's key with another tenant's pins.
 func (s *sessionClient) Dial(ctx context.Context, req sdkssh.SessionDialRequest) (sdkssh.Session, error) {
+	// One rule with the network clients, applied to the request as sent:
+	// an explicit host-key owner wins, otherwise the concrete key owner is
+	// reused; only user-scope pins stay ownerless, and those are the
+	// caller's own. Resolving before the key owner binds to the caller
+	// keeps an ownerless non-user pin store refused here as it is there.
+	// An invalid key scope is reported before the pin-owner refusal.
+	hostScope, hostOwner, resolveErr := sshclientbridge.ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
+	req.KeyOwner = s.c.ownerOf(ctx, req.KeyScope, req.KeyOwner)
 	key, err := s.c.serve(ctx, req.KeyScope, req.KeyOwner)
 	if err != nil {
 		return nil, err
 	}
-	hostScope, hostOwner := req.KeyScope, req.KeyOwner
-	if req.HostKeyScope != "" {
-		hostScope = req.HostKeyScope
+	if resolveErr != nil {
+		return nil, resolveErr
 	}
-	if req.HostKeyOwner != "" {
-		hostOwner = req.HostKeyOwner
+	if hostOwner == "" {
+		hostOwner = s.c.ownerOf(ctx, hostScope, "")
 	}
+	req.HostKeyScope, req.HostKeyOwner = hostScope, hostOwner
 	pins, err := s.c.serve(ctx, hostScope, hostOwner)
 	if err != nil {
 		return nil, err

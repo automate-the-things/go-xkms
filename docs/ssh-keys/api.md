@@ -63,7 +63,10 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 | `GET` | `/keys/{scope}/{owner}/{name}` | `Keys().Get` | `ssh:read` |
 | `DELETE` | `/keys/{scope}/{owner}/{name}` | `Keys().Delete` | `ssh:delete` |
 | `GET` | `/keys/{scope}/{owner}/{name}/public` | `Keys().ExportPublic` | `ssh:read` |
-| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:use` |
+| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:write` |
+| `GET` | `/caller/keys/{scope}/{name}` | `Keys().Get` with no owner | `ssh:read` |
+| `GET` | `/caller/keys/{scope}/{name}/public` | `Keys().ExportPublic` with no owner | `ssh:read` |
+| `POST` | `/caller/keys/{scope}/{name}/sign` | `Keys().Signer` with no owner (one signature) | `ssh:write` |
 | `POST` | `/known-hosts` | `KnownHosts().Add` | `ssh:write` |
 | `GET` | `/known-hosts` | `KnownHosts().List` | `ssh:read` |
 | `DELETE` | `/known-hosts/{host}` | `KnownHosts().Remove` | `ssh:delete` |
@@ -77,7 +80,15 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 
 The table is pinned by `pkg/api/rest/server_ssh_authz_test.go`: every route
 is refused without its grant, admitted with it alone, and refused to a caller
-holding every other `ssh:*` action.
+holding every other `ssh:*` action. `pkg/api/rest/ssh_api_doc_test.go` fails
+when a registered SSH route is missing from it.
+
+The `/caller/keys/...` routes are the owner-omitted form of the three key
+lookups (#2284): they carry no owner segment, so the server resolves a
+user-scope owner to the authenticated caller, as it does for an empty owner on
+gRPC and MCP (`keyLookupOwner`, `pkg/api/rest/handlers_ssh.go`). Every owner
+segment on `/keys/{scope}/{owner}/{name}`, `~` included, is an explicit owner.
+The Go and TypeScript SDKs call them when `GetKeyRequest.Owner` is empty.
 
 ### `Key` (response shape for generate/import/get/list)
 

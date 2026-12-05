@@ -278,10 +278,23 @@ func (k *restKeysClient) Import(ctx context.Context, req ImportRequest, provider
 	return &out, nil
 }
 
+// restKeyPath returns the route of a key lookup, public-key export or sign
+// (suffix "", "/public" or "/sign"). An explicit owner, "~" included, is
+// an escaped path segment; an omitted owner takes the caller route
+// /caller/keys/{scope}/{name}, which no owner segment can produce and
+// which survives a proxy that merges slashes. Key writes and removals
+// never use it: they need an explicit owner.
+func restKeyPath(scope, owner, name, suffix string) string {
+	if owner == "" {
+		return fmt.Sprintf("/caller/keys/%s/%s%s", url.PathEscape(scope), url.PathEscape(name), suffix)
+	}
+	return fmt.Sprintf("/keys/%s/%s/%s%s",
+		url.PathEscape(scope), url.PathEscape(owner), url.PathEscape(name), suffix)
+}
+
 // Get calls GET /keys/{scope}/{owner}/{name}.
 func (k *restKeysClient) Get(ctx context.Context, req GetKeyRequest) (*Key, error) {
-	path := fmt.Sprintf("/keys/%s/%s/%s",
-		url.PathEscape(req.Scope), url.PathEscape(req.Owner), url.PathEscape(req.Name))
+	path := restKeyPath(req.Scope, req.Owner, req.Name, "")
 	body, err := k.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -323,8 +336,7 @@ func (k *restKeysClient) Delete(ctx context.Context, req DeleteKeyRequest) error
 
 // ExportPublic calls GET /keys/{scope}/{owner}/{name}/public.
 func (k *restKeysClient) ExportPublic(ctx context.Context, req ExportRequest) (*PublicKey, error) {
-	path := fmt.Sprintf("/keys/%s/%s/%s/public",
-		url.PathEscape(req.Scope), url.PathEscape(req.Owner), url.PathEscape(req.Name))
+	path := restKeyPath(req.Scope, req.Owner, req.Name, "/public")
 	body, err := k.c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -373,11 +385,15 @@ func (s *restSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server and returns the assembled
 // *ssh.Signature.
-func (s *restSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
-	path := fmt.Sprintf("/keys/%s/%s/%s/sign",
-		url.PathEscape(s.scope), url.PathEscape(s.owner), url.PathEscape(s.name))
+func (s *restSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContext(context.Background(), rand, data)
+}
+
+// SignContext is Sign under ctx.
+func (s *restSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
+	path := restKeyPath(s.scope, s.owner, s.name, "/sign")
 	req := restSignRequest{Digest: data}
-	body, err := s.c.do(context.Background(), http.MethodPost, path, req)
+	body, err := s.c.do(ctx, http.MethodPost, path, req)
 	if err != nil {
 		return nil, err
 	}

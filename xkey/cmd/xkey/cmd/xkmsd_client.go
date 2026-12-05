@@ -192,7 +192,7 @@ func resolveXKMSdEndpoint(cmd *cobra.Command) (XKMSdEndpoint, error) {
 		return XKMSdEndpoint{}, ErrXKMSdURLRequired
 	}
 
-	return withXKMSdToken(XKMSdEndpoint{
+	return withXKMSdToken(commandContext(cmd), XKMSdEndpoint{
 		URL:         serverURL,
 		TLSCAFile:   resolveXKMSdTLSCAFile(cmd),
 		TLSCertFile: strings.TrimSpace(os.Getenv(envXKMSdTLSCert)),
@@ -201,13 +201,24 @@ func resolveXKMSdEndpoint(cmd *cobra.Command) (XKMSdEndpoint, error) {
 }
 
 // withXKMSdToken sets the endpoint's bearer token (see resolveXKMSdToken).
-func withXKMSdToken(endpoint XKMSdEndpoint) (XKMSdEndpoint, error) {
-	token, err := resolveXKMSdToken(endpoint)
+func withXKMSdToken(ctx context.Context, endpoint XKMSdEndpoint) (XKMSdEndpoint, error) {
+	token, err := resolveXKMSdToken(ctx, endpoint)
 	if err != nil {
 		return XKMSdEndpoint{}, err
 	}
 	endpoint.Token = token
 	return endpoint, nil
+}
+
+// commandContext is cmd's context, or the background context for a nil
+// command or one not yet executed.
+func commandContext(cmd *cobra.Command) context.Context {
+	if cmd != nil {
+		if ctx := cmd.Context(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
 }
 
 // resolveXKMSdToken returns the bearer token presented to the endpoint's
@@ -219,7 +230,7 @@ func withXKMSdToken(endpoint XKMSdEndpoint) (XKMSdEndpoint, error) {
 // name (XKMSD_SERVER_NAME, xkmsd.server_name) selects the login. No stored
 // login is no token (the call relies on its mTLS client certificate); an
 // expired one is an error naming the refresh command.
-func resolveXKMSdToken(endpoint XKMSdEndpoint) (string, error) {
+func resolveXKMSdToken(ctx context.Context, endpoint XKMSdEndpoint) (string, error) {
 	if token := strings.TrimSpace(os.Getenv(envXKMSdToken)); token != "" {
 		return token, nil
 	}
@@ -241,7 +252,7 @@ func resolveXKMSdToken(endpoint XKMSdEndpoint) (string, error) {
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrAuthTokenLoadFailed, Cause: err}
 	}
-	token, err := storedLoginToken(store, endpoint)
+	token, err := storedLoginToken(ctx, store, endpoint)
 	if closeErr := store.Close(); closeErr != nil {
 		err = errors.Join(err, closeErr)
 	}
@@ -250,8 +261,8 @@ func resolveXKMSdToken(endpoint XKMSdEndpoint) (string, error) {
 
 // storedLoginToken picks the endpoint's login from store. An empty store
 // holds no login, so the server is not even identified.
-func storedLoginToken(store tokenstore.TokenStore, endpoint XKMSdEndpoint) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), xkmsdConnectTimeout)
+func storedLoginToken(parent context.Context, store tokenstore.TokenStore, endpoint XKMSdEndpoint) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, xkmsdConnectTimeout)
 	defer cancel()
 	logins, err := store.List(ctx)
 	if err != nil {

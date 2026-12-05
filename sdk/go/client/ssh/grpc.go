@@ -243,8 +243,14 @@ type grpcSigner struct {
 
 func (s *grpcSigner) PublicKey() gossh.PublicKey { return s.pub }
 
-func (s *grpcSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
-	resp, err := s.svc.SSHSign(context.Background(), &pb.SSHSignRequest{
+// Sign forwards the digest to the server.
+func (s *grpcSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContext(context.Background(), rand, data)
+}
+
+// SignContext is Sign under ctx.
+func (s *grpcSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
+	resp, err := s.svc.SSHSign(ctx, &pb.SSHSignRequest{
 		Key:    &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
 		Digest: data,
 	})

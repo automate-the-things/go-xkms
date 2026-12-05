@@ -110,6 +110,13 @@ type MCPOptions struct {
 //
 // Returns *NilInputError when Addr is empty.
 func NewMCP(opts MCPOptions) (Client, error) {
+	return newMCPContext(context.Background(), opts)
+}
+
+// newMCPContext is NewMCP with the session initialisation and the
+// post-connect health probe bound by ctx: a server that accepts the
+// connection and never answers fails the constructor when ctx ends.
+func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	if opts.Addr == "" {
 		return nil, &NilInputError{Field: "Addr"}
 	}
@@ -127,15 +134,17 @@ func NewMCP(opts MCPOptions) (Client, error) {
 	}
 
 	client := mcptool.NewClient(cfg)
-	if connErr := client.Connect(context.Background()); connErr != nil {
+	if connErr := client.Connect(ctx); connErr != nil {
 		return nil, &ProtocolError{Message: "connect " + opts.Addr, Err: connErr}
 	}
 
 	// Confirm the session is usable before handing it to the caller, the
 	// same guarantee the retired TCP transport gave with its post-dial
 	// health probe.
-	if err := client.Call(context.Background(), "health", nil, nil); err != nil {
-		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.Close())
+	if err := client.Call(ctx, "health", nil, nil); err != nil {
+		// The cleanup shares the caller's setup budget: a stalled
+		// session DELETE must not hold the caller past its deadline.
+		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.CloseContext(ctx))
 	}
 
 	return &mcpClient{client: client}, nil
@@ -437,9 +446,14 @@ func (s *mcpSigner) PublicKey() gossh.PublicKey { return s.pub }
 // Sign forwards the digest to the server and returns the assembled
 // gossh.Signature. The rand parameter is ignored — signing is
 // performed server-side.
-func (s *mcpSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
+func (s *mcpSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContext(context.Background(), rand, data)
+}
+
+// SignContext is Sign under ctx.
+func (s *mcpSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
 	var result mcpSignResult
-	if err := s.c.call(context.Background(), "ssh.keys.sign", mcpSignParams{
+	if err := s.c.call(ctx, "ssh.keys.sign", mcpSignParams{
 		Scope:  s.scope,
 		Owner:  s.owner,
 		Name:   s.name,
