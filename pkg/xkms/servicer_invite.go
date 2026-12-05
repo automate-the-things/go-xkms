@@ -564,7 +564,13 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, tenantID string, u
 			return &ErrUserOperation{Operation: "read invite passkey claim", Err: hErr}
 		}
 		if held {
-			if u, gErr := s.inviteUserClient().GetUser(ctx, tenantID, userID); gErr == nil && u != nil && u.Lifecycle == active {
+			u, gErr := s.inviteUserClient().GetUser(ctx, tenantID, userID)
+			if gErr != nil || u == nil {
+				// Inconclusive: the passkey still holds the claim and may be
+				// what activated the account, so it stays.
+				return &ErrUserOperation{Operation: "read invited user after refused activation", Err: errors.Join(err, gErr)}
+			}
+			if u.Lifecycle == active {
 				return nil
 			}
 		}
