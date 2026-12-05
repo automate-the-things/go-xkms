@@ -23,36 +23,36 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
-// TestAuthorizer_NilUnlessEnabled proves the accessor never hands out an
+// TestEnabledAuthorizer_NilUnlessEnabled proves the accessor never hands out an
 // authorizer that allows everything: with no authorizer wired, or with one
 // that has no RBAC client, it is the nil interface, not a typed nil.
-func TestAuthorizer_NilUnlessEnabled(t *testing.T) {
+func TestEnabledAuthorizer_NilUnlessEnabled(t *testing.T) {
 	t.Run("none wired", func(t *testing.T) {
 		svc := &XKMSService{}
-		assert.True(t, svc.Authorizer() == nil, "want the nil interface")
+		assert.True(t, svc.EnabledAuthorizer() == nil, "want the nil interface")
 	})
 
 	t.Run("disabled", func(t *testing.T) {
 		svc := &XKMSService{}
 		svc.SetAuthorizer(auth.NewAuthorizer(nil))
-		assert.True(t, svc.Authorizer() == nil, "want the nil interface")
+		assert.True(t, svc.EnabledAuthorizer() == nil, "want the nil interface")
 	})
 
 	t.Run("nil service", func(t *testing.T) {
 		var svc *XKMSService
-		assert.True(t, svc.Authorizer() == nil, "want the nil interface")
+		assert.True(t, svc.EnabledAuthorizer() == nil, "want the nil interface")
 	})
 }
 
-// TestAuthorizer_ReturnsTheWiredAuthorizer proves an enabled authorizer is
+// TestEnabledAuthorizer_ReturnsTheWiredAuthorizer proves an enabled authorizer is
 // returned as is and enforces the RBAC client's grants.
-func TestAuthorizer_ReturnsTheWiredAuthorizer(t *testing.T) {
+func TestEnabledAuthorizer_ReturnsTheWiredAuthorizer(t *testing.T) {
 	rbac := &recordingRBAC{grant: "audit:read"}
 	wired := auth.NewAuthorizer(rbac)
 	svc := &XKMSService{}
 	svc.SetAuthorizer(wired)
 
-	got := svc.Authorizer()
+	got := svc.EnabledAuthorizer()
 	require.NotNil(t, got)
 	assert.Same(t, wired, got)
 

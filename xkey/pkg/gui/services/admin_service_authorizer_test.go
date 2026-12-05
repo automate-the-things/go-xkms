@@ -54,7 +54,7 @@ func (r *auditGrantRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtranspor
 // only with a non-nil accessor result.
 func adminServiceFrom(svc *pkgxkms.XKMSService, ctx context.Context) *AdminService {
 	s := NewAdminService()
-	if a := svc.Authorizer(); a != nil {
+	if a := svc.EnabledAuthorizer(); a != nil {
 		s.SetAuthorizer(a)
 	}
 	s.SetContext(ctx)

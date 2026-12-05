@@ -1471,7 +1471,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 
 	// Audit reads go through the embedded service's go-qrdb authorizer. The
 	// accessor is nil without RBAC, and then AdminService keeps refusing.
-	if authorizer := svc.Authorizer(); authorizer != nil {
+	if authorizer := svc.EnabledAuthorizer(); authorizer != nil {
 		if a.adminService != nil {
 			a.adminService.SetAuthorizer(authorizer)
 		}
