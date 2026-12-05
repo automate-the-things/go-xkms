@@ -149,6 +149,26 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 		return nil, WrapError("claim first credential", err)
 	}
 	if stored {
+		// The first claim record: an account that already holds a
+		// credential saved outside any claim has its first credential.
+		saved, err := s.creds.Find(ctx).Where("UserID = ?", claim.UserID).Execute()
+		if err == nil {
+			for _, e := range saved {
+				if e.ClaimToken == "" {
+					err = ErrFirstCredentialClaimed
+					break
+				}
+			}
+		}
+		if err != nil {
+			if _, derr := s.claims.DeleteIfMatch(ctx, claim); derr != nil && !qrdbsdk.IsDAONotFound(derr) {
+				return nil, WrapError("drop first-credential claim", derr)
+			}
+			if errors.Is(err, ErrFirstCredentialClaimed) {
+				return nil, err
+			}
+			return nil, WrapError("claim first credential", err)
+		}
 		return &daoFirstCredentialClaim{store: s, claim: claim}, nil
 	}
 
