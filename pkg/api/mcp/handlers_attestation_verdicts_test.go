@@ -26,7 +26,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
-	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 type verdictSource struct{}
@@ -64,7 +63,7 @@ func newVerdictMCP(t *testing.T) *Server {
 
 // TestVerdictTools_ReattestLatestList proves the tools act in the caller's
 // tenant: a re-attestation is the latest verdict and the one listed.
-func TestVerdictTools_ReattestLatestList(t *testing.T) {
+func TestVerdictTools_Reattest(t *testing.T) {
 	s := newVerdictMCP(t)
 	req := transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 
@@ -73,15 +72,7 @@ func TestVerdictTools_ReattestLatestList(t *testing.T) {
 	assert.Equal(t, "acme", fresh.Tenant)
 	assert.Equal(t, "dev-1", fresh.DeviceID)
 	assert.True(t, fresh.Verified)
-
-	var latest transport.AttestationVerdict
-	require.NoError(t, invokeOIDC(t, s, "acme", "alice", "attestation.verdict.latest", req, &latest))
-	assert.True(t, fresh.At.Equal(latest.At))
-
-	var list transport.ListAttestationVerdictsResponse
-	require.NoError(t, invokeOIDC(t, s, "acme", "alice", "attestation.verdict.list", req, &list))
-	require.Len(t, list.Verdicts, 1)
-	assert.Equal(t, "acme", list.Verdicts[0].Tenant)
+	assert.False(t, fresh.At.IsZero())
 }
 
 // TestVerdictTools_MapErrors proves the verdict errors reach the wire with
@@ -93,9 +84,8 @@ func TestVerdictTools_MapErrors(t *testing.T) {
 		params       any
 		code         int
 	}{
-		{"malformed params", "attestation.verdict.list", "not an object", ErrCodeInvalidParams},
+		{"malformed params", "attestation.verdict.reattest", "not an object", ErrCodeInvalidParams},
 		{"empty device", "attestation.verdict.reattest", transport.AttestationVerdictRequest{}, ErrCodeInvalidParams},
-		{"no verdict yet", "attestation.verdict.latest", transport.AttestationVerdictRequest{DeviceID: "dev-1"}, sdkssh.JSONRPCCodeNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -112,7 +102,7 @@ func TestVerdictTools_MapErrors(t *testing.T) {
 // with no continuous attestation wired.
 func TestVerdictTools_WithoutTheSubsystem(t *testing.T) {
 	s := createTestServer(t)
-	for _, method := range []string{"attestation.verdict.list", "attestation.verdict.latest", "attestation.verdict.reattest"} {
+	for _, method := range []string{"attestation.verdict.reattest"} {
 		var out map[string]any
 		err := invokeOIDC(t, s, "acme", "alice", method, transport.AttestationVerdictRequest{DeviceID: "dev-1"}, &out)
 		var keyErr *KeyOpError

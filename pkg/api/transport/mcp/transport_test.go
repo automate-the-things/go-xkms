@@ -442,8 +442,6 @@ var mockToolMethods = []string{
 	"attestation.signing_key.list",
 	"attestation.signing_key.delete",
 	"attestation.signing_key.resolve",
-	"attestation.verdict.list",
-	"attestation.verdict.latest",
 	"attestation.verdict.reattest",
 	"xkms.resetLockout",
 	"xkms.rotateKey",

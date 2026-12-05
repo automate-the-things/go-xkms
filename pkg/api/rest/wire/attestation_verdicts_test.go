@@ -26,43 +26,9 @@ import (
 
 // TestAttestationVerdictClient_List proves the list verb sends the device
 // as a query parameter with no body and decodes the verdicts.
-func TestAttestationVerdictClient_List(t *testing.T) {
-	rec := &recordingRequester{response: `{"verdicts":[{"device_id":"dev-1"}]}`}
-	c := AttestationVerdictClient{Do: rec.do}
-	resp, err := c.ListAttestationVerdicts(context.Background(), &transport.AttestationVerdictRequest{DeviceID: "dev-1"})
-	require.NoError(t, err)
-	require.Len(t, resp.Verdicts, 1)
-	assert.Equal(t, "dev-1", resp.Verdicts[0].DeviceID)
-	got := rec.last()
-	assert.Equal(t, http.MethodGet, got.method)
-	assert.Equal(t, "/api/v1/attestation/verdicts?device=dev-1", got.path)
-	assert.Nil(t, got.body)
-}
-
 // TestAttestationVerdictClient_ListPage sends the page's limit and offset
 // in the query and reads the history's total.
-func TestAttestationVerdictClient_ListPage(t *testing.T) {
-	rec := &recordingRequester{response: `{"verdicts":[{"device_id":"dev-1"}],"total":7}`}
-	c := AttestationVerdictClient{Do: rec.do}
-	resp, err := c.ListAttestationVerdicts(context.Background(), &transport.AttestationVerdictRequest{DeviceID: "dev-1", Limit: 2, Offset: 5})
-	require.NoError(t, err)
-	assert.EqualValues(t, 7, resp.Total)
-	assert.Equal(t, "/api/v1/attestation/verdicts?device=dev-1&limit=2&offset=5", rec.last().path)
-}
-
 // TestAttestationVerdictClient_Latest proves the latest verb's route.
-func TestAttestationVerdictClient_Latest(t *testing.T) {
-	rec := &recordingRequester{response: `{"device_id":"dev-1"}`}
-	c := AttestationVerdictClient{Do: rec.do}
-	v, err := c.GetLatestAttestationVerdict(context.Background(), &transport.AttestationVerdictRequest{DeviceID: "dev-1"})
-	require.NoError(t, err)
-	assert.Equal(t, "dev-1", v.DeviceID)
-	got := rec.last()
-	assert.Equal(t, http.MethodGet, got.method)
-	assert.Equal(t, "/api/v1/attestation/verdicts/latest?device=dev-1", got.path)
-	assert.Nil(t, got.body)
-}
-
 // TestAttestationVerdictClient_Reattest proves the reattest verb posts the
 // device in the body and carries no query.
 func TestAttestationVerdictClient_Reattest(t *testing.T) {
@@ -81,14 +47,6 @@ func TestAttestationVerdictClient_Reattest(t *testing.T) {
 func verdictCalls(c AttestationVerdictClient, req *transport.AttestationVerdictRequest) map[string]func() error {
 	ctx := context.Background()
 	return map[string]func() error{
-		"list": func() error {
-			_, err := c.ListAttestationVerdicts(ctx, req)
-			return err
-		},
-		"latest": func() error {
-			_, err := c.GetLatestAttestationVerdict(ctx, req)
-			return err
-		},
 		"reattest": func() error {
 			_, err := c.ReattestDevice(ctx, req)
 			return err

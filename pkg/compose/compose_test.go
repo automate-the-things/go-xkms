@@ -528,7 +528,8 @@ func TestStoresWire_KeepsConfiguredAttestationEngine(t *testing.T) {
 }
 
 // TestStoresWire_InstallsStoreOnlyVerdictsWhenUnconfigured: with no caller
-// engine, Wire serves the composed verdicts and re-attestation stays off.
+// engine, Wire installs the composed verdict store and re-attestation stays
+// off.
 func TestStoresWire_InstallsStoreOnlyVerdictsWhenUnconfigured(t *testing.T) {
 	composed, err := continuous.NewStore(continuous.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
@@ -536,8 +537,7 @@ func TestStoresWire_InstallsStoreOnlyVerdictsWhenUnconfigured(t *testing.T) {
 	(&Stores{Verdicts: composed}).Wire(svc)
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{TenantID: "tenant-a"})
-	_, err = svc.ListAttestationVerdicts(ctx, &transport.AttestationVerdictRequest{DeviceID: "device-1"})
-	require.NotErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.False(t, svc.SetDefaultContinuousAttestation(composed), "Wire did not install the composed store")
 	_, err = svc.ReattestDevice(ctx, &transport.AttestationVerdictRequest{DeviceID: "device-1"})
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 }

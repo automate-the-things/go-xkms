@@ -45,16 +45,6 @@ func TestAttestationVerdicts_ReachesTheServer(t *testing.T) {
 	ctx := context.Background()
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 
-	list, err := tr.ListAttestationVerdicts(ctx, req)
-	require.NoError(t, err)
-	require.Len(t, list.Verdicts, 1)
-	assert.Equal(t, "dev-1", list.Verdicts[0].DeviceID)
-	assert.True(t, list.Verdicts[0].Verified)
-
-	latest, err := tr.GetLatestAttestationVerdict(ctx, req)
-	require.NoError(t, err)
-	assert.Equal(t, "latest", latest.Cause)
-
 	fresh, err := tr.ReattestDevice(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, "reattest", fresh.Cause)

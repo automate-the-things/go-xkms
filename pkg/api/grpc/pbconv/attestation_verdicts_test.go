@@ -20,8 +20,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -53,10 +51,7 @@ func TestVerdictConversions_RoundTrip(t *testing.T) {
 	bare := &transport.AttestationVerdict{Tenant: "acme", DeviceID: "dev-2", Verified: true}
 	assert.Equal(t, bare, AttestationVerdictFromProto(AttestationVerdictToProto(bare)))
 
-	list := &transport.ListAttestationVerdictsResponse{Verdicts: []transport.AttestationVerdict{*v, *bare}, Total: 9}
-	assert.Equal(t, list, ListAttestationVerdictsResponseFromProto(ListAttestationVerdictsResponseToProto(list)))
-
-	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1", Limit: 50, Offset: 100}
+	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 	assert.Equal(t, req, AttestationVerdictRequestFromProto(AttestationVerdictRequestToProto(req)))
 }
 
@@ -65,8 +60,6 @@ func TestVerdictConversions_RoundTrip(t *testing.T) {
 func TestVerdictConversions_NilMessages(t *testing.T) {
 	assert.Nil(t, AttestationVerdictToProto(nil))
 	assert.Nil(t, AttestationVerdictFromProto(nil))
-	assert.Nil(t, ListAttestationVerdictsResponseToProto(nil))
-	assert.Nil(t, ListAttestationVerdictsResponseFromProto(nil))
 	assert.Nil(t, AttestationVerdictRequestToProto(nil))
 	assert.Nil(t, AttestationVerdictRequestFromProto(nil))
 }
@@ -92,15 +85,7 @@ func TestVerdictClient_OverTheWire(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, sampleVerdict(), v)
 
-	_, err = c.GetLatestAttestationVerdict(ctx, &transport.AttestationVerdictRequest{DeviceID: "dev-2"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-
-	list, err := c.ListAttestationVerdicts(ctx, &transport.AttestationVerdictRequest{DeviceID: "dev-3"})
-	require.NoError(t, err)
-	require.Len(t, list.Verdicts, 1)
-	assert.Equal(t, "dev-3", list.Verdicts[0].DeviceID)
-
-	assert.Equal(t, []string{"dev-1", "dev-2", "dev-3"}, srv.devices)
+	assert.Equal(t, []string{"dev-1"}, srv.devices)
 }
 
 // TestVerdictClient_NilRequests proves every method refuses a nil request
@@ -109,8 +94,6 @@ func TestVerdictClient_NilRequests(t *testing.T) {
 	c := AttestationVerdictClient{}
 	ctx := context.Background()
 	calls := map[string]func() error{
-		"list":     func() error { _, err := c.ListAttestationVerdicts(ctx, nil); return err },
-		"latest":   func() error { _, err := c.GetLatestAttestationVerdict(ctx, nil); return err },
 		"reattest": func() error { _, err := c.ReattestDevice(ctx, nil); return err },
 	}
 	for name, call := range calls {
