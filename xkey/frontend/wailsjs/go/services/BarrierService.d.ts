@@ -10,6 +10,8 @@ export function BestStrategy():Promise<services.BarrierStrategyInfo>;
 
 export function ChangePassword(arg1:string):Promise<void>;
 
+export function CompleteAutoUnseal(arg1:any):Promise<void>;
+
 export function GetBackend():Promise<storage.Backend>;
 
 export function GetBarrier():Promise<seal.StorageBarrier>;
