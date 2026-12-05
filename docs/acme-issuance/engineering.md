@@ -384,11 +384,15 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Operator and Auditor
   each hold a subset of the read/list permissions (qrdb's placement, not
-  restated by xkms). Role mutation is the one xkms rule on top: since go-qrdb
-  v0.58.5 grants Admin `roles:create`/`roles:update`, `PermissionGate.Authorize`
-  (`requiredActions` in `pkg/acme/admin/authz.go`) requires the whole
-  `roles:create`/`roles:update`/`roles:delete` family for any of the three, so
-  role mutation stays SO-only and fails closed for Admin. `cmd/xkmsd/admin_authz_test.go` walks the published router
+  restated by xkms). Role mutation adds no xkms rule: `PermissionGate.Authorize`
+  (`pkg/acme/admin/authz.go`) checks only the route's one declared permission,
+  so `roles:create` alone admits role creation, `roles:update` alone role
+  updates and `roles:delete` alone role deletion
+  (`pkg/acme/admin/role_single_permission_test.go`). Since go-qrdb v0.58.5 the
+  built-in Admin role holds `roles:create` and `roles:update`, so an Admin, not
+  only the Security Officer, may create and update roles; qrdb then lets a
+  grantor grant only permissions it holds in the target tenant, so a role can
+  carry no more than its creator holds there. `cmd/xkmsd/admin_authz_test.go` walks the published router
   and pins all three properties against a first-boot-seeded node.
 - **The admin plane degrades typed, never panics, and never falls back to an
   allow-all authorizer (go-xkms#1075).** `finalizeAdminModule` always
