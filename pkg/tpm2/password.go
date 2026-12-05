@@ -205,6 +205,12 @@ func (p *PlatformPassword) unsealDirect() ([]byte, error) {
 	// key type
 	secretAttrs := *p.keyAttrs
 	secretAttrs.KeyType = types.KeyTypeHMAC
+	// Under the platform policy, Create makes this object's password the
+	// PlatformPassword itself; the object opens through its policy, so
+	// resolving that password again would recurse without end.
+	if pp, ok := secretAttrs.Password.(*PlatformPassword); ok && pp == p {
+		secretAttrs.Password = nil
+	}
 
 	// Always log for tracing - remove after debugging
 	p.logger.Info(fmt.Sprintf("keystore/tpm2: attempting unseal for CN=%s, KeyType=%v, Parent=%v",
