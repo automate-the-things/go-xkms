@@ -115,6 +115,11 @@ func tpm2DuplicateAreas(privateKey any, keyType types.KeyType) (*tpm2.TPMTPublic
 		if err := types.ValidateRSAKeySize(bits); err != nil {
 			return nil, nil, err
 		}
+		// The sensitive area carries the first prime in half the modulus
+		// width; a valid key with unequal prime widths does not fit.
+		if key.Primes[0].BitLen() > ((bits+15)/16)*8 {
+			return nil, nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: "TPM2_DUPLICATE needs RSA primes of half the modulus width"}
+		}
 		exponent := uint32(key.E)
 		if key.E == 65537 {
 			exponent = 0 // TPM 2.0 encodes the default exponent as zero
