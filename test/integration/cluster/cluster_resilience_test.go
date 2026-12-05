@@ -245,21 +245,28 @@ func TestCluster_LeaderSIGKILLKeepsAckedKey(t *testing.T) {
 	ctx := context.Background()
 	waitAllReady(t, ctx, nodes)
 
-	leader := waitLeader(t, ctx, nodes)
+	// Resolve one node -- its ID, URL and container -- before the write, so
+	// the node that acknowledges the key is the node killed, and nothing runs
+	// between the acknowledgement and the kill.
+	waitLeader(t, ctx, nodes)
 	leaderIdx := leaderNodeIndex(t, ctx, nodes)
+	leader := nodes[leaderIdx-1]
+	container := nodeContainer(t, leaderIdx)
 	t.Cleanup(func() { restoreCluster(t, ctx, nodes, leaderIdx) })
 
 	keyID := fmt.Sprintf("sigkill-acked-key-%d", time.Now().UnixNano())
 	code, body, err := genKey(ctx, leader, cryptoKeySpecs[0], keyID)
-	if err != nil || (code != http.StatusOK && code != http.StatusCreated) {
-		t.Fatalf("gen key on leader: status=%d err=%v body=%s", code, err, body)
+	if err == nil && (code == http.StatusOK || code == http.StatusCreated) {
+		// Acked by node leaderIdx: SIGKILL it at once (docker kill sends
+		// SIGKILL).
+		dockerAction(t, "kill", container)
 	}
-	// Keep the public key the leader acknowledged: every node must sign with
+	if err != nil || (code != http.StatusOK && code != http.StatusCreated) {
+		t.Fatalf("gen key on node%d: status=%d err=%v body=%s", leaderIdx, code, err, body)
+	}
+	// Keep the public key the node acknowledged: every node must sign with
 	// exactly this key material afterwards.
 	ackedPub := ackedECDSAPublicKey(t, body)
-
-	// Acked: SIGKILL the leader at once (docker kill sends SIGKILL).
-	dockerAction(t, "kill", nodeContainer(t, leaderIdx))
 
 	// While the leader is still down, every survivor serves the key and signs
 	// with the acknowledged material.
