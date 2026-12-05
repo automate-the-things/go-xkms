@@ -96,7 +96,7 @@ func TestACMEEnrollDeviceAttestNeedsNoIPAndWritesOutDir(t *testing.T) {
 	// endorseCert; its one certificate is written as idevid.pem.
 	env.fake.endorseCert = cert
 	dir := filepath.Join(t.TempDir(), "out")
-	args := append([]string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeDeviceAttest01, "--out-dir", dir}, env.common()...)
+	args := append([]string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeDeviceAttest01, "--common-name", "device-1", "--out-dir", dir}, env.common()...)
 	out, err := env.run(t, args...)
 	if err != nil {
 		t.Fatalf("enroll: %v (%s)", err, out)
@@ -133,6 +133,7 @@ func TestACMEEnrollErrors(t *testing.T) {
 		{"unknown challenge", []string{"enroll", "--challenge", "http-01", "--ip", "192.0.2.7"}, "http-01"},
 		{"enroll-01 without ip", []string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeEnroll01}, "--ip"},
 		{"endorse-01 without ip", []string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeEndorse01}, "--ip"},
+		{"device-attest-01 without common name", []string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeDeviceAttest01}, "--common-name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

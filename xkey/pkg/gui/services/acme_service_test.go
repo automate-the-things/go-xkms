@@ -424,7 +424,8 @@ func TestACMEService_EnrollDevice_DeviceAttestNeedsNoIP(t *testing.T) {
 	// device-attest-01 runs DeviceAttest, which the fake answers with ekCert.
 	fx.fake.ekCert = fx.cert
 	info, err := fx.svc.EnrollDevice(fx.conn, ACMEEnrollRequest{
-		Challenge: sdkacme.ACMEChallengeTypeDeviceAttest01,
+		Challenge:  sdkacme.ACMEChallengeTypeDeviceAttest01,
+		CommonName: "device-1",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, certPEM(fx.cert), info.IDevIDPEM)
@@ -435,10 +436,11 @@ func TestACMEService_EnrollDevice_DeviceAttestNeedsNoIP(t *testing.T) {
 
 func TestACMEService_EnrollDevice_ValidatesFirst(t *testing.T) {
 	cases := map[string]ACMEEnrollRequest{
-		"enroll without IP":  {Challenge: sdkacme.ACMEChallengeTypeEnroll01},
-		"endorse without IP": {Challenge: sdkacme.ACMEChallengeTypeEndorse01},
-		"unknown challenge":  {Challenge: "http-01", IPAddress: "192.0.2.10"},
-		"negative timeout":   {Challenge: sdkacme.ACMEChallengeTypeEnroll01, IPAddress: "192.0.2.10", TimeoutSeconds: -1},
+		"enroll without IP":                 {Challenge: sdkacme.ACMEChallengeTypeEnroll01},
+		"endorse without IP":                {Challenge: sdkacme.ACMEChallengeTypeEndorse01},
+		"unknown challenge":                 {Challenge: "http-01", IPAddress: "192.0.2.10"},
+		"device-attest without common name": {Challenge: sdkacme.ACMEChallengeTypeDeviceAttest01},
+		"negative timeout":                  {Challenge: sdkacme.ACMEChallengeTypeEnroll01, IPAddress: "192.0.2.10", TimeoutSeconds: -1},
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
