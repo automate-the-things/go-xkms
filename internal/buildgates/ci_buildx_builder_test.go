@@ -18,6 +18,7 @@ import (
 
 const (
 	buildxJob      = "integration"
+	buildxImgJob   = "integration-images"
 	buildxAction   = "docker/setup-buildx-action@"
 	buildxGuard    = "runner.environment == 'self-hosted'"
 	buildxEnv      = "IT_BUILDER"
@@ -42,7 +43,7 @@ var buildxNameParts = []string{"github.run_id", "github.run_attempt", "strategy.
 const buildxRemove = `docker buildx rm --force "$IT_BUILDER"`
 
 // buildxProblems lists each way the Integration job departs from the rule.
-func buildxProblems(body []byte) []string {
+func buildxProblems(body []byte, jobName string) []string {
 	var wf struct {
 		Jobs map[string]struct {
 			Steps []struct {
@@ -58,9 +59,9 @@ func buildxProblems(body []byte) []string {
 	if err := yaml.Unmarshal(body, &wf); err != nil {
 		return []string{"ci.yml does not parse: " + err.Error()}
 	}
-	job, ok := wf.Jobs[buildxJob]
+	job, ok := wf.Jobs[jobName]
 	if !ok {
-		return []string{"no " + buildxJob + " job"}
+		return []string{"no " + jobName + " job"}
 	}
 	var problems []string
 	setup, images, teardown := -1, -1, -1
@@ -79,7 +80,7 @@ func buildxProblems(body []byte) []string {
 		}
 	}
 	if setup < 0 {
-		return []string{buildxJob + " has no " + buildxAction + " step"}
+		return []string{jobName + " has no " + buildxAction + " step"}
 	}
 	s := job.Steps[setup]
 	if output == "" {
@@ -119,7 +120,7 @@ func buildxProblems(body []byte) []string {
 		problems = append(problems, "the builder step sets use: "+s.With["use"]+"; the host's current builder is shared by every job on it, want use: false")
 	}
 	if images < 0 {
-		return append(problems, buildxJob+" never builds integration-images")
+		return append(problems, jobName+" never builds integration-images")
 	}
 	if images < setup {
 		problems = append(problems, "integration-images builds before the builder step")
@@ -135,7 +136,7 @@ func buildxProblems(body []byte) []string {
 		problems = append(problems, "the step sets BUILDX_BUILDER for the whole make call, so the suites run on the job's builder; they must keep the default builder (DS-11374)")
 	}
 	if teardown < 0 {
-		return append(problems, buildxJob+" never removes the builder")
+		return append(problems, jobName+" never removes the builder")
 	}
 	t := job.Steps[teardown]
 	if !strings.Contains(t.If, "always()") {
@@ -161,8 +162,13 @@ func TestCIIntegrationBuildsOnAContainerBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range buildxProblems(body) {
-		t.Error(p)
+	// The integration-images job builds the run's images once (#2525); a
+	// shard builds them itself only when none were handed over. Both build
+	// on the job's own builder.
+	for _, job := range []string{buildxImgJob, buildxJob} {
+		for _, p := range buildxProblems(body, job) {
+			t.Error(job + ": " + p)
+		}
 	}
 	mk, err := os.ReadFile(buildxMakefile)
 	if err != nil {
@@ -240,7 +246,7 @@ func TestCIBuildxProblemsCatchEachBreak(t *testing.T) {
 				}
 				src = strings.Replace(src, tc.old, tc.new, 1)
 			}
-			problems := buildxProblems([]byte(src))
+			problems := buildxProblems([]byte(src), buildxJob)
 			if tc.want == "" {
 				if len(problems) != 0 {
 					t.Fatalf("valid fixture reported %q", problems)
