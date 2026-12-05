@@ -185,7 +185,17 @@ type CTAPHIDHandler struct {
 	dispatchRunning bool
 	dispatchBusy    bool
 	dispatchCID     uint32
+	// dispatchCancels holds the channels a CTAPHID_CANCEL reached while
+	// their reports still waited in the queue.
+	dispatchCancels map[uint32]bool
+	// dispatchDone is closed when the running dispatch worker exits.
+	dispatchDone chan struct{}
 }
+
+// maxDispatchQueue bounds the reports Submit queues behind a busy command:
+// two maximum-size CTAPHID messages (129 packets each). Past it a report gets
+// CTAPHID_ERR_CHANNEL_BUSY; a CTAPHID_CANCEL is always taken.
+const maxDispatchQueue = 2 * 129
 
 // NewCTAPHIDHandler creates a new CTAP-HID handler wrapping an authenticator.
 // The authenticator must not be nil.
@@ -255,30 +265,51 @@ func (h *CTAPHIDHandler) Submit(data []byte) {
 	if h.closed.Load() {
 		return
 	}
+	if len(data) < HIDPacketSize {
+		h.sendError(CIDBroadcast, CTAPHIDErrInvalidLen)
+		return
+	}
 	pkt := append([]byte(nil), data...)
+	cid := binary.BigEndian.Uint32(pkt[0:4])
 
 	h.dispatchMu.Lock()
-	if len(pkt) >= HIDPacketSize && pkt[4] == CTAPHIDCancel {
-		cid := binary.BigEndian.Uint32(pkt[0:4])
-		if h.dispatchBusy && h.dispatchCID == cid && !h.queuedForLocked(cid) {
-			h.mu.Lock()
-			early := h.cancelCBOR == nil
-			if early {
-				h.earlyCancel = true
-				h.earlyCancelCID = cid
-			}
-			h.mu.Unlock()
-			h.dispatchMu.Unlock()
-			if !early {
-				h.HandleMessage(pkt)
-			}
-			return
+	if h.closed.Load() {
+		h.dispatchMu.Unlock()
+		return
+	}
+	switch {
+	case pkt[4] == CTAPHIDCancel && h.queuedForLocked(cid):
+		// The command the host cancels has not started: it ends with
+		// CTAP2_ERR_KEEPALIVE_CANCEL when its report is dispatched.
+		if h.dispatchCancels == nil {
+			h.dispatchCancels = make(map[uint32]bool)
 		}
+		h.dispatchCancels[cid] = true
+		h.dispatchMu.Unlock()
+		return
+	case pkt[4] == CTAPHIDCancel && h.dispatchBusy && h.dispatchCID == cid:
+		h.mu.Lock()
+		early := h.cancelCBOR == nil
+		if early {
+			h.earlyCancel = true
+			h.earlyCancelCID = cid
+		}
+		h.mu.Unlock()
+		h.dispatchMu.Unlock()
+		if !early {
+			h.HandleMessage(pkt)
+		}
+		return
+	case pkt[4] != CTAPHIDCancel && len(h.dispatchQueue) >= maxDispatchQueue:
+		h.dispatchMu.Unlock()
+		h.sendError(cid, CTAPHIDErrChannelBusy)
+		return
 	}
 	h.dispatchQueue = append(h.dispatchQueue, pkt)
 	if !h.dispatchRunning {
 		h.dispatchRunning = true
-		go h.drainDispatch()
+		h.dispatchDone = make(chan struct{})
+		go h.drainDispatch(h.dispatchDone)
 	}
 	h.dispatchMu.Unlock()
 }
@@ -295,10 +326,12 @@ func (h *CTAPHIDHandler) queuedForLocked(cid uint32) bool {
 }
 
 // drainDispatch processes queued reports in order until the queue is empty.
-func (h *CTAPHIDHandler) drainDispatch() {
+func (h *CTAPHIDHandler) drainDispatch(done chan struct{}) {
+	defer close(done)
 	for {
 		h.dispatchMu.Lock()
-		if len(h.dispatchQueue) == 0 {
+		if len(h.dispatchQueue) == 0 || h.closed.Load() {
+			h.dispatchQueue = nil
 			h.dispatchRunning = false
 			h.dispatchMu.Unlock()
 			return
@@ -306,9 +339,15 @@ func (h *CTAPHIDHandler) drainDispatch() {
 		pkt := h.dispatchQueue[0]
 		h.dispatchQueue[0] = nil
 		h.dispatchQueue = h.dispatchQueue[1:]
+		cid := binary.BigEndian.Uint32(pkt[0:4])
 		h.dispatchBusy = true
-		if len(pkt) >= 4 {
-			h.dispatchCID = binary.BigEndian.Uint32(pkt[0:4])
+		h.dispatchCID = cid
+		cancelled := h.dispatchCancels[cid]
+		if cancelled {
+			h.mu.Lock()
+			h.earlyCancel = true
+			h.earlyCancelCID = cid
+			h.mu.Unlock()
 		}
 		h.dispatchMu.Unlock()
 
@@ -317,18 +356,43 @@ func (h *CTAPHIDHandler) drainDispatch() {
 		h.dispatchMu.Lock()
 		h.dispatchBusy = false
 		h.mu.Lock()
-		// A cancel aimed at a report that started no command has nothing
-		// left to end.
+		// A command that started took the cancel; a report that started no
+		// command leaves it for the channel's next queued report.
+		if cancelled && (!h.earlyCancel || !h.queuedForLocked(cid)) {
+			delete(h.dispatchCancels, cid)
+		}
 		h.earlyCancel = false
 		h.mu.Unlock()
 		h.dispatchMu.Unlock()
 	}
 }
 
-// Close closes the handler and releases resources.
+// Close closes the handler and releases resources. It refuses further
+// reports, cancels the command in flight, and waits for the dispatch worker
+// to stop before it clears the channel state.
 func (h *CTAPHIDHandler) Close() error {
 	if h.closed.Swap(true) {
 		return nil // Already closed
+	}
+
+	h.dispatchMu.Lock()
+	h.dispatchQueue = nil
+	h.dispatchCancels = nil
+	running, done := h.dispatchRunning, h.dispatchDone
+	h.mu.Lock()
+	if h.cancelCBOR != nil {
+		h.cancelCBOR()
+		h.cancelCBOR = nil
+	}
+	if h.dispatchBusy {
+		// The report in flight may not have started its command yet.
+		h.earlyCancel = true
+		h.earlyCancelCID = h.dispatchCID
+	}
+	h.mu.Unlock()
+	h.dispatchMu.Unlock()
+	if running {
+		<-done
 	}
 
 	h.mu.Lock()
