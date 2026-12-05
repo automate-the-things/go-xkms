@@ -1644,7 +1644,7 @@ func (s *TenantAwareAdminService) platformGrantContext(ctx context.Context, tena
 		}
 		var denied *qrdbsdk.PermissionDeniedError
 		if errors.As(err, &denied) {
-			return nil, fmt.Errorf("%w: %s cannot grant %s in tenant %s", ErrForbidden, identity.Subject, p, tenantID)
+			return nil, fmt.Errorf("%w: %s cannot grant %s in tenant %s: %w", ErrForbidden, identity.Subject, p, tenantID, err)
 		}
 		return nil, fmt.Errorf("create tenant role: authorize grant: %w", err)
 	}
