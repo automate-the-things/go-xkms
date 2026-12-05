@@ -1164,6 +1164,7 @@ test-scripts:
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
+	@bash test/scripts/web-run-server.test.sh
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
 # test-buildgates: the CI tier gate (#1483) -- every ci.yml job is in CI Gate
