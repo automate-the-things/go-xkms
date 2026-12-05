@@ -76,16 +76,6 @@ type verdictRecordingServer struct {
 	devices []string
 }
 
-func (s *verdictRecordingServer) ListAttestationVerdicts(_ context.Context, r *pb.AttestationVerdictRequest) (*pb.ListAttestationVerdictsResponse, error) {
-	s.devices = append(s.devices, r.GetDeviceId())
-	return &pb.ListAttestationVerdictsResponse{Verdicts: []*pb.AttestationVerdict{{Tenant: "acme", DeviceId: r.GetDeviceId()}}}, nil
-}
-
-func (s *verdictRecordingServer) GetLatestAttestationVerdict(_ context.Context, r *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
-	s.devices = append(s.devices, r.GetDeviceId())
-	return nil, status.Error(codes.NotFound, "no verdict")
-}
-
 func (s *verdictRecordingServer) ReattestDevice(_ context.Context, r *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
 	s.devices = append(s.devices, r.GetDeviceId())
 	return AttestationVerdictToProto(sampleVerdict()), nil

@@ -297,14 +297,6 @@ func (m *mockPIVClient) GetInvite(_ context.Context, _ *transport.GetInviteReque
 	return nil, errMockNotImplemented
 }
 
-func (m *mockPIVClient) ListAttestationVerdicts(context.Context, *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	return &transport.ListAttestationVerdictsResponse{}, nil
-}
-
-func (m *mockPIVClient) GetLatestAttestationVerdict(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	return &transport.AttestationVerdict{}, nil
-}
-
 func (m *mockPIVClient) ReattestDevice(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
 	return &transport.AttestationVerdict{}, nil
 }

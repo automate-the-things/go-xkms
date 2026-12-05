@@ -1435,16 +1435,6 @@ func (*TestXKMSService) ResolveSigningKey(context.Context, *xkms.ResolveAttestat
 	return nil, nil
 }
 
-// ListAttestationVerdicts is not served by the integration stub.
-func (*TestXKMSService) ListAttestationVerdicts(context.Context, *xkms.AttestationVerdictRequest) (*xkms.ListAttestationVerdictsResponse, error) {
-	return nil, ErrNotImplemented
-}
-
-// GetLatestAttestationVerdict is not served by the integration stub.
-func (*TestXKMSService) GetLatestAttestationVerdict(context.Context, *xkms.AttestationVerdictRequest) (*xkms.AttestationVerdict, error) {
-	return nil, ErrNotImplemented
-}
-
 // ReattestDevice is not served by the integration stub.
 func (*TestXKMSService) ReattestDevice(context.Context, *xkms.AttestationVerdictRequest) (*xkms.AttestationVerdict, error) {
 	return nil, ErrNotImplemented

@@ -27,7 +27,7 @@ func AttestationVerdictRequestToProto(r *transport.AttestationVerdictRequest) *p
 	if r == nil {
 		return nil
 	}
-	return &pb.AttestationVerdictRequest{DeviceId: r.DeviceID, Limit: r.Limit, Offset: r.Offset}
+	return &pb.AttestationVerdictRequest{DeviceId: r.DeviceID}
 }
 
 // AttestationVerdictRequestFromProto converts a proto verdict request to its
@@ -36,7 +36,7 @@ func AttestationVerdictRequestFromProto(r *pb.AttestationVerdictRequest) *transp
 	if r == nil {
 		return nil
 	}
-	return &transport.AttestationVerdictRequest{DeviceID: r.GetDeviceId(), Limit: r.GetLimit(), Offset: r.GetOffset()}
+	return &transport.AttestationVerdictRequest{DeviceID: r.GetDeviceId()}
 }
 
 // attestationResultToProto converts an appraisal result to its proto form;
@@ -117,33 +117,6 @@ func AttestationVerdictFromProto(v *pb.AttestationVerdict) *transport.Attestatio
 	}
 }
 
-// ListAttestationVerdictsResponseToProto converts a verdict list to its
-// proto form; nil is absent.
-func ListAttestationVerdictsResponseToProto(r *transport.ListAttestationVerdictsResponse) *pb.ListAttestationVerdictsResponse {
-	if r == nil {
-		return nil
-	}
-	out := &pb.ListAttestationVerdictsResponse{Verdicts: make([]*pb.AttestationVerdict, 0, len(r.Verdicts)), Total: r.Total}
-	for i := range r.Verdicts {
-		out.Verdicts = append(out.Verdicts, AttestationVerdictToProto(&r.Verdicts[i]))
-	}
-	return out
-}
-
-// ListAttestationVerdictsResponseFromProto converts a proto verdict list to
-// its transport form; absent is nil, and an empty list decodes as [] rather
-// than null.
-func ListAttestationVerdictsResponseFromProto(r *pb.ListAttestationVerdictsResponse) *transport.ListAttestationVerdictsResponse {
-	if r == nil {
-		return nil
-	}
-	out := &transport.ListAttestationVerdictsResponse{Verdicts: make([]transport.AttestationVerdict, 0, len(r.GetVerdicts())), Total: r.GetTotal()}
-	for _, v := range r.GetVerdicts() {
-		out.Verdicts = append(out.Verdicts, *AttestationVerdictFromProto(v))
-	}
-	return out
-}
-
 // AttestationVerdictClient serves the verdict verbs over a generated
 // KeystoreService client, which the gRPC and Unix transports share.
 type AttestationVerdictClient struct {
@@ -151,30 +124,6 @@ type AttestationVerdictClient struct {
 }
 
 var _ transport.AttestationVerdictService = AttestationVerdictClient{}
-
-// ListAttestationVerdicts returns a device's verdicts, oldest first.
-func (c AttestationVerdictClient) ListAttestationVerdicts(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	resp, err := c.Client.ListAttestationVerdicts(ctx, AttestationVerdictRequestToProto(req))
-	if err != nil {
-		return nil, err
-	}
-	return ListAttestationVerdictsResponseFromProto(resp), nil
-}
-
-// GetLatestAttestationVerdict returns a device's newest verdict.
-func (c AttestationVerdictClient) GetLatestAttestationVerdict(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	resp, err := c.Client.GetLatestAttestationVerdict(ctx, AttestationVerdictRequestToProto(req))
-	if err != nil {
-		return nil, err
-	}
-	return AttestationVerdictFromProto(resp), nil
-}
 
 // ReattestDevice re-attests a device now and returns the verdict.
 func (c AttestationVerdictClient) ReattestDevice(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {

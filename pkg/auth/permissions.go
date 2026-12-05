@@ -155,8 +155,8 @@ const (
 	ResourceAttestationSigningKeys = "attestation_signing_keys"
 
 	// ResourceAttestationVerdicts is continuous attestation's verdicts
-	// (pkg/attestation/continuous): listing a device's verdicts, reading its
-	// latest one, and re-attesting it now (attestation_verdicts:create).
+	// (pkg/attestation/continuous): re-attesting a device now
+	// (attestation_verdicts:create).
 	ResourceAttestationVerdicts = "attestation_verdicts"
 
 	// ResourceTrust is the platform trust plane's write verbs that act

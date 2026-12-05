@@ -24,30 +24,6 @@ import (
 
 var _ transport.AttestationVerdictService = (*Transport)(nil)
 
-// ListAttestationVerdicts returns a device's verdicts, oldest first.
-func (t *Transport) ListAttestationVerdicts(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.ListAttestationVerdictsResponse
-	if err := t.rpcCall(ctx, "attestation.verdict.list", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// GetLatestAttestationVerdict returns a device's newest verdict.
-func (t *Transport) GetLatestAttestationVerdict(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.AttestationVerdict
-	if err := t.rpcCall(ctx, "attestation.verdict.latest", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
 // ReattestDevice re-attests a device now and returns the verdict.
 func (t *Transport) ReattestDevice(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
 	if !t.IsConnected() {

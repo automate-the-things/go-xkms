@@ -1034,16 +1034,6 @@ service KeystoreService {
   // The verdicts the continuous attestation engine reaches for a device,
   // always in the caller's tenant (go-xkms#2088).
 
-  // ListAttestationVerdicts returns a device's verdicts, oldest first.
-  rpc ListAttestationVerdicts(AttestationVerdictRequest) returns (ListAttestationVerdictsResponse) {
-    option (qrdb.v1.permission) = "attestation_verdicts:list";
-  }
-
-  // GetLatestAttestationVerdict returns a device's newest verdict.
-  rpc GetLatestAttestationVerdict(AttestationVerdictRequest) returns (AttestationVerdict) {
-    option (qrdb.v1.permission) = "attestation_verdicts:get";
-  }
-
   // ReattestDevice re-attests a device now and returns the verdict.
   rpc ReattestDevice(AttestationVerdictRequest) returns (AttestationVerdict) {
     option (qrdb.v1.permission) = "attestation_verdicts:create";
@@ -4652,13 +4642,8 @@ message SigningKeyResolution {
 
 // AttestationVerdictRequest names the device of a verdict verb. The tenant
 // is always the caller's.
-// limit and offset page ListAttestationVerdicts: 0 asks for the default
-// page of 100 and a limit above 500 is capped to 500. The other verbs
-// ignore them.
 message AttestationVerdictRequest {
   string device_id = 1;
-  int32 limit = 2;
-  int32 offset = 3;
 }
 
 // AppraisalCheck is one check of an appraisal.
@@ -4690,13 +4675,6 @@ message AttestationVerdict {
   google.protobuf.Timestamp at = 5;
   // cause names why the verdict is not verified; empty when it is.
   string cause = 6;
-}
-
-// ListAttestationVerdictsResponse carries one page of a device's verdicts,
-// oldest first; total counts the whole history.
-message ListAttestationVerdictsResponse {
-  repeated AttestationVerdict verdicts = 1;
-  int32 total = 2;
 }
 
 // ==================== FIDO2/WebAuthn Registration ====================

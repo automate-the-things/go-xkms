@@ -35,24 +35,6 @@ func (t *Transport) verdicts() (pbconv.AttestationVerdictClient, error) {
 	return pbconv.AttestationVerdictClient{Client: t.client}, nil
 }
 
-// ListAttestationVerdicts returns a device's verdicts, oldest first.
-func (t *Transport) ListAttestationVerdicts(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	c, err := t.verdicts()
-	if err != nil {
-		return nil, err
-	}
-	return c.ListAttestationVerdicts(ctx, req)
-}
-
-// GetLatestAttestationVerdict returns a device's newest verdict.
-func (t *Transport) GetLatestAttestationVerdict(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	c, err := t.verdicts()
-	if err != nil {
-		return nil, err
-	}
-	return c.GetLatestAttestationVerdict(ctx, req)
-}
-
 // ReattestDevice re-attests a device now and returns the verdict.
 func (t *Transport) ReattestDevice(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
 	c, err := t.verdicts()
