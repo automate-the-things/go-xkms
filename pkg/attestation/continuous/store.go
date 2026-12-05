@@ -116,7 +116,12 @@ func (s *Store) SaveVerdict(ctx context.Context, v Verdict) error {
 	if err != nil {
 		return err
 	}
-	return s.advanceHead(ctx, prefix, seq)
+	if err := s.advanceHead(ctx, prefix, seq); err != nil {
+		// The record is written and a later save reconciles the head over
+		// it, so the verdict is part of the history: Stored says so.
+		return &StoreError{Op: "advance head", Key: headKey(prefix), Err: err, Stored: true}
+	}
+	return nil
 }
 
 // maxSequenceAttempts bounds the retries of the head's compare-and-swap; each

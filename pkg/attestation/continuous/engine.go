@@ -156,13 +156,17 @@ func (e *Engine) reattest(ctx context.Context, tenant, deviceID string, schedule
 	}
 	v.Verified = v.Cause == ""
 	v.At = e.cfg.Now()
-	if err := e.cfg.Store.SaveVerdict(ctx, v); err != nil {
+	err := e.cfg.Store.SaveVerdict(ctx, v)
+	var storeErr *StoreError
+	if err != nil && (!errors.As(err, &storeErr) || !storeErr.Stored) {
 		return v, err
 	}
+	// A verdict in the history is published, even when only its head
+	// update failed, so no subscriber misses a stored verdict.
 	for _, p := range e.cfg.Publishers {
 		p.Publish(ctx, v)
 	}
-	return v, nil
+	return v, err
 }
 
 // appraise collects and appraises evidence, returning the result and, when
