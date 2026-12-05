@@ -624,7 +624,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	// calls h.cancelCBOR() to abort blocking operations like user presence.
 	// The context carries the channel ID: a presence grant from an approved
 	// authenticatorSelection is bound to the channel it arrived on.
-	ctx, cancel := context.WithCancel(WithCTAPHIDChannel(context.Background(), cid))
+	ctx, cancel := context.WithCancel(withCTAPHIDHandlerChannel(context.Background(), h, cid))
 	h.cancelCBOR = cancel
 	if h.earlyCancel && h.earlyCancelCID == cid {
 		// The host cancelled this command while its report was in flight.
