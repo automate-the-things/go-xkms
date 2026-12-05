@@ -15,8 +15,39 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
+
+// writeCredentialFile writes a 0600 credential file for the objstore tests.
+func writeCredentialFile(t *testing.T, name string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return p
+}
+
+// The credential file references reach qrdb: the local provider reads no
+// credentials, so qrdb refuses the files it was handed instead of ignoring them.
+func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
+	_, err := OpenEngine(EngineConfig{
+		Kind:                 EngineObjstore,
+		Provider:             "local",
+		Options:              map[string]string{"path": t.TempDir()},
+		CredentialKeyFile:    writeCredentialFile(t, "key"),
+		CredentialSecretFile: writeCredentialFile(t, "secret"),
+	})
+	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
+	if !errors.As(err, &ignored) {
+		t.Fatalf("OpenEngine err = %v; want *ObjStoreCredentialIgnoredError (files not forwarded)", err)
+	}
+}
 
 // TestOpenEngineObjstoreLocal verifies object storage is a first-class engine:
 // a storage.Backend over the objstore "local" provider round-trips Put/Get/List,
