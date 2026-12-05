@@ -11,7 +11,7 @@ import (
 // target 'agsim'".
 // agsimDependencyRe matches a Makefile rule whose prerequisites name the
 // removed agsim target, whatever the number of targets the rule declares.
-var agsimDependencyRe = regexp.MustCompile(`(?m)^[A-Za-z0-9_.%-]+:[^=\n]*\bagsim\b`)
+var agsimDependencyRe = regexp.MustCompile(`(?m)^[A-Za-z0-9_.%-]+(?:[ \t]+[A-Za-z0-9_.%-]+)*[ \t]*:[^=\n]*\bagsim\b`)
 
 func TestMakefileHasNoAgsimTarget(t *testing.T) {
 	src := readMakefile(t)
