@@ -87,6 +87,11 @@ type Deps struct {
 	// with TPMBackend, the TPM policy service.
 	DAOs *qrdbsdk.DAOFactory
 
+	// VerdictDAOs serves the continuous-attestation verdict database that
+	// VerdictDatabases names. A composition root opens it apart from
+	// Databases, so a failure to open it disables only the verdict store.
+	VerdictDAOs *qrdbsdk.DAOFactory
+
 	// TPMBackend is the TPM2 key backend. With DAOs it enables
 	// the TPM policy service, which Build installs as the backend's scope
 	// provider.
@@ -183,7 +188,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, appraisal.DatabaseName}
+	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -191,6 +196,14 @@ func Databases(d Deps) []string {
 		databases = append(databases, tpmpolicy.DatabaseName, tpmstore.DatabaseName)
 	}
 	return databases
+}
+
+// VerdictDatabases returns the go-qrdb database the continuous-attestation
+// verdict store persists in. A composition root opens it apart from
+// Databases and sets d.VerdictDAOs to the factory serving it, so a failure
+// to open it leaves only the verdict store off.
+func VerdictDatabases() []string {
+	return []string{appraisal.DatabaseName}
 }
 
 // Build composes every feature d supplies the dependencies for, logging
@@ -291,9 +304,9 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
-	if b.need(FeatureVerdicts, d.DAOs != nil, "DAO factory") {
+	if b.need(FeatureVerdicts, d.VerdictDAOs != nil, "verdict DAO factory") {
 		st.Verdicts = built(b, FeatureVerdicts, func() (*continuous.Store, error) {
-			return BuildVerdictStore(d.DAOs)
+			return BuildVerdictStore(d.VerdictDAOs)
 		})
 	}
 
