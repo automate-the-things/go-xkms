@@ -922,6 +922,76 @@ release() {
   done
 }
 
+# handoff publish <image:tag>... | handoff use <image=ref>...
+#
+# #2525: the integration-images job builds the integration images once per
+# run and hands them to the integration shards, which run on other pool
+# hosts, through the registry. publish pushes each image under
+# go-xkms-ci-handoff:run-<run id>-<attempt>-<n> and prints <image>=<digest
+# ref>, one per line (the image without its tag). use pulls each ref by digest
+# and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
+handoff() {
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>..."
+  local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
+  shift
+  [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+  case $cmd in
+    publish)
+      run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
+      [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
+      [ $# -ge 1 ] || die "handoff publish: no image to hand over"
+      host=$(push_host)
+      repo=$(main_repo handoff "$host")
+      private_config
+      push_login "$host"
+      for image in "$@"; do
+        [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
+        n=$((n + 1))
+        target=$repo:run-$run-$attempt-$n
+        docker tag "$image" "$target" || die "cannot tag $image as $target"
+        docker push "$target" >&2 || die "$(registry_name "$host") refused the push of $target"
+        digest=""
+        while IFS= read -r d; do
+          case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac
+        done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
+        [ -n "$digest" ] || die "the push of $target reported no digest"
+        # Untag the handoff name only; the image keeps its run tag.
+        docker rmi "$target" >/dev/null 2>&1 || true
+        check_ref "$repo@$digest"
+        echo "==> handed over $image as $repo@$digest" >&2
+        printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
+      done
+      ;;
+    use)
+      tag=${XKMS_IMAGE_TAG:-}
+      [ -n "$tag" ] || die "handoff use needs XKMS_IMAGE_TAG, the tag this job's suites start"
+      host=$(registry_host)
+      private_config
+      read_login "$host"
+      for pair in "$@"; do
+        image=${pair%%=*} ref=${pair#*=}
+        [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
+        check_ref "$ref"
+        [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
+        # Pull and tag as one step: another consumer on this daemon can untag
+        # the shared digest reference between this pull and this tag, so a
+        # failed tag pulls again.
+        for ((try = 1; ; try++)); do
+          docker pull --quiet "$ref" >/dev/null && docker tag "$ref" "$image:$tag" && break
+          [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
+          echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
+          sleep $((try * backoff))
+        done
+        # Untag the digest reference, or pruning cannot reclaim the image. A
+        # concurrent consumer may have untagged it already.
+        docker rmi "$ref" >/dev/null 2>&1 || true
+        echo "==> $image:$tag is $ref" >&2
+      done
+      ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>..." ;;
+  esac
+}
+
 # retain keeps the newest two generations of family $1 on the release
 # runner's daemon and removes the older ones (#1789): every main commit leaves
 # a new IT generation under its local and registry names, and nothing else
@@ -981,7 +1051,7 @@ retain() {
 }
 
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff ..."
   local cmd=$1
   shift
   case $cmd in
@@ -991,6 +1061,7 @@ main() {
     use) use "$@" ;;
     release) release "$@" ;;
     retain) retain "$@" ;;
+    handoff) handoff "$@" ;;
     *) die "unknown command '$cmd'" ;;
   esac
 }
