@@ -159,3 +159,43 @@ func TestQRDBStore_MoveToRetryChecksChainBeyondTheRing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got, "the durable chain holds each event exactly once")
 }
+
+// An event evicted from the start-up ring is replayed from the pending copy
+// taken when Log accepted it: a caller that later mutates the details map
+// (or a nested map or slice in it) does not change what MoveTo persists.
+func TestQRDBStore_MoveToReplaysEvictedEventAsAccepted(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewQRDBStartupStore(1)
+	require.NoError(t, err)
+	nested := map[string]any{"k": "v"}
+	list := []any{"a"}
+	details := map[string]any{"who": "alice", "nested": nested, "list": list}
+	require.NoError(t, store.Log(Entry{
+		Operation: OpKeyCreated, Backend: "software", KeyID: "k1", Success: true, Details: details,
+	}))
+	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k2", true, nil, 1))
+
+	details["who"] = "mallory"
+	details["added"] = "x"
+	nested["k"] = "changed"
+	list[0] = "changed"
+
+	dst, err := OpenBarrierSink(ctx, newSinkBackend(t), 4)
+	require.NoError(t, err)
+	require.NoError(t, store.MoveTo(dst))
+	defer func() { _ = store.Close() }()
+
+	var got map[string]any
+	_, _, err = dst.walk(ctx, func(ev xkms.QRDBNodeAuditEvent) error {
+		if ev.Resource == "key:k1" {
+			got, _ = ev.Attributes[attrDetails].(map[string]any)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{
+		"who":    "alice",
+		"nested": map[string]any{"k": "v"},
+		"list":   []any{"a"},
+	}, got, "replay persists the details Log accepted")
+}
