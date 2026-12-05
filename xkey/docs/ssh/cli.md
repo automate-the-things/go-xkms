@@ -184,7 +184,9 @@ the same capability the embedded GUI console uses. Against an xkmsd server
 the PTY still runs in this process: it signs with the server-held key
 through `Keys().Signer` (no owner sent unless `--key-owner` gives one) and
 verifies the host against this machine's pin store under `local` (or the
-given owner), like `connect`.
+given owner), like `connect`. A server-held RSA key is refused before the
+dial: the server signs RSA only as `ssh-rsa` (SHA-1), which OpenSSH 8.8 and
+later and FIPS targets reject, so use an Ed25519 or ECDSA key, or `--local`.
 
 | Flag | Default | Description |
 |---|---|---|

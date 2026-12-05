@@ -219,6 +219,10 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 		closer()
 		return nil, err
 	}
+	if err := checkConsoleRemoteSigner(signer); err != nil {
+		closer()
+		return nil, err
+	}
 	// The remote signer outlives setupCtx; its handshake signatures are
 	// part of the setup and run under setupCtx.
 	signer = setupBoundSigner(setupCtx, signer)
@@ -240,6 +244,19 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 // which OpenSSH >= 8.8 and FIPS targets reject and which is not FIPS
 // approved for signatures, so the console refuses the key before it dials.
 var errConsoleRemoteRSA = errors.New("ssh console: a server-held RSA key cannot sign rsa-sha2-256/512; use an Ed25519 or ECDSA key, or --local")
+
+// checkConsoleRemoteSigner refuses an RSA key whose signer cannot choose
+// the signature algorithm (gossh.AlgorithmSigner): x/crypto/ssh would
+// offer it only as ssh-rsa (SHA-1).
+func checkConsoleRemoteSigner(s gossh.Signer) error {
+	if s.PublicKey().Type() != gossh.KeyAlgoRSA {
+		return nil
+	}
+	if _, ok := s.(gossh.AlgorithmSigner); ok {
+		return nil
+	}
+	return errConsoleRemoteRSA
+}
 
 type contextSigner interface {
 	gossh.Signer
