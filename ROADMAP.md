@@ -103,6 +103,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Now
 
+- **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest and the move to `enclave.Evidence` when the go-enclave hold lifts — [#2380](../../issues/2380), ruling 1234 — open
 - **tpm-policies** — unattended unlock across updates, steps 1 and 2 — [#1443](../../issues/1443) — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
 - **acme-issuance** — `sdk/go` `AssemblePossessionCSR` for device-attest-01 finalize — [trusted-firmware #28](../../../trusted-firmware/issues/28), [SPEC](docs/SPEC.md#features) — open; the server refusing any measurements (273) shape but the ruled one is done, matching its 32 bytes against the registered reference is open
@@ -119,6 +120,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ota-image-keys** — one OTA image-signing key per trusted-firmware board id — [Dev complete](../../milestone/14) — blocked: go-qrdb #737 (OTA activate/confirm permissions)
 - **key-policy-and-crypto** — key-management, key-policy, key-safety and crypto-utility RPCs in `xkms.v1` for go-quicbaas (DEK is go-qrdb's `DEKClient`) — [#1681](../../issues/1681), [Dev complete](../../milestone/14) — open
 - **key-version-cas** — `rotateKey` writes the version record as a compare-and-swap against the record read before the rotation, and orphan cleanup never deletes a version newer than it; after the next release it is pinned into go-quicbaas, replacing the fence go-quicbaas #2469 adds — [#2218](../../issues/2218), [SPEC](docs/SPEC.md#features) — open
+- **kms-embedded-stores** — `NewEmbeddedService` wires key-version, key-policy stores and audit logger — [#2423](../../issues/2423) — open
+- **kms-dek-lifecycle** — named per-tenant DEKs under a KEK: create, rotate, rewrap, destroy — [#2418](../../issues/2418) — open
 
 ## Later
 
@@ -156,8 +159,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Future
 
-- **hsm-device-protocol** — xkmsd-to-HSM-device wire protocol, FRDM-IMX95-PRO first — [#1521](../../issues/1521) — open
+- **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [SPEC](docs/SPEC.md#features) — open
+- **kmip-backend** — KMIP client key backend for third-party network HSMs, sharing the escrow KMIP client — [SPEC](docs/SPEC.md#features) — open
+- **kmip-server** — xkmsd serves KMIP TTLV over mTLS on the existing service layer — [SPEC](docs/SPEC.md#features) — open
 - **media-signing** — multi-signer photo and video signing — [xkey/docs/roadmap/media.md](xkey/docs/roadmap/media.md) — open
 - **piv-i** — PIV-I profiles on FIPS-validated hardware — [xkey/docs/roadmap/piv.md](xkey/docs/roadmap/piv.md) — open
 - **browser-mode** — the GUI as a WebAuthn-authenticated web app — [xkey/docs/roadmap/web.md](xkey/docs/roadmap/web.md) — open
