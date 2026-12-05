@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -37,7 +38,7 @@ import (
 type restVerdictSource struct{}
 
 func (restVerdictSource) Collect(context.Context, string, string, []byte) (*appraisal.AppraiseQuoteRequest, error) {
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 type restVerdictAppraiser struct{}
@@ -55,7 +56,7 @@ func verdictXKMS(t *testing.T, withEngine bool) *xkms.XKMSService {
 	var engine *continuous.Engine
 	if withEngine {
 		now := time.Unix(1_700_000_000, 0)
-		engine, err = continuous.NewEngine(continuous.Config{
+		engine, err = continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{},
 			Store:     store,
 			Source:    restVerdictSource{},
 			Appraiser: restVerdictAppraiser{},

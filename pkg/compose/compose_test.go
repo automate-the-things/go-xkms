@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -512,7 +513,7 @@ func TestStoresWire_KeepsConfiguredAttestationEngine(t *testing.T) {
 	callerStore, err := continuous.NewStore(continuous.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
 	source := &wireSpySource{}
-	engine, err := continuous.NewEngine(continuous.Config{Store: callerStore, Source: source, Appraiser: wireAppraiser{}})
+	engine, err := continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{}, Store: callerStore, Source: source, Appraiser: wireAppraiser{}})
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetContinuousAttestation(engine, callerStore)

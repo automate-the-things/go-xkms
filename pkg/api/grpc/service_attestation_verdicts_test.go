@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -36,7 +37,7 @@ import (
 type verdictSource struct{}
 
 func (verdictSource) Collect(context.Context, string, string, []byte) (*appraisal.AppraiseQuoteRequest, error) {
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 // verdictAppraiser verifies every quote.
@@ -65,7 +66,7 @@ func newVerdictGRPC(t *testing.T, authorizer *auth.Authorizer) (*Service, contex
 	t.Helper()
 	store, err := continuous.NewStore(continuous.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
-	engine, err := continuous.NewEngine(continuous.Config{Store: store, Source: verdictSource{}, Appraiser: verdictAppraiser{}, Now: verdictClock()})
+	engine, err := continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{}, Store: store, Source: verdictSource{}, Appraiser: verdictAppraiser{}, Now: verdictClock()})
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetContinuousAttestation(engine, store)

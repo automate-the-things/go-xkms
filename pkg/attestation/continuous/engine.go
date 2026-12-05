@@ -2,7 +2,10 @@ package continuous
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"sort"
@@ -23,6 +26,14 @@ type EvidenceSource interface {
 // Appraiser appraises quote evidence; *appraisal.Appraiser implements it.
 type Appraiser interface {
 	AppraiseQuote(ctx context.Context, tenant string, req *appraisal.AppraiseQuoteRequest) (*appraisal.AttestationResult, error)
+}
+
+// EnrolledKeys names the attestation key the composing product enrolled for
+// a device. The engine compares it with the AK certificate of the evidence
+// before appraisal, so a verdict is bound to the device it names. A device
+// the product does not know is ErrUnknownDevice.
+type EnrolledKeys interface {
+	AttestationKey(ctx context.Context, tenant, deviceID string) (crypto.PublicKey, error)
 }
 
 // Publisher receives every verdict the engine reaches.
@@ -69,6 +80,8 @@ type Config struct {
 	Appraiser Appraiser
 	// Store keeps the verdicts. Required.
 	Store *Store
+	// EnrolledKeys names each device's enrolled attestation key. Required.
+	EnrolledKeys EnrolledKeys
 	// Publishers each receive every verdict. Optional.
 	Publishers []Publisher
 	// Inventory lists the devices a scheduled pass visits. Required by Run
@@ -106,6 +119,8 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, &ConfigError{Field: "Appraiser", Reason: "is required"}
 	case cfg.Store == nil:
 		return nil, &ConfigError{Field: "Store", Reason: "is required"}
+	case cfg.EnrolledKeys == nil:
+		return nil, &ConfigError{Field: "EnrolledKeys", Reason: "is required"}
 	case cfg.Interval < 0:
 		return nil, &ConfigError{Field: "Interval", Reason: "must not be negative"}
 	case cfg.DeviceTimeout < 0:
@@ -188,6 +203,9 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	if req == nil {
 		return nil, "collect: no evidence returned", nil
 	}
+	if cause, unknown := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
+		return nil, cause, unknown
+	}
 	// The verifier issued the nonce; the device does not get to name it.
 	issued := *req
 	issued.Nonce = nonce
@@ -206,6 +224,34 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	default:
 		return result, "evidence failed appraisal: evidence absent", nil
 	}
+}
+
+// bindDevice checks that the leaf AK certificate of the evidence carries the
+// key enrolled for deviceID. It returns the unverified cause, empty when the
+// key matches, and ErrUnknownDevice's error when the product does not know
+// the device.
+func (e *Engine) bindDevice(ctx context.Context, tenant, deviceID string, akPEM []byte) (string, error) {
+	enrolled, err := e.cfg.EnrolledKeys.AttestationKey(ctx, tenant, deviceID)
+	if err != nil {
+		var unknown error
+		if errors.Is(err, ErrUnknownDevice) {
+			unknown = err
+		}
+		return "enrolled key: " + err.Error(), unknown
+	}
+	block, _ := pem.Decode(akPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "enrolled key: evidence carries no AK certificate", nil
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "enrolled key: AK certificate: " + err.Error(), nil
+	}
+	key, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || enrolled == nil || !key.Equal(enrolled) {
+		return "enrolled key: the AK is not the key enrolled for the device", nil
+	}
+	return "", nil
 }
 
 // Pass re-attests every enrolled device of every registered tenant once. A

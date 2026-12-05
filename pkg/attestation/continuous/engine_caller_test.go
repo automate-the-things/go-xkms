@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 )
 
 // Ruling 1003 (2): go-xkms does not reach devices or own a device registry.
@@ -43,7 +44,7 @@ func (f *callerFetcher) Collect(_ context.Context, tenant, deviceID string, nonc
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls[tenant+"/"+deviceID]++
-	return &appraisal.AppraiseQuoteRequest{}, nil
+	return &appraisal.AppraiseQuoteRequest{AKCertificatePEM: continuoustest.CertificatePEM()}, nil
 }
 
 func (f *callerFetcher) count(key string) int {
@@ -82,12 +83,13 @@ func TestEngine_RunsThroughCallerSuppliedFetcherAndLister(t *testing.T) {
 	published := make(chanPublisher, 256)
 	store := newTestStore(t)
 	engine, err := NewEngine(Config{
-		Source:     fetcher,
-		Appraiser:  acceptingAppraiser{},
-		Store:      store,
-		Publishers: []Publisher{published},
-		Inventory:  inventory,
-		Interval:   5 * time.Millisecond,
+		Source:       fetcher,
+		Appraiser:    acceptingAppraiser{},
+		Store:        store,
+		EnrolledKeys: continuoustest.EnrolledKeys{},
+		Publishers:   []Publisher{published},
+		Inventory:    inventory,
+		Interval:     5 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

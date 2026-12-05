@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous/continuoustest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -359,7 +360,7 @@ func TestModule_HostMount_KeepsCallerAttestationEngine(t *testing.T) {
 	store, err := continuous.NewStore(continuous.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
 	source := &recordingEvidenceSource{}
-	engine, err := continuous.NewEngine(continuous.Config{Store: store, Source: source, Appraiser: hostAppraiser{}})
+	engine, err := continuous.NewEngine(continuous.Config{EnrolledKeys: continuoustest.EnrolledKeys{}, Store: store, Source: source, Appraiser: hostAppraiser{}})
 	require.NoError(t, err)
 	h.svc.SetContinuousAttestation(engine, store)
 
