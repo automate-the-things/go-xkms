@@ -1,0 +1,1 @@
+- **Android key attestation and EK certificate appraisal in the library.** `appraisal.Appraiser.AppraiseAndroidKeyAttestation` and `AppraiseEKCertificate` verify an Android key attestation chain or a TPM EK certificate under the tenant's `android-root` / `ek-root` endorsements. No REST, gRPC, MCP or transport verb exposes them.
