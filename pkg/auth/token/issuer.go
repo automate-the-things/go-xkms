@@ -346,7 +346,7 @@ func (i *Issuer) mintPair(ctx context.Context, id *auth.Identity, family string)
 		JTI:       jti,
 		Family:    family,
 		Subject:   id.Subject,
-		TenantID:  id.TenantID,
+		TenantID:  canonicalTenant(id.TenantID), // never the legacy any-tenant ""
 		ExpiresAt: refreshExp.Unix(),
 	}); err != nil {
 		return nil, err
