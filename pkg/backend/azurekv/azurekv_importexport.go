@@ -314,6 +314,14 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return err
 	}
 
+	// Never import a new version over a key another owner holds at this
+	// name, such as one stored under it before the tenant encoding.
+	if exists, owned, err := b.vaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
+		return err
+	} else if exists && !owned {
+		return &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: attrs.CN + ": another owner holds this key name"}
+	}
+
 	// Take the token: this call owns it whether or not the rest of the
 	// ceremony succeeds, so a completed or failed import can never be
 	// replayed.
@@ -345,25 +353,27 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	params := azkeys.ImportKeyParameters{
-		Key: azureJWK,
-		HSM: ptrBool(true),
+		Tags: ownerTags(attrs.TenantID),
+		Key:  azureJWK,
+		HSM:  ptrBool(true),
 		KeyAttributes: &azkeys.KeyAttributes{
 			Enabled: ptrBool(true),
 		},
 	}
 
-	if _, err := b.client.ImportKey(ctx, attrs.CN, params, nil); err != nil {
+	if _, err := b.client.ImportKey(ctx, providerKeyID(attrs), params, nil); err != nil {
 		return &errs.Wrapped{Msg: "failed to import key into Azure Key Vault", Err: err}
 	}
 
 	// Store metadata
 	metadata := map[string]interface{}{
-		"cn":          attrs.CN,
-		"algorithm":   attrs.KeyAlgorithm.String(),
-		"key_type":    attrs.KeyType.String(), // see the CreateKey comment in azurekv.go
-		"imported":    true,
-		"import_time": time.Now().Unix(),
-		"kek_kid":     kek.kid,
+		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
+		"cn":                       attrs.CN,
+		"algorithm":                attrs.KeyAlgorithm.String(),
+		"key_type":                 attrs.KeyType.String(), // see the CreateKey comment in azurekv.go
+		"imported":                 true,
+		"import_time":              time.Now().Unix(),
+		"kek_kid":                  kek.kid,
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -371,7 +381,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 

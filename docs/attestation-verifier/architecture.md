@@ -363,39 +363,53 @@ another tenant key for the repository (#1697, owner ruling 134). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
-- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:125`) stores a
+- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:147`) stores a
   `SigningKeyBinding` — repository, key ID, optional backend — in the
   `signingKeys` collection of the same qrdb DAO database `attestation`
   (`pkg/attestation/appraisal/store.go:94`). A repository is an OCI
   repository path of at most 255 bytes (`ValidateRepository`,
-  `signing_keys.go:101`). Setting a repository again replaces its binding;
+  `signing_keys.go:123`). Setting a repository again replaces its binding;
   `DeleteSigningKeyBinding` (`:168`) returns it to the release key.
-- **Resolution.** `ResolveSigningKey` (`signing_keys.go:178`) answers with
+- **Resolution.** `ResolveSigningKey` (`signing_keys.go:200`) answers with
   the bound key, or with the release key and `Default: true` when no binding
   names the repository. Resolution never fails for an unbound repository.
 - **Public keys only.** The Appraiser holds no keys. `WithSigningKeySource`
-  (`signing_keys.go:202`) gives it a `SigningKeySource`, and
+  (`signing_keys.go:224`) gives it a `SigningKeySource`, and
   `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:136`)
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:136`, `:155`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:247`), on store (`verifier.go:384`) and again on
-  appraisal (`verifier.go:680`, `host.go:114`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:384`) and again on
+  appraisal (`verifier.go:680`, `host.go:119`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:62`) takes a `SigningKeyResolver`;
-  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:226`) is one.
+  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
   `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots.
-- **Service and transports.** `XKMSService` serves the five verbs (set,
-  get, list, delete, resolve) on the caller's tenant
-  (`pkg/xkms/servicer_signing_keys.go`). Each verb checks its
+- **Signing.** The same key is the default signer.
+  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
+  `attestation_signing_keys:sign`, resolves the caller tenant's key for the
+  repository and returns the tenant-scoped backend's `crypto.Signer`, so the
+  private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
+  unsigned CoRIM with it through `refvalue.Sign`
+  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  header). `image.NewRepositorySigner`
+  (`pkg/image/repository_signer.go:21`) builds an image signer over it when
+  the config names no `Signer`. `sdk/go` re-exports both as
+  `SignReleaseCoRIMRequest` and `NewRepositoryImageSigner`.
+- **Service and transports.** `XKMSService` serves six verbs (set, get,
+  list, delete, resolve, sign) on the caller's tenant. The first five live in
+  `pkg/xkms/servicer_signing_keys.go`; `sign` is
+  `XKMSService.SignReleaseCoRIM` (`pkg/xkms/release_signing.go`), which SDK
+  and `xkmsctl` callers reach through `Client.SignReleaseCoRIM` on any
+  transport. Each verb checks its
   `attestation_signing_keys:*` permission in the service as well as at the
   wire gate, so an in-process caller composing through `sdk/go` is refused
   the same way a remote caller is. Changing a binding redirects every later

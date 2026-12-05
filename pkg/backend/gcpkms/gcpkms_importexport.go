@@ -192,7 +192,10 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Construct the crypto key name
-	cryptoKeyName := b.cryptoKeyName(attrs.CN)
+	if err := b.checkTenantOwner(ctx, attrs); err != nil {
+		return err
+	}
+	cryptoKeyName := b.cryptoKeyName(providerKeyID(attrs))
 
 	// Build import request based on wrapping algorithm
 	req := &kmspb.ImportCryptoKeyVersionRequest{
@@ -245,7 +248,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	if b.config.KeyStorage != nil {
-		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
 			return &errs.Wrapped{Msg: "failed to save metadata", Err: err}
 		}
 	}

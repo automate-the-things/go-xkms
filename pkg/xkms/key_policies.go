@@ -134,6 +134,16 @@ func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*k
 // resolve k again to its newest version, so a caller reads k's version
 // (k.current) only after admitKey returns.
 func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
+	return s.admitKeyAt(ctx, k, op, 0, sizes...)
+}
+
+// admitKeyAt is admitKey for a caller bound to one version of the key. A
+// non-zero expect is checked under the record's lock, after any re-resolve
+// and before anything is charged: when the key's current version is no
+// longer expect, the operation is refused with a *KeyVersionMissingError
+// and no version's counters move. Zero follows the key to its current
+// version, as admitKey does.
+func (s *XKMSService) admitKeyAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, expect uint32, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -175,6 +185,9 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		if !rec.Material(k.record.Current) {
 			return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 		}
+	}
+	if expect != 0 && k.record.Current != expect {
+		return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
 	}
 	for _, n := range sizes {
 		if err := rec.Check(principal, op, n, now); err != nil {

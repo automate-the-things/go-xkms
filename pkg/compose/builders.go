@@ -20,6 +20,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -100,6 +101,28 @@ func BuildKeyVersionStore(daos *qrdbsdk.DAOFactory) (*keyversion.Store, error) {
 		return nil, &FeatureBuildError{Feature: FeatureKeyVersions, Err: err}
 	}
 	return store, nil
+}
+
+// BuildAttestationAppraiser opens the attestation appraisal store on daos
+// and returns an appraiser that resolves signing keys through svc. A nil svc
+// leaves the appraiser without a signing-key source.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService) (*appraisal.Appraiser, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
+	}
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	var opts []appraisal.Option
+	if svc != nil {
+		opts = append(opts, appraisal.WithSigningKeySource(svc))
+	}
+	appraiser, err := appraisal.NewAppraiser(store, opts...)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	return appraiser, nil
 }
 
 // BuildKeyPolicyStore builds the key-policy record store over the

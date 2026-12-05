@@ -61,6 +61,7 @@ var restSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
@@ -303,6 +304,7 @@ var canonicalCapabilities = map[string]capability{
 	"attestation.signingKey.list":    {GRPC: "ListSigningKeyBindings", MCP: "attestation.signing_key.list", REST: "GET /api/v1/attestation/signing-keys"},
 	"attestation.signingKey.delete":  {GRPC: "DeleteSigningKeyBinding", MCP: "attestation.signing_key.delete", REST: "DELETE /api/v1/attestation/signing-keys/binding"},
 	"attestation.signingKey.resolve": {GRPC: "ResolveSigningKey", MCP: "attestation.signing_key.resolve", REST: "GET /api/v1/attestation/signing-keys/resolve"},
+	"attestation.signingKey.sign":    {GRPC: "SignReleaseCoRIM", MCP: "attestation.signing_key.sign", REST: "POST /api/v1/attestation/signing-keys/sign"},
 	"peer.attestation.challenge":     {GRPC: "PeerAttestationChallenge", MCP: "peer.attestation.challenge", REST: "POST /api/v1/peer-attestation/challenge"},
 	"peer.attestation.submit":        {GRPC: "SubmitPeerAttestation", MCP: "peer.attestation.submit", REST: "POST /api/v1/peer-attestation/evidence"},
 }
