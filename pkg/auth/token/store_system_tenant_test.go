@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -143,12 +145,22 @@ func TestRefreshStore_PreUpgradeRecordRevokedInUserTenant(t *testing.T) {
 	}
 	for name, newStore := range stores {
 		t.Run(name, func(t *testing.T) {
-			issuer := newIssuerWithStore(t, newStore(t))
+			store := newStore(t)
+			issuer := newIssuerWithStore(t, store)
 
-			// A pre-upgrade session: the record carries no tenant.
+			// A pre-upgrade session: the record carries no tenant. New
+			// records always carry one, so the legacy record is written
+			// back over the minted one.
 			legacy := &auth.Identity{Subject: "alice", Metadata: map[string]string{"username": "alice"}}
 			pair, err := issuer.Mint(context.Background(), legacy)
 			require.NoError(t, err)
+			claims := jwt.MapClaims{}
+			_, _, err = jwt.NewParser().ParseUnverified(pair.RefreshToken, claims)
+			require.NoError(t, err)
+			require.NoError(t, store.Save(context.Background(), &Record{
+				JTI: claims["jti"].(string), Family: claims["fam"].(string), Subject: "alice",
+				ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			}))
 
 			// alice is a tenant-a user; DisableUser runs on her tenant's request.
 			tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
