@@ -402,6 +402,10 @@ var (
 	// ErrBarrierResealFailed indicates the barrier root key re-seal failed
 	// during a password change operation.
 	ErrBarrierResealFailed = errors.New("barrier_service: barrier re-seal failed")
+
+	// ErrBarrierSealed indicates the barrier is sealed, so its credential
+	// cannot be checked or changed.
+	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy

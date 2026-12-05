@@ -56,7 +56,11 @@ type BaseBackendFactory func(storageDir string) (xkms.StorageBackend, error)
 // BarrierService wraps the seal.Barrier for GUI integration, providing
 // cross-platform encrypted storage with automatic strategy selection.
 type BarrierService struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// credMu serializes Seal against a credential change that spans a
+	// re-wrap, the caller's commit decision and any rollback (see
+	// PINService.ChangeUserPIN). Taken before mu, never under it.
+	credMu  sync.Mutex
 	ctx     context.Context
 	log     *slog.Logger
 	barrier *xkms.Barrier
@@ -542,6 +546,8 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 // encryption key. Returns ErrBarrierNotInitialized if the barrier has
 // not been created.
 func (s *BarrierService) Seal() error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
 	s.mu.Lock()
 	if s.barrier == nil {
 		s.mu.Unlock()
@@ -566,12 +572,23 @@ func (s *BarrierService) Seal() error {
 // The barrier must be initialized and unsealed. For hardware-backed
 // strategies this is a no-op because those strategies do not use
 // password-derived wrapping keys.
-func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (err error) {
+func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	_, err := s.rewrap(currentPassword, newPassword)
+	return err
+}
+
+// rewrap re-wraps the root key from currentPassword to newPassword. committed
+// reports whether the new wrapping was persisted, apart from err: an audit or
+// credential-cleanup failure after the write returns committed with an error.
+// The caller holds credMu.
+func (s *BarrierService) rewrap(currentPassword, newPassword string) (committed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.barrier == nil {
-		return ErrBarrierNotInitialized
+		return false, ErrBarrierNotInitialized
 	}
 
 	ctx := s.context()
@@ -580,24 +597,50 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (er
 	// the doc comment above); NewCredentials would reject that empty input.
 	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
 	}
 	defer func() { err = errors.Join(err, destroySealCredentials(current)) }()
 	creds, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
 	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
 	}
 	defer func() { err = errors.Join(err, destroySealCredentials(creds)) }()
 
 	if err := s.barrier.ChangePassword(ctx, current, creds); err != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
 	}
+	committed = true
 
 	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
-		return auditErr
+		return committed, auditErr
 	}
 	s.log.Info("barrier password changed")
-	return nil
+	return committed, nil
+}
+
+// boundTo reports whether password opens the unsealed barrier, i.e. whether
+// the barrier is wrapped under that credential. It never changes barrier
+// state. A sealed or uninitialized barrier is an error: there is nothing live
+// to compare against. The caller holds credMu.
+func (s *BarrierService) boundTo(password string) (bound bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.barrier == nil {
+		return false, ErrBarrierNotInitialized
+	}
+	if s.barrier.IsSealed() {
+		return false, ErrBarrierSealed
+	}
+	ctx := s.context()
+	creds, credErr := xkms.CredentialsFor(ctx, []byte(password))
+	if credErr != nil {
+		return false, credErr
+	}
+	defer func() { err = errors.Join(err, destroySealCredentials(creds)) }()
+	// go-qrdb/sdk/go does not re-export seal.ErrCredentialMismatch, so any
+	// refusal of an unsealed barrier reads as "not wrapped under password".
+	return s.barrier.VerifyCredentials(ctx, creds) == nil, nil
 }
 
 // Status returns the current barrier status. If the barrier has not been
