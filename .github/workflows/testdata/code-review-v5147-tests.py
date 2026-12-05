@@ -30,8 +30,9 @@ round, and removing `needs-owner` restarts the review.
   U. `unlabeled`: the trigger takes it; its run is alone in its run-id
      group; the removal of `needs-owner` runs the codex job under the
      required name and its guard as a fresh request (a review starts), a
-     fork head's scope and gate run; any other removal starts no job and
-     no skipped job carries the required name; on a head Codex already
+     fork head's scope and gate run; any other removal (v5.15.2, go-xkms
+     #2518) runs the required check as a gate alone, no review round; on
+     a head Codex already
      approved, the guard ends skip=reviewed (no new round) and the gate
      passes.
 
@@ -639,7 +640,7 @@ def section_u(src, v, ev):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
                 ran, folded, did, names = outcome(label, ready, fork=fork, server=server)
-                # PR #2518 (Codex round 4 P1): every removal keeps the
+                # v5.15.2 (go-xkms PR #2518, Codex round 4 P1): every removal keeps the
                 # required check as an API-only gate; only needs-owner
                 # starts a review round.
                 where = f"{label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'})"
