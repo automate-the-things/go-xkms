@@ -385,7 +385,9 @@ func (s *streamableHTTP) dispatchEvent(ctx context.Context, data string, id mcp.
 		return resp, true, err
 	}
 	if msg.Method != "" && msg.ID != nil && string(msg.ID) != "null" {
-		s.answerServerRequest(ctx, msg)
+		if err := s.answerServerRequest(ctx, msg); err != nil {
+			return nil, true, err
+		}
 		return nil, false, nil
 	}
 	if msg.Method != "" {
@@ -419,7 +421,7 @@ type serverRequestReply struct {
 // unanswered would stall a server that waits for it before completing the
 // call. A failed reply is dropped: the call's own response, or its absence,
 // reports the outcome.
-func (s *streamableHTTP) answerServerRequest(ctx context.Context, msg wireMessage) {
+func (s *streamableHTTP) answerServerRequest(ctx context.Context, msg wireMessage) error {
 	reply := serverRequestReply{JSONRPC: mcp.JSONRPC_VERSION, ID: msg.ID}
 	if msg.Method == string(mcp.MethodPing) {
 		reply.Result = &struct{}{}
@@ -428,10 +430,16 @@ func (s *streamableHTTP) answerServerRequest(ctx context.Context, msg wireMessag
 	}
 	resp, err := s.post(ctx, reply, nil)
 	if err != nil {
-		return
+		return fmt.Errorf("reply to server request %s: %w", msg.Method, err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 	_ = resp.Body.Close()
+	// A server waiting for this reply cannot complete the stream once it
+	// refused it, so the refusal ends the original call.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("reply to server request %s: HTTP %d", msg.Method, resp.StatusCode)
+	}
+	return nil
 }
 
 // wireMessage is the part of a JSON-RPC message the transport inspects.
