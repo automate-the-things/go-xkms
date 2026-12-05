@@ -95,7 +95,18 @@ The virtual device's side, `uhid.ParseOutputEvent`
 `TestParseOutputEventWithReportID` and `TestParseOutputEventWithReportIDNonZero`
 (`pkg/fido2/uhid/serialize_test.go`) cover it.
 
-Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_SendCommandPrefixesEveryPacket' -v`.
+The unit tests write to a regular file, which takes any buffer. The kernel
+path is proven by `TestMultiProtocol_HidrawWriteCarriesReportID`
+(`test/integration/fido2/hidraw_report_id_test.go`): it creates a virtual FIDO
+device through `/dev/uhid`, opens its hidraw node (found by its `HID_UNIQ`)
+with `LinuxHIDDeviceEnumerator.Open`, writes an init packet whose channel ID
+starts with `0x00`, an init packet on the broadcast channel and a continuation
+packet, and checks that the virtual device reads each 64-byte packet byte for
+byte. It skips, with the reason, where `/dev/uhid` cannot be opened.
+
+Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_SendCommandPrefixesEveryPacket' -v`
+and `make integration-test-fido2-multiprotocol` (its `-run 'MultiProtocol'`
+filter selects the uhid test).
 
 ## `Config` (`config.go`)
 
