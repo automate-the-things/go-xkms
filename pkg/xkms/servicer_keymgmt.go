@@ -21,6 +21,7 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -309,12 +310,17 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if err != nil {
 		return nil, err
 	}
-	// cleared reports whether the committed update turned deletion
-	// protection off; the update may run more than once on a conflict, so
-	// each run sets it afresh.
-	cleared := false
-	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		cleared = req.DeletionProtection != nil && !*req.DeletionProtection && rec.DeletionProtection
+	// Clearing deletion protection is audited before it is committed: the
+	// change refuses to clear it (errClearUnaudited) until the event has
+	// reached the audit sink, so no failed emission leaves the key deletable
+	// unaudited, and a retry of a failed clear finds protection still set
+	// and audits again. Should the commit then fail, the event records a
+	// clear that was attempted.
+	audited := false
+	update := func(rec *keypolicy.Record, _ time.Time) error {
+		if req.DeletionProtection != nil && !*req.DeletionProtection && rec.DeletionProtection && !audited {
+			return errClearUnaudited
+		}
 		if req.Name != "" {
 			rec.DisplayName = req.Name
 		}
@@ -334,14 +340,17 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 			rec.DeletionProtection = *req.DeletionProtection
 		}
 		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	if cleared {
+	rec, err := s.updatePolicyRecord(ctx, k, update)
+	if errors.Is(err, errClearUnaudited) {
 		if err := s.auditDeletionProtectionCleared(ctx, k); err != nil {
 			return nil, err
 		}
+		audited = true
+		rec, err = s.updatePolicyRecord(ctx, k, update)
+	}
+	if err != nil {
+		return nil, err
 	}
 	md, err := s.keyMetadataAt(ctx, k, rec)
 	if err != nil {
@@ -349,6 +358,15 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	}
 	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
 }
+
+// errClearUnaudited stops an update that would clear deletion protection
+// before its audit event is recorded (UpdateKeyMetadata).
+var errClearUnaudited = errors.New("deletion protection clear not yet audited")
+
+// ErrAuditSinkRequired refuses clearing a key's deletion protection on a
+// service with no audit sink: the SPEC row requires the clear be audited,
+// and with no sink no event would be recorded.
+var ErrAuditSinkRequired = fmt.Errorf("%w: an audit sink is required to clear deletion protection", ErrNotConfigured)
 
 // auditActionClearDeletionProtection is the audit action of turning a key's
 // deletion protection off.
@@ -359,6 +377,9 @@ const auditActionClearDeletionProtection = "keys:deletion-protection:clear"
 // other audit events (authorizeAudited). A sink that fails the emit fails
 // the call, as it does for authorization events.
 func (s *XKMSService) auditDeletionProtectionCleared(ctx context.Context, k *versionedKey) error {
+	if s.auditLogger == nil {
+		return ErrAuditSinkRequired
+	}
 	event := &audit.Event{
 		Timestamp: time.Now(),
 		Action:    auditActionClearDeletionProtection,
@@ -401,10 +422,16 @@ func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPol
 		if rec.Policy != nil {
 			version = rec.Policy.Version + 1
 		}
-		// A usage limit counts every recorded use of the key, including
-		// those made before the limit was set: setting a limit never
-		// discards enforcement history.
+		// A usage limit counts the uses from when a usage count was first
+		// limited: uses the record counted only for reporting, under no
+		// limit, consume no allowance, and replacing a limited policy keeps
+		// the uses already counted against it.
+		usesBase := rec.Usage.Uses
+		if rec.Policy != nil && rec.Policy.MaxUsageCount > 0 {
+			usesBase = rec.Policy.UsesBase
+		}
 		rec.Policy = &keypolicy.Policy{
+			UsesBase:          usesBase,
 			Version:           version,
 			AllowedOperations: operations,
 			AllowedPrincipals: req.Policy.AllowedPrincipals,

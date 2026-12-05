@@ -113,9 +113,18 @@ func (s *XKMSService) RetireKeyVersion(ctx context.Context, req *transport.KeyVe
 	// finishes the delete.
 	// The delete runs under the same key lock as the write, so a DeleteKey
 	// and regeneration of this key ID cannot land between them.
+	// Retirement deletes the version's material, so it is a deletion: the
+	// key's deletion protection refuses it, and its deletion claim is taken
+	// before the retirement is committed and held until the material is gone.
 	finishing := false
+	var claim *deletionClaim
+	defer func() { claim.Release(ctx) }()
 	k, err := s.updateVersionsThen(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
-		err := k.record.Retire(req.Version)
+		var err error
+		if claim, err = s.refuseProtectedDeletion(ctx, k, req.Version); err != nil {
+			return false, err
+		}
+		err = k.record.Retire(req.Version)
 		if _, left := k.present[req.Version]; left && errors.As(err, new(*keyversion.RetiredVersionError)) {
 			finishing = true
 			return false, nil

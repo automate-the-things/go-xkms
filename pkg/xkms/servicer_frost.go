@@ -501,27 +501,16 @@ func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err err
 		return err
 	}
 	// FROST keys are listed by the registered backend, so UpdateKeyMetadata
-	// can protect them: the same deletion guard as DeleteKey applies here,
-	// before the backend is touched, and the policy record goes with the key.
-	var k *versionedKey
-	release := func() {}
-	if s.keyPolicies.load() != nil {
-		k, err = s.resolveKeyIn(ctx, "FrostDeleteKey", name, scopedTenantIDFromContext(ctx), keyID)
-		if err != nil {
+	// can protect them: the deletion guard of the package-level DeleteKey
+	// applies here, before the backend is touched, and the policy record
+	// goes with the key. It takes any ID FrostGenerateKey and FrostImportKey
+	// accept, a literal "group--v2" included (guarded by group's record).
+	return s.guardedDelete(ctx, name, scopedTenantIDFromContext(ctx), keyID, func() error {
+		if err := be.DeleteKey(ctx, attrs); err != nil {
 			return frostKeyError(err)
 		}
-		if release, err = s.refuseProtectedDeletion(ctx, k); err != nil {
-			return err
-		}
-	}
-	if err := be.DeleteKey(ctx, attrs); err != nil {
-		release()
-		return frostKeyError(err)
-	}
-	if k != nil {
-		return s.deletePolicyRecord(ctx, k)
-	}
-	return nil
+		return nil
+	})
 }
 
 // frostStorageKeyID resolves keyID inside the caller's tenant to the storage
