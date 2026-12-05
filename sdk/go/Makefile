@@ -1,4 +1,4 @@
-.PHONY: all test test-coverage lint clean build examples
+.PHONY: all test test-pkg test-coverage lint clean build examples
 
 # Go SDK Makefile
 
@@ -11,6 +11,14 @@ TEST_TAGS := codec_json
 # Run unit tests
 test:
 	go test -v -race -tags "$(TEST_TAGS)" ./...
+
+# Run one package's tests, as the root Makefile's test-pkg does:
+# make test-pkg PKG=client/ssh
+test-pkg:
+	@if [ -z "$(PKG)" ] || [ ! -d "./$(PKG)" ]; then \
+		echo "usage: make test-pkg PKG=<package dir>, e.g. PKG=client/ssh" >&2; exit 2; \
+	fi
+	go test -v -race -tags "$(TEST_TAGS)" ./$(PKG)
 
 # Run tests with coverage
 test-coverage:
