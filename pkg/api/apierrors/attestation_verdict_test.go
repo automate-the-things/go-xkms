@@ -14,10 +14,13 @@
 package apierrors
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TestVerdictClassOf_DeviceNotFound: an on-demand re-attestation of a
@@ -27,5 +30,23 @@ func TestVerdictClassOf_DeviceNotFound(t *testing.T) {
 	err := fmt.Errorf("reattest: %w", &continuous.DeviceNotFoundError{Tenant: "acme", DeviceID: "ghost"})
 	if class, ok := VerdictClassOf(err); !ok || class != ClassNotFound {
 		t.Fatalf("VerdictClassOf = %v, %v; want ClassNotFound", class, ok)
+	}
+}
+
+// TestVerdictClassOf_ServicePermissionRefusal: a refusal by the service's
+// own authorizer, after the transport gate allowed the call, is a denial
+// (or unauthenticated without an identity), never an internal error (Codex
+// P1 on #2111, tables.go:374).
+func TestVerdictClassOf_ServicePermissionRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want Class
+	}{
+		"denied":      {&xkms.VerdictPermissionError{Permission: "attestation_verdicts:create", Err: errors.New("role lacks permission")}, ClassPermissionDenied},
+		"no identity": {&xkms.VerdictPermissionError{Permission: "attestation_verdicts:create", Err: auth.ErrUnauthenticated}, ClassUnauthenticated},
+	} {
+		if class, ok := VerdictClassOf(tc.err); !ok || class != tc.want {
+			t.Fatalf("%s: VerdictClassOf = %v, %v; want %v", name, class, ok, tc.want)
+		}
 	}
 }
