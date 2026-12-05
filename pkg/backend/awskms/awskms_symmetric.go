@@ -141,6 +141,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	// uint8, which produced an unprintable rune) so ListKeys can parse it
 	// back with types.ParseKeyType (go-xkms#705).
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"alias":     aliasName,
 		"key_spec":  string(awstypes.KeySpecSymmetricDefault),

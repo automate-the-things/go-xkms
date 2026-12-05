@@ -18,6 +18,7 @@ export default defineConfig({
       threads: { execArgv: webstorageOff },
     },
     include: ['test/**/*.test.ts'],
+    pool: 'forks',
     coverage: {
       provider: 'v8',
       reportsDirectory: './coverage',
