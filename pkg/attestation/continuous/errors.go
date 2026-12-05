@@ -38,6 +38,9 @@ type StoreError struct {
 	Op  string
 	Key string
 	Err error
+	// Stored is true when the verdict record itself was written and only
+	// the device's head update failed: the verdict is in the history.
+	Stored bool
 }
 
 func (e *StoreError) Error() string {
