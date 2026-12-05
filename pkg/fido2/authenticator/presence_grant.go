@@ -31,23 +31,37 @@ const SelectionPresenceWindow = 30 * time.Second
 // selection idiom) leaves behind: bound to one CTAPHID channel, valid until
 // expires, consumed once.
 type selectionGrant struct {
-	channel uint32
+	channel ctaphidChannel
 	expires time.Time
 }
 
 type ctaphidChannelKey struct{}
 
+// ctaphidChannel names a CTAPHID channel: the transport that allocated it
+// and the channel ID. Two transports in front of one authenticator allocate
+// channel IDs independently, so the ID alone does not name a channel.
+type ctaphidChannel struct {
+	owner any
+	cid   uint32
+}
+
 // WithCTAPHIDChannel returns a context that carries the CTAPHID channel ID a
 // command arrived on. The CTAPHID transport sets it; a presence grant from
 // authenticatorSelection is bound to it.
 func WithCTAPHIDChannel(ctx context.Context, cid uint32) context.Context {
-	return context.WithValue(ctx, ctaphidChannelKey{}, cid)
+	return context.WithValue(ctx, ctaphidChannelKey{}, ctaphidChannel{cid: cid})
 }
 
-// ctaphidChannelFrom returns the CTAPHID channel ID carried by ctx.
-func ctaphidChannelFrom(ctx context.Context) (uint32, bool) {
-	cid, ok := ctx.Value(ctaphidChannelKey{}).(uint32)
-	return cid, ok
+// withCTAPHIDHandlerChannel is WithCTAPHIDChannel for a channel allocated by
+// the CTAPHID handler h, so a grant does not cross to another handler.
+func withCTAPHIDHandlerChannel(ctx context.Context, h *CTAPHIDHandler, cid uint32) context.Context {
+	return context.WithValue(ctx, ctaphidChannelKey{}, ctaphidChannel{owner: h, cid: cid})
+}
+
+// ctaphidChannelFrom returns the CTAPHID channel carried by ctx.
+func ctaphidChannelFrom(ctx context.Context) (ctaphidChannel, bool) {
+	ch, ok := ctx.Value(ctaphidChannelKey{}).(ctaphidChannel)
+	return ch, ok
 }
 
 func (a *Authenticator) grantNow() time.Time {
@@ -169,14 +183,16 @@ func (a *Authenticator) waitForSelectionPresence(ctx context.Context, rpID, rpNa
 
 	err := a.askUserPresence(waitCtx, rpID, rpName, userName, operation)
 	switch {
+	case ctx.Err() != nil:
+		// The host cancelled the command (CTAPHID_CANCEL); an approval the
+		// handler reports afterwards is too late.
+		return context.Canceled
+	case waitCtx.Err() != nil, errors.Is(err, context.DeadlineExceeded):
+		// The presence timeout ran out, whatever the handler answered.
+		return ErrUserPresenceTimeout
 	case err == nil:
 		a.grantPresence(ctx)
 		return nil
-	case ctx.Err() != nil:
-		// The host cancelled the command (CTAPHID_CANCEL).
-		return context.Canceled
-	case errors.Is(err, context.DeadlineExceeded):
-		return ErrUserPresenceTimeout
 	case errors.Is(err, ErrUserPresenceRequired):
 		return ErrUserPresenceDenied
 	default:
