@@ -150,6 +150,14 @@ func (f *faultyUserClient) ListUsers(ctx context.Context, req *qrdbtransport.Lis
 	return f.inner.ListUsers(ctx, req)
 }
 
+func (f *faultyUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (f *faultyUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (f *faultyUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return f.inner.EnableUser(ctx, id)
 }

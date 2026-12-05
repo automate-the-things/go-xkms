@@ -101,7 +101,7 @@ type Service struct {
 // New creates a credential service for cfg.Strategy (default "manual").
 // The barrier strategy requires barrier; the platform strategies require
 // platformStore.
-func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, logger *slog.Logger) (*Service, error) {
+func New(cfg *Config, platformStore seal.PlatformStore, node NodeCredentials, logger *slog.Logger) (*Service, error) {
 	strategy := cfg.Strategy
 	if strategy == "" {
 		strategy = StrategyManual
@@ -126,14 +126,54 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 		}, nil
 	}
 
-	if strategy == StrategyBarrier && barrier == nil {
-		return nil, ErrNilBarrier
+	if strategy == StrategyBarrier {
+		if node == nil {
+			return nil, ErrNilBarrier
+		}
+		return &Service{store: &nodeCredentials{node: node}, strategy: strategy}, nil
 	}
-	store, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+
+	// The manual strategy holds operator-submitted values in memory only.
+	store, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, nil, logger)
 	if err != nil {
 		return nil, err
 	}
 	return &Service{store: store, strategy: strategy}, nil
+}
+
+// NodeCredentials is the subset of the qrdb node's credential service
+// (lifecycle.Node.Credential) the barrier strategy reads and writes through.
+type NodeCredentials interface {
+	CredentialStore(ctx context.Context, name string, value []byte) error
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
+	CredentialSubmit(ctx context.Context, name string, value []byte) error
+	CredentialDelete(ctx context.Context, name string) error
+	CredentialList(ctx context.Context) ([]string, error)
+}
+
+// nodeCredentials adapts the node's credential service to credentialStore.
+type nodeCredentials struct {
+	node NodeCredentials
+}
+
+func (n *nodeCredentials) StoreCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialStore(ctx, name, value)
+}
+
+func (n *nodeCredentials) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	return n.node.CredentialRetrieveBuffer(ctx, name)
+}
+
+func (n *nodeCredentials) SubmitCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialSubmit(ctx, name, value)
+}
+
+func (n *nodeCredentials) DeleteCredential(ctx context.Context, name string) error {
+	return n.node.CredentialDelete(ctx, name)
+}
+
+func (n *nodeCredentials) ListCredentials(ctx context.Context) ([]string, error) {
+	return n.node.CredentialList(ctx)
 }
 
 // StoreCredential seals a named credential using the configured strategy.

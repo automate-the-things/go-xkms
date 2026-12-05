@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -186,11 +187,11 @@ func BuildPlatformStore(logger *slog.Logger, open StorageFactory, ps PlatformSea
 // BuildCredentialService builds the backend credential service for strategy
 // ("" selects "manual"). The "barrier" strategy stores in barrier; every
 // other non-manual strategy stores in platformStore.
-func BuildCredentialService(logger *slog.Logger, strategy string, platformStore seal.PlatformStore, barrier *seal.Barrier) (*credentialspkg.Service, error) {
+func BuildCredentialService(logger *slog.Logger, strategy string, platformStore seal.PlatformStore, node credentialspkg.NodeCredentials) (*credentialspkg.Service, error) {
 	if strategy == "" {
 		strategy = defaultCredentialMode
 	}
-	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: strategy}, platformStore, barrier, orDefault(logger))
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: strategy}, platformStore, node, orDefault(logger))
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureCredentials, Err: err}
 	}
@@ -242,6 +243,10 @@ type CAParams struct {
 
 	// AuditLogger records CA lifecycle events. Optional.
 	AuditLogger qrdbsdk.NodeAuditLogger
+
+	// TransparencyLog receives the CA's cert-issued and revoked entries.
+	// Optional: nil appends nothing.
+	TransparencyLog tlog.Appender
 
 	// AdoptCertStore runs against the CA's certificate store after the CA is
 	// constructed and before it loads, so a caller can stage certificates
@@ -307,6 +312,7 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 		RevocationStore: revocationStore,
 		BackendForStore: p.BackendForStore,
 		AuditLogger:     p.AuditLogger,
+		TransparencyLog: p.TransparencyLog,
 	})
 	if err != nil {
 		return nil, &CAOperationError{Operation: "create", Err: err}

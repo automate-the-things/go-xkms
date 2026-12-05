@@ -126,8 +126,17 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	// Compose the configured authenticator with a loopback per-launch token
 	// authenticator: the desktop owner authenticates by holding the token,
 	// while the normal login flows remain available for remote-style use.
+	// The owner's roles come from its go-qrdb user record, created once the
+	// engine is up; srv is assigned before any request can arrive.
+	var srv *server.Server
+	ownerRecords := func() auth.UserRecordLookup {
+		if srv == nil {
+			return nil
+		}
+		return srv.UserRecords()
+	}
 	decorator := func(base auth.Authenticator) auth.Authenticator {
-		staticAuth := auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity())
+		staticAuth := auth.BindUserRecords(auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity()), ownerRecords)
 		composite, cErr := auth.NewCompositeAuthenticator(staticAuth, base)
 		if cErr != nil {
 			// Fall back to the token authenticator alone; a desktop engine
@@ -138,7 +147,7 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 		return composite
 	}
 
-	srv, err := server.New(cfg, server.WithAuthenticatorDecorator(decorator))
+	srv, err = server.New(cfg, server.WithAuthenticatorDecorator(decorator))
 	if err != nil {
 		return nil, errors.Join(&LaunchError{Reason: "construct engine", Err: err}, ln.Close())
 	}
@@ -175,6 +184,13 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 			logger.Error("loopback REST listener close after failed start", "error", closeErr)
 		}
 		return nil, &LaunchError{Reason: "start engine", Err: err}
+	}
+	owner := desktopOwnerIdentity()
+	if err := srv.EnsureUserRecord(ctx, owner.TenantID, owner.Subject, owner.Roles); err != nil {
+		if shutdownErr := shutdownServer(srv); shutdownErr != nil {
+			logger.Error("loopback engine shutdown after failed owner record", "error", shutdownErr)
+		}
+		return nil, &LaunchError{Reason: "bind desktop owner record", Err: err}
 	}
 
 	logger.Info("loopback engine launched", "base_url", inst.BaseURL, "port", port)

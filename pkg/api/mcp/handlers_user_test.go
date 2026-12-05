@@ -94,6 +94,14 @@ func (m *mcpMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.Li
 	return m.listUsers(ctx, req)
 }
 
+func (m *mcpMockUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (m *mcpMockUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (m *mcpMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
 }
@@ -149,6 +157,10 @@ func (m *mcpMockRoleClient) ListPermissions(ctx context.Context) (*qrdbtransport
 	return nil, errMCPMockUnused
 }
 func (m *mcpMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
+	return nil, errMCPMockUnused
+}
+
+func (m *mcpMockRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
 	return nil, errMCPMockUnused
 }
 
