@@ -1,6 +1,9 @@
 package continuous
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // ConfigError reports an engine or store configuration that cannot work.
 type ConfigError struct {
@@ -52,3 +55,21 @@ type VerdictNotFoundError struct {
 func (e *VerdictNotFoundError) Error() string {
 	return fmt.Sprintf("continuous: no verdict for device %q of tenant %q", e.DeviceID, e.Tenant)
 }
+
+// ErrUnknownDevice is what an EvidenceSource returns, wrapped or bare, for a
+// device the composing product has not enrolled.
+var ErrUnknownDevice = errors.New("continuous: unknown device")
+
+// DeviceNotFoundError refuses an on-demand re-attestation of a device the
+// evidence source reports as not enrolled; nothing is stored or published.
+type DeviceNotFoundError struct {
+	Tenant   string
+	DeviceID string
+	Err      error
+}
+
+func (e *DeviceNotFoundError) Error() string {
+	return fmt.Sprintf("continuous: device %q of tenant %q is not enrolled: %v", e.DeviceID, e.Tenant, e.Err)
+}
+
+func (e *DeviceNotFoundError) Unwrap() error { return e.Err }
