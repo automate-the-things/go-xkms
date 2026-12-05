@@ -64,6 +64,8 @@ func (s *Server) initializeTokenIssuer() error {
 		CallContext:  rest.CallContextFunc(s.serviceCallContext()),
 		Logger:       s.logger,
 		Retry:        retryNotLeader,
+		SystemTenant: webAuthnSystemTenant,
+		TenantUsers:  s.ceremonyUsers,
 	})
 	if err != nil {
 		// A signing-key backend failure (provisioning or signer
