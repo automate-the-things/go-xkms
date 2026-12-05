@@ -299,12 +299,13 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 	// compare-and-swap against the record it was computed from, so a write by
 	// another instance in between (a revocation, a policy change) is never
 	// overwritten: the record is read again, checked again and charged again.
-	// A lost swap is retried with backoff, at most maxPolicyChargeAttempts
-	// times: the lock is held throughout, so an unbounded retry under a
-	// context with no deadline would block every other use of the key in
-	// this process. A use that loses every attempt is refused with
-	// KeyPolicyConflictError, and the caller may retry it.
-	for attempt := range maxPolicyChargeAttempts {
+	// A busy key loses many swaps to other instances' uses, so a lost swap
+	// is retried with backoff -- but at most maxPolicyUseAttempts times: the
+	// lock is held throughout, so an unbounded retry under a context with no
+	// deadline would block every other use of the key in this process. A use
+	// that loses every attempt is refused with KeyPolicyConflictError, and
+	// the caller may retry it.
+	for attempt := range maxPolicyUseAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
 			return err
 		}
@@ -506,6 +507,13 @@ func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) e
 // a metadata read resolves a rotating key again. A use is not bounded by it:
 // it retries until saved or the request ends (policyRetryWait).
 const maxPolicyChargeAttempts = 8
+
+// maxPolicyUseAttempts bounds admitKeyUse's guarded saves. It is higher than
+// maxPolicyChargeAttempts because a use on a busy key is expected to lose
+// swaps to other instances' uses and should seldom be refused for that;
+// with the backoff capped at maxPolicyRetryBackoff the bound also caps how
+// long one use holds the key's lock.
+const maxPolicyUseAttempts = 64
 
 // KeyPolicyConflictError reports a policy change or deletion claim on the
 // key's policy record that lost every guarded save to concurrent writers of
