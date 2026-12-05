@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshclientbridge"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -281,7 +282,7 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 		return client, stores.KnownHosts, closer, nil
 	}
 
-	client, closeClient, err := sshClientForEndpoint(endpoint)
+	client, closeClient, err := sshClientForEndpointContext(commandContext(cmd), endpoint)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -300,7 +301,7 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 // reports false when the command runs on the local shared SSH store instead.
 func sshServerEndpoint(cmd *cobra.Command) (XKMSdEndpoint, bool, error) {
 	if server := strings.TrimSpace(commandFlagString(cmd, "server")); server != "" {
-		endpoint, err := withXKMSdToken(XKMSdEndpoint{
+		endpoint, err := withXKMSdToken(commandContext(cmd), XKMSdEndpoint{
 			URL:         server,
 			TLSCAFile:   resolveXKMSdTLSCAFile(cmd),
 			TLSCertFile: strings.TrimSpace(os.Getenv(envXKMSdTLSCert)),
@@ -358,21 +359,40 @@ func sshUseServer(cmd *cobra.Command) (bool, error) {
 	return !local, nil
 }
 
+// sshTargetsServer reports whether the ssh command's key store is an xkmsd
+// server (the --server flag, or a configured xkmsd URL without --local)
+// rather than the embedded local store; it mirrors sshServerEndpoint
+// without resolving a token.
+func sshTargetsServer(cmd *cobra.Command) bool {
+	if strings.TrimSpace(commandFlagString(cmd, "server")) != "" {
+		return true
+	}
+	useServer, err := sshUseServer(cmd)
+	return err == nil && useServer
+}
+
 // sshClientForEndpoint constructs the SDK SSH client for an xkmsd endpoint.
 // The scheme dispatch (http(s)→REST, grpc(s)→gRPC, unix→gRPC-over-UDS,
 // quic→HTTP/3, mcp(s)→JSON-RPC) lives in the SDK so xkey and other consumers
 // share one code path.
 func sshClientForEndpoint(endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
+	return sshClientForEndpointContext(context.Background(), endpoint)
+}
+
+// sshClientForEndpointContext is sshClientForEndpoint with the client's
+// connection setup bound by ctx.
+func sshClientForEndpointContext(ctx context.Context, endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
 	tlsConfig, err := endpoint.TLSConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := sshsdk.NewClientForServerWith(endpoint.URL, sshsdk.ServerOptions{
-		TLSConfig: tlsConfig,
-		Token:     endpoint.Token,
-	})
+	built, err := sshclientbridge.NewClientForServerContext(ctx, endpoint.URL, tlsConfig, endpoint.Token)
 	if err != nil {
 		return nil, nil, &SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}
+	}
+	client, ok := built.(sshsdk.Client)
+	if !ok {
+		return nil, nil, &SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: errors.ErrUnsupported}
 	}
 	return client, closeSSHQuiet(client), nil
 }

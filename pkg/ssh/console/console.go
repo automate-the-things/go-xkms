@@ -178,7 +178,17 @@ func Dial(ctx context.Context, req DialRequest, cfg Config) (Console, error) {
 	if err != nil {
 		return nil, &DialError{Host: req.Host, Err: err}
 	}
+	// The session, pty and shell requests run under ctx: a target that
+	// completes the handshake and never answers them fails Dial when ctx
+	// ends. Once the console is open, ctx no longer bounds it.
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	c, err := open(client, cfg, true)
+	if !stop() {
+		if c != nil {
+			_ = c.Close()
+		}
+		return nil, &DialError{Host: req.Host, Err: errors.Join(context.Cause(ctx), err)}
+	}
 	if err != nil {
 		return nil, errors.Join(err, client.Close())
 	}

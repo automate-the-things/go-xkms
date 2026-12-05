@@ -196,6 +196,14 @@ func (s *streamableHTTP) GetSessionId() string {
 // Close ends the server session, when there is one, and refuses later sends.
 // It is safe to call more than once.
 func (s *streamableHTTP) Close() error {
+	return s.closeContext(context.Background())
+}
+
+// closeContext is Close with the session DELETE bounded by ctx as well as
+// closeTimeout, so a caller with a deadline never waits past it on a
+// stalled server. Local resources (in-flight requests, idle connections)
+// are released either way.
+func (s *streamableHTTP) closeContext(parent context.Context) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -217,7 +225,7 @@ func (s *streamableHTTP) Close() error {
 	}
 
 	if sessionID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		ctx, cancel := context.WithTimeout(parent, closeTimeout)
 		defer cancel()
 		if req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.endpoint, nil); err == nil {
 			s.setHeaders(req, nil)
