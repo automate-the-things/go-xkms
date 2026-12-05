@@ -190,10 +190,13 @@ describe('ACME view', () => {
     await fireEvent.change(view.getByLabelText('Device challenge'), { target: { value: 'device-attest-01' } });
     expect(view.queryByLabelText('PCRs')).toBeNull();
     const enroll = view.getByRole('button', { name: 'Enroll' });
+    // The attested key is named by the common name: no name, no enroll.
+    expect(enroll).toBeDisabled();
+    await fireEvent.input(view.getByLabelText('Common name'), { target: { value: 'device-1' } });
     expect(enroll).not.toBeDisabled();
     await fireEvent.click(enroll);
     await waitFor(() => expect(acme.EnrollDevice).toHaveBeenCalledTimes(1));
-    expect(acme.EnrollDevice.mock.calls[0][1]).toMatchObject({ challenge: 'device-attest-01', ipAddress: '' });
+    expect(acme.EnrollDevice.mock.calls[0][1]).toMatchObject({ challenge: 'device-attest-01', ipAddress: '', commonName: 'device-1' });
     expect(acme.EnrollDevice.mock.calls[0][1]).not.toHaveProperty('pcrs');
   });
 
