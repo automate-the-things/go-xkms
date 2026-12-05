@@ -435,18 +435,118 @@ func TestEngine_NoEvidenceAndAbsentEvidenceAreUnverified(t *testing.T) {
 	}
 }
 
-func TestEngine_RunReturnsAPassError(t *testing.T) {
+func TestEngine_RunReportsAPassErrorAndKeepsTicking(t *testing.T) {
 	w := newWorld(t)
-	ticker := &fakeTicker{ch: make(chan time.Time, 1)}
+	ticker := &fakeTicker{ch: make(chan time.Time, 2)}
+	failures := make(chan error, 2)
 	engine := newEngine(t, w, Config{
-		Inventory: failingInventory{failOn: "tenants"},
-		Interval:  time.Minute,
-		NewTicker: func(time.Duration) Ticker { return ticker },
+		Inventory:   failingInventory{failOn: "tenants"},
+		Interval:    time.Minute,
+		NewTicker:   func(time.Duration) Ticker { return ticker },
+		OnPassError: func(err error) { failures <- err },
 	})
 	ticker.ch <- time.Now()
-	if err := engine.Run(context.Background()); err == nil || errors.Is(err, context.Canceled) {
-		t.Fatalf("Run = %v, want the inventory failure", err)
+	ticker.ch <- time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(ctx) }()
+	for range 2 {
+		if err := <-failures; err == nil {
+			t.Fatal("OnPassError got a nil error")
+		}
 	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+}
+
+// tenantFailingInventory lists tenants from inv but fails Devices for the
+// tenants in fail, and fails Tenants on its first call when failFirst.
+type tenantFailingInventory struct {
+	inv       staticInventory
+	fail      map[string]bool
+	failFirst bool
+	mu        sync.Mutex
+	calls     int
+}
+
+func (f *tenantFailingInventory) Tenants(ctx context.Context) ([]string, error) {
+	f.mu.Lock()
+	f.calls++
+	first := f.calls == 1
+	f.mu.Unlock()
+	if f.failFirst && first {
+		return nil, errors.New("inventory down")
+	}
+	return f.inv.Tenants(ctx)
+}
+
+func (f *tenantFailingInventory) Devices(ctx context.Context, tenant string) ([]string, error) {
+	if f.fail[tenant] {
+		return nil, errors.New("devices down for " + tenant)
+	}
+	return f.inv.Devices(ctx, tenant)
+}
+
+// TestPass_VisitsRemainingTenantsAfterInventoryError: one tenant's failed
+// lookup and one device's failed save do not stop the pass for the rest
+// (Codex P1 on #2111, engine.go:208).
+func TestPass_VisitsRemainingTenantsAfterInventoryError(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	inv := &tenantFailingInventory{
+		inv:  staticInventory{"acme": {"dev-1"}, "globex": {"bad device", "dev-9"}},
+		fail: map[string]bool{"acme": true},
+	}
+	engine := newEngine(t, w, Config{Store: store, Inventory: inv, Interval: time.Minute})
+	ctx := context.Background()
+	err := engine.Pass(ctx)
+	if err == nil {
+		t.Fatal("Pass hid the failed tenant and device")
+	}
+	var ie *InputError
+	if !errors.As(err, &ie) {
+		t.Fatalf("Pass = %v, want the device ID *InputError among its errors", err)
+	}
+	if _, err := store.LatestVerdict(ctx, "globex", "dev-9"); err != nil {
+		t.Fatalf("globex/dev-9 was not visited after the failures: %v", err)
+	}
+}
+
+// TestRun_ContinuesAfterFailedPass: a pass that fails reaches OnPassError
+// and the next tick still re-attests.
+func TestRun_ContinuesAfterFailedPass(t *testing.T) {
+	w := newWorld(t)
+	ticker := &fakeTicker{ch: make(chan time.Time, 2)}
+	pub := newRecordingPublisher(1)
+	failures := make(chan error, 1)
+	engine := newEngine(t, w, Config{
+		Inventory:   &tenantFailingInventory{inv: staticInventory{"acme": {"dev-1"}}, failFirst: true},
+		Interval:    time.Minute,
+		NewTicker:   func(time.Duration) Ticker { return ticker },
+		OnPassError: func(err error) { failures <- err },
+		Publishers:  []Publisher{pub},
+	})
+	ticker.ch <- time.Now()
+	ticker.ch <- time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(ctx) }()
+	select {
+	case v := <-pub.ch:
+		if v.DeviceID != "dev-1" {
+			t.Fatalf("published %+v, want dev-1", v)
+		}
+	case err := <-done:
+		t.Fatalf("Run ended after the failed pass: %v", err)
+	}
+	if err := <-failures; err == nil {
+		t.Fatal("the failed pass was not reported")
+	}
+	cancel()
+	<-done
 }
 
 func TestEngine_PassStopsOnAReattestError(t *testing.T) {
