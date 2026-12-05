@@ -41,3 +41,23 @@ func TestShamirShareNilRefused(t *testing.T) {
 		t.Fatal("ShamirShareFromProtected(nil) succeeded")
 	}
 }
+
+// The SDK's original verifier call keeps compiling and working on ShamirShare
+// values: a consistent share passes and one of a different length fails.
+func TestShamirVerifyShareTakesShamirShares(t *testing.T) {
+	shares := []*ShamirShare{
+		{Index: 1, Threshold: 2, Total: 3, Value: "AQHH2Q=="},
+		{Index: 2, Threshold: 2, Total: 3, Value: "AQJUDw=="},
+		{Index: 3, Threshold: 2, Total: 3, Value: "AQPDtA=="},
+	}
+	if err := ShamirVerifyShare(shares[0], shares[1:]); err != nil {
+		t.Fatalf("ShamirVerifyShare: %v", err)
+	}
+	odd := &ShamirShare{Index: 4, Threshold: 2, Total: 3, Value: "AQRhYmM="}
+	if err := ShamirVerifyShare(odd, shares); err == nil {
+		t.Fatal("ShamirVerifyShare accepted a share of a different length")
+	}
+	if err := ShamirVerifyShare(nil, shares); err == nil {
+		t.Fatal("ShamirVerifyShare accepted a nil share")
+	}
+}
