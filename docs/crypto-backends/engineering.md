@@ -514,7 +514,7 @@ What happens depends on the entry point:
 
 - **`xkms.AutoInitialize`** (SDK embedders, xkey) fails closed. A
   `BackendConfigs` key or `DefaultBackend` naming an unregistered backend
-  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:79-88`), whose
+  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:80-93`), whose
   `Feature`, `Toggle` and `Tag` fields name the backend, its `WITH_*` toggle
   and its build tag (`pkg/xkms/errors_auto.go:35-49`); it matches
   `xkms.ErrFeatureNotCompiled` with `errors.Is`. `xkms.RequireBackend`
@@ -522,10 +522,15 @@ What happens depends on the entry point:
   lookup. The check covers any name with no registered factory: a
   misspelled `BackendConfigs` key, and a name registered with
   `xkms.RegisterBackend` but no factory (its `FeatureNotCompiledError` has
-  an empty `Toggle`). A `DefaultBackend`
-  that is not a valid `BackendType` at all is not checked and falls back
-  through `ResolveDefaultBackend` (`pkg/xkms/auto.go:84`, `:217`). Tests:
-  `pkg/xkms/auto_test.go` `TestAutoInitialize_*FailsClosed`.
+  an empty `Toggle`), and a `DefaultBackend` that is not a valid
+  `BackendType` at all. A `DefaultBackend` that has a factory but fails to
+  initialize (its factory or keystore returns an error, as an external
+  device adapter does when the device is absent) does not fall back either:
+  `AutoInitialize` returns an error matching `xkms.ErrDefaultBackendNotFound`
+  that wraps the backend's error (`pkg/xkms/auto.go:151-162`).
+  `ResolveDefaultBackend` falls back only when no default is configured.
+  Tests: `pkg/xkms/auto_test.go` `TestAutoInitialize_*FailsClosed`,
+  `pkg/xkms/auto_default_unavailable_test.go`.
 - **`xkmsd`** builds backends in `pkg/server`. For `pkcs11`, `awskms`,
   `gcpkms`, `azurekv` and `vault`, an enabled config section in a binary
   without the tag logs a warning and the server starts without that backend
