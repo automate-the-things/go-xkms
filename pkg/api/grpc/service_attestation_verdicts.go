@@ -57,34 +57,6 @@ func mapVerdictError(err error) error {
 	return status.Error(codes.Internal, err.Error())
 }
 
-// ListAttestationVerdicts returns a device's verdicts, oldest first.
-func (s *Service) ListAttestationVerdicts(ctx context.Context, req *pb.AttestationVerdictRequest) (*pb.ListAttestationVerdictsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceAttestationVerdicts, auth.ActionList, req.GetDeviceId()); err != nil {
-		return nil, err
-	}
-	return verdictCall(s, func(x *xkms.XKMSService) (*pb.ListAttestationVerdictsResponse, error) {
-		list, err := x.ListAttestationVerdicts(ctx, pbconv.AttestationVerdictRequestFromProto(req))
-		if err != nil {
-			return nil, err
-		}
-		return pbconv.ListAttestationVerdictsResponseToProto(list), nil
-	})
-}
-
-// GetLatestAttestationVerdict returns a device's newest verdict.
-func (s *Service) GetLatestAttestationVerdict(ctx context.Context, req *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
-	if err := s.authorize(ctx, auth.ResourceAttestationVerdicts, auth.ActionGet, req.GetDeviceId()); err != nil {
-		return nil, err
-	}
-	return verdictCall(s, func(x *xkms.XKMSService) (*pb.AttestationVerdict, error) {
-		verdict, err := x.GetLatestAttestationVerdict(ctx, pbconv.AttestationVerdictRequestFromProto(req))
-		if err != nil {
-			return nil, err
-		}
-		return pbconv.AttestationVerdictToProto(verdict), nil
-	})
-}
-
 // ReattestDevice re-attests a device now and returns the verdict.
 func (s *Service) ReattestDevice(ctx context.Context, req *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
 	if err := s.authorize(ctx, auth.ResourceAttestationVerdicts, auth.ActionCreate, req.GetDeviceId()); err != nil {

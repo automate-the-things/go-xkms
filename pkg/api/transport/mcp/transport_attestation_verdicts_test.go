@@ -27,8 +27,6 @@ import (
 func verdictCalls(ctx context.Context, svc transport.AttestationVerdictService) map[string]func() error {
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 	return map[string]func() error{
-		"list":     func() error { _, err := svc.ListAttestationVerdicts(ctx, req); return err },
-		"latest":   func() error { _, err := svc.GetLatestAttestationVerdict(ctx, req); return err },
 		"reattest": func() error { _, err := svc.ReattestDevice(ctx, req); return err },
 	}
 }

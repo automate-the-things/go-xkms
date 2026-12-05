@@ -371,9 +371,8 @@ type SigningKeyResolution = pkgtransport.SigningKeyResolution
 
 // Continuous attestation verdict types (go-xkms#2088).
 type (
-	AttestationVerdictRequest       = pkgtransport.AttestationVerdictRequest
-	AttestationVerdict              = pkgtransport.AttestationVerdict
-	ListAttestationVerdictsResponse = pkgtransport.ListAttestationVerdictsResponse
+	AttestationVerdictRequest = pkgtransport.AttestationVerdictRequest
+	AttestationVerdict        = pkgtransport.AttestationVerdict
 )
 type OIDCDeviceLogin = pkgtransport.OIDCDeviceLogin
 type OIDCAccessToken = pkgtransport.OIDCAccessToken

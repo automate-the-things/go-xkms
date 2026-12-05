@@ -274,14 +274,6 @@ func (m *mockClient) GetInvite(context.Context, *transport.GetInviteRequest) (*t
 	panic("not implemented")
 }
 
-func (m *mockClient) ListAttestationVerdicts(context.Context, *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	return &transport.ListAttestationVerdictsResponse{}, nil
-}
-
-func (m *mockClient) GetLatestAttestationVerdict(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	return &transport.AttestationVerdict{}, nil
-}
-
 func (m *mockClient) ReattestDevice(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
 	return &transport.AttestationVerdict{}, nil
 }

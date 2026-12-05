@@ -643,14 +643,6 @@ func (n *noopClient) GetInvite(context.Context, *transport.GetInviteRequest) (*t
 	return nil, nil
 }
 
-func (n *noopClient) ListAttestationVerdicts(context.Context, *transport.AttestationVerdictRequest) (*transport.ListAttestationVerdictsResponse, error) {
-	return &transport.ListAttestationVerdictsResponse{}, nil
-}
-
-func (n *noopClient) GetLatestAttestationVerdict(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	return &transport.AttestationVerdict{}, nil
-}
-
 func (n *noopClient) ReattestDevice(context.Context, *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
 	return &transport.AttestationVerdict{}, nil
 }

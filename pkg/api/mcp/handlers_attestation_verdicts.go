@@ -37,16 +37,6 @@ func mapVerdictError(err error, operation string) error {
 	return mapClassifiedError(err, operation, apierrors.VerdictClassOf)
 }
 
-// handleVerdictList handles attestation.verdict.list.
-func (s *Server) handleVerdictList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return verdictCall(s, ctx, req, "verdict list", s.xkmsService.ListAttestationVerdicts)
-}
-
-// handleVerdictLatest handles attestation.verdict.latest.
-func (s *Server) handleVerdictLatest(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return verdictCall(s, ctx, req, "verdict latest", s.xkmsService.GetLatestAttestationVerdict)
-}
-
 // handleVerdictReattest handles attestation.verdict.reattest.
 func (s *Server) handleVerdictReattest(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	return verdictCall(s, ctx, req, "verdict reattest", s.xkmsService.ReattestDevice)

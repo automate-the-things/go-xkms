@@ -27,14 +27,6 @@ import (
 func verdictCalls(tr *Transport, req *transport.AttestationVerdictRequest) map[string]func() error {
 	ctx := context.Background()
 	return map[string]func() error{
-		"list": func() error {
-			_, err := tr.ListAttestationVerdicts(ctx, req)
-			return err
-		},
-		"latest": func() error {
-			_, err := tr.GetLatestAttestationVerdict(ctx, req)
-			return err
-		},
 		"reattest": func() error {
 			_, err := tr.ReattestDevice(ctx, req)
 			return err

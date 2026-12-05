@@ -24,16 +24,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// ListAttestationVerdicts answers with one verdict of the requested device.
-func (s *mockKeystoreServer) ListAttestationVerdicts(_ context.Context, req *pb.AttestationVerdictRequest) (*pb.ListAttestationVerdictsResponse, error) {
-	return &pb.ListAttestationVerdictsResponse{Verdicts: []*pb.AttestationVerdict{{Tenant: "acme", DeviceId: req.GetDeviceId(), Verified: true}}}, nil
-}
-
-// GetLatestAttestationVerdict answers with a verdict of the requested device.
-func (s *mockKeystoreServer) GetLatestAttestationVerdict(_ context.Context, req *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
-	return &pb.AttestationVerdict{Tenant: "acme", DeviceId: req.GetDeviceId(), Cause: "latest"}, nil
-}
-
 // ReattestDevice answers with a fresh verdict of the requested device.
 func (s *mockKeystoreServer) ReattestDevice(_ context.Context, req *pb.AttestationVerdictRequest) (*pb.AttestationVerdict, error) {
 	return &pb.AttestationVerdict{Tenant: "acme", DeviceId: req.GetDeviceId(), Cause: "reattest"}, nil
@@ -43,8 +33,6 @@ func (s *mockKeystoreServer) ReattestDevice(_ context.Context, req *pb.Attestati
 func verdictCalls(ctx context.Context, svc transport.AttestationVerdictService) map[string]func() error {
 	req := &transport.AttestationVerdictRequest{DeviceID: "dev-1"}
 	return map[string]func() error{
-		"list":     func() error { _, err := svc.ListAttestationVerdicts(ctx, req); return err },
-		"latest":   func() error { _, err := svc.GetLatestAttestationVerdict(ctx, req); return err },
 		"reattest": func() error { _, err := svc.ReattestDevice(ctx, req); return err },
 	}
 }

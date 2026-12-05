@@ -19,18 +19,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 )
 
-// AttestationVerdictService serves the verdicts the continuous attestation
-// engine reaches. Every verb is bound to the caller's tenant; no request
-// names a tenant.
+// AttestationVerdictService re-attests a device on demand through the
+// continuous attestation engine. Every verb is bound to the caller's tenant;
+// no request names a tenant.
 type AttestationVerdictService interface {
-	// ListAttestationVerdicts returns a device's verdicts, oldest first.
-	// Permission: attestation_verdicts:list.
-	ListAttestationVerdicts(ctx context.Context, req *AttestationVerdictRequest) (*ListAttestationVerdictsResponse, error)
-
-	// GetLatestAttestationVerdict returns a device's newest verdict.
-	// Permission: attestation_verdicts:get.
-	GetLatestAttestationVerdict(ctx context.Context, req *AttestationVerdictRequest) (*AttestationVerdict, error)
-
 	// ReattestDevice re-attests a device now and returns the verdict.
 	// Permission: attestation_verdicts:create.
 	ReattestDevice(ctx context.Context, req *AttestationVerdictRequest) (*AttestationVerdict, error)
@@ -44,19 +36,7 @@ type AttestationVerdictServicer interface {
 // AttestationVerdict is one re-attestation verdict.
 type AttestationVerdict = continuous.Verdict
 
-// AttestationVerdictRequest names the device of a verdict verb. Limit and
-// Offset page ListAttestationVerdicts: a zero Limit asks for the default
-// page (continuous.DefaultVerdictPageSize) and a Limit above
-// continuous.MaxVerdictPageSize is capped to it. The other verbs ignore them.
+// AttestationVerdictRequest names the device of a verdict verb.
 type AttestationVerdictRequest struct {
 	DeviceID string `json:"device_id"`
-	Limit    int32  `json:"limit,omitempty"`
-	Offset   int32  `json:"offset,omitempty"`
-}
-
-// ListAttestationVerdictsResponse carries one page of a device's verdicts,
-// oldest first, and the number of verdicts in the whole history.
-type ListAttestationVerdictsResponse struct {
-	Verdicts []AttestationVerdict `json:"verdicts"`
-	Total    int32                `json:"total"`
 }

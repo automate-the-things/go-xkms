@@ -542,8 +542,6 @@ var rpcMethods = map[string]rpcMethod{
 	// verdicts (go-xkms#2088). Mirrors the gRPC verdict RPCs'
 	// (qrdb.v1.permission) options one-for-one: re-attesting records a new
 	// verdict, so it is create.
-	"attestation.verdict.list":     handle(auth.ResourceAttestationVerdicts, auth.ActionList, (*Server).handleVerdictList),
-	"attestation.verdict.latest":   handle(auth.ResourceAttestationVerdicts, auth.ActionGet, (*Server).handleVerdictLatest),
 	"attestation.verdict.reattest": handle(auth.ResourceAttestationVerdicts, auth.ActionCreate, (*Server).handleVerdictReattest),
 
 	// Attested-caller evidence (pkg/attestation/peergate) --

@@ -658,9 +658,8 @@ type (
 	CredentialStrategyResponse = transport.CredentialStrategyResponse
 
 	// Attestation Verdict Operations
-	AttestationVerdictRequest       = transport.AttestationVerdictRequest
-	AttestationVerdict              = transport.AttestationVerdict
-	ListAttestationVerdictsResponse = transport.ListAttestationVerdictsResponse
+	AttestationVerdictRequest = transport.AttestationVerdictRequest
+	AttestationVerdict        = transport.AttestationVerdict
 )
 
 // Continuous attestation engine seam (ruling 1003 (2)). The composing

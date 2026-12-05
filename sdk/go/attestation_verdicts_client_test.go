@@ -30,16 +30,6 @@ type verdictServicer struct {
 	got    []*pkgtransport.AttestationVerdictRequest
 }
 
-func (s *verdictServicer) ListAttestationVerdicts(_ context.Context, req *pkgtransport.AttestationVerdictRequest) (*pkgtransport.ListAttestationVerdictsResponse, error) {
-	s.got = append(s.got, req)
-	return s.list, nil
-}
-
-func (s *verdictServicer) GetLatestAttestationVerdict(_ context.Context, req *pkgtransport.AttestationVerdictRequest) (*pkgtransport.AttestationVerdict, error) {
-	s.got = append(s.got, req)
-	return s.latest, nil
-}
-
 func (s *verdictServicer) ReattestDevice(_ context.Context, req *pkgtransport.AttestationVerdictRequest) (*pkgtransport.AttestationVerdict, error) {
 	s.got = append(s.got, req)
 	return s.fresh, nil
