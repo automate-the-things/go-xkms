@@ -132,5 +132,8 @@ func serverTLSConfig(opts ServerOptions) (*tls.Config, error) {
 	}
 	cfg = cfg.Clone()
 	cfg.Certificates = loaded.Certificates
+	// Go TLS consults GetClientCertificate before Certificates: an inherited
+	// callback would present its own identity instead of the selected pair.
+	cfg.GetClientCertificate = nil
 	return cfg, nil
 }
