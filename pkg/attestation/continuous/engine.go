@@ -3,6 +3,7 @@ package continuous
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"sort"
 	"time"
@@ -75,6 +76,10 @@ type Config struct {
 	Inventory Inventory
 	// Interval is the time between scheduled passes. Required by Run.
 	Interval time.Duration
+	// OnPassError receives the joined errors of a scheduled pass that
+	// failed for some tenants or devices; Run then waits for the next tick.
+	// Optional.
+	OnPassError func(error)
 	// NewTicker makes the pass ticker; defaults to a time.Ticker.
 	NewTicker func(time.Duration) Ticker
 	// Now is the clock; defaults to time.Now.
@@ -169,7 +174,9 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	}
 }
 
-// Pass re-attests every enrolled device of every registered tenant once.
+// Pass re-attests every enrolled device of every registered tenant once. A
+// failed tenant lookup or device re-attestation does not stop the pass: the
+// rest are still visited and the failures are returned joined.
 func (e *Engine) Pass(ctx context.Context) error {
 	if e.cfg.Inventory == nil {
 		return &ConfigError{Field: "Inventory", Reason: "is required for a scheduled pass"}
@@ -179,25 +186,27 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return err
 	}
 	sort.Strings(tenants)
+	var errs []error
 	for _, tenant := range tenants {
 		devices, err := e.cfg.Inventory.Devices(ctx, tenant)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		for _, deviceID := range devices {
 			if err := ctx.Err(); err != nil {
-				return err
+				return errors.Join(append(errs, err)...)
 			}
 			if _, err := e.Reattest(ctx, tenant, deviceID); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// Run makes one Pass per Interval tick until ctx ends, returning ctx's
-// error, or the first Pass error.
+// Run makes one Pass per Interval tick until ctx ends and returns ctx's
+// error. A failed pass goes to Config.OnPassError and the schedule goes on.
 func (e *Engine) Run(ctx context.Context) error {
 	if e.cfg.Inventory == nil || e.cfg.Interval <= 0 {
 		return &ConfigError{Field: "Inventory and Interval", Reason: "are required by Run"}
@@ -209,8 +218,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C():
-			if err := e.Pass(ctx); err != nil {
-				return err
+			if err := e.Pass(ctx); err != nil && ctx.Err() == nil && e.cfg.OnPassError != nil {
+				e.cfg.OnPassError(err)
 			}
 		}
 	}
