@@ -50,7 +50,7 @@ func currentKeyMaterial(t *testing.T, svc *XKMSService, tenantID, keyID string) 
 // new key holds the target's material.
 func assertWrapRoundTrip(t *testing.T, svc *XKMSService, tenantID, targetKeyID string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := ctxFor(tenantID)
 
 	const kekID = "paths-kek"
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
@@ -102,7 +102,7 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 		"GenerateKey aes256-gcm":         generateTarget(targetID, "secret", "aes256-gcm", 0),
 		"GenerateKey symmetric 256":      generateTarget(targetID, "secret", "symmetric", 256),
 		"GenerateKey partitioned": func(t *testing.T, svc *XKMSService, tenantID string) {
-			_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+			_, err := svc.GenerateKey(ctxFor(tenantID), &transport.GenerateKeyRequest{
 				KeyID: targetID, Backend: "software", KeyType: "secret", Algorithm: "aes-256-gcm",
 				Partition: "p1", Exportable: true, TenantID: tenantID,
 			})
@@ -117,7 +117,7 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 		},
 		"RotateKey": func(t *testing.T, svc *XKMSService, tenantID string) {
 			generateTarget(targetID, "secret", "aes-256-gcm", 0)(t, svc, tenantID)
-			resp, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+			resp, err := svc.RotateKey(ctxFor(tenantID), &transport.RotateKeyRequest{
 				KeyID: targetID, Backend: "software", TenantID: tenantID,
 			})
 			require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 // through GenerateKey with the request fields a transport passes through.
 func generateTarget(keyID, keyType, algorithm string, keySize int) func(t *testing.T, svc *XKMSService, tenantID string) {
 	return func(t *testing.T, svc *XKMSService, tenantID string) {
-		_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		_, err := svc.GenerateKey(ctxFor(tenantID), &transport.GenerateKeyRequest{
 			KeyID: keyID, Backend: "software", KeyType: keyType, Algorithm: algorithm,
 			KeySize: keySize, Exportable: true, TenantID: tenantID,
 		})
