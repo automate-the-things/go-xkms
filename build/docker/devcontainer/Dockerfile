@@ -35,6 +35,9 @@ FROM ${GO_IMAGE} AS tools
 # Ruling 888: the pool's LAN apt cache, the BuildKit secret apt_proxy (in no
 # layer and no history entry), empty on a hosted runner. With a proxy set,
 # apt's history log, which records the command line, goes to /dev/null.
+# Every apt RUN calls apt-get through aptx: when the proxied call fails (the
+# cache is down), aptx drops the proxy, refreshes the lists upstream and runs
+# the call again, so a cache outage slows the build instead of failing it.
 ARG GO_BUILD_PROXY
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
@@ -43,7 +46,8 @@ ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends xz-utils && \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # The chain retries 3 times: one proxy.golang.org reset otherwise
@@ -128,7 +132,8 @@ ENV GOTOOLCHAIN=local DEBIAN_FRONTEND=noninteractive
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     # Core build tools
     build-essential \
     gcc \
@@ -356,7 +361,8 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/ap
 # gated by `trivy image --ignore-unfixed` (ci.yml).
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p upgrade -y && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx upgrade -y && aptx install -y --no-install-recommends \
     # Core build tools (needed for CGO)
     build-essential \
     gcc \
@@ -520,7 +526,8 @@ FROM base AS toolchain
 ENV HOME=/tmp XKMS_NATIVE_BUILD=1
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
         bash \
         coreutils \
         diffutils \
@@ -557,7 +564,8 @@ LABEL description="Development environment for go-xkms with ALL build and test d
 USER root
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     git-lfs \
     # Networking and testing tools
     wget \
