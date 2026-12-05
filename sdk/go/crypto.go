@@ -17,7 +17,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -37,6 +40,55 @@ type (
 	// plain-bytes share with it).
 	ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
 )
+
+// ShamirShare is the plain JSON shape a Shamir share is persisted and
+// distributed in. It is the SDK's original share type, kept so consumers
+// that name it keep compiling: go-qrdb v0.58 dropped its plain-bytes share
+// for ShamirProtectedShare, and Protect and ShamirShareFromProtected move a
+// share between the two. Value is the base64 [version:1][x:1][y...] payload.
+//
+// Deprecated: Value is a Go string and cannot be wiped; hold shares as
+// ShamirProtectedShare and convert at the persistence boundary only.
+type ShamirShare struct {
+	Index     int               `json:"index"`
+	Threshold int               `json:"threshold"`
+	Total     int               `json:"total"`
+	Value     string            `json:"value"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+}
+
+// Protect copies the share into protected memory. The caller owns the
+// returned share and must Destroy it.
+func (s *ShamirShare) Protect() (*ShamirProtectedShare, error) {
+	if s == nil {
+		return nil, errors.New("shamir: nil share")
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, fmt.Errorf("shamir: encode share: %w", err)
+	}
+	p := new(ShamirProtectedShare)
+	if err := p.UnmarshalJSON(raw); err != nil {
+		return nil, fmt.Errorf("shamir: protect share %d: %w", s.Index, err)
+	}
+	return p, nil
+}
+
+// ShamirShareFromProtected returns the plain JSON shape of a protected share.
+func ShamirShareFromProtected(p *ShamirProtectedShare) (*ShamirShare, error) {
+	if p == nil {
+		return nil, errors.New("shamir: nil share")
+	}
+	raw, err := p.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("shamir: encode protected share: %w", err)
+	}
+	var s ShamirShare
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, fmt.Errorf("shamir: decode protected share: %w", err)
+	}
+	return &s, nil
+}
 
 // Shamir secret sharing functions.
 var (
