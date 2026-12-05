@@ -2395,9 +2395,9 @@ jobs:
       # fs), whose finding fails that run and opens or updates the one
       # `security` issue.
 
-      # v1.26.1 (Company Agent m1128 (9)): a docs-only PR skips the unit
-      # suite, so it runs the releasability test alone; any other run gets it
-      # from the unit shards (DS-11234).
+      # v1.26.1 (Company Agent m1128 (9)): a docs-only PR skips make coverage, so
+      # it runs the releasability test alone; any other run gets it from make
+      # coverage.
       - name: Releasability test (docs-only PR)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && needs.preflight.outputs.docs_only == 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags '$GO_BUILD_TAGS' $RELEASABILITY_TEST"
@@ -4844,6 +4844,7 @@ jobs:
           check nested-module-build "${{ needs.nested-module-build.result }}" pr
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
+          check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE

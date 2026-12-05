@@ -228,21 +228,6 @@ for v in RELEASABILITY_PATTERNS PUBLIC_LITERALS_SKIP; do
   if [ -n "${!v:-}" ]; then args+=(--env "$v"); fi
 done
 
-# IN_IMAGE_COPY_OUT names the outputs the command writes under /src that the
-# runner needs afterwards (a coverage profile a later step uploads): space-
-# separated paths relative to the checkout, without "..". The container is
-# discarded on exit, so each one is copied back into the checkout after the
-# command, whatever its exit status. A path the command did not write is a
-# warning, not a failure; the script exits with the command's status.
-copy_out=()
-read -r -a requested <<<"${IN_IMAGE_COPY_OUT:-}"
-for p in ${requested[@]+"${requested[@]}"}; do
-  case /$p/ in
-    //* | */../* | */./*) echo "IN_IMAGE_COPY_OUT paths must be relative, without . or ..: $p" >&2; exit 2 ;;
-  esac
-  copy_out+=("${p%/}")
-done
-
 cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 

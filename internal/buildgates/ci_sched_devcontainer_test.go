@@ -164,11 +164,6 @@ func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 		if strings.Contains(cov.If, f) {
 			t.Errorf("%s if: %q contains %s, so it runs after a failed %s", splitCoverageJob, cov.If, f, splitBuildJob)
 		}
-		for _, banned := range []string{"make coverage", "make test ", "make unit-test-shard"} {
-			if strings.Contains(s.Run+" ", banned) {
-				t.Errorf("%s step %q runs %q; the unit run belongs to the %s job", devcontainerJob, s.Run, banned, unitJob)
-			}
-		}
 	}
 	if !strings.Contains(cov.If, "needs.preflight.outputs.verdict == 'run'") {
 		t.Errorf("%s if: %q does not wait for the guard's run", splitCoverageJob, cov.If)
