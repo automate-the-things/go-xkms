@@ -696,16 +696,11 @@ func TestPINService_ChangeUserPIN_BarrierPassphraseDiffersFromPIN(t *testing.T) 
 	require.NoError(t, barrierSvc.Initialize("barrier-secret", "passphrase"))
 	svc.SetBarrierService(barrierSvc)
 
-	// The barrier holds its own credential, not the PIN: the re-seal is
-	// refused and the PIN is never committed. (Keeping the independent
-	// credential and committing the PIN needs qrdb's seal.ErrCredentialMismatch,
-	// which sdk/go does not export yet.)
-	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, ErrBarrierResealFailed)
-	assert.Equal(t, int32(0), backend.changeUserCalls.Load(),
-		"the new PIN must not be committed when the barrier re-seal fails")
-
-	// The barrier credential is untouched.
+	// The barrier holds its own credential, not the PIN: the PIN changes and
+	// the barrier keeps the password chosen at setup.
+	require.NoError(t, svc.ChangeUserPIN("old-pin", "new-pin"))
+	assert.Equal(t, int32(1), backend.changeUserCalls.Load(),
+		"the new PIN must be committed when the barrier is not bound to the PIN")
 
 	require.NoError(t, barrierSvc.Seal())
 	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
