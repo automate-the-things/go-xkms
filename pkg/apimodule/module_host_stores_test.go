@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -353,7 +354,8 @@ func (hostAppraiser) AppraiseQuote(context.Context, string, *appraisal.AppraiseQ
 // own engine with SetContinuousAttestation keeps it after the module
 // composes its stores on the first request (docs/SPEC.md:81).
 func TestModule_HostMount_KeepsCallerAttestationEngine(t *testing.T) {
-	h := newFullHostMount(t)
+	client := newHostNodeClient(t)
+	h := newFullHostMountWithClient(t, client)
 	store, err := continuous.NewStore(continuous.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
 	source := &recordingEvidenceSource{}
@@ -365,8 +367,21 @@ func TestModule_HostMount_KeepsCallerAttestationEngine(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NotNil(t, h.module.HostStores())
 
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{TenantID: tenantUser.TenantID})
+	// The mount wires the host's RBAC plane into the service, so the
+	// caller needs a role granting attestation_verdicts:create, a
+	// permission the node knows once the module's scopes are registered.
+	_, err = client.Roles().CreateRole(context.Background(), &qrdbtransport.CreateRoleRequest{
+		ID:          "reattester",
+		Name:        "reattester",
+		TenantID:    qrdbsdk.SystemTenantID,
+		Permissions: []string{auth.ResourceAttestationVerdicts + ":" + auth.ActionCreate},
+	})
+	require.NoError(t, err)
+	reattester := &auth.Identity{Subject: "reattester", TenantID: qrdbsdk.SystemTenantID, Roles: []string{"reattester"}}
+	ctx := auth.WithIdentity(context.Background(), reattester)
 	_, err = h.svc.ReattestDevice(ctx, &transport.AttestationVerdictRequest{DeviceID: "device-1"})
+	var denied *xkms.VerdictPermissionError
+	require.False(t, errors.As(err, &denied), "the reattester was refused: %v", err)
 	require.NotErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.Positive(t, source.calls.Load(), "the caller's evidence source was not reached")
 }
