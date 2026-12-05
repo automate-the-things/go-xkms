@@ -458,9 +458,8 @@ reading stored verdicts back is a library call, not a wire verb.
   The REST, QUIC, gRPC, Unix and MCP client transports implement
   `transport.AttestationVerdictService`.
   `apierrors.VerdictClassOf` (pkg/api/apierrors/tables.go:360) maps an
-  `InputError` to 400 (InvalidArgument), a `DeviceNotFoundError` to 404
-  (NotFound), a `VerdictPermissionError` to 403 (PermissionDenied; 401 without an
-  identity), and
+  `InputError` to 400 (InvalidArgument), a `VerdictPermissionError` to 403
+  (PermissionDenied; 401 without an identity), and
   `ErrNotConfigured` or a `StoreError` to 503 (Unavailable) on every
   transport. The permission is ScopeSelf (pkg/apimodule/module_scopes.go:162).
 

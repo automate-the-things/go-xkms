@@ -30,8 +30,7 @@ type Appraiser interface {
 
 // EnrolledKeys names the attestation key the composing product enrolled for
 // a device. The engine compares it with the AK certificate of the evidence
-// before appraisal, so a verdict is bound to the device it names. A device
-// the product does not know is ErrUnknownDevice.
+// before appraisal, so a verdict is bound to the device it names.
 type EnrolledKeys interface {
 	AttestationKey(ctx context.Context, tenant, deviceID string) (crypto.PublicKey, error)
 }
@@ -184,8 +183,8 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	if req == nil {
 		return nil, "collect: no evidence returned"
 	}
-	if cause, unknown := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
-		return nil, cause, unknown
+	if cause := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
+		return nil, cause
 	}
 	// The verifier issued the nonce; the device does not get to name it.
 	issued := *req
@@ -209,30 +208,25 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 
 // bindDevice checks that the leaf AK certificate of the evidence carries the
 // key enrolled for deviceID. It returns the unverified cause, empty when the
-// key matches, and ErrUnknownDevice's error when the product does not know
-// the device.
-func (e *Engine) bindDevice(ctx context.Context, tenant, deviceID string, akPEM []byte) (string, error) {
+// key matches.
+func (e *Engine) bindDevice(ctx context.Context, tenant, deviceID string, akPEM []byte) string {
 	enrolled, err := e.cfg.EnrolledKeys.AttestationKey(ctx, tenant, deviceID)
 	if err != nil {
-		var unknown error
-		if errors.Is(err, ErrUnknownDevice) {
-			unknown = err
-		}
-		return "enrolled key: " + err.Error(), unknown
+		return "enrolled key: " + err.Error()
 	}
 	block, _ := pem.Decode(akPEM)
 	if block == nil || block.Type != "CERTIFICATE" {
-		return "enrolled key: evidence carries no AK certificate", nil
+		return "enrolled key: evidence carries no AK certificate"
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "enrolled key: AK certificate: " + err.Error(), nil
+		return "enrolled key: AK certificate: " + err.Error()
 	}
 	key, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
 	if !ok || enrolled == nil || !key.Equal(enrolled) {
-		return "enrolled key: the AK is not the key enrolled for the device", nil
+		return "enrolled key: the AK is not the key enrolled for the device"
 	}
-	return "", nil
+	return ""
 }
 
 // Pass re-attests every enrolled device of every registered tenant once. A
