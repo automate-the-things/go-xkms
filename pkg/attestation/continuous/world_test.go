@@ -2,6 +2,7 @@ package continuous
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"sync"
 	"testing"
@@ -17,6 +18,31 @@ type world struct {
 	tenant string
 	app    *appraisal.Appraiser
 	source *fixtureSource
+	akCA   *appraisaltest.Authority
+	keys   *worldKeys
+}
+
+// worldKeys is the composing product's enrolment record: every device holds
+// the fixture source's AK unless enrolled with another key.
+type worldKeys struct {
+	mu       sync.Mutex
+	fallback crypto.PublicKey
+	byDevice map[string]crypto.PublicKey
+}
+
+func (k *worldKeys) enrol(deviceID string, key crypto.PublicKey) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.byDevice[deviceID] = key
+}
+
+func (k *worldKeys) AttestationKey(_ context.Context, _, deviceID string) (crypto.PublicKey, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if key, ok := k.byDevice[deviceID]; ok {
+		return key, nil
+	}
+	return k.fallback, nil
 }
 
 func newWorld(t testing.TB) *world {
@@ -51,7 +77,7 @@ func newWorld(t testing.TB) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{tenant: "acme", app: app}
+	w := &world{tenant: "acme", app: app, akCA: akCA, keys: &worldKeys{fallback: ak.Key.Public(), byDevice: map[string]crypto.PublicKey{}}}
 	for _, tenant := range []string{"acme", "globex"} {
 		if _, err := app.PutEndorsement(ctx, tenant, &appraisal.PutEndorsementRequest{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM()}); err != nil {
 			t.Fatal(err)
