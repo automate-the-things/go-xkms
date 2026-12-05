@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -487,7 +488,9 @@ func entryToQRDBEvent(e Entry) xkms.QRDBNodeAuditEvent {
 		attrs[attrDurationMs] = e.DurationMs
 	}
 	if len(e.Details) > 0 {
-		attrs[attrDetails] = e.Details
+		// A snapshot: the start-up store retains the event for replay, so a
+		// caller's later change to its details must not reach the copy.
+		attrs[attrDetails] = cloneDetail(e.Details)
 	}
 	outcome := "success"
 	if !e.Success {
@@ -513,6 +516,74 @@ func entryToQRDBEvent(e Entry) xkms.QRDBNodeAuditEvent {
 		Outcome:    outcome,
 		Attributes: attrs,
 	}
+}
+
+// cloneDetail deep-copies the maps and slices of an audit detail value, at
+// any depth, so the copy shares no mutable container with v. Other values
+// are copied as they are.
+func cloneDetail(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[k] = cloneDetail(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = cloneDetail(x)
+		}
+		return out
+	case nil:
+		return nil
+	}
+	return cloneReflect(reflect.ValueOf(v)).Interface()
+}
+
+// cloneReflect deep-copies typed maps and slices (map[string]string,
+// []string, ...); a nil or other value is returned as it is.
+func cloneReflect(rv reflect.Value) reflect.Value {
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return rv
+		}
+		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(iter.Key(), cloneElem(iter.Value(), rv.Type().Elem()))
+		}
+		return out
+	case reflect.Slice:
+		if rv.IsNil() {
+			return rv
+		}
+		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out.Index(i).Set(cloneElem(rv.Index(i), rv.Type().Elem()))
+		}
+		return out
+	}
+	return rv
+}
+
+// cloneElem clones a container element and converts it back to the
+// container's element type (an interface element holds its dynamic value).
+func cloneElem(v reflect.Value, elem reflect.Type) reflect.Value {
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return reflect.Zero(elem)
+		}
+		v = v.Elem()
+	}
+	c := cloneReflect(v)
+	if elem.Kind() == reflect.Interface {
+		out := reflect.New(elem).Elem()
+		out.Set(c)
+		return out
+	}
+	return c
 }
 
 func qrdbEventToEntry(ev xkms.QRDBNodeAuditEvent) Entry {
