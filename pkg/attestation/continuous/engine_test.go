@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 )
 
 // recordingPublisher hands each verdict to a channel and keeps a copy.
@@ -115,6 +117,9 @@ func newEngine(t *testing.T, w *world, cfg Config) *Engine {
 	}
 	if cfg.Store == nil {
 		cfg.Store = newTestStore(t)
+	}
+	if cfg.EnrolledKeys == nil {
+		cfg.EnrolledKeys = w.keys
 	}
 	if cfg.Now == nil {
 		cfg.Now = fixedClock()
@@ -389,10 +394,11 @@ func TestNewEngine_RefusesIncompleteConfig(t *testing.T) {
 	w := newWorld(t)
 	store := newTestStore(t)
 	for name, cfg := range map[string]Config{
-		"source":    {Appraiser: w.app, Store: store},
-		"appraiser": {Source: w.source, Store: store},
-		"store":     {Source: w.source, Appraiser: w.app},
-		"interval":  {Source: w.source, Appraiser: w.app, Store: store, Interval: -time.Second},
+		"source":        {Appraiser: w.app, Store: store, EnrolledKeys: w.keys},
+		"appraiser":     {Source: w.source, Store: store, EnrolledKeys: w.keys},
+		"store":         {Source: w.source, Appraiser: w.app, EnrolledKeys: w.keys},
+		"enrolled keys": {Source: w.source, Appraiser: w.app, Store: store},
+		"interval":      {Source: w.source, Appraiser: w.app, Store: store, EnrolledKeys: w.keys, Interval: -time.Second},
 	} {
 		if _, err := NewEngine(cfg); err == nil {
 			t.Fatalf("NewEngine without a valid %s succeeded", name)
@@ -402,6 +408,42 @@ func TestNewEngine_RefusesIncompleteConfig(t *testing.T) {
 				t.Fatalf("NewEngine(%s) = %v, want a *ConfigError", name, err)
 			}
 		}
+	}
+}
+
+// TestEngine_QuoteFromAnotherDeviceIsUnverified proves a verdict is bound to
+// the device it names: an honest quote under the tenant's AK root, signed
+// by a key other than the one enrolled for the requested device, is an
+// unverified verdict, stored and published as such (docs/SPEC.md:82).
+func TestEngine_QuoteFromAnotherDeviceIsUnverified(t *testing.T) {
+	w := newWorld(t)
+	other, err := appraisaltest.IssueAttestationKey(w.akCA, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.keys.enrol("dev-2", other.Key.Public())
+	store := newTestStore(t)
+	pub := newRecordingPublisher(2)
+	engine := newEngine(t, w, Config{Store: store, Publishers: []Publisher{pub}})
+	ctx := context.Background()
+
+	bound, err := engine.Reattest(ctx, w.tenant, "dev-1")
+	if err != nil || !bound.Verified {
+		t.Fatalf("Reattest(dev-1) = %+v, %v; want verified for the enrolled key", bound, err)
+	}
+	v, err := engine.Reattest(ctx, w.tenant, "dev-2")
+	if err != nil {
+		t.Fatalf("Reattest(dev-2): %v", err)
+	}
+	if v.Verified || !strings.Contains(v.Cause, "enrolled") {
+		t.Fatalf("verdict = %+v, want unverified naming the enrolled key", v)
+	}
+	stored, err := store.LatestVerdict(ctx, w.tenant, "dev-2")
+	if err != nil || stored == nil || stored.Verified {
+		t.Fatalf("stored = %+v, %v; want the unverified verdict", stored, err)
+	}
+	if published := pub.all(); len(published) != 2 || published[1].Verified {
+		t.Fatalf("published = %+v, want the second unverified", published)
 	}
 }
 
