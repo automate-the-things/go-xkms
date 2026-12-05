@@ -32,12 +32,14 @@ import (
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
-// The go-qrdb encfs WAL defect scenarios. The red reproductions in
+// The go-qrdb encfs WAL defect scenarios. (1b) and the zero-extended half
+// of (2c) are fixed in the pinned go-qrdb and run here in the default tag
+// set. The red reproductions of the torn half of (2c) and of (2d) in
 // wal_reboot_repro_test.go (wal_repro tag, `make test-wal-repro`) assert the
 // fixed behaviour and fail today; the TestWALRebootDefect_ guards below run
 // the same scenarios in the default tag set and require that they still
 // fail, so a required check exercises the defects. Once the pinned go-qrdb
-// fixes encfs a guard fails: drop the guard and the wal_repro tag together.
+// fixes one a guard fails: drop the guard and the wal_repro tag together.
 
 // walRebootDefectObserver runs a scenario on the guard's T but records a
 // failure instead of failing the guard. FailNow ends only the scenario's
@@ -80,15 +82,28 @@ func walRebootExpectDefect(t *testing.T, repro string, scenario func(testing.TB)
 	t.Logf("encfs defect still reproduces: %s", strings.Join(obs.msgs, "; "))
 }
 
-func TestWALRebootDefect_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
-	walRebootExpectDefect(t, "TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop",
-		walRebootUnsyncedScenario)
+// (1b) Acknowledged but unsynced writes survive an unclean stop. go-qrdb
+// v0.58.6-alpha fixed this encfs defect, so the reproduction runs in the
+// default tag set.
+func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
+	walRebootUnsyncedScenario(t)
 }
 
-func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
-	for _, delta := range walRebootDamageDeltas {
+// (2c) A zero-extended WAL tail replays. go-qrdb v0.58.6-alpha fixed this
+// half of the encfs defect, so the reproduction runs in the default tag set.
+func TestWALReboot_ZeroExtendedTailReplays(t *testing.T) {
+	for _, delta := range walRebootZeroExtendDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
-			walRebootExpectDefect(t, "TestWALReboot_DamagedTailReplays", func(tb testing.TB) {
+			walRebootDamagedTailScenario(t, delta)
+		})
+	}
+}
+
+// (2c) A torn WAL tail still makes the store unopenable.
+func TestWALRebootDefect_TornTailReplays(t *testing.T) {
+	for _, delta := range walRebootTornDeltas {
+		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
+			walRebootExpectDefect(t, "TestWALReboot_TornTailReplays", func(tb testing.TB) {
 				walRebootDamagedTailScenario(tb, delta)
 			})
 		})
@@ -133,9 +148,13 @@ func walRebootDamageWAL(t testing.TB, dataDir string, delta int64) {
 	require.NoError(t, os.Truncate(w, fi.Size()+delta))
 }
 
-// walRebootDamageDeltas are the WAL length changes the damaged-tail scenario
-// applies.
-var walRebootDamageDeltas = []int64{-1, -100, 1, 4096}
+// walRebootZeroExtendDeltas zero-extend the WAL tail: go-qrdb v0.58.6-alpha
+// replays these.
+var walRebootZeroExtendDeltas = []int64{1, 4096}
+
+// walRebootTornDeltas tear the WAL tail: encfs still refuses to open the
+// store ("block authentication failed: synced frame").
+var walRebootTornDeltas = []int64{-1, -100}
 
 // (2c) A torn or zero-extended WAL tail must not make the store
 // unopenable: a durable prefix (run 0, synced by a clean Close and a
