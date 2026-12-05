@@ -57,7 +57,8 @@
 
   $: ready = backend && !busy && directoryUrl.trim() !== '' && accountKeyPath.trim() !== '';
   $: hasIP = ipAddress.trim() !== '';
-  $: canEnroll = ready && (hasIP || deviceChallenge === 'device-attest-01');
+  // device-attest-01 names its attested key by the common name.
+  $: canEnroll = ready && (deviceChallenge === 'device-attest-01' ? commonName.trim() !== '' : hasIP);
   $: canEndorse = ready && hasIP;
 
   function connection(): ACMEConnection {
