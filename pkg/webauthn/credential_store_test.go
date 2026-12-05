@@ -457,6 +457,35 @@ func TestCredentialStore_ReleaseAfterFenceRestoresDisplacedClaim(t *testing.T) {
 	require.Len(t, owned, 1, "the displaced ceremony's credential is readable again")
 }
 
+// Codex P0 on #2296: a lookup between Fence and Release sees the fence's
+// token, which is not final yet; it must not delete the credential of the
+// claim the fence displaced, so Release can make it readable again.
+func TestCredentialStore_LookupDuringFenceKeepsDisplacedCredential(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+
+	other := newTestCredentialStore(t, factory)
+	other.now = pastClaimLease()
+	recovered, err := other.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("winner-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.NoError(t, recovered.Commit(ctx, cred))
+
+	require.NoError(t, activation.Fence(ctx))
+	_, err = newTestCredentialStore(t, factory).GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Release(ctx))
+
+	owned, err := newTestCredentialStore(t, factory).GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1, "a lookup under the fence must not delete the displaced credential")
+}
+
 // TestCredentialStore_UpdatedCredentialStaysClaimBound: an Update of a
 // claimed credential keeps its claim, so a later Reclaim still hides it.
 func TestCredentialStore_UpdatedCredentialStaysClaimBound(t *testing.T) {
