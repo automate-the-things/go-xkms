@@ -51,6 +51,8 @@ func invitationErrorStatus(err error) error {
 	switch {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		return status.Error(codes.NotFound, xkms.ErrInviteUnusable.Error())
+	case errors.Is(err, xkms.ErrInviteTenantNotServed):
+		return status.Error(codes.PermissionDenied, xkms.ErrInviteTenantNotServed.Error())
 	case errors.As(err, &certDecode):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.As(err, &certRejected):

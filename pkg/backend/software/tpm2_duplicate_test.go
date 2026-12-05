@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -87,5 +88,35 @@ func TestTPM2DuplicateAreas_RefusesRSABelowFloor(t *testing.T) {
 	var sizeErr *types.RSAKeySizeError
 	if !errors.As(err, &sizeErr) {
 		t.Fatalf("error = %v, want a types.RSAKeySizeError", err)
+	}
+}
+
+// TestTPM2DuplicateAreas_RefusesWidePrime covers a valid two-prime RSA key
+// whose first prime is wider than half the modulus: the copy refuses it as an
+// unsupported key instead of panicking in FillBytes.
+func TestTPM2DuplicateAreas_RefusesWidePrime(t *testing.T) {
+	var key *rsa.PrivateKey
+	for key == nil {
+		p, err := rand.Prime(rand.Reader, 1100)
+		if err != nil {
+			t.Fatalf("rand.Prime: %v", err)
+		}
+		q, err := rand.Prime(rand.Reader, 949)
+		if err != nil {
+			t.Fatalf("rand.Prime: %v", err)
+		}
+		n := new(big.Int).Mul(p, q)
+		if n.BitLen() != 2048 {
+			continue
+		}
+		key = &rsa.PrivateKey{
+			PublicKey: rsa.PublicKey{N: n, E: 65537},
+			D:         big.NewInt(1),
+			Primes:    []*big.Int{p, q},
+		}
+	}
+	_, _, err := tpm2DuplicateAreas(key, types.KeyTypeSigning)
+	if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("error = %v, want backend.ErrInvalidAlgorithm", err)
 	}
 }
