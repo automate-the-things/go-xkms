@@ -127,7 +127,15 @@ func NewEngine(cfg Config) (*Engine, error) {
 // verdict and publishes it. Evidence that cannot be collected or appraised
 // is an unverified verdict, not an error; the error reports only unusable
 // input, a nonce failure or a store failure.
+// A device the evidence source reports with ErrUnknownDevice is a
+// *DeviceNotFoundError: nothing is stored or published for it.
 func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict, error) {
+	return e.reattest(ctx, tenant, deviceID, false)
+}
+
+// reattest is Reattest; scheduled marks a device the Inventory listed, which
+// is enrolled, so an unknown-device answer is still a recorded verdict.
+func (e *Engine) reattest(ctx context.Context, tenant, deviceID string, scheduled bool) (Verdict, error) {
 	if _, err := devicePrefix(tenant, deviceID); err != nil {
 		return Verdict{}, err
 	}
@@ -140,8 +148,12 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 	if e.cfg.DeviceTimeout > 0 {
 		deviceCtx, cancel = context.WithTimeout(ctx, e.cfg.DeviceTimeout)
 	}
-	v.Result, v.Cause = e.appraise(deviceCtx, tenant, deviceID, nonce)
+	var unknown error
+	v.Result, v.Cause, unknown = e.appraise(deviceCtx, tenant, deviceID, nonce)
 	cancel()
+	if unknown != nil && !scheduled {
+		return Verdict{}, &DeviceNotFoundError{Tenant: tenant, DeviceID: deviceID, Err: unknown}
+	}
 	v.Verified = v.Cause == ""
 	v.At = e.cfg.Now()
 	if err := e.cfg.Store.SaveVerdict(ctx, v); err != nil {
@@ -155,33 +167,40 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 
 // appraise collects and appraises evidence, returning the result and, when
 // the device is not verified, the cause.
-func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AttestationResult, string) {
+//
+// The error is non-nil only when the evidence source reports the device as
+// unknown (ErrUnknownDevice).
+func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AttestationResult, string, error) {
 	// Collect gets a copy: a fetcher reusing its input buffer must not
 	// change the challenge the quote is checked against.
 	req, err := e.cfg.Source.Collect(ctx, tenant, deviceID, append([]byte(nil), nonce...))
 	if err != nil {
-		return nil, "collect: " + err.Error()
+		var unknown error
+		if errors.Is(err, ErrUnknownDevice) {
+			unknown = err
+		}
+		return nil, "collect: " + err.Error(), unknown
 	}
 	if req == nil {
-		return nil, "collect: no evidence returned"
+		return nil, "collect: no evidence returned", nil
 	}
 	// The verifier issued the nonce; the device does not get to name it.
 	issued := *req
 	issued.Nonce = nonce
 	result, err := e.cfg.Appraiser.AppraiseQuote(ctx, tenant, &issued)
 	if err != nil {
-		return nil, "appraise: " + err.Error()
+		return nil, "appraise: " + err.Error(), nil
 	}
 	if result == nil {
-		return nil, "appraise: no result returned"
+		return nil, "appraise: no result returned", nil
 	}
 	switch {
 	case result.Verified:
-		return result, ""
+		return result, "", nil
 	case result.CryptographicFailure:
-		return result, "evidence failed appraisal: cryptographic failure"
+		return result, "evidence failed appraisal: cryptographic failure", nil
 	default:
-		return result, "evidence failed appraisal: evidence absent"
+		return result, "evidence failed appraisal: evidence absent", nil
 	}
 }
 
@@ -208,7 +227,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return errors.Join(append(errs, err)...)
 			}
-			if _, err := e.Reattest(ctx, tenant, deviceID); err != nil {
+			if _, err := e.reattest(ctx, tenant, deviceID, true); err != nil {
 				errs = append(errs, err)
 			}
 		}
