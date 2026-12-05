@@ -375,8 +375,34 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 
 	s.log.Debug("ChangeUserPIN: attempting PIN change", "strategy", svc.Strategy())
 
+	// Re-seal the barrier root key with the new PIN BEFORE committing the
+	// PIN change. The barrier's passphrase may be a credential other than
+	// the user PIN, in which case the re-seal fails here and the PIN is
+	// left unchanged, so the old PIN still works.
+	bsvc := s.barrierSvc.Load()
+	if bsvc != nil {
+		if err := bsvc.ChangePassword(currentUserPIN, newUserPIN); err != nil {
+			s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
+			if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+				"operation": "barrier_reseal",
+				"type":      "user_pin",
+			}); auditErr != nil {
+				return auditErr
+			}
+			return ErrBarrierResealFailed
+		}
+		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
+	}
+
 	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
+		// Restore the barrier to the current PIN so both stay in step.
+		if bsvc != nil {
+			if rbErr := bsvc.ChangePassword(newUserPIN, currentUserPIN); rbErr != nil {
+				s.log.Error("ChangeUserPIN: barrier rollback failed", "error", rbErr)
+				err = errors.Join(err, ErrBarrierResealFailed, rbErr)
+			}
+		}
 		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
 			"operation": "change",
 			"type":      "user_pin",
@@ -392,22 +418,6 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		"type":      "user_pin",
 	}); auditErr != nil {
 		return auditErr
-	}
-
-	// Re-seal the barrier root key with the new password so that
-	// the next unseal after restart uses the updated credential.
-	if bsvc := s.barrierSvc.Load(); bsvc != nil {
-		if err := bsvc.ChangePassword(newUserPIN); err != nil {
-			s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
-			if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
-				"operation": "barrier_reseal",
-				"type":      "user_pin",
-			}); auditErr != nil {
-				return auditErr
-			}
-			return ErrBarrierResealFailed
-		}
-		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
 	}
 	return nil
 }
