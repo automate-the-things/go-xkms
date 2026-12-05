@@ -12,13 +12,19 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/svelte";
-import type { PIVSlotStatus } from "@go-xkms/sdk";
+import { render, screen, fireEvent } from "@testing-library/svelte";
+import { XkmsApiError, type BackendInfo, type PIVSlotStatus } from "@go-xkms/sdk";
 
 const listSlots = vi.fn<() => Promise<{ slots: PIVSlotStatus[]; page: number; page_size: number; total: number; has_more: boolean }>>();
+const listBackends = vi.fn<() => Promise<{ backends: BackendInfo[] }>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ piv: { listSlots } }),
+  getSDKClient: () => ({
+    backends: {
+      list: listBackends,
+    },
+    piv: { listSlots },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -37,6 +43,9 @@ function slot(over: Partial<PIVSlotStatus> = {}): PIVSlotStatus {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  listBackends.mockResolvedValue({
+    backends: [{ id: "tpm-0", type: "tpm2", hardware_backed: true, capabilities: {} } as BackendInfo],
+  });
 });
 
 describe("PivView", () => {
@@ -87,6 +96,21 @@ describe("PivView", () => {
 
     render(PivView);
 
-    expect(await screen.findByText("smart card reader not present")).toBeInTheDocument();
+    expect(await screen.findByText(/smart card reader not present/)).toBeInTheDocument();
+  });
+
+  it("lets a piv:read role without backends:list enter a backend name and see its slots", async () => {
+    listBackends.mockRejectedValue(new XkmsApiError(403, "forbidden", "permission denied"));
+    listSlots.mockResolvedValue({ slots: [slot()], page: 1, page_size: 50, total: 1, has_more: false });
+
+    render(PivView);
+
+    const input = await screen.findByLabelText("PIV backend name");
+    expect(screen.queryByText(/Could not load PIV slots/)).not.toBeInTheDocument();
+    await fireEvent.input(input, { target: { value: "yk-0" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Show slots" }));
+
+    expect(await screen.findByText("9a · PIV Authentication")).toBeInTheDocument();
+    expect(listSlots).toHaveBeenCalledWith("yk-0");
   });
 });
