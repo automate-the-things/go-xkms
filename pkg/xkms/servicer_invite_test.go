@@ -620,6 +620,54 @@ func TestFinishInviteRegistration_ResumeWhileFinishPausedKeepsPasskey(t *testing
 	assert.Len(t, creds, 1, "the passkey that activated the account stays")
 }
 
+// Codex P0 on #2296: when the paused finish's activation is refused and the
+// re-read of the account then fails, the outcome is inconclusive: the
+// passkey that still holds the claim (and activated the account through the
+// resume) must stay.
+func TestFinishInviteRegistration_InconclusiveReadKeepsHeldPasskey(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	credential := newInviteEC2Credential(t)
+	attestation := f.attestInvite(t, begin.OptionsJSON, credential)
+
+	activate := f.users.activatePendingUser
+	paused, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	f.users.activatePendingUser = func(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+		if calls.Add(1) == 1 {
+			close(paused)
+			<-release
+		}
+		return activate(ctx, userID)
+	}
+	finishDone := make(chan error, 1)
+	go func() {
+		_, err := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+		finishDone <- err
+	}()
+	select {
+	case <-paused:
+	case err := <-finishDone:
+		t.Fatalf("the finish ended before its activation: %v", err)
+	}
+
+	resume, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	_, err = f.finishRegistration(inviteFixtureTenant, token, resume.SessionID, f.assertInvite(t, resume.OptionsJSON, credential))
+	require.NoError(t, err)
+
+	f.users.getUser = func(context.Context, uint64) (*qrdbtransport.User, error) {
+		return nil, errors.New("user service unavailable")
+	}
+	close(release)
+	require.Error(t, <-finishDone)
+	creds, err := f.credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Len(t, creds, 1, "an inconclusive read must not delete the held passkey")
+}
+
 // Each resume finish without a valid assertion by the enrolled credential
 // over the resume session's own challenge is refused, leaving the account
 // pending and the invitation unredeemed.
