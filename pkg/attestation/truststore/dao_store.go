@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -173,8 +174,15 @@ func (s *DAOStore) ImportPEM(ctx context.Context, pemData []byte, opts *AddCerti
 	return importPEM(daoImporter{ctx: ctx, store: s}, pemData, opts)
 }
 
-// daoImporter adapts DAOStore.Add to the context-free certificateImporter
-// importPEM drives, binding the import's context.
+// maxConfigSeedAttempts bounds markConfigSeeded's swap retries: each lost
+// swap means another writer changed the record, so a run of losses this
+// long is reported, never retried forever.
+const maxConfigSeedAttempts = 16
+
+// ErrConfigSeedConflict reports that markConfigSeeded lost every swap of
+// its bounded retries.
+var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compare-and-swap")
+
 // markConfigSeeded records that the config file lists a root the store
 // already holds. It swaps only the record it read: a quarantine or delete
 // another server made in between is never overwritten. On a conflict it
@@ -203,6 +211,8 @@ func (s *DAOStore) markConfigSeeded(ctx context.Context, current *TrustCertEntit
 	}
 }
 
+// daoImporter adapts DAOStore.Add to the context-free certificateImporter
+// importPEM drives, binding the import's context.
 type daoImporter struct {
 	ctx   context.Context
 	store *DAOStore
