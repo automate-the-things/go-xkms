@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -307,7 +309,12 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if err != nil {
 		return nil, err
 	}
+	// cleared reports whether the committed update turned deletion
+	// protection off; the update may run more than once on a conflict, so
+	// each run sets it afresh.
+	cleared := false
 	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
+		cleared = req.DeletionProtection != nil && !*req.DeletionProtection && rec.DeletionProtection
 		if req.Name != "" {
 			rec.DisplayName = req.Name
 		}
@@ -331,11 +338,41 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if err != nil {
 		return nil, err
 	}
+	if cleared {
+		if err := s.auditDeletionProtectionCleared(ctx, k); err != nil {
+			return nil, err
+		}
+	}
 	md, err := s.keyMetadataAt(ctx, k, rec)
 	if err != nil {
 		return nil, err
 	}
 	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
+}
+
+// auditActionClearDeletionProtection is the audit action of turning a key's
+// deletion protection off.
+const auditActionClearDeletionProtection = "keys:deletion-protection:clear"
+
+// auditDeletionProtectionCleared emits the audit event the SPEC row requires
+// when k's deletion protection is turned off, in the shape of the service's
+// other audit events (authorizeAudited). A sink that fails the emit fails
+// the call, as it does for authorization events.
+func (s *XKMSService) auditDeletionProtectionCleared(ctx context.Context, k *versionedKey) error {
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		Action:    auditActionClearDeletionProtection,
+		Resource:  "keys/" + k.backendName + "/" + k.keyID,
+		Outcome:   audit.OutcomeAllow,
+		Details:   map[string]string{"layer": "service", "backend": k.backendName, "key_id": k.keyID},
+	}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		event.Subject = identity.Subject
+	}
+	if k.tenant != "" {
+		event.Details["target_tenant"] = k.tenant
+	}
+	return audit.Emit(ctx, s.auditLogger, event)
 }
 
 // SetKeyPolicy sets or replaces a key's access policy. Each replacement
