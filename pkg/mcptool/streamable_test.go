@@ -384,6 +384,46 @@ func TestStreamableHTTP_AnswersServerRequestsOnTheEventStream(t *testing.T) {
 	assert.Equal(t, float64(mcp.METHOD_NOT_FOUND), errObj["code"])
 }
 
+// TestStreamableHTTP_FailedServerRequestReplyEndsTheCall covers a reply to a
+// server request that the server rejects: a server that waits for that reply
+// before completing the event stream can never answer, so the original call
+// ends with the reply's failure instead of reading the stream forever.
+func TestStreamableHTTP_FailedServerRequestReplyEndsTheCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, isRequest := msg["method"]; !isRequest {
+			http.Error(w, "reply refused", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"jsonrpc":"2.0","id":"srv-ping","method":"ping"}` + "\n\n"))
+		w.(http.Flusher).Flush()
+		select { // waits for an accepted reply that never comes
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer func() { srv.CloseClientConnections(); srv.Close() }()
+
+	tr := newStreamableHTTP(srv.URL, http.DefaultTransport, nil)
+	done := make(chan error, 1)
+	go func() {
+		_, err := tr.SendRequest(context.Background(), initRequest())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "500")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call kept reading a stream the server cannot complete")
+	}
+}
+
 // TestStreamableHTTP_ValidatesResponseID proves a JSON or event-stream
 // response is accepted only when its JSON-RPC version is 2.0 and its id is the
 // outstanding request's id (1); a different, missing or null id, or another
