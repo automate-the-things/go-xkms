@@ -2,6 +2,7 @@ package xkms
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"testing"
 )
 
@@ -14,31 +15,31 @@ func TestShamirShareRoundTripsThroughProtected(t *testing.T) {
 	value := base64.StdEncoding.EncodeToString([]byte{1, 1, 0xde, 0xad, 0xbe, 0xef})
 	in := &ShamirShare{Index: 1, Threshold: 2, Total: 3, Value: value, Metadata: map[string]string{"holder": "a"}}
 
-	p, err := in.Protect()
+	p, err := in.protect()
 	if err != nil {
-		t.Fatalf("Protect: %v", err)
+		t.Fatalf("protect: %v", err)
 	}
 	t.Cleanup(p.Destroy)
-	if p.Index != 1 || p.Threshold != 2 || p.Total != 3 {
-		t.Fatalf("protected metadata = %d/%d/%d, want 1/2/3", p.Index, p.Threshold, p.Total)
+	if p.Index != 1 || p.Threshold != 2 || p.Total != 3 || p.Metadata["holder"] != "a" {
+		t.Fatalf("protected share = %d/%d/%d %v, want 1/2/3 holder=a", p.Index, p.Threshold, p.Total, p.Metadata)
 	}
-
-	out, err := ShamirShareFromProtected(p)
+	raw, err := p.MarshalJSON()
 	if err != nil {
-		t.Fatalf("ShamirShareFromProtected: %v", err)
+		t.Fatalf("MarshalJSON: %v", err)
 	}
-	if out.Index != in.Index || out.Threshold != in.Threshold || out.Total != in.Total || out.Value != in.Value || out.Metadata["holder"] != "a" {
-		t.Fatalf("round trip = %+v, want %+v", out, in)
+	var out ShamirShare
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Value != in.Value {
+		t.Fatalf("value = %q, want %q", out.Value, in.Value)
 	}
 }
 
 func TestShamirShareNilRefused(t *testing.T) {
 	var s *ShamirShare
-	if _, err := s.Protect(); err == nil {
-		t.Fatal("Protect on a nil share succeeded")
-	}
-	if _, err := ShamirShareFromProtected(nil); err == nil {
-		t.Fatal("ShamirShareFromProtected(nil) succeeded")
+	if p, err := s.protect(); p != nil || err != nil {
+		t.Fatalf("protect(nil) = %v, %v; want nil, nil for the verifier to report", p, err)
 	}
 }
 
