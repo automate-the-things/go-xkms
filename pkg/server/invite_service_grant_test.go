@@ -31,7 +31,12 @@ func TestInviteCallContext_ServiceGrantCoversRedemption(t *testing.T) {
 	cfg.Protocols.QUIC = false
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
-	cfg.Seal.Enabled = false
+	// Seal on under the "none" strategy, as xkmsd composes an insecure
+	// barrier (embeddednode.EmbeddedNodeStorageConfig): qrdb builds the
+	// certificate target guard users:add_cert_binding is held to only on a
+	// node with a barrier, so a sealless node refuses every cert binding.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = string(qrdbsdk.StrategyNone)
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, serviceprincipal.Option())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, node.Close()) })
