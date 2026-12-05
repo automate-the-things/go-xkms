@@ -95,6 +95,11 @@ case "$1" in
           pushed)
             # FAKE_LAN_DIGEST: the digest an image pulled from FAKE_LAN reports.
             d=$FAKE_DIGEST
+            # FAKE_TARGET_DIGESTS: "<ref>=<digest>" pairs, the digest a push
+            # of that ref reported.
+            for pair in ${FAKE_TARGET_DIGESTS:-}; do
+              [ "${pair%%=*}" != "$5" ] || d=${pair#*=}
+            done
             if [ -n "${FAKE_LAN:-}" ]; then
               case "$5" in "$FAKE_LAN/"*) d=${FAKE_LAN_DIGEST:-$FAKE_DIGEST} ;; esac
             fi
@@ -141,7 +146,19 @@ case "$1" in
   push)
     # FAKE_PUSH_SLEEP: a stalled push that never answers on its own.
     [ -z "${FAKE_PUSH_SLEEP:-}" ] || exec sleep "$FAKE_PUSH_SLEEP"
+    # FAKE_PUSH_FAIL: the refs whose push the registry refuses.
+    case " ${FAKE_PUSH_FAIL:-} " in *" $2 "*) echo "denied: push of $2" >&2; exit 1 ;; esac
     exit "${FAKE_PUSH_RC:-0}"
+    ;;
+  # FAKE_TAG_GONE: a marker file; the first tag finds its source removed (a
+  # concurrent consumer untagged it after this pull) and creates the marker;
+  # "always" makes every tag find its source removed.
+  tag)
+    if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
+      [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
+      echo "Error response from daemon: No such image: $2" >&2
+      exit 1
+    fi
     ;;
   create) exit "${FAKE_CREATE_RC:-0}" ;;
 esac
@@ -1071,6 +1088,80 @@ start_case "retain: an unknown family"
 run_script 1 retain bogus -- CI_PUBLISH=true FAKE_IMAGES="$RETAIN_IMAGES"
 stderr_has "family 'bogus' is neither toolchain nor it"
 not_called "docker"
+
+HANDOFF_REF="$FORGE/example-ci-images/go-xkms-ci-handoff@$DIGEST"
+
+# handoff publish: each image is tagged and pushed as
+# <repo>:run-<id>-<attempt>-<n> and printed as <image>=<repo>@<digest>, the
+# digest taken from the pushed ref's RepoDigests entry in <repo>.
+HANDOFF_REPO="$FORGE/example-ci-images/go-xkms-ci-handoff"
+HANDOFF_T1="$HANDOFF_REPO:run-42-3-1"
+HANDOFF_T2="$HANDOFF_REPO:run-42-3-2"
+HANDOFF_D1="sha256:$(printf '%064d' 1)"
+HANDOFF_D2="sha256:$(printf '%064d' 2)"
+HANDOFF_DIGESTS=(FAKE_TARGET_DIGESTS="$HANDOFF_T1=$HANDOFF_D1 $HANDOFF_T2=$HANDOFF_D2")
+
+stdout_lines_are() {
+  local got
+  got=$(wc -l <"$WORK_DIR/stdout")
+  if [ "$got" -eq "$1" ]; then
+    pass "prints $1 line(s)"
+  else
+    fail "printed $got line(s), want $1"
+  fi
+}
+
+start_case "handoff publish: two images, each handed over at its own digest"
+run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}"
+stdout_lines_are 2
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
+called "docker tag go-xkms-ci-it:ci $HANDOFF_T1"
+called "docker tag go-xkms-ci-tpm:ci $HANDOFF_T2"
+called "docker push $HANDOFF_T1"
+called "docker push $HANDOFF_T2"
+
+start_case "handoff publish: a refused later push fails after the first image only"
+run_script 1 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_PUSH_FAIL="$HANDOFF_T2"
+stdout_lines_are 1
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1"
+stderr_has "refused the push of $HANDOFF_T2"
+
+start_case "handoff publish: no RepoDigests entry in the handoff repository"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
+stdout_lines_are 0
+stderr_has "the push of $HANDOFF_REPO:run-42-3-1 reported no digest"
+
+start_case "handoff publish: refuses without GITHUB_RUN_ID"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=3
+stdout_lines_are 0
+stderr_has "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
+not_called "docker push"
+
+start_case "handoff use: tags the pulled image and untags the digest reference"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+called "docker pull --quiet $HANDOFF_REF"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker rmi $HANDOFF_REF"
+
+start_case "handoff use: a concurrent consumer untags the reference between pull and tag"
+rm -f "$WORK_DIR/tag-gone"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE="$WORK_DIR/tag-gone"
+if [ "$(grep -c "^docker pull --quiet $HANDOFF_REF\$" "$CALL_LOG")" -eq 2 ]; then
+  pass "pulled again after the tag found no source"
+else
+  fail "pulled $(grep -c "^docker pull" "$CALL_LOG") time(s), want 2"
+fi
+if [ "$(grep -c "^docker tag $HANDOFF_REF go-xkms-ci-it:ci\$" "$CALL_LOG")" -eq 2 ]; then
+  pass "tagged again after the second pull"
+else
+  fail "tagged $(grep -c "^docker tag" "$CALL_LOG") time(s), want 2"
+fi
+stdout_is ""
+
+start_case "handoff use: gives up when the reference keeps disappearing"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always
+stderr_has "cannot pull and tag $HANDOFF_REF"
 
 start_case "an unknown command"
 run_script 1 push toolchain
