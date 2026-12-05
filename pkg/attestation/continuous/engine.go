@@ -76,6 +76,10 @@ type Config struct {
 	Inventory Inventory
 	// Interval is the time between scheduled passes. Required by Run.
 	Interval time.Duration
+	// DeviceTimeout bounds one device's evidence collection and appraisal;
+	// a device that does not answer in time is an unverified verdict,
+	// stored and published under the caller's context. Zero means no bound.
+	DeviceTimeout time.Duration
 	// OnPassError receives the joined errors of a scheduled pass that
 	// failed for some tenants or devices; Run then waits for the next tick.
 	// Optional.
@@ -104,6 +108,8 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, &ConfigError{Field: "Store", Reason: "is required"}
 	case cfg.Interval < 0:
 		return nil, &ConfigError{Field: "Interval", Reason: "must not be negative"}
+	case cfg.DeviceTimeout < 0:
+		return nil, &ConfigError{Field: "DeviceTimeout", Reason: "must not be negative"}
 	}
 	if cfg.NewTicker == nil {
 		cfg.NewTicker = newTimeTicker
@@ -130,7 +136,12 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 		return Verdict{}, &ConfigError{Field: "Rand", Reason: "cannot supply a nonce", Cause: err}
 	}
 	v := Verdict{Tenant: tenant, DeviceID: deviceID}
-	v.Result, v.Cause = e.appraise(ctx, tenant, deviceID, nonce)
+	deviceCtx, cancel := ctx, context.CancelFunc(func() {})
+	if e.cfg.DeviceTimeout > 0 {
+		deviceCtx, cancel = context.WithTimeout(ctx, e.cfg.DeviceTimeout)
+	}
+	v.Result, v.Cause = e.appraise(deviceCtx, tenant, deviceID, nonce)
+	cancel()
 	v.Verified = v.Cause == ""
 	v.At = e.cfg.Now()
 	if err := e.cfg.Store.SaveVerdict(ctx, v); err != nil {
