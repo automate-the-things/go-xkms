@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
@@ -363,8 +364,13 @@ func VerdictClassOf(err error) (Class, bool) {
 		notFoundErr *continuous.VerdictNotFoundError
 		deviceErr   *continuous.DeviceNotFoundError
 		storeErr    *continuous.StoreError
+		permErr     *xkms.VerdictPermissionError
 	)
 	switch {
+	case errors.As(err, &permErr) && errors.Is(err, auth.ErrUnauthenticated):
+		return ClassUnauthenticated, true
+	case errors.As(err, &permErr):
+		return ClassPermissionDenied, true
 	case errors.As(err, &inputErr):
 		return ClassInvalidArgument, true
 	case errors.As(err, &notFoundErr), errors.As(err, &deviceErr):
