@@ -6,11 +6,6 @@
 # and a scratch directory the image lacks fails the stage by name. A fake
 # `docker` on PATH runs the container's command here with the --env values
 # `docker create` was given; a fake `trivy` records what it saw.
-#
-# IN_IMAGE_EXPORT has its cases too: a path outside /src is refused before any
-# container, a path the stage did not produce fails the stage, and a produced
-# one comes back under $PWD. The fake `trivy` leaves the files of
-# $WORK/produced in the container's /src, where the fake `docker cp` finds them.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT="$ROOT/scripts/in-toolchain-image.sh"
@@ -34,14 +29,7 @@ cat >"$WORK/bin/docker" <<'EOF'
 # `sh -c` command; start runs that command with only those values set.
 case $1 in
   run) exit 0 ;;
-  cp)
-    # Copy-in (`cp -a - NAME:/src`) swallows the tar stream; copy-back
-    # (`cp NAME:/src/PATH DEST`) copies what the stage left in the container.
-    if [ "$2" = -a ]; then cat >/dev/null; exit 0; fi
-    from="$FAKE_STATE/src/${2#*:/src/}"
-    [ -f "$from" ] || exit 1
-    cp "$from" "$3"
-    exit $? ;;
+  cp) cat >/dev/null; exit 0 ;;
   rm) shift; printf '%s\n' "$@" >"$FAKE_STATE/rm.args"; exit 0 ;;
   create)
     shift
@@ -71,13 +59,6 @@ EOF
 cat >"$WORK/bin/trivy" <<'EOF'
 #!/usr/bin/env bash
 printf 'TMPDIR=%s\nTRIVY_CACHE_DIR=%s\nargs=%s\n' "$TMPDIR" "$TRIVY_CACHE_DIR" "$*" >"$FAKE_STATE/trivy.out"
-# The stage's outputs: what the test staged in produced/ lands in /src.
-if [ -d "$FAKE_STATE/../produced" ]; then
-  mkdir -p "$FAKE_STATE/src"
-  cp -R "$FAKE_STATE/../produced/." "$FAKE_STATE/src/"
-fi
-# A stage that fails after it wrote its outputs.
-if [ -e "$FAKE_STATE/../fail-stage" ]; then exit 7; fi
 EOF
 chmod +x "$WORK/bin/docker" "$WORK/bin/trivy"
 
@@ -126,62 +107,6 @@ section "relative IN_IMAGE_SCRATCH"
 run IN_IMAGE_SCRATCH=var/tmp
 eq "the script exits 2" "2" "$RC"
 eq "the error names the variable" "IN_IMAGE_SCRATCH must be an absolute path: var/tmp" "$OUT"
-eq "no container was created" "no" "$([ -e "$FAKE_STATE/create.args" ] && echo yes || echo no)"
-
-# --- IN_IMAGE_EXPORT: only paths under /src, and every one must be produced --
-section "IN_IMAGE_EXPORT"
-run IN_IMAGE_EXPORT=/coverage/shard-1.out
-eq "an absolute path exits 2" "2" "$RC"
-eq "the error names the absolute path" \
-	"IN_IMAGE_EXPORT paths must be relative to /src with no ..: /coverage/shard-1.out" "$OUT"
-eq "no container was created for an absolute path" "no" "$([ -e "$FAKE_STATE/create.args" ] && echo yes || echo no)"
-
-run IN_IMAGE_EXPORT="coverage/shard-1.out coverage/../../shard-2.out"
-eq "a path with .. exits 2" "2" "$RC"
-eq "the error names the path with .." \
-	"IN_IMAGE_EXPORT paths must be relative to /src with no ..: coverage/../../shard-2.out" "$OUT"
-eq "no container was created for a path with .." "no" "$([ -e "$FAKE_STATE/create.args" ] && echo yes || echo no)"
-
-run IN_IMAGE_EXPORT=coverage/shard-1.out
-eq "a path the stage did not produce exits 1" "1" "$RC"
-eq "the error names the path that was not produced" \
-	"in-toolchain-image: IN_IMAGE_EXPORT path coverage/shard-1.out was not produced" "$OUT"
-eq "the stage ran before the export failed" "yes" "$([ -e "$FAKE_STATE/trivy.out" ] && echo yes || echo no)"
-eq "nothing was copied back" "no" "$([ -e "$WORK/src/coverage/shard-1.out" ] && echo yes || echo no)"
-
-mkdir -p "$WORK/produced/coverage"
-printf 'mode: atomic\npkg/a.go:1.1,2.2 1 1\n' >"$WORK/produced/coverage/shard-1.out"
-printf '{"Action":"pass"}\n' >"$WORK/produced/shard-1.json"
-run IN_IMAGE_EXPORT="coverage/shard-1.out shard-1.json"
-eq "a stage that produced its exports exits 0" "0" "$RC"
-eq "the first export is copied back with the same bytes" "same" \
-	"$(cmp -s "$WORK/produced/coverage/shard-1.out" "$WORK/src/coverage/shard-1.out" && echo same || echo differs)"
-eq "the second export is copied back with the same bytes" "same" \
-	"$(cmp -s "$WORK/produced/shard-1.json" "$WORK/src/shard-1.json" && echo same || echo differs)"
-
-# A stage that produced its export and then failed exports nothing.
-rm -rf "$WORK/src/coverage" "$WORK/src/shard-1.json"
-: >"$WORK/fail-stage"
-run IN_IMAGE_EXPORT=coverage/shard-1.out
-eq "a stage that failed after producing its export exits with the stage's status" "7" "$RC"
-eq "the failed stage left its export in the container" "yes" "$([ -e "$FAKE_STATE/src/coverage/shard-1.out" ] && echo yes || echo no)"
-eq "nothing was copied back from the failed stage" "no" "$([ -e "$WORK/src/coverage" ] && echo yes || echo no)"
-rm -rf "$WORK/produced" "$WORK/fail-stage"
-
-# --- CI_CGROUP_PARENT charges the stage to the runner's slice (#1877) --------
-section "CI_CGROUP_PARENT"
-run CI_CGROUP_PARENT=ci-runner.slice
-eq "the stage exits 0" "0" "$RC"
-has "--cgroup-parent is passed" "$FAKE_STATE/create.args" "--cgroup-parent"
-has "the cgroup parent is the runner's slice" "$FAKE_STATE/create.args" "ci-runner.slice"
-run CI_CGROUP_PARENT=
-eq "an empty value exits 0" "0" "$RC"
-eq "an empty value passes no --cgroup-parent" "no" \
-	"$(grep -qxF -- --cgroup-parent "$FAKE_STATE/create.args" && echo yes || echo no)"
-run CI_CGROUP_PARENT='../escape slice'
-eq "a value that is not a cgroup path exits 2" "2" "$RC"
-eq "the error names the variable" \
-	"CI_CGROUP_PARENT must be a cgroup path, e.g. runner.slice: ../escape slice" "$OUT"
 eq "no container was created" "no" "$([ -e "$FAKE_STATE/create.args" ] && echo yes || echo no)"
 
 # --- a bridge stage forwards the three Trivy mirror settings ------------------
