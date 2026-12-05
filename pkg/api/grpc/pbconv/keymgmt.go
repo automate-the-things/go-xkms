@@ -222,6 +222,37 @@ func KeyMetadataToProto(m *transport.KeyMetadata) *pb.KeyMetadata {
 		RotationPolicy:     RotationPolicyToProto(m.RotationPolicy),
 		Tags:               m.Tags,
 		Owner:              m.Owner,
+		UsageStats:         KeyUsageStatsToProto(m.UsageStats),
+	}
+}
+
+// KeyUsageStatsToProto converts a key's usage counters to their wire form.
+func KeyUsageStatsToProto(s *transport.KeyUsageStats) *pb.KeyUsageStats {
+	if s == nil {
+		return nil
+	}
+	return &pb.KeyUsageStats{
+		Uses:             s.Uses,
+		Operations:       s.Operations,
+		SafetyOperations: s.SafetyOperations,
+		Bytes:            s.Bytes,
+		SafetyLevel:      s.SafetyLevel,
+		UsagePercent:     s.UsagePercent,
+	}
+}
+
+// KeyUsageStatsFromProto converts wire usage counters.
+func KeyUsageStatsFromProto(s *pb.KeyUsageStats) *transport.KeyUsageStats {
+	if s == nil {
+		return nil
+	}
+	return &transport.KeyUsageStats{
+		Uses:             s.GetUses(),
+		Operations:       s.GetOperations(),
+		SafetyOperations: s.GetSafetyOperations(),
+		Bytes:            s.GetBytes(),
+		SafetyLevel:      s.GetSafetyLevel(),
+		UsagePercent:     s.GetUsagePercent(),
 	}
 }
 
@@ -246,6 +277,7 @@ func KeyMetadataFromProto(m *pb.KeyMetadata) *transport.KeyMetadata {
 		RotationPolicy:     RotationPolicyFromProto(m.RotationPolicy),
 		Tags:               m.Tags,
 		Owner:              m.Owner,
+		UsageStats:         KeyUsageStatsFromProto(m.UsageStats),
 	}
 }
 
@@ -295,6 +327,8 @@ func UpdateKeyMetadataRequestToProto(r *transport.UpdateKeyMetadataRequest) *pb.
 		Tags:        r.Tags,
 		RemoveTags:  r.RemoveTags,
 		Backend:     r.Backend,
+
+		DeletionProtection: r.DeletionProtection,
 	}
 }
 
@@ -307,6 +341,8 @@ func UpdateKeyMetadataRequestFromProto(r *pb.UpdateKeyMetadataRequest) *transpor
 		Tags:        r.GetTags(),
 		RemoveTags:  r.GetRemoveTags(),
 		Backend:     r.GetBackend(),
+
+		DeletionProtection: r.DeletionProtection,
 	}
 }
 

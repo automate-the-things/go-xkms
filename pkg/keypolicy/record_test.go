@@ -14,6 +14,7 @@
 package keypolicy
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -131,6 +132,27 @@ func TestUse(t *testing.T) {
 	assert.False(t, (&Record{Policy: &Policy{}}).Tracks())
 }
 
+func TestUse_CountsEachOperation(t *testing.T) {
+	rec := &Record{KeyID: "k"}
+	rec.Use(OpEncrypt, 5, now)
+	rec.Use(OpEncrypt, 5, now)
+	rec.Use(OpSign, 32, now)
+	assert.Equal(t, map[Operation]uint64{OpEncrypt: 2, OpSign: 1}, rec.OperationCounts)
+
+	data, err := json.Marshal(rec)
+	require.NoError(t, err)
+	var back Record
+	require.NoError(t, json.Unmarshal(data, &back))
+	assert.Equal(t, rec.OperationCounts, back.OperationCounts, "per-operation counts persist with the record")
+}
+
+func TestUse_NeverMovesLastUsedBackwards(t *testing.T) {
+	rec := &Record{}
+	rec.Use(OpSign, 0, now)
+	rec.Use(OpSign, 0, now.Add(-time.Hour))
+	assert.Equal(t, now.Unix(), rec.LastUsedAt)
+}
+
 // TestLevel proves the usage percentage takes the tightest limit and maps
 // onto the warning, critical and exceeded levels.
 func TestLevel(t *testing.T) {
@@ -206,5 +228,7 @@ func TestEmpty(t *testing.T) {
 	assert.False(t, (&Record{Status: StatusDisabled}).Empty())
 	assert.False(t, (&Record{Tags: map[string]string{"a": "b"}}).Empty())
 	assert.False(t, (&Record{Rotation: &Rotation{}}).Empty())
-	assert.True(t, (&Record{KeyID: "k", Usage: Usage{Uses: 3}}).Empty())
+	assert.False(t, (&Record{KeyID: "k", Usage: Usage{Uses: 3}}).Empty())
+	assert.False(t, (&Record{KeyID: "k", OperationCounts: map[Operation]uint64{OpSign: 1}}).Empty())
+	assert.True(t, (&Record{KeyID: "k", Usage: Usage{Version: 2}}).Empty())
 }

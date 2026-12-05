@@ -15,10 +15,13 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // ErrKeyPoliciesNotConfigured is returned by the key management operations
@@ -112,6 +115,95 @@ func (s *XKMSService) requirePolicyStore() (*keypolicy.Store, error) {
 
 // loadPolicyRecord returns the record of k: the stored one, or the implicit
 // one when the key has none or no store is wired.
+// ErrKeyDeletionProtected is the sentinel a KeyDeletionProtectedError matches.
+var ErrKeyDeletionProtected = errors.New("keystore: key is protected from deletion")
+
+// KeyDeletionProtectedError refuses the deletion, immediate or scheduled, of
+// a key whose deletion protection is set.
+type KeyDeletionProtectedError struct {
+	KeyID string
+}
+
+func (e *KeyDeletionProtectedError) Error() string {
+	return fmt.Sprintf("keystore: key %q is protected from deletion; clear its deletion protection first", e.KeyID)
+}
+
+// Is matches ErrKeyDeletionProtected.
+func (e *KeyDeletionProtectedError) Is(target error) bool { return target == ErrKeyDeletionProtected }
+
+// testHookBeforeKeyMaterialDelete, when set by a test, runs after a
+// deletion passed its protection guard and before the key material goes.
+var testHookBeforeKeyMaterialDelete func()
+
+// ErrKeyDeletionInProgress refuses a metadata update of a key a deletion
+// has claimed.
+var ErrKeyDeletionInProgress = errors.New("keystore: key is being deleted")
+
+// refuseProtectedDeletion refuses to delete k while its policy record has
+// deletion protection set, and otherwise claims the record for the deletion
+// (keypolicy.Record.Deleting). It runs before any backend call; release
+// clears the claim of a deletion that fails before removing the record.
+func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) (release func(), err error) {
+	store := s.keyPolicies.load()
+	if store == nil {
+		return func() {}, nil
+	}
+	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
+	defer unlock()
+
+	// The check and the claim are one compare-and-swap against the record
+	// read: protection another instance enables after the read fails the
+	// swap, and an update after the swap sees the claim and is refused.
+	for range maxPolicyChargeAttempts {
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if rec.DeletionProtection {
+			return nil, &KeyDeletionProtectedError{KeyID: k.keyID}
+		}
+		var expected *keypolicy.Record
+		if found {
+			expected = rec
+		}
+		claimed := rec.Clone()
+		claimed.Deleting = true
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, claimed)
+		if err != nil {
+			return nil, err
+		}
+		if swapped {
+			return func() { s.releaseDeletionClaim(ctx, k) }, nil
+		}
+	}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+}
+
+// releaseDeletionClaim clears the claim of a deletion that failed before
+// removing the key's record, so its metadata can be updated again. It is
+// best effort: a claim left behind is cleared by the next deletion, which
+// removes the record, and refuses only metadata updates meanwhile.
+func (s *XKMSService) releaseDeletionClaim(ctx context.Context, k *versionedKey) {
+	store := s.keyPolicies.load()
+	if store == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
+	defer unlock()
+	for range maxPolicyChargeAttempts {
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil || !found || !rec.Deleting {
+			return
+		}
+		next := rec.Clone()
+		next.Deleting = false
+		if swapped, err := store.CompareAndPut(ctx, k.tenant, rec, next); err != nil || swapped {
+			return
+		}
+	}
+}
+
 func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*keypolicy.Record, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
@@ -134,6 +226,21 @@ func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*k
 // resolve k again to its newest version, so a caller reads k's version
 // (k.current) only after admitKey returns.
 func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
+	return s.admitKeyUse(ctx, k, op, keypolicy.CountsTowardSafety(op) && aeadKey(k), sizes...)
+}
+
+// aeadKey reports whether k is a symmetric AEAD key, the only kind whose
+// encryptions are AEAD invocations its safety limit counts.
+func aeadKey(k *versionedKey) bool {
+	rep := k.representative()
+	_, aead := symmetricKeyAlgorithms[rep.SymmetricAlgorithm]
+	return aead && rep.KeyType != types.KeyTypeHMAC
+}
+
+// admitKeyUse is admitKey for a use whose mechanism the caller knows:
+// metered says whether it is an AEAD invocation the safety limit counts.
+// An RSA-OAEP or AES-CBC encryption is a use of the key, not a metered one.
+func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, metered bool, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -142,16 +249,8 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		sizes = []uint64{0}
 	}
 	principal := callerSubject(ctx)
-	now := time.Now()
 
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-	if err != nil {
-		return err
-	}
-	if !rec.Tracks() {
-		return rec.Check(principal, op, sizes[0], now)
-	}
-
+	// Every admitted use is counted, whether or not a limit is enforced.
 	// Counting is one step under the record's lock: the counters are pointed
 	// at the version k will use, checked and charged. A rotation moves them
 	// to its new version under the same lock (keyRotated), and Material never
@@ -159,30 +258,76 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 	// never erased by a rotation publishing a newer version.
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
-	if rec, _, err = store.Load(ctx, k.tenant, k.backendName, k.keyID); err != nil {
-		return err
-	}
-	if !rec.Material(k.record.Current) {
-		// k was resolved before a rotation the counters have already moved
-		// past (keyRotated runs after the new version is recorded), so the
-		// key is resolved again and the operation uses, and is charged to,
-		// the new version.
-		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
+	// The lock serialises this process only. The charge is saved with a
+	// compare-and-swap against the record it was computed from, so a write by
+	// another instance in between (a revocation, a policy change) is never
+	// overwritten: the record is read again, checked again and charged again.
+	// A busy key loses many swaps to other instances' uses; a permitted use
+	// is retried until it is saved or the request ends, never refused for
+	// the contention alone.
+	for attempt := 0; ; attempt++ {
+		if err := policyRetryWait(ctx, attempt, k); err != nil {
+			return err
+		}
+		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
 			return err
 		}
-		*k = *fresh
-		if !rec.Material(k.record.Current) {
-			return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+		var expected *keypolicy.Record
+		if found {
+			// The charge below edits rec's maps and pointers in place
+			// (rotationReconciled moves the schedule), so the record the swap
+			// compares against shares none of them.
+			expected = rec.Clone()
+		} else {
+			// No record: the key is new, or it was deleted (with its record)
+			// after k was resolved. The key is resolved again so a deleted
+			// key's use is refused without recreating its record, and a key
+			// created again under the same ID is charged from its own
+			// versions, not the deleted key's.
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
+			if err != nil {
+				return err
+			}
+			*k = *fresh
 		}
-	}
-	for _, n := range sizes {
-		if err := rec.Check(principal, op, n, now); err != nil {
+		counted := rec.Usage.Version
+		if !rec.Material(k.record.Current) {
+			// k was resolved before a rotation the counters have already moved
+			// past (keyRotated runs after the new version is recorded), so the
+			// key is resolved again and the operation uses, and is charged to,
+			// the new version.
+			fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
+			if err != nil {
+				return err
+			}
+			*k = *fresh
+			if !rec.Material(k.record.Current) {
+				return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+			}
+		}
+		// Each attempt checks the policy at its own time, after its read: a
+		// retry that waited past a deadline is refused.
+		now := time.Now()
+		if counted != 0 && rec.Usage.Version != counted {
+			// The counters moved to a version a rotation published, which
+			// keyRotated did not reconcile: its schedule moves on here.
+			rotationReconciled(rec, versionCreatedAt(k, now))
+		}
+		for _, n := range sizes {
+			if err := rec.CheckMetered(principal, op, metered, n, now); err != nil {
+				return err
+			}
+			rec.UseMetered(op, metered, n, now)
+		}
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
+		if err != nil {
 			return err
 		}
-		rec.Use(op, n, now)
+		if swapped {
+			return nil
+		}
 	}
-	return store.Put(ctx, k.tenant, rec)
 }
 
 // updatePolicyRecord applies change to k's record under its lock and stores
@@ -197,31 +342,100 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 
-	rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now()
-	if !found {
-		rec.CreatedAt = now.Unix()
-		rec.Owner = callerSubject(ctx)
-	}
-	if err := change(rec, now); err != nil {
-		return nil, err
-	}
-	rec.UpdatedAt = now.Unix()
-
-	if rec.Empty() {
-		if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
+	// The lock serialises this process only. The change is saved with a
+	// compare-and-swap against the record it was applied to, as admission
+	// saves a charge, so a use another instance counted in between is never
+	// overwritten: the record is read again and the change applied again.
+	// The attempts are bounded, not retried until the request ends as a use
+	// is: a rotation's reconciliation runs here with no deadline and may
+	// give up (admission reconciles the record later).
+	for attempt := range maxPolicyChargeAttempts {
+		if err := policyRetryWait(ctx, attempt, k); err != nil {
 			return nil, err
 		}
+		// change may edit the record's maps and pointers in place, so the
+		// record the swap compares against is a second, separate read. Should
+		// another writer land between the two reads, the swap fails and the
+		// change is applied again.
+		expected, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			expected = nil
+		}
+		rec, stillFound, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if stillFound != found {
+			continue
+		}
+		if rec.Deleting {
+			return nil, ErrKeyDeletionInProgress
+		}
+		now := time.Now()
+		// A record admission created to count uses is initialized here too.
+		if !found || rec.CreatedAt == 0 {
+			rec.CreatedAt = now.Unix()
+			rec.Owner = callerSubject(ctx)
+		}
+		if err := change(rec, now); err != nil {
+			return nil, err
+		}
+		rec.UpdatedAt = now.Unix()
+
+		if rec.Empty() && !found {
+			return rec, nil
+		}
+		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
+		if err != nil {
+			return nil, err
+		}
+		if !swapped {
+			continue
+		}
+		// A record left empty is kept, not deleted: a delete by name could
+		// remove a record another instance changed after this swap (a
+		// revocation), and an empty record enforces nothing.
 		return rec, nil
 	}
-	if err := store.Put(ctx, k.tenant, rec); err != nil {
-		return nil, err
-	}
-	return rec, nil
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
+
+// policyRetryWait runs before each read of a policy record whose guarded
+// save is retried: the first attempt goes at once, a retry waits a short
+// jittered backoff (so instances that lost to each other do not collide
+// again in step) and stops when the request ends.
+func policyRetryWait(ctx context.Context, attempt int, k *versionedKey) error {
+	if err := ctx.Err(); err != nil {
+		return policyRetryEnded(k, err)
+	}
+	if attempt == 0 {
+		return nil
+	}
+	ceiling := min(time.Millisecond<<min(attempt-1, 6), maxPolicyRetryBackoff)
+	// #nosec G404 -- backoff jitter, not a secret.
+	wait := ceiling/2 + rand.N(ceiling/2+1)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return policyRetryEnded(k, ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+// policyRetryEnded reports a guarded save given up because its request
+// ended: the context's error, so the caller sees a cancellation or a
+// deadline, not a refusal of the use.
+func policyRetryEnded(k *versionedKey, cause error) error {
+	return fmt.Errorf("xkms: key %s/%s policy record not saved: %w", k.backendName, k.keyID, cause)
+}
+
+// maxPolicyRetryBackoff caps the wait between two attempts of a guarded save.
+const maxPolicyRetryBackoff = 50 * time.Millisecond
 
 // deletePolicyRecord removes k's record once its backend keys are deleted,
 // so a key created again under the same tenant, backend and ID starts with
@@ -237,4 +451,24 @@ func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) e
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 	return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
+}
+
+// maxPolicyChargeAttempts bounds how many times a policy change or a
+// deletion's claim on a key's policy record is read again after another
+// writer changed it between the read and the guarded save, and how many times
+// a metadata read resolves a rotating key again. A use is not bounded by it:
+// it retries until saved or the request ends (policyRetryWait).
+const maxPolicyChargeAttempts = 8
+
+// KeyPolicyConflictError reports a policy change or deletion claim on the
+// key's policy record that lost every guarded save to concurrent writers of
+// that record, or a metadata read that never caught the key's current
+// version. Nothing was changed; the caller may try again.
+type KeyPolicyConflictError struct {
+	KeyID   string
+	Backend string
+}
+
+func (e *KeyPolicyConflictError) Error() string {
+	return fmt.Sprintf("xkms: key %s/%s policy record changed concurrently; retry the request", e.Backend, e.KeyID)
 }

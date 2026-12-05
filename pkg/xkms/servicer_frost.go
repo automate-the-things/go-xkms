@@ -171,6 +171,13 @@ type FrostVerifyResponse struct {
 // visited in name order, so a deployment with more than one resolves the
 // same one every time.
 func (s *XKMSService) frostBackend() (*frost.FrostBackend, error) {
+	_, fb, err := s.frostBackendNamed()
+	return fb, err
+}
+
+// frostBackendNamed returns the FROST backend and the name it is registered
+// under, which keys its policy records.
+func (s *XKMSService) frostBackendNamed() (string, *frost.FrostBackend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -181,10 +188,10 @@ func (s *XKMSService) frostBackend() (*frost.FrostBackend, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		if fb, ok := s.backends[name].KeyProvider().(*frost.FrostBackend); ok {
-			return fb, nil
+			return name, fb, nil
 		}
 	}
-	return nil, ErrFrostNotConfigured
+	return "", nil, ErrFrostNotConfigured
 }
 
 // frostTenant returns the tenant FROST keys are scoped to for the caller on
@@ -489,12 +496,30 @@ func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err err
 	if err != nil {
 		return err
 	}
-	be, err := s.frostBackend()
+	name, be, err := s.frostBackendNamed()
 	if err != nil {
 		return err
 	}
+	// FROST keys are listed by the registered backend, so UpdateKeyMetadata
+	// can protect them: the same deletion guard as DeleteKey applies here,
+	// before the backend is touched, and the policy record goes with the key.
+	var k *versionedKey
+	release := func() {}
+	if s.keyPolicies.load() != nil {
+		k, err = s.resolveKeyIn(ctx, "FrostDeleteKey", name, scopedTenantIDFromContext(ctx), keyID)
+		if err != nil {
+			return frostKeyError(err)
+		}
+		if release, err = s.refuseProtectedDeletion(ctx, k); err != nil {
+			return err
+		}
+	}
 	if err := be.DeleteKey(ctx, attrs); err != nil {
+		release()
 		return frostKeyError(err)
+	}
+	if k != nil {
+		return s.deletePolicyRecord(ctx, k)
 	}
 	return nil
 }

@@ -23,6 +23,7 @@
 package keypolicy
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -157,6 +158,33 @@ type Usage struct {
 
 	// Version is the key version whose material Operations and Bytes count.
 	Version uint32 `json:"version,omitempty"`
+
+	// OperationsBase and BytesBase are Operations and Bytes when the
+	// safety limit was set: the limit counts the use after them, while
+	// Operations and Bytes keep the version's whole history.
+	OperationsBase uint64 `json:"operations_base,omitempty"`
+	BytesBase      uint64 `json:"bytes_base,omitempty"`
+}
+
+// SafetyOperations returns the operations counted against the safety limit.
+func (u Usage) SafetyOperations() uint64 {
+	if u.Operations < u.OperationsBase {
+		return 0
+	}
+	return u.Operations - u.OperationsBase
+}
+
+// SafetyBytes returns the bytes counted against the safety limit.
+func (u Usage) SafetyBytes() uint64 {
+	if u.Bytes < u.BytesBase {
+		return 0
+	}
+	return u.Bytes - u.BytesBase
+}
+
+// RestartSafety starts the safety limit's count from the use so far.
+func (u *Usage) RestartSafety() {
+	u.OperationsBase, u.BytesBase = u.Operations, u.Bytes
 }
 
 // Record is the management state of one key.
@@ -169,13 +197,23 @@ type Record struct {
 	Status       Status            `json:"status,omitempty"`
 	RevokeReason string            `json:"revoke_reason,omitempty"`
 	Owner        string            `json:"owner,omitempty"`
-	CreatedAt    int64             `json:"created_at"`
-	UpdatedAt    int64             `json:"updated_at"`
-	LastUsedAt   int64             `json:"last_used_at,omitempty"`
-	Policy       *Policy           `json:"policy,omitempty"`
-	Rotation     *Rotation         `json:"rotation,omitempty"`
-	Safety       *Safety           `json:"safety,omitempty"`
-	Usage        Usage             `json:"usage"`
+	// DeletionProtection refuses deletion of the key, immediate or
+	// scheduled, until it is cleared.
+	DeletionProtection bool `json:"deletion_protection,omitempty"`
+	// Deleting is the claim a deletion writes, by compare-and-swap, once
+	// it has checked DeletionProtection and before the key material goes;
+	// a metadata update refuses a record carrying it, in any instance.
+	Deleting   bool      `json:"deleting,omitempty"`
+	CreatedAt  int64     `json:"created_at"`
+	UpdatedAt  int64     `json:"updated_at"`
+	LastUsedAt int64     `json:"last_used_at,omitempty"`
+	Policy     *Policy   `json:"policy,omitempty"`
+	Rotation   *Rotation `json:"rotation,omitempty"`
+	Safety     *Safety   `json:"safety,omitempty"`
+	Usage      Usage     `json:"usage"`
+
+	// OperationCounts counts each operation across all key versions.
+	OperationCounts map[Operation]uint64 `json:"operation_counts,omitempty"`
 }
 
 // Implicit returns the record of a key that has none stored: enabled, with
@@ -199,10 +237,35 @@ func (r *Record) Tracks() bool {
 }
 
 // Empty reports whether the record holds nothing worth storing, so that
-// deleting its last policy can delete the record too.
+// deleting its last policy can delete the record too. Usage history is kept.
 func (r *Record) Empty() bool {
 	return r.Status == "" && r.DisplayName == "" && r.Description == "" && len(r.Tags) == 0 &&
-		r.Policy == nil && r.Rotation == nil && r.Safety == nil
+		r.Policy == nil && r.Rotation == nil && r.Safety == nil &&
+		r.Usage.Uses == 0 && len(r.OperationCounts) == 0 && !r.DeletionProtection && !r.Deleting
+}
+
+// Clone returns a copy of r that shares no map, slice or pointer with it, so
+// a change to either leaves the other as it was.
+func (r *Record) Clone() *Record {
+	c := *r
+	c.Tags = maps.Clone(r.Tags)
+	c.OperationCounts = maps.Clone(r.OperationCounts)
+	if r.Policy != nil {
+		p := *r.Policy
+		p.AllowedOperations = slices.Clone(p.AllowedOperations)
+		p.AllowedPrincipals = slices.Clone(p.AllowedPrincipals)
+		p.DeniedPrincipals = slices.Clone(p.DeniedPrincipals)
+		c.Policy = &p
+	}
+	if r.Rotation != nil {
+		rot := *r.Rotation
+		c.Rotation = &rot
+	}
+	if r.Safety != nil {
+		s := *r.Safety
+		c.Safety = &s
+	}
+	return &c
 }
 
 // Check returns why the record refuses op by principal at now, or nil. A
@@ -210,6 +273,12 @@ func (r *Record) Empty() bool {
 // checked, then an authenticated encryption of n bytes is checked against
 // the usage limits.
 func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) error {
+	return r.CheckMetered(principal, op, CountsTowardSafety(op), n, now)
+}
+
+// CheckMetered is Check for a use whose mechanism the caller knows: the
+// safety limit applies only when metered, an AEAD invocation of the key.
+func (r *Record) CheckMetered(principal string, op Operation, metered bool, n uint64, now time.Time) error {
 	if status := r.EffectiveStatus(); status != StatusEnabled {
 		return &KeyUnavailableError{KeyID: r.KeyID, Status: status}
 	}
@@ -218,11 +287,12 @@ func (r *Record) Check(principal string, op Operation, n uint64, now time.Time) 
 			return &PolicyDeniedError{KeyID: r.KeyID, Operation: op, Reason: reason}
 		}
 	}
-	if r.Safety != nil && countsTowardSafety(op) {
-		if r.Safety.MaxOperations > 0 && r.Usage.Operations >= r.Safety.MaxOperations {
+	if r.Safety != nil && metered {
+		ops, bytes := r.Usage.SafetyOperations(), r.Usage.SafetyBytes()
+		if r.Safety.MaxOperations > 0 && ops >= r.Safety.MaxOperations {
 			return &SafetyLimitError{KeyID: r.KeyID, Limit: "operations"}
 		}
-		if r.Safety.MaxBytes > 0 && (r.Usage.Bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-r.Usage.Bytes) {
+		if r.Safety.MaxBytes > 0 && (bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-bytes) {
 			return &SafetyLimitError{KeyID: r.KeyID, Limit: "bytes"}
 		}
 	}
@@ -252,12 +322,22 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 
 // Use records one use of the key for op over n bytes at now.
 func (r *Record) Use(op Operation, n uint64, now time.Time) {
+	r.UseMetered(op, CountsTowardSafety(op), n, now)
+}
+
+// UseMetered is Use for a use whose mechanism the caller knows: only a
+// metered use, an AEAD invocation, counts toward the safety counters.
+func (r *Record) UseMetered(op Operation, metered bool, n uint64, now time.Time) {
 	r.Usage.Uses++
-	if countsTowardSafety(op) {
+	if r.OperationCounts == nil {
+		r.OperationCounts = make(map[Operation]uint64)
+	}
+	r.OperationCounts[op]++
+	if metered {
 		r.Usage.Operations++
 		r.Usage.Bytes += n
 	}
-	r.LastUsedAt = now.Unix()
+	r.LastUsedAt = max(r.LastUsedAt, now.Unix())
 }
 
 // Material points the safety counters at version v of the key's material and
@@ -269,18 +349,18 @@ func (r *Record) Use(op Operation, n uint64, now time.Time) {
 func (r *Record) Material(v uint32) bool {
 	switch {
 	case v > r.Usage.Version:
-		r.Usage.Version, r.Usage.Operations, r.Usage.Bytes = v, 0, 0
+		r.Usage = Usage{Uses: r.Usage.Uses, Version: v}
 	case v < r.Usage.Version:
 		return false
 	}
 	return true
 }
 
-// countsTowardSafety reports whether op invokes the authenticated
+// CountsTowardSafety reports whether op invokes the authenticated
 // encryption function the usage limits bound: encrypting and wrapping do,
 // decrypting does not (NIST SP 800-38D §8.3 counts invocations of the
 // authenticated encryption function).
-func countsTowardSafety(op Operation) bool {
+func CountsTowardSafety(op Operation) bool {
 	return op == OpEncrypt || op == OpWrapKey
 }
 
@@ -292,10 +372,10 @@ func (r *Record) UsagePercent() float64 {
 	}
 	var percent float64
 	if r.Safety.MaxOperations > 0 {
-		percent = max(percent, float64(r.Usage.Operations)/float64(r.Safety.MaxOperations)*100)
+		percent = max(percent, float64(r.Usage.SafetyOperations())/float64(r.Safety.MaxOperations)*100)
 	}
 	if r.Safety.MaxBytes > 0 {
-		percent = max(percent, float64(r.Usage.Bytes)/float64(r.Safety.MaxBytes)*100)
+		percent = max(percent, float64(r.Usage.SafetyBytes())/float64(r.Safety.MaxBytes)*100)
 	}
 	return percent
 }

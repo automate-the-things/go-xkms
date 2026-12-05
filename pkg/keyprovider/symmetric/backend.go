@@ -554,6 +554,12 @@ func (e *softwareSymmetricEncrypter) claimNonce(wasCallerSupplied bool, keyBytes
 	return nil
 }
 
+// SupportsCipherMode implements types.CipherModeSupporter: the software
+// encrypter runs the non-AEAD AES modes itself.
+func (e *softwareSymmetricEncrypter) SupportsCipherMode(mode types.CipherMode) bool {
+	return types.SupportsNonAEADModes(mode)
+}
+
 // Encrypt encrypts plaintext using AES-GCM or ChaCha20-Poly1305 with the symmetric key.
 // Returns EncryptedData containing ciphertext, nonce, and authentication tag.
 //
