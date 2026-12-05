@@ -44,6 +44,17 @@ func requireNoRoleNamed(t *testing.T, svc *TenantAwareAdminService, tenantID, na
 
 // A system-tenant caller denied the grant in its own tenant gets 403, not a
 // server failure.
+// A system-tenant caller holding the grant in its own tenant still writes the
+// role as itself: qrdb decides the grant in the target tenant, where the
+// caller's system-tenant roles do not resolve, so the route refuses it.
+func TestCreateTenantRoleRoute_PlatformGrantDecidedInTargetTenant(t *testing.T) {
+	f := newBindingFixture(t)
+
+	w := postTenantRole(t, f.svc, platformCtx(), boundTenantB, db.CreateRoleRequest{Name: "platform-made", Permissions: []string{"acme_orders:read"}})
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	requireNoRoleNamed(t, f.svc, boundTenantB, "platform-made")
+}
+
 func TestCreateTenantRoleRoute_DeniedGrantIsForbidden(t *testing.T) {
 	f := newBindingFixture(t)
 	ctx := withUser(context.Background(), &AuthenticatedUser{
