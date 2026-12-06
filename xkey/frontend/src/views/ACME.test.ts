@@ -18,7 +18,9 @@ function installMock() {
     RevokeCertificate: vi.fn().mockResolvedValue(undefined),
     RenewCertificate: vi.fn().mockResolvedValue('-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n'),
     EnrollDevice: vi.fn().mockResolvedValue({
-      idevidPem: '-----BEGIN CERTIFICATE-----\nIDEVID\n-----END CERTIFICATE-----\n',
+      role: 'idevid',
+      label: 'IDevID',
+      certificatePem: '-----BEGIN CERTIFICATE-----\nIDEVID\n-----END CERTIFICATE-----\n',
       iakPem: '-----BEGIN CERTIFICATE-----\nIAK\n-----END CERTIFICATE-----\n',
       chainPem: '-----BEGIN CERTIFICATE-----\nCHAIN\n-----END CERTIFICATE-----\n',
     }),

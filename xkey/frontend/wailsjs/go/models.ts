@@ -935,7 +935,9 @@ export namespace services {
 	    }
 	}
 	export class ACMEEnrollmentInfo {
-	    idevidPem: string;
+	    role: string;
+	    label: string;
+	    certificatePem: string;
 	    iakPem: string;
 	    chainPem: string;
 	
@@ -945,7 +947,9 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.idevidPem = source["idevidPem"];
+	        this.role = source["role"];
+	        this.label = source["label"];
+	        this.certificatePem = source["certificatePem"];
 	        this.iakPem = source["iakPem"];
 	        this.chainPem = source["chainPem"];
 	    }
