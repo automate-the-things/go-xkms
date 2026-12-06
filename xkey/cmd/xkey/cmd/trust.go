@@ -23,13 +23,16 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -411,89 +414,201 @@ func openTrustStore() (*truststore.FileStore, error) {
 	return store, nil
 }
 
+// trustRootClient is a TrustRootService the caller closes: the xkmsd client
+// in server mode, the embedded transport over the local store otherwise.
+type trustRootClient interface {
+	transport.TrustRootService
+	Close() error
+}
+
+// openTrustRoots returns the trust-root service the trust commands use: the
+// xkmsd server's when an endpoint is configured, else the local store's
+// through the sdk/go embedded transport. Both modes share one code path.
+func openTrustRoots(cmd *cobra.Command) (trustRootClient, error) {
+	if resolveXKMSdURL() != "" {
+		return connectXKMSdClient(cmd)
+	}
+	return openLocalTrustRoots(trustCommandContext(cmd))
+}
+
+// openLocalTrustRoots opens the local FileStore behind the sdk/go embedded
+// transport. A variable so tests can observe which service a command opened.
+var openLocalTrustRoots = func(ctx context.Context) (trustRootClient, error) {
+	store, err := openTrustStore()
+	if err != nil {
+		return nil, err
+	}
+	embedded, err := sdkembedded.NewWithService(&fileTrustRootServicer{store: store})
+	if err == nil {
+		err = embedded.Connect(ctx)
+	}
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrTrustStoreOpen, Cause: errors.Join(err, store.Close())}
+	}
+	return &localTrustRoots{Transport: embedded, store: store}, nil
+}
+
+// localTrustRoots is the embedded transport over the local store; Close
+// closes both.
+type localTrustRoots struct {
+	*sdkembedded.Transport
+	store *truststore.FileStore
+}
+
+// Close closes the transport and the store under it.
+func (l *localTrustRoots) Close() error {
+	return errors.Join(l.Transport.Close(), l.store.Close())
+}
+
+// fileTrustRootServicer serves the trust-root methods of the embedded
+// transport from the local FileStore. Only those methods are served: the
+// embedded XKMSServicer is nil, and the trust commands call nothing else.
+type fileTrustRootServicer struct {
+	sdkembedded.XKMSServicer
+	store *truststore.FileStore
+}
+
+// TrustRootList lists the local roots, sorted by subject, optionally only
+// those of req.Purpose. The PEM is left out.
+func (s *fileTrustRootServicer) TrustRootList(_ context.Context, req *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
+	var purpose truststore.CertPurpose
+	if req != nil && req.Purpose != "" {
+		var err error
+		if purpose, err = truststore.ParsePurpose(req.Purpose); err != nil {
+			return nil, err
+		}
+	}
+	certs, err := s.store.Certificates()
+	if err != nil {
+		return nil, err
+	}
+	roots := make([]transport.TrustRoot, 0, len(certs))
+	for _, cert := range certs {
+		root := s.trustRoot(cert, false)
+		if purpose != "" && root.Purpose != string(purpose) {
+			continue
+		}
+		roots = append(roots, root)
+	}
+	sort.Slice(roots, func(i, j int) bool {
+		if roots[i].Subject != roots[j].Subject {
+			return roots[i].Subject < roots[j].Subject
+		}
+		return roots[i].Fingerprint < roots[j].Fingerprint
+	})
+	return &transport.TrustRootListResponse{Roots: roots}, nil
+}
+
+// TrustRootGet returns one local root, its PEM included.
+func (s *fileTrustRootServicer) TrustRootGet(_ context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
+	cert, err := s.certificate(req)
+	if err != nil {
+		return nil, err
+	}
+	root := s.trustRoot(cert, true)
+	return &root, nil
+}
+
+// TrustRootImport adds the certificates of a PEM bundle to the local store.
+func (s *fileTrustRootServicer) TrustRootImport(_ context.Context, req *transport.TrustRootImportRequest) (*transport.TrustRootImportResponse, error) {
+	if req == nil {
+		return nil, ErrTrustNoCertificates
+	}
+	var opts *truststore.AddCertificateOptions
+	if req.Purpose != "" || req.Source != "" {
+		opts = &truststore.AddCertificateOptions{Source: req.Source}
+		if req.Purpose != "" {
+			var err error
+			if opts.Purpose, err = truststore.ParsePurpose(req.Purpose); err != nil {
+				return nil, err
+			}
+		}
+	}
+	result, err := s.store.ImportPEM([]byte(req.PEM), opts)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.TrustRootImportResponse{Added: result.Added, Skipped: result.Skipped}, nil
+}
+
+// TrustRootQuarantine reclassifies a local root as synced.
+func (s *fileTrustRootServicer) TrustRootQuarantine(_ context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
+	cert, err := s.certificate(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.SetPurpose(req.Fingerprint, truststore.PurposeSynced); err != nil {
+		return nil, err
+	}
+	root := s.trustRoot(cert, false)
+	return &root, nil
+}
+
+// TrustRootRemove deletes a local root.
+func (s *fileTrustRootServicer) TrustRootRemove(_ context.Context, req *transport.TrustRootRequest) error {
+	if _, err := s.certificate(req); err != nil {
+		return err
+	}
+	return s.store.RemoveCertificate(req.Fingerprint)
+}
+
+// certificate returns the local certificate whose full fingerprint is
+// req.Fingerprint, or ErrCertificateNotFound.
+func (s *fileTrustRootServicer) certificate(req *transport.TrustRootRequest) (*x509.Certificate, error) {
+	if req == nil || req.Fingerprint == "" {
+		return nil, ErrTrustFingerprintRequired
+	}
+	certs, err := s.store.Certificates()
+	if err != nil {
+		return nil, err
+	}
+	for _, cert := range certs {
+		if truststore.Fingerprint(cert) == req.Fingerprint {
+			return cert, nil
+		}
+	}
+	return nil, truststore.ErrCertificateNotFound
+}
+
+// trustRoot converts a local certificate and its metadata to the transport
+// form, with the PEM when withPEM is set.
+func (s *fileTrustRootServicer) trustRoot(cert *x509.Certificate, withPEM bool) transport.TrustRoot {
+	fp := truststore.Fingerprint(cert)
+	root := transport.TrustRoot{
+		Fingerprint: fp,
+		Purpose:     string(truststore.PurposeGeneral),
+		Subject:     cert.Subject.String(),
+		Issuer:      cert.Issuer.String(),
+		Algorithm:   cert.PublicKeyAlgorithm.String(),
+		NotBefore:   cert.NotBefore.UTC().Format(time.RFC3339),
+		NotAfter:    cert.NotAfter.UTC().Format(time.RFC3339),
+	}
+	if meta, err := s.store.Metadata(fp); err == nil && meta != nil {
+		root.Purpose = string(meta.Purpose)
+		root.Source = meta.Source
+		root.AddedAt = meta.AddedAt.UTC().Format(time.RFC3339)
+	}
+	if withPEM {
+		root.PEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	}
+	return root
+}
+
 // runTrustList executes the trust list command.
 func runTrustList(cmd *cobra.Command, args []string) (err error) {
-	// The filter is validated before either path so a typo never reaches
-	// the server or reads as an empty store.
+	// The filter is validated first so a typo never reaches the service or
+	// reads as an empty store.
 	purposeFilter, _ := cmd.Flags().GetString("purpose")
 	if purposeFilter != "" {
 		if _, parseErr := truststore.ParsePurpose(purposeFilter); parseErr != nil {
 			return &SentinelCauseError{Sentinel: ErrTrustListFailed, Cause: parseErr}
 		}
 	}
-	if resolveXKMSdURL() != "" {
-		return runTrustListXKMSd(cmd, purposeFilter)
-	}
-	out := cmd.OutOrStdout()
-	store, err := openTrustStore()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
-
-	certs, err := store.Certificates()
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustListFailed, Cause: err}
-	}
-
-	type listedCert struct {
-		cert    *x509.Certificate
-		fp      string
-		purpose string
-		source  string
-	}
-	listed := make([]listedCert, 0, len(certs))
-	for _, cert := range certs {
-		fp := truststore.Fingerprint(cert)
-		purpose := string(truststore.PurposeGeneral)
-		source := ""
-		meta, metaErr := store.Metadata(fp)
-		if metaErr == nil && meta != nil {
-			purpose = string(meta.Purpose)
-			source = meta.Source
-		}
-		if purposeFilter != "" && purpose != purposeFilter {
-			continue
-		}
-		listed = append(listed, listedCert{cert: cert, fp: fp, purpose: purpose, source: source})
-	}
-
-	if len(listed) == 0 {
-		_, _ = fmt.Fprintln(out, "No trusted certificates found.")
-		return nil
-	}
-
-	_, _ = fmt.Fprintf(out, "Trusted Certificates (%d):\n\n", len(listed))
-
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "FINGERPRINT\tSUBJECT\tPURPOSE\tSOURCE\tALGORITHM\tNOT BEFORE\tNOT AFTER\n")
-
-	for _, row := range listed {
-		displayFP := row.fp
-		if len(displayFP) > 16 {
-			displayFP = displayFP[:16] + "..."
-		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			displayFP,
-			row.cert.Subject.CommonName,
-			row.purpose,
-			row.source,
-			row.cert.PublicKeyAlgorithm.String(),
-			row.cert.NotBefore.Format(time.DateOnly),
-			row.cert.NotAfter.Format(time.DateOnly),
-		)
-	}
-
-	return w.Flush()
+	return listTrustRoots(cmd, purposeFilter)
 }
 
 // runTrustAdd executes the trust add command.
-func runTrustAdd(cmd *cobra.Command, args []string) (err error) {
-	out := cmd.OutOrStdout()
+func runTrustAdd(cmd *cobra.Command, args []string) error {
 	pemFile := args[0]
 
 	pemData, err := os.ReadFile(pemFile)
@@ -504,182 +619,23 @@ func runTrustAdd(cmd *cobra.Command, args []string) (err error) {
 	purposeStr, _ := cmd.Flags().GetString("purpose")
 	sourceStr, _ := cmd.Flags().GetString("source")
 
-	var purpose truststore.CertPurpose
 	if purposeStr != "" {
-		var parseErr error
-		purpose, parseErr = truststore.ParsePurpose(purposeStr)
-		if parseErr != nil {
+		if _, parseErr := truststore.ParsePurpose(purposeStr); parseErr != nil {
 			return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: parseErr}
 		}
 	}
 
-	if resolveXKMSdURL() != "" {
-		return runTrustAddXKMSd(cmd, pemFile, pemData, purposeStr, sourceStr)
-	}
-
-	store, err := openTrustStore()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
-
-	var opts *truststore.AddCertificateOptions
-	if purposeStr != "" || sourceStr != "" {
-		opts = &truststore.AddCertificateOptions{
-			Purpose: purpose,
-			Source:  sourceStr,
-		}
-	}
-
-	result, err := store.ImportPEM(pemData, opts)
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: err}
-	}
-	if result.Added == 0 && result.Skipped == 0 {
-		return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: ErrTrustNoCertificates}
-	}
-
-	fmt.Fprintf(os.Stderr, "Importing certificates from %s\n", pemFile)
-	_, _ = fmt.Fprintf(out, "Certificates added: %d\n", result.Added)
-	// A bare "added: 0" is indistinguishable from a parse failure, an empty
-	// file, or a permissions problem. Reporting the skips tells the operator
-	// the certificates were already there, as trust add --help promises.
-	if result.Skipped > 0 {
-		_, _ = fmt.Fprintf(out, "Certificates skipped (already present): %d\n", result.Skipped)
-	}
-
-	return nil
+	return importTrustRoots(cmd, pemFile, pemData, purposeStr, sourceStr)
 }
 
 // runTrustRemove executes the trust remove command.
-func runTrustRemove(cmd *cobra.Command, args []string) (err error) {
-	out := cmd.OutOrStdout()
-	fingerprint := strings.ToLower(strings.TrimSpace(args[0]))
-
-	if resolveXKMSdURL() != "" {
-		return runTrustRemoveXKMSd(cmd, fingerprint)
-	}
-
-	store, err := openTrustStore()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
-
-	if err := store.RemoveCertificate(fingerprint); err != nil {
-		if errors.Is(err, truststore.ErrCertificateNotFound) {
-			return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
-		}
-		return &SentinelCauseError{Sentinel: ErrTrustRemoveFailed, Cause: err}
-	}
-
-	_, _ = fmt.Fprintf(out, "Certificate removed: %s\n", fingerprint)
-	return nil
+func runTrustRemove(cmd *cobra.Command, args []string) error {
+	return removeTrustRoot(cmd, strings.ToLower(strings.TrimSpace(args[0])))
 }
 
 // runTrustShow executes the trust show command.
-func runTrustShow(cmd *cobra.Command, args []string) (err error) {
-	out := cmd.OutOrStdout()
-	fingerprint := strings.ToLower(strings.TrimSpace(args[0]))
-	if resolveXKMSdURL() != "" {
-		return runTrustShowXKMSd(cmd, fingerprint)
-	}
-
-	store, err := openTrustStore()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}()
-
-	certs, err := store.Certificates()
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustListFailed, Cause: err}
-	}
-
-	var cert *x509.Certificate
-	for _, c := range certs {
-		if truststore.Fingerprint(c) == fingerprint {
-			cert = c
-			break
-		}
-	}
-
-	if cert == nil {
-		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
-	}
-
-	_, _ = fmt.Fprintf(out, "Trusted Certificate Details\n")
-	_, _ = fmt.Fprintf(out, "===========================\n\n")
-
-	_, _ = fmt.Fprintf(out, "Subject:        %s\n", cert.Subject.String())
-	_, _ = fmt.Fprintf(out, "Issuer:         %s\n", cert.Issuer.String())
-	_, _ = fmt.Fprintf(out, "Serial Number:  %s\n", cert.SerialNumber.String())
-	_, _ = fmt.Fprintf(out, "Algorithm:      %s\n", cert.PublicKeyAlgorithm.String())
-	_, _ = fmt.Fprintf(out, "Key Info:       %s\n", formatPublicKeyInfo(cert))
-	_, _ = fmt.Fprintf(out, "Signature:      %s\n", cert.SignatureAlgorithm.String())
-	_, _ = fmt.Fprintf(out, "Not Before:     %s\n", cert.NotBefore.Format(time.RFC3339))
-	_, _ = fmt.Fprintf(out, "Not After:      %s\n", cert.NotAfter.Format(time.RFC3339))
-	_, _ = fmt.Fprintf(out, "Fingerprint:    %s\n", fingerprint)
-
-	meta, metaErr := store.Metadata(fingerprint)
-	if metaErr == nil && meta != nil {
-		_, _ = fmt.Fprintf(out, "Purpose:        %s\n", meta.Purpose)
-		if meta.Source != "" {
-			_, _ = fmt.Fprintf(out, "Source:         %s\n", meta.Source)
-		}
-		if len(meta.Tags) > 0 {
-			_, _ = fmt.Fprintf(out, "Tags:           %s\n", strings.Join(meta.Tags, ", "))
-		}
-		_, _ = fmt.Fprintf(out, "System Install: %t\n", meta.SystemInstalled)
-	}
-
-	_, _ = fmt.Fprintf(out, "Is CA:          %t\n", cert.IsCA)
-
-	if cert.KeyUsage != 0 {
-		_, _ = fmt.Fprintf(out, "Key Usage:      %s\n", formatKeyUsage(cert.KeyUsage))
-	}
-
-	if len(cert.ExtKeyUsage) > 0 {
-		_, _ = fmt.Fprintf(out, "Ext Key Usage:  %s\n", formatExtKeyUsage(cert.ExtKeyUsage))
-	}
-
-	if len(cert.DNSNames) > 0 {
-		_, _ = fmt.Fprintf(out, "DNS Names:      %s\n", strings.Join(cert.DNSNames, ", "))
-	}
-
-	if len(cert.EmailAddresses) > 0 {
-		_, _ = fmt.Fprintf(out, "Email:          %s\n", strings.Join(cert.EmailAddresses, ", "))
-	}
-
-	if len(cert.IPAddresses) > 0 {
-		ips := make([]string, len(cert.IPAddresses))
-		for i, ip := range cert.IPAddresses {
-			ips[i] = ip.String()
-		}
-		_, _ = fmt.Fprintf(out, "IP Addresses:   %s\n", strings.Join(ips, ", "))
-	}
-
-	if len(cert.URIs) > 0 {
-		uris := make([]string, len(cert.URIs))
-		for i, u := range cert.URIs {
-			uris[i] = u.String()
-		}
-		_, _ = fmt.Fprintf(out, "URIs:           %s\n", strings.Join(uris, ", "))
-	}
-
-	return nil
+func runTrustShow(cmd *cobra.Command, args []string) error {
+	return showTrustRoot(cmd, strings.ToLower(strings.TrimSpace(args[0])))
 }
 
 // trustCommandContext returns the command's context, or a background context
@@ -701,10 +657,11 @@ func trustRootDate(value string) string {
 	return parsed.Format(time.DateOnly)
 }
 
-// runTrustListXKMSd lists the server's trust roots through TrustRootList.
-// A server error is returned; the local store is never read instead.
-func runTrustListXKMSd(cmd *cobra.Command, purpose string) (err error) {
-	client, err := connectXKMSdClient(cmd)
+// listTrustRoots lists the trust roots through TrustRootList, the server's
+// or the local store's (openTrustRoots). A server error is returned; the
+// local store is never read instead.
+func listTrustRoots(cmd *cobra.Command, purpose string) (err error) {
+	client, err := openTrustRoots(cmd)
 	if err != nil {
 		return err
 	}
@@ -747,11 +704,11 @@ func runTrustListXKMSd(cmd *cobra.Command, purpose string) (err error) {
 	return w.Flush()
 }
 
-// runTrustShowXKMSd prints one of the server's trust roots through
-// TrustRootGet. A server error is returned; the local store is never read
+// showTrustRoot prints one trust root through TrustRootGet, the server's or
+// the local store's (openTrustRoots). A server error is returned; the local store is never read
 // instead.
-func runTrustShowXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
-	client, err := connectXKMSdClient(cmd)
+func showTrustRoot(cmd *cobra.Command, fingerprint string) (err error) {
+	client, err := openTrustRoots(cmd)
 	if err != nil {
 		return err
 	}
@@ -763,6 +720,9 @@ func runTrustShowXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
 
 	root, err := client.TrustRootGet(trustCommandContext(cmd), &transport.TrustRootRequest{Fingerprint: fingerprint})
 	if err != nil {
+		if errors.Is(err, truststore.ErrCertificateNotFound) {
+			return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
+		}
 		return fmt.Errorf("TrustRootGet: %w", err)
 	}
 
@@ -782,14 +742,55 @@ func runTrustShowXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
 	if root.AddedAt != "" {
 		_, _ = fmt.Fprintf(out, "Added At:       %s\n", root.AddedAt)
 	}
+	if block, _ := pem.Decode([]byte(root.PEM)); block != nil {
+		if cert, parseErr := x509.ParseCertificate(block.Bytes); parseErr == nil {
+			printTrustCertDetails(out, cert)
+		}
+	}
 	return nil
 }
 
-// runTrustAddXKMSd imports the PEM roots into the server's trust-root store.
-// An empty purpose lets the server classify each certificate. It never
-// falls back to the local store.
-func runTrustAddXKMSd(cmd *cobra.Command, pemFile string, pemData []byte, purpose, source string) (err error) {
-	client, err := connectXKMSdClient(cmd)
+// printTrustCertDetails prints the certificate fields trust show adds to
+// the stored metadata.
+func printTrustCertDetails(out io.Writer, cert *x509.Certificate) {
+	_, _ = fmt.Fprintf(out, "Serial Number:  %s\n", cert.SerialNumber.String())
+	_, _ = fmt.Fprintf(out, "Key Info:       %s\n", formatPublicKeyInfo(cert))
+	_, _ = fmt.Fprintf(out, "Signature:      %s\n", cert.SignatureAlgorithm.String())
+	_, _ = fmt.Fprintf(out, "Is CA:          %t\n", cert.IsCA)
+	if cert.KeyUsage != 0 {
+		_, _ = fmt.Fprintf(out, "Key Usage:      %s\n", formatKeyUsage(cert.KeyUsage))
+	}
+	if len(cert.ExtKeyUsage) > 0 {
+		_, _ = fmt.Fprintf(out, "Ext Key Usage:  %s\n", formatExtKeyUsage(cert.ExtKeyUsage))
+	}
+	if len(cert.DNSNames) > 0 {
+		_, _ = fmt.Fprintf(out, "DNS Names:      %s\n", strings.Join(cert.DNSNames, ", "))
+	}
+	if len(cert.EmailAddresses) > 0 {
+		_, _ = fmt.Fprintf(out, "Email:          %s\n", strings.Join(cert.EmailAddresses, ", "))
+	}
+	if len(cert.IPAddresses) > 0 {
+		ips := make([]string, len(cert.IPAddresses))
+		for i, ip := range cert.IPAddresses {
+			ips[i] = ip.String()
+		}
+		_, _ = fmt.Fprintf(out, "IP Addresses:   %s\n", strings.Join(ips, ", "))
+	}
+	if len(cert.URIs) > 0 {
+		uris := make([]string, len(cert.URIs))
+		for i, u := range cert.URIs {
+			uris[i] = u.String()
+		}
+		_, _ = fmt.Fprintf(out, "URIs:           %s\n", strings.Join(uris, ", "))
+	}
+}
+
+// importTrustRoots imports the PEM roots through TrustRootImport, into the
+// server's or the local store (openTrustRoots). An empty purpose lets the
+// store classify each certificate. A server error never falls back to the
+// local store.
+func importTrustRoots(cmd *cobra.Command, pemFile string, pemData []byte, purpose, source string) (err error) {
+	client, err := openTrustRoots(cmd)
 	if err != nil {
 		return err
 	}
@@ -851,10 +852,11 @@ func importTrustCertsXKMSd(cmd *cobra.Command, certs []*x509.Certificate, purpos
 	return int(resp.Added), int(resp.Skipped), nil
 }
 
-// runTrustRemoveXKMSd deletes a root from the server's trust-root store. It
-// never falls back to the local store.
-func runTrustRemoveXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
-	client, err := connectXKMSdClient(cmd)
+// removeTrustRoot deletes a root through TrustRootRemove, from the server's
+// or the local store (openTrustRoots). A server error never falls back to
+// the local store.
+func removeTrustRoot(cmd *cobra.Command, fingerprint string) (err error) {
+	client, err := openTrustRoots(cmd)
 	if err != nil {
 		return err
 	}
@@ -865,6 +867,9 @@ func runTrustRemoveXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
 	}()
 
 	if err := client.TrustRootRemove(trustCommandContext(cmd), &transport.TrustRootRequest{Fingerprint: fingerprint}); err != nil {
+		if errors.Is(err, truststore.ErrCertificateNotFound) {
+			return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
+		}
 		return &SentinelCauseError{Sentinel: ErrTrustRemoveFailed, Cause: fmt.Errorf("TrustRootRemove: %w", err)}
 	}
 
