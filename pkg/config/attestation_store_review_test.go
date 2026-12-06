@@ -3,6 +3,7 @@ package config_test
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -155,5 +156,17 @@ func TestAttestationConfigVerifiers_FormatRootsFromStoreOnly(t *testing.T) {
 	// Without a store the static-root requirement stands.
 	if _, err := cfg.Verifiers(nil); err == nil {
 		t.Fatal("a format with no roots and no store was accepted")
+	}
+}
+
+// A format listed without a trust store block is a configuration error
+// even when a live store is supplied: only an explicit (possibly empty)
+// trust store block opts a format into store-only roots.
+func TestAttestationConfigVerifiers_MissingTrustStoreRejectedWithLiveStore(t *testing.T) {
+	store := newReviewStore(t)
+	cfg := &config.AttestationConfig{Formats: map[string]*truststore.Config{"tpm2": nil}}
+
+	if _, err := cfg.Verifiers(store); !errors.Is(err, config.ErrAttestationTrustStoreMissing) {
+		t.Fatalf("Verifiers with a nil trust store block: err = %v, want ErrAttestationTrustStoreMissing", err)
 	}
 }
