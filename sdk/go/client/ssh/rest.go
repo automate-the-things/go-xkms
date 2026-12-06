@@ -28,6 +28,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 )
 
 // RESTOptions configures the REST (HTTP/JSON) transport Client.
@@ -192,6 +194,9 @@ func decodeErrorResponse(status int, body []byte) error {
 		}
 		return &DuplicateError{Resource: env.Resource, Message: msg}
 	case http.StatusBadRequest:
+		if env.Code == sshwire.UnsupportedSignatureAlgorithmCode {
+			return &UnsupportedSignatureAlgorithmError{Algorithm: env.Algorithm, KeyType: env.KeyType}
+		}
 		return &InvalidRequestError{Message: msg}
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return &AuthError{StatusCode: status, Message: msg}
@@ -213,6 +218,11 @@ type errorEnvelope struct {
 	Host     string `json:"host,omitempty"`
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
+	// Code, Algorithm and KeyType carry a signature-algorithm refusal
+	// (sshwire.UnsupportedSignatureAlgorithmCode).
+	Code      string `json:"code,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+	KeyType   string `json:"key_type,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -373,10 +383,19 @@ func (s *restSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server and returns the assembled
 // *ssh.Signature.
-func (s *restSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
+func (s *restSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignWithAlgorithm(r, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *restSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
+		return nil, err
+	}
 	path := fmt.Sprintf("/keys/%s/%s/%s/sign",
 		url.PathEscape(s.scope), url.PathEscape(s.owner), url.PathEscape(s.name))
-	req := restSignRequest{Digest: data}
+	req := restSignRequest{Digest: data, Algorithm: algorithm}
 	body, err := s.c.do(context.Background(), http.MethodPost, path, req)
 	if err != nil {
 		return nil, err
@@ -385,11 +404,11 @@ func (s *restSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, &ProtocolError{Message: "decode signature", Err: err}
 	}
-	return &gossh.Signature{
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{
 		Format: out.Format,
 		Blob:   out.Blob,
 		Rest:   out.Rest,
-	}, nil
+	})
 }
 
 // ----------------------------------------------------------------------------
