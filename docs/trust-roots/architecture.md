@@ -104,15 +104,17 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:212` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
 | Configured attestation verifiers | `pkg/config/attestation.go:114` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
+| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:657` (`WithPlatformRoots`, `:259`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:51`) |
 
 Not readers of this store:
 
 - **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:74-78`) build a
   file truststore from the CA's own `trust-anchors` configuration.
-- **go-xkms appraisal** (`pkg/attestation/appraisal`) anchors on the tenant's
-  endorsements (`loadEndorsements`, `verifier.go:599`), which are tenant state,
-  not platform roots.
-- **VM attestation** reading the store is that row's work.
+- **VM attestation** reading the store is that row's work; it is outstanding.
+
+The appraiser still anchors on the tenant's `ak-root` endorsements; the store
+only withdraws them. A root removed from the store is a tombstone it no longer
+lists, so only quarantine withdraws an endorsement.
 
 The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
