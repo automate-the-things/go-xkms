@@ -35,6 +35,7 @@ var authzSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
@@ -266,6 +267,7 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/attestation/signing-keys/binding":    "attestation_signing_keys:get",
 	"DELETE /api/v1/attestation/signing-keys/binding": "attestation_signing_keys:bind",
 	"GET /api/v1/attestation/signing-keys/resolve":    "attestation_signing_keys:get",
+	"POST /api/v1/attestation/signing-keys/sign":      "attestation_signing_keys:sign",
 	"POST /api/v1/peer-attestation/challenge":         "peer_attestation:challenge",
 	"POST /api/v1/peer-attestation/evidence":          "peer_attestation:submit",
 }

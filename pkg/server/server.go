@@ -49,6 +49,7 @@ import (
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
@@ -913,7 +914,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// embedding host's module uses. The tenant password manager is built
 		// before the service is published so the REST surface (which reads
 		// s.passwordManager) never observes it half-composed.
-		stores := s.composedStores()
+		stores := s.composedStores(svc)
 
 		// Published under the lock: with the unified API server enabled the
 		// embedded node serves module RPCs concurrently with this
@@ -1022,8 +1023,10 @@ func (s *Server) passkeyRelyingParty() string {
 // enrollment-invitation store (go-xkms#1294 part B) needs only storage, so
 // it is built here too, through compose.BuildInviteStore(s.createStorage)
 // — the one construction path an embedding host's module also takes, never
-// a separate block wiring a server-local type.
-func (s *Server) composedStores() *compose.Stores {
+// a separate block wiring a server-local type. The attestation appraiser is
+// built here from svc through compose.BuildAttestationAppraiser, so the
+// signing-key verbs and release signing work on a standalone xkmsd.
+func (s *Server) composedStores(svc *xkms.XKMSService) *compose.Stores {
 	if s.passwordStore != nil && s.tenantStores != nil {
 		manager, err := compose.BuildTenantPasswordManager(s.tenantStores, s.passwordStore, s.passkeyRelyingParty())
 		if err != nil {
@@ -1049,6 +1052,17 @@ func (s *Server) composedStores() *compose.Stores {
 		s.logger.Warn("Invite store is off", "error", err)
 	} else {
 		stores.Invite = invite
+	}
+	// The attestation appraiser holds the repository signing-key bindings
+	// and resolves their keys through svc, as compose.Build does for an
+	// embedding host.
+	if daos, err := s.daoFactory(appraisal.DatabaseName); err != nil {
+		s.logger.Warn("Attestation appraisal is off", "error", err)
+	} else if appraiser, err := compose.BuildAttestationAppraiser(daos, svc); err != nil {
+		s.logger.Warn("Attestation appraisal is off", "error", err)
+	} else {
+		stores.Appraiser = appraiser
+		s.logger.Info("xkms feature on", "feature", compose.FeatureAttestationAppraisal)
 	}
 	return stores
 }

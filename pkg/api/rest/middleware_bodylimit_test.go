@@ -179,6 +179,8 @@ func TestRoutes_BodyLimits(t *testing.T) {
 		"POST /api/v1/unseal":                  true,
 		// An OTA image is signed whole unless the caller sends its digest.
 		"POST /api/v1/ota-image-keys/{board}/sign": true,
+		// A release CoRIM is caller data, signed whole.
+		"POST /api/v1/attestation/signing-keys/sign": true,
 	}
 	for _, spec := range Routes() {
 		want := DefaultMaxBodyBytes

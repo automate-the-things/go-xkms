@@ -1143,6 +1143,19 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
+		// The signature algorithm tells callers the padding scheme (PKCS#1
+		// v1.5 or PSS) and hash. It is the algorithm of the exact version
+		// Signer pins, read from that version's public key: the template
+		// names only what a future version gets, and the active version may
+		// use another padding. The listed primary stands in when the pinned
+		// version cannot be read.
+		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
+			attrs.SignatureAlgorithm = b.pinnedSignatureAlgorithm(ctx, keyID)
+		}
+		if attrs.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && key.Primary != nil {
+			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
+		}
+
 		if attrs.KeyType == 0 {
 			switch key.Purpose {
 			case kmspb.CryptoKey_ASYMMETRIC_SIGN:
@@ -1348,6 +1361,21 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 
 	b.versionCache.Store(keyID, versionName)
 	return versionName, nil
+}
+
+// pinnedSignatureAlgorithm returns the signature algorithm of the version
+// Signer pins for keyID, read from that version's public key, or
+// x509.UnknownSignatureAlgorithm when the version cannot be read.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) x509.SignatureAlgorithm {
+	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	pub, err := b.client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: versionName})
+	if err != nil || pub == nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	return signatureAlgorithm(pub.Algorithm)
 }
 
 // initialVersionStates are the states a newly created key's first version
@@ -1613,6 +1641,32 @@ func rsaSignAlgorithm(attrs *types.KeyAttributes) (kmspb.CryptoKeyVersion_Crypto
 		return 0, &errs.Detail{Err: ErrUnsupportedKeySize, Detail: fmt.Sprintf("RSA key size %d", keySize)}
 	}
 	return algorithm, nil
+}
+
+// signatureAlgorithm maps a GCP KMS key version algorithm to the x509
+// signature algorithm it signs with. Non-signing algorithms, and signing
+// algorithms x509 has no identifier for, map to UnknownSignatureAlgorithm.
+func signatureAlgorithm(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) x509.SignatureAlgorithm {
+	switch algorithm {
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
+		return x509.SHA256WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512:
+		return x509.SHA512WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256:
+		return x509.SHA256WithRSAPSS
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
+		return x509.SHA512WithRSAPSS
+	case kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256:
+		return x509.ECDSAWithSHA256
+	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
+		return x509.ECDSAWithSHA384
+	default:
+		return x509.UnknownSignatureAlgorithm
+	}
 }
 
 // splitKeyName splits a GCP KMS resource name into its component parts.
