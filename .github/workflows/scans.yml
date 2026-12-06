@@ -1,4 +1,4 @@
-# scans-template: v1.0.0 (customized) — the scheduled scans on main.
+# scans-template: v1.0.0 (customized) + v1.1.1 issue output — the scheduled scans on main.
 # ci-template v1.42 makes the CI Gate hermetic (owner ruling 742 (1)), so
 # every check that fails on the state of the world rather than on a change
 # runs here, and only here: `make deps-check`, `make security` (gosec,
@@ -43,6 +43,11 @@ on:
   # a night. A called workflow sees the caller's event and ref, so the
   # main-only guards below hold.
   workflow_call:
+    # v1.1.1: the issue this run wrote, for failure-issue.yml.
+    outputs:
+      issue:
+        description: 'the scan or security issue number this run wrote'
+        value: ${{ jobs.security-issue.outputs.issue }}
   workflow_dispatch:
 
 permissions:
@@ -86,11 +91,12 @@ jobs:
           done
 
       # A hosted runner starts with about 14 GB free, less than the two
-      # images and the stages' caches need.
+      # images and the stages' caches need. No docker prune (#2591): a prune
+      # on a shared daemon removes other jobs' pull leases; the job removes
+      # the image it built, by name, at the end.
       - name: Free runner disk
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          docker image prune --all --force
           df -h /
 
       # >>> CUSTOMIZE (go-xkms, ruling 169)
@@ -181,6 +187,16 @@ jobs:
           rm -f it-image.tar cli-image.tar "$RUNNER_TEMP/gomodauth-cli.env"
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" "${IT_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+      # The CLI image this run built, by name, should the Scans step stop
+      # before its own removal. No -f and no prune (#2591).
+      - name: Remove this run's CLI image
+        if: always()
+        run: |
+          img="go-xkms-ci-cli:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if docker image inspect "$img" >/dev/null 2>&1; then
+            docker rmi "$img"
+          fi
+
   # v1.80: ONE open issue labelled `security` with the fixed title. A failed
   # scans job opens it, or comments on the open one, with the findings and
   # the run link. A clean run leaves it alone; it is closed by hand with the
@@ -193,6 +209,8 @@ jobs:
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      issue: ${{ steps.security-issue.outputs.number }}   # v1.1.1
     permissions:
       issues: write
     env:
@@ -200,6 +218,7 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - name: Open or comment on the security issue
+        id: security-issue
         if: ${{ needs.scans.result != 'success' || needs.scans.outputs.fired != '' }}
         env:
           FIRED: ${{ needs.scans.outputs.fired }}
@@ -230,6 +249,7 @@ jobs:
             jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
             echo "commented on #$issue"
           fi
+          echo "number=$issue" >> "$GITHUB_OUTPUT"   # v1.1.1
           # Read it back: the label must have stuck.
           gh api "repos/$REPO/issues/$issue" --jq '.labels[].name' | grep -qx "$SCAN_ISSUE_LABEL" ||
             gh api "repos/$REPO/issues/$issue/labels" -f "labels[]=$SCAN_ISSUE_LABEL" >/dev/null
