@@ -227,18 +227,28 @@ func TestKeyPolicy_UsageLimitCountsEarlierUses(t *testing.T) {
 		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
 		return err
 	}
+	// Ten uses under no limit are counted for reporting only: the SPEC row
+	// reports usage and does not change access policy, so a limit installed
+	// afterwards counts the uses made under it, not the earlier ones.
 	for i := 0; i < 10; i++ {
 		require.NoError(t, encrypt())
 	}
-	// Ten tracked uses under a limit of ten: the next use is refused.
 	_, err := svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 10}})
 	require.NoError(t, err)
+	for i := 0; i < 10; i++ {
+		require.NoError(t, encrypt(), "use %d under a newly installed limit of ten", i+1)
+	}
 	require.Error(t, encrypt(), "the eleventh use under a limit of ten")
 
-	// Raising the limit allows exactly the difference.
+	// Uses counted under a limit stay counted: raising it allows exactly
+	// the difference.
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "aead", Policy: &transport.KeyPolicy{MaxUsageCount: 12}})
 	require.NoError(t, err)
 	require.NoError(t, encrypt())
 	require.NoError(t, encrypt())
 	require.Error(t, encrypt())
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(22), got.Metadata.UsageStats.Uses, "every admitted use is still reported")
 }

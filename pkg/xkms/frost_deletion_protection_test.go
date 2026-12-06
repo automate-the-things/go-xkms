@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -22,6 +23,8 @@ func TestFrostDeleteKey_RefusesProtectedKey(t *testing.T) {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	// Clearing protection is audited, so the service needs a sink.
+	svc.SetAuditLogger(&audittest.Recorder{})
 	ctx := context.Background()
 	frostGenerate(t, svc, ctx, "guarded")
 
