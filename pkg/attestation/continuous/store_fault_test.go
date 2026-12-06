@@ -96,6 +96,40 @@ func TestEngine_StoredVerdictIsPublishedWhenTheHeadWriteFails(t *testing.T) {
 	}
 }
 
+var errInjectedSave = errors.New("injected verdict save failure")
+
+// deviceFaultRecords fails every verdict write for one device.
+type deviceFaultRecords struct {
+	verdictRecords
+	failDevice string
+}
+
+func (r *deviceFaultRecords) SaveIfAbsent(ctx context.Context, e *verdictEntity) (bool, error) {
+	if e.Verdict.DeviceID == r.failDevice {
+		return false, errInjectedSave
+	}
+	return r.verdictRecords.SaveIfAbsent(ctx, e)
+}
+
+func TestPass_VisitsRemainingDevicesAfterStoreError(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	store.records = &deviceFaultRecords{verdictRecords: store.records, failDevice: "dev-a"}
+	engine := newEngine(t, w, Config{
+		Store:     store,
+		Inventory: staticInventory{"acme": {"dev-a", "dev-b"}},
+		Interval:  time.Minute,
+	})
+	ctx := context.Background()
+	err := engine.Pass(ctx)
+	if !errors.Is(err, errInjectedSave) {
+		t.Fatalf("Pass = %v, want the injected store failure among its errors", err)
+	}
+	if v, err := store.LatestVerdict(ctx, "acme", "dev-b"); err != nil || !v.Verified {
+		t.Fatalf("dev-b = %+v, %v; want verified after dev-a's store failure", v, err)
+	}
+}
+
 func TestStore_SaveAdvancesHeadOverOrphanedSequences(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
