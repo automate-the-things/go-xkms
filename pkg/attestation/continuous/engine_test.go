@@ -763,3 +763,35 @@ func TestPass_LeavesTheInventoryTenantOrderAlone(t *testing.T) {
 		t.Fatalf("the pass reordered the inventory's tenant slice: %v", inv.tenants)
 	}
 }
+
+// lateAppraiser appraises honestly but answers only after its context ends,
+// as a backend that ignores cancellation would.
+type lateAppraiser struct{ inner Appraiser }
+
+func (a lateAppraiser) AppraiseQuote(ctx context.Context, tenant string, req *appraisal.AppraiseQuoteRequest) (*appraisal.AttestationResult, error) {
+	<-ctx.Done()
+	return a.inner.AppraiseQuote(context.Background(), tenant, req)
+}
+
+// TestEngine_AppraisalPastTheDeadlineIsATimeout: a success that arrives
+// after DeviceTimeout is a timeout verdict, never a verified one.
+func TestEngine_AppraisalPastTheDeadlineIsATimeout(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	engine := newEngine(t, w, Config{
+		Appraiser:     lateAppraiser{inner: w.app},
+		Store:         store,
+		DeviceTimeout: 20 * time.Millisecond,
+	})
+	ctx := context.Background()
+	v, err := engine.Reattest(ctx, w.tenant, "dev-1")
+	if err != nil {
+		t.Fatalf("Reattest: %v", err)
+	}
+	if v.Verified || v.Result != nil || v.Cause != "timeout" {
+		t.Fatalf("verdict = %+v, want an unverified timeout", v)
+	}
+	if stored, err := store.LatestVerdict(ctx, w.tenant, "dev-1"); err != nil || stored.Verified {
+		t.Fatalf("stored = %+v, %v; want the unverified timeout", stored, err)
+	}
+}
