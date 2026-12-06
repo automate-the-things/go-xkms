@@ -1090,6 +1090,7 @@ test:
 	@$(MAKE) --no-print-directory test-go
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
+	@$(MAKE) --no-print-directory test-runtimesecret
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@$(MAKE) --no-print-directory check-wailsjs
@@ -1127,6 +1128,7 @@ test-scripts:
 	@bash test/scripts/credential-ignores.test.sh
 	@bash test/scripts/no-credential-echo.test.sh
 	@bash test/scripts/ci-registry.test.sh
+	@bash test/scripts/reap-stale-ci-stacks.test.sh
 	@bash test/scripts/build-web-deps.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
@@ -1208,6 +1210,29 @@ test-noui:
 	@$(GOTEST) $(TEST_FLAGS_NOUI) ./pkg/api/rest/... ./web/...
 	@echo "$(GREEN)✓ noui unit tests complete$(RESET)"
 
+.PHONY: test-runtimesecret
+## test-runtimesecret: Run pkg/enclaveprovider/confidentialvm built with
+## GOEXPERIMENT=runtimesecret, the build NewKeyProtector requires (#2380): the
+## key-schedule residue test and the Protect/Unprotect tests. test-go builds
+## without the experiment and keeps the refusal test; this lane fails if the
+## erasure tests did not run. runtime/secret erases only on linux/amd64 here.
+test-runtimesecret:
+	@echo "$(CYAN)$(BOLD)→ Running confidentialvm unit tests under GOEXPERIMENT=runtimesecret...$(RESET)"
+	@if [ "$$($(GO) env GOOS)/$$($(GO) env GOARCH)" != linux/amd64 ]; then \
+		echo "test-runtimesecret: skipped -- runtime/secret erasure is tested on linux/amd64 only"; exit 0; \
+	fi; \
+	mkdir -p $(COVERAGE_DIR); \
+	log=$(COVERAGE_DIR)/runtimesecret.log; \
+	XKMS_DENY_HARDWARE_TPM=1 GOEXPERIMENT=runtimesecret $(GO) test -count=1 -v ./pkg/enclaveprovider/confidentialvm/ > $$log 2>&1; \
+	rc=$$?; grep -E '^(--- FAIL|FAIL|ok|panic)' $$log; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	for want in '--- PASS: TestKeyProtector_ErasesTheKeyScheduleUnderRuntimeSecret ' \
+		'--- PASS: TestBlob_RoundTripsAndRefusesEveryAlteredByte ' \
+		'--- PASS: TestUnprotect_LeavesTheKeyUnchangedWhenCleanupFails '; do \
+		grep -qF -- "$$want" $$log || { echo "$(RED)✗ no \"$$want\" under GOEXPERIMENT=runtimesecret$(RESET)"; exit 1; }; \
+	done
+	@echo "$(GREEN)✓ runtimesecret unit tests complete$(RESET)"
+
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
 test-all: test test-importexport
@@ -1235,6 +1260,104 @@ coverage: test
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage left the tree dirty (#454)"; exit 1; \
+	fi
+	@$(MAKE) --no-print-directory coverage-threshold-report || echo "per-package report is non-blocking (#704)"
+
+# CI runs make coverage as COVERAGE_SHARDS package shards of test-go, a
+# coverage-extras job and a coverage-total job (go-xkms coverage split,
+# Tenant Agent order 2026-12-03): the single job took 52.6 min, 34.4 of
+# them in test-go. The suite, its flags, the tags and the threshold are
+# make coverage's; only the package list is split. Locally, make coverage is
+# unchanged.
+COVERAGE_SHARDS ?= 4
+COVERAGE_SHARD ?= 1
+COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
+
+coverage-unit-shard coverage-extras: export XKMS_DENY_HARDWARE_TPM := 1
+coverage-unit-shard coverage-extras coverage-total: export GOMEMLIMIT := 10GiB
+coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+
+.PHONY: coverage-unit-shard
+## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
+## packages with test-go's flags and write its coverprofile and package list
+## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
+coverage-unit-shard: check-insecure-tls agsim
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
+		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
+	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
+		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
+	@if [ ! -s $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs ]; then \
+		echo "$(RED)✗ coverage shard $(COVERAGE_SHARD)/$(COVERAGE_SHARDS) has no packages$(RESET)"; exit 1; \
+	fi
+	@echo "$(CYAN)$(BOLD)→ Unit tests, coverage shard $(COVERAGE_SHARD)/$(COVERAGE_SHARDS): $$(wc -l < $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs) packages$(RESET)"
+	@bash -c 'set -o pipefail; \
+	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).out -covermode=atomic \
+		$$(cat $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs) \
+		2>&1 | tee $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).log; \
+	EXIT_CODE=$${PIPESTATUS[0]}; \
+	if [ $$EXIT_CODE -ne 0 ]; then \
+		echo "$(RED)$(BOLD)✗ Unit tests failed with exit code $$EXIT_CODE$(RESET)"; \
+		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).log | head -20; \
+		exit $$EXIT_CODE; \
+	fi'
+	@if [ ! -s $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).out ]; then \
+		echo "$(RED)✗ coverage shard $(COVERAGE_SHARD) wrote no coverprofile$(RESET)"; exit 1; \
+	fi
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make coverage-unit-shard left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Coverage shard $(COVERAGE_SHARD)/$(COVERAGE_SHARDS) passed$(RESET)"
+
+.PHONY: coverage-extras
+## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
+## noui, runtimesecret, pkcs11, web, wailsjs), as make coverage does
+coverage-extras:
+	@$(MAKE) --no-print-directory test-scripts
+	@$(MAKE) --no-print-directory test-nofrost
+	@$(MAKE) --no-print-directory test-noui
+	@$(MAKE) --no-print-directory test-runtimesecret
+	@$(MAKE) --no-print-directory test-pkcs11
+	@$(MAKE) --no-print-directory test-web
+	@$(MAKE) --no-print-directory check-wailsjs
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make coverage-extras left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web + wailsjs)$(RESET)"
+
+.PHONY: coverage-total
+## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
+## $(COVERAGE_SHARD_DIR) into $(COVERAGE_FILE) and fail when total coverage is
+## below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
+## package list, each package ran in exactly one shard, and their union is
+## that list, so no package drops out of the total.
+coverage-total:
+	@set -e; d=$(COVERAGE_SHARD_DIR); \
+	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+		for f in all-$$i.pkgs shard-$$i.pkgs shard-$$i.out; do \
+			[ -s "$$d/$$f" ] || { echo "$(RED)✗ $$d/$$f is missing or empty$(RESET)"; exit 1; }; \
+		done; \
+		cmp -s "$$d/all-1.pkgs" "$$d/all-$$i.pkgs" || { echo "$(RED)✗ shard $$i saw a different package list from shard 1$(RESET)"; exit 1; }; \
+	done; \
+	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n=$(COVERAGE_SHARDS) '$$1 + 0 > n' | head -1); \
+	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$(COVERAGE_SHARDS)$(RESET)"; exit 1; }; \
+	LC_ALL=C sort "$$d/all-1.pkgs" > "$$d/want.pkgs"; \
+	for i in $$(seq 1 $(COVERAGE_SHARDS)); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
+	if ! diff "$$d/want.pkgs" "$$d/got.pkgs"; then \
+		echo "$(RED)✗ the shards' packages are not test-go's package list, each exactly once (< missing, > extra or duplicated)$(RESET)"; exit 1; \
+	fi; \
+	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $(COVERAGE_SHARDS) shards$(RESET)"; \
+	mkdir -p $(COVERAGE_DIR); \
+	echo "mode: atomic" > $(COVERAGE_FILE); \
+	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+		head -1 "$$d/shard-$$i.out" | grep -qx 'mode: atomic' || { echo "$(RED)✗ shard $$i's profile is not mode: atomic$(RESET)"; exit 1; }; \
+		tail -n +2 "$$d/shard-$$i.out" >> $(COVERAGE_FILE); \
+	done
+	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
+	echo "Total coverage: $${total}%"; \
+	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c == "" || c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make coverage-total left the tree dirty (#454)"; exit 1; \
 	fi
 	@$(MAKE) --no-print-directory coverage-threshold-report || echo "per-package report is non-blocking (#704)"
 
@@ -1337,6 +1460,14 @@ test-backend:
 test-server:
 	@echo "$(CYAN)→ Testing server package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/server/...
+
+.PHONY: test-wal-repro
+## test-wal-repro: Run the go-qrdb encfs WAL failure reproductions (expected red until go-qrdb fixes encfs)
+# These reproductions take crash copies without a clean close, so they exercise
+# the torn-tail and synced-prefix defects the ordinary reboot tests cannot reach.
+test-wal-repro:
+	@echo "$(CYAN)→ Running the encfs WAL failure reproductions (expected red)...$(RESET)"
+	@$(GOTEST) -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) wal_repro)" -run '^TestWALReboot_' ./pkg/server/
 
 .PHONY: test-server-fips
 ## test-server-fips: Run server package unit tests in a FIPS build (approved bootstrap suite only)
@@ -1906,12 +2037,19 @@ integration-test: XKMS_SERVER_UP_BUILD :=
 integration-test: SUITE_BUILD :=
 
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
-INTEGRATION_SHARDS := 1 2 3 4 5
-integration-test-shard-1: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-2: clean-test-containers integration-images integration-test-challenges
-integration-test-shard-3: clean-test-containers integration-images integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-4: clean-test-containers integration-images integration-test-api-all
-integration-test-shard-5: clean-test-containers integration-images integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+# The integration-images job builds the images once per run and hands them
+# over; each shard pulls them (integration-images-pull) instead of building
+# them (#2525). The eight shards are balanced by measured suite time, with
+# challenges alone and bootstrap first in its shard (ruling 981).
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
+integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
+integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-all
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1922,6 +2060,12 @@ integration-test-shard-4: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-4: SUITE_BUILD :=
 integration-test-shard-5: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-5: SUITE_BUILD :=
+integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-6: SUITE_BUILD :=
+integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-7: SUITE_BUILD :=
+integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-8: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -2962,6 +3106,28 @@ integration-images:
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
 	$(API_COMPOSE) build
+
+# The images integration-images built for this run, one <repository>:<tag> per
+# line: the integration-images CI job hands these to the shards (#2525).
+.PHONY: integration-images-list
+## integration-images-list: Print the images of this run's tag (what integration-images built)
+integration-images-list:
+	@$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done
+
+# A shard loads the images the integration-images CI job handed over: each
+# <image>=<digest ref> of INTEGRATION_IMAGE_REFS is pulled and tagged with this
+# run's XKMS_IMAGE_TAG. With none (a local run, or a run that could not
+# publish), it builds them itself, as integration-test does.
+INTEGRATION_IMAGE_REFS ?=
+.PHONY: integration-images-pull
+## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
+integration-images-pull:
+	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
+		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS); \
+	else \
+		echo "$(YELLOW)No handed-over images; building them (integration-images)$(RESET)"; \
+		$(MAKE) --no-print-directory integration-images; \
+	fi
 
 .PHONY: integration-gocache
 ## integration-gocache: Create the Go build cache volume the suite containers share
