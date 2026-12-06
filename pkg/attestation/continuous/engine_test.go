@@ -636,8 +636,10 @@ func TestPass_SlowDeviceDoesNotBlockOthers(t *testing.T) {
 	if len(pub.all()) != 2 {
 		t.Fatalf("published %d verdicts, want 2", len(pub.all()))
 	}
-	if _, err := NewEngine(Config{Source: w.source, Appraiser: w.app, Store: store, DeviceTimeout: -time.Second}); err == nil {
-		t.Fatal("a negative DeviceTimeout was accepted")
+	_, err = NewEngine(Config{Source: w.source, Appraiser: w.app, Store: store, EnrolledKeys: w.keys, DeviceTimeout: -time.Second})
+	var ce *ConfigError
+	if !errors.As(err, &ce) || ce.Field != "DeviceTimeout" {
+		t.Fatalf("a negative DeviceTimeout: got %v, want a ConfigError on DeviceTimeout", err)
 	}
 }
 
