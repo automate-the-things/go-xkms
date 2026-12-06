@@ -313,16 +313,34 @@ func (r *Record) CheckMetered(principal string, op Operation, metered bool, n ui
 			return &PolicyDeniedError{KeyID: r.KeyID, Operation: op, Reason: reason}
 		}
 	}
-	if r.Safety != nil && metered {
-		ops, bytes := r.Usage.SafetyOperations(), r.Usage.SafetyBytes()
-		if r.Safety.MaxOperations > 0 && ops >= r.Safety.MaxOperations {
-			return &SafetyLimitError{KeyID: r.KeyID, Limit: "operations"}
-		}
-		if r.Safety.MaxBytes > 0 && (bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-bytes) {
-			return &SafetyLimitError{KeyID: r.KeyID, Limit: "bytes"}
-		}
+	if metered {
+		return r.CheckSafety(n)
 	}
 	return nil
+}
+
+// CheckSafety reports whether one more AEAD invocation over n bytes stays
+// within the key's safety limits.
+func (r *Record) CheckSafety(n uint64) error {
+	if r.Safety == nil {
+		return nil
+	}
+	ops, bytes := r.Usage.SafetyOperations(), r.Usage.SafetyBytes()
+	if r.Safety.MaxOperations > 0 && ops >= r.Safety.MaxOperations {
+		return &SafetyLimitError{KeyID: r.KeyID, Limit: "operations"}
+	}
+	if r.Safety.MaxBytes > 0 && (bytes >= r.Safety.MaxBytes || n > r.Safety.MaxBytes-bytes) {
+		return &SafetyLimitError{KeyID: r.KeyID, Limit: "bytes"}
+	}
+	return nil
+}
+
+// ChargeSafety records one AEAD invocation over n bytes against a use that
+// was already counted (UseMetered with metered false): it moves only the
+// safety counters.
+func (r *Record) ChargeSafety(n uint64) {
+	r.Usage.Operations++
+	r.Usage.Bytes += n
 }
 
 // policyRefusal returns the policy condition refusing op by principal at

@@ -381,6 +381,34 @@ func aeadKey(k *versionedKey) bool {
 // metered says whether it is an AEAD invocation the safety limit counts.
 // An RSA-OAEP or AES-CBC encryption is a use of the key, not a metered one.
 func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, metered bool, sizes ...uint64) error {
+	mode := meterNone
+	if metered {
+		mode = meterFull
+	}
+	return s.meterKeyUse(ctx, k, op, mode, sizes...)
+}
+
+// meterMode selects how meterKeyUse treats a use's safety limits.
+type meterMode int
+
+const (
+	// meterNone counts the use and leaves the safety counters alone.
+	meterNone meterMode = iota
+	// meterFull checks the safety limits and charges an AEAD invocation.
+	meterFull
+	// meterCheck counts the use and refuses it when the safety limits are
+	// already exhausted, charging nothing to them: the use may or may not
+	// turn out to be an AEAD invocation (Encrypt with an unauthenticated
+	// mode on a backend that may ignore it).
+	meterCheck
+	// meterLate charges an AEAD invocation to a use already counted under
+	// meterCheck, once its output shows the backend ran its AEAD. It checks
+	// only the safety limits; a refusal withholds that output.
+	meterLate
+)
+
+// meterKeyUse is admitKeyUse with an explicit metering mode.
+func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -467,10 +495,17 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 			rotationReconciled(rec, versionCreatedAt(k, now))
 		}
 		for _, n := range sizes {
-			if err := rec.CheckMetered(principal, op, metered, n, now); err != nil {
+			if mode == meterLate {
+				if err := rec.CheckSafety(n); err != nil {
+					return err
+				}
+				rec.ChargeSafety(n)
+				continue
+			}
+			if err := rec.CheckMetered(principal, op, mode != meterNone, n, now); err != nil {
 				return err
 			}
-			rec.UseMetered(op, metered, n, now)
+			rec.UseMetered(op, mode == meterFull, n, now)
 		}
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {
