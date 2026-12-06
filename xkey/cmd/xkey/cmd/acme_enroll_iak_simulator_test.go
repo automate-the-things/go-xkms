@@ -66,7 +66,8 @@ func TestACMEEnrollTPMConfig_ResolvesTheIAKTheGUIProvisioned(t *testing.T) {
 	tpm := provisionedSimTPM(t, gui)
 
 	cli := cliEnrollTPMConfig(t)
-	xkms.ResolveIAKHandle(tpm, cli)
+	_, err := xkms.ResolveIAKHandle(tpm, cli)
+	require.NoError(t, err)
 
 	assert.Equal(t, gui.IAK.Handle, cli.IAK.Handle)
 	assert.Equal(t, gui.EK.Handle, cli.EK.Handle)
@@ -82,7 +83,8 @@ func TestGUITPMConfig_ResolvesTheIAKTheCLIProvisioned(t *testing.T) {
 	tpm := provisionedSimTPM(t, cli)
 
 	gui := guiTPMConfig()
-	xkms.ResolveIAKHandle(tpm, gui)
+	_, err := xkms.ResolveIAKHandle(tpm, gui)
+	require.NoError(t, err)
 
 	assert.Equal(t, cli.IAK.Handle, gui.IAK.Handle)
 	assert.Equal(t, cli.EK.Handle, gui.EK.Handle)
@@ -105,6 +107,7 @@ func TestResolveIAKHandle_UnprovisionedKeepsTheConfiguredHandle(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, tpm.Close()) })
 
 	want := cli.IAK.Handle
-	xkms.ResolveIAKHandle(tpm, cli)
+	_, err = xkms.ResolveIAKHandle(tpm, cli)
+	require.NoError(t, err)
 	assert.Equal(t, want, cli.IAK.Handle)
 }

@@ -2632,7 +2632,10 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		return nil
 	}
 	// A TPM the CLI provisioned holds its IAK under the CLI's handle.
-	xkmssdk.ResolveIAKHandle(tpm, tpmParams.Config)
+	// A failed probe keeps the configured handle rather than another key.
+	if _, err := xkmssdk.ResolveIAKHandle(tpm, tpmParams.Config); err != nil {
+		a.log.Warn("could not probe the TPM's IAK handle; keeping the configured one", "error", err)
+	}
 
 	// Attach the Platform Key Store so the Platform SRK is visible, through
 	// the same helper xkmsd uses. It auto-detects prior initialization by

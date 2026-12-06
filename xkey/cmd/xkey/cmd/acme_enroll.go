@@ -89,7 +89,9 @@ func newACMETPM(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
 		return nil, err
 	}
 	// A TPM the GUI provisioned holds its IAK under the GUI's handle.
-	xkms.ResolveIAKHandle(tpm, config)
+	if _, err := xkms.ResolveIAKHandle(tpm, config); err != nil {
+		return nil, errors.Join(err, tpm.Close())
+	}
 	// EK() reads only the cached attributes; an unprovisioned TPM has none to load.
 	_, _ = tpm.EKAttributes()
 	return tpm, nil
