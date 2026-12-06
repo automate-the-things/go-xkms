@@ -91,11 +91,12 @@ jobs:
           done
 
       # A hosted runner starts with about 14 GB free, less than the two
-      # images and the stages' caches need.
+      # images and the stages' caches need. No docker prune (#2591): a prune
+      # on a shared daemon removes other jobs' pull leases; the job removes
+      # the image it built, by name, at the end.
       - name: Free runner disk
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          docker image prune --all --force
           df -h /
 
       # >>> CUSTOMIZE (go-xkms, ruling 169)
@@ -185,6 +186,16 @@ jobs:
         run: |
           rm -f it-image.tar cli-image.tar "$RUNNER_TEMP/gomodauth-cli.env"
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" "${IT_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+
+      # The CLI image this run built, by name, should the Scans step stop
+      # before its own removal. No -f and no prune (#2591).
+      - name: Remove this run's CLI image
+        if: always()
+        run: |
+          img="go-xkms-ci-cli:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if docker image inspect "$img" >/dev/null 2>&1; then
+            docker rmi "$img"
+          fi
 
   # v1.80: ONE open issue labelled `security` with the fixed title. A failed
   # scans job opens it, or comments on the open one, with the findings and
