@@ -646,22 +646,6 @@ func policyRetryEnded(k *versionedKey, cause error) error {
 // maxPolicyRetryBackoff caps the wait between two attempts of a guarded save.
 const maxPolicyRetryBackoff = 50 * time.Millisecond
 
-// deletePolicyRecord removes k's record once its backend keys are deleted,
-// so a key created again under the same tenant, backend and ID starts with
-// no metadata, restrictions, counters or status of its own predecessor. It
-// runs after the keys are gone: a failure before it leaves the key with its
-// restrictions (a revoked key stays revoked while its material exists),
-// never key material without them.
-func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) error {
-	store := s.keyPolicies.load()
-	if store == nil {
-		return nil
-	}
-	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
-	defer unlock()
-	return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
-}
-
 // maxPolicyChargeAttempts bounds how many times a policy change or a
 // deletion's claim on a key's policy record is read again after another
 // writer changed it between the read and the guarded save, and how many times
