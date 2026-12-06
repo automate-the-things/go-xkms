@@ -136,15 +136,11 @@ var trustListCmd = &cobra.Command{
 	Long: `List all certificates in the trust store.
 
 Displays a table with fingerprint, subject, purpose, source, algorithm, and
-validity dates for each trusted certificate. --purpose lists only the
-certificates of one purpose; a certificate with no metadata counts as general.
+validity dates for each trusted certificate.
 
 Examples:
   # List all trusted certificates
-  xkey trust list
-
-  # List only TPM manufacturer roots
-  xkey trust list --purpose tpm-manufacturer`,
+  xkey trust list`,
 	RunE: runTrustList,
 }
 
@@ -360,8 +356,6 @@ func init() {
 		trustBootstrapCmd, trustClassifyCmd, trustInstallCmd, trustUninstallCmd)
 
 	// Add command flags
-	trustListCmd.Flags().String("purpose", "",
-		"List only certificates of this purpose (general, tpm-manufacturer, android-hardware, user-ca, bootstrap-ca, idevid-issuer, image-signer, synced)")
 	trustAddCmd.Flags().String("purpose", "",
 		"certificate purpose (general, tpm-manufacturer, android-hardware, user-ca, bootstrap-ca, idevid-issuer, synced)")
 	trustAddCmd.Flags().String("source", "",
@@ -595,16 +589,8 @@ func (s *fileTrustRootServicer) trustRoot(cert *x509.Certificate, withPEM bool) 
 }
 
 // runTrustList executes the trust list command.
-func runTrustList(cmd *cobra.Command, args []string) (err error) {
-	// The filter is validated first so a typo never reaches the service or
-	// reads as an empty store.
-	purposeFilter, _ := cmd.Flags().GetString("purpose")
-	if purposeFilter != "" {
-		if _, parseErr := truststore.ParsePurpose(purposeFilter); parseErr != nil {
-			return &SentinelCauseError{Sentinel: ErrTrustListFailed, Cause: parseErr}
-		}
-	}
-	return listTrustRoots(cmd, purposeFilter)
+func runTrustList(cmd *cobra.Command, args []string) error {
+	return listTrustRoots(cmd)
 }
 
 // runTrustAdd executes the trust add command.
@@ -660,7 +646,7 @@ func trustRootDate(value string) string {
 // listTrustRoots lists the trust roots through TrustRootList, the server's
 // or the local store's (openTrustRoots). A server error is returned; the
 // local store is never read instead.
-func listTrustRoots(cmd *cobra.Command, purpose string) (err error) {
+func listTrustRoots(cmd *cobra.Command) (err error) {
 	client, err := openTrustRoots(cmd)
 	if err != nil {
 		return err
@@ -671,7 +657,7 @@ func listTrustRoots(cmd *cobra.Command, purpose string) (err error) {
 		}
 	}()
 
-	resp, err := client.TrustRootList(trustCommandContext(cmd), &transport.TrustRootListRequest{Purpose: purpose})
+	resp, err := client.TrustRootList(trustCommandContext(cmd), &transport.TrustRootListRequest{})
 	if err != nil {
 		return fmt.Errorf("TrustRootList: %w", err)
 	}
