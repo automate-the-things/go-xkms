@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
-	qrdbsdkstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/require"
 
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
