@@ -1263,14 +1263,19 @@ func (s *azurekvSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOp
 		return nil, err
 	}
 
-	// A raw ECDSA request (no named hash) takes its algorithm from the key's
-	// curve; otherwise the algorithm follows the key attributes and opts
-	// (which detects PSS).
+	// An ECDSA request takes its algorithm from the key's curve: a raw one
+	// (no named hash) checks the digest size, a hashed one checks the hash.
+	// Otherwise the algorithm follows the key attributes and opts (which
+	// detects PSS).
 	var algorithm azkeys.SignatureAlgorithm
 	var err error
 	if ecPub, ok := s.publicKey.(*ecdsa.PublicKey); ok && (opts == nil || opts.HashFunc() == 0) {
 		algorithm, err = rawECDSAAlgorithm(ecPub, len(digest))
-	} else {
+	} else if ok {
+		if err = checkSignerHash(opts); err == nil {
+			algorithm, err = hashedECDSAAlgorithm(ecPub, opts.HashFunc())
+		}
+	} else if err = checkSignerHash(opts); err == nil {
 		algorithm, err = s.backend.getSigningAlgorithm(s.attrs, opts)
 	}
 	if err != nil {
@@ -1305,10 +1310,26 @@ func (s *azurekvSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOp
 var rawECDSAAlgorithms = map[string]struct {
 	algorithm  azkeys.SignatureAlgorithm
 	digestSize int
+	hash       crypto.Hash
 }{
-	elliptic.P256().Params().Name: {azkeys.SignatureAlgorithmES256, 32},
-	elliptic.P384().Params().Name: {azkeys.SignatureAlgorithmES384, 48},
-	elliptic.P521().Params().Name: {azkeys.SignatureAlgorithmES512, 64},
+	elliptic.P256().Params().Name: {azkeys.SignatureAlgorithmES256, 32, crypto.SHA256},
+	elliptic.P384().Params().Name: {azkeys.SignatureAlgorithmES384, 48, crypto.SHA384},
+	elliptic.P521().Params().Name: {azkeys.SignatureAlgorithmES512, 64, crypto.SHA512},
+}
+
+// checkSignerHash refuses a digest made with a hash Key Vault has no
+// signature algorithm for (SHA-256, SHA-384 and SHA-512 only), so the
+// signer never signs it as a different hash.
+func checkSignerHash(opts crypto.SignerOpts) error {
+	if opts == nil {
+		return nil
+	}
+	switch h := opts.HashFunc(); h {
+	case 0, crypto.SHA256, crypto.SHA384, crypto.SHA512:
+		return nil
+	default:
+		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("Azure Key Vault cannot sign a %s digest", h)}
+	}
 }
 
 // rawECDSAAlgorithm resolves the Key Vault algorithm for a raw ECDSA signature
@@ -1326,6 +1347,26 @@ func rawECDSAAlgorithm(pub *ecdsa.PublicKey, digestLen int) (azkeys.SignatureAlg
 		return "", &errs.Detail{
 			Err:    ErrRawECDSADigestUnsupported,
 			Detail: fmt.Sprintf("%s signs a %d-byte digest; got %d bytes", pair.algorithm, pair.digestSize, digestLen),
+		}
+	}
+	return pair.algorithm, nil
+}
+
+// hashedECDSAAlgorithm returns the Key Vault algorithm for a digest made
+// with hash on pub's curve. Key Vault pairs each curve with one hash
+// (ES256/P-256/SHA-256, ES384/P-384/SHA-384, ES512/P-521/SHA-512), so the
+// algorithm follows the key, not the attributes (which the SSH provider
+// leaves without a hash), and a hash of another size is refused before a
+// request is sent.
+func hashedECDSAAlgorithm(pub *ecdsa.PublicKey, hash crypto.Hash) (azkeys.SignatureAlgorithm, error) {
+	pair, ok := rawECDSAAlgorithms[pub.Curve.Params().Name]
+	if !ok {
+		return "", &errs.Detail{Err: ErrInvalidCurve, Detail: pub.Curve.Params().Name}
+	}
+	if hash != pair.hash {
+		return "", &errs.Detail{
+			Err:    ErrInvalidAlgorithm,
+			Detail: fmt.Sprintf("%s signs a %s digest; got %s", pair.algorithm, pair.hash, hash),
 		}
 	}
 	return pair.algorithm, nil
