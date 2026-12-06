@@ -120,15 +120,13 @@ USB: a USB device holds no tenant endorsements or reference values, so each
 of the 8 verbs returns `ErrNotSupported`
 (`pkg/api/transport/usb/transport_attestation_appraisal.go:29-67`).
 
-### Android application allow-list
+### Device evidence
 
-The library method `Appraiser.AppraiseAndroidKeyAttestation`
-(`pkg/attestation/appraisal/device.go:68`) admits only an attested
-application named in the attestation (a chain naming none is refused with
-`ErrNoAttestedApplication`, `pkg/attestation/appraisal/device.go:57`); no remote
-verb exposes it. Which application may use the key is the relying party's
-policy; there is no per-tenant application allow-list setting and no
-configuration key for one.
+The Verifier appraises quotes only. It does not appraise Android key
+attestation chains or TPM EK certificates: no library method and no verb
+does, and the `android-root` and `ek-root` endorsement kinds are stored for
+the relying party's own use of `pkg/attestation` (`VerifyAndroidDeviceKey`,
+which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
