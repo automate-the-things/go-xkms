@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"io"
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -68,7 +69,7 @@ type AutoConfig struct {
 //
 // Returns ErrNoBackendsAvailable if no backends could be initialized.
 // Returns an error from Initialize if the service is already initialized.
-func AutoInitialize(config *AutoConfig) error {
+func AutoInitialize(config *AutoConfig) (err error) {
 	if config == nil {
 		config = &AutoConfig{}
 	}
@@ -81,7 +82,8 @@ func AutoInitialize(config *AutoConfig) error {
 			return err
 		}
 	}
-	if bt := BackendType(config.DefaultBackend); bt.IsValid() {
+	if config.DefaultBackend != "" {
+		bt := BackendType(config.DefaultBackend)
 		if _, err := RequireBackend(bt); err != nil {
 			return err
 		}
@@ -103,6 +105,23 @@ func AutoInitialize(config *AutoConfig) error {
 	// go into keyProviders map.
 	backends := make(map[string]Backend, len(supported))
 	keyProviders := make(map[string]Backend)
+
+	// Providers opened by this attempt reach the service only when it
+	// succeeds; on any error return they are closed here, or nothing would
+	// release the devices and sessions they hold.
+	var opened []io.Closer
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, c := range opened {
+			if closeErr := c.Close(); closeErr != nil {
+				slog.Warn("failed to close backend after AutoInitialize failure",
+					"error", closeErr)
+			}
+		}
+	}()
+
 	for _, bt := range supported {
 		factory, reqErr := RequireBackend(bt)
 		if reqErr != nil {
@@ -121,6 +140,7 @@ func AutoInitialize(config *AutoConfig) error {
 				"error", factoryErr)
 			continue
 		}
+		opened = append(opened, kp)
 
 		ks, newErr := New(&BackendConfig{
 			Backend:     kp,

@@ -40,7 +40,6 @@ require (
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.64.0-alpha
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.4.2-alpha
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/mark3labs/mcp-go v1.6.0
 	github.com/miekg/dns v1.1.73
