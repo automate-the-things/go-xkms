@@ -351,6 +351,30 @@ func TestDecryptionErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("JSONSerializationRefused", func(t *testing.T) {
+		// Decrypt takes only the compact serialization it documents.
+		encrypter, err := jose.NewEncrypter(jose.A256GCM,
+			jose.Recipient{Algorithm: jose.RSA_OAEP, Key: &privateKey.PublicKey}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, err := encrypter.Encrypt([]byte("test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decrypter := NewDecrypter()
+		if _, err := decrypter.Decrypt(obj.FullSerialize(), privateKey); err == nil {
+			t.Error("Expected error for a JSON-serialized JWE")
+		}
+		compact, err := obj.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := decrypter.Decrypt(compact, privateKey); err != nil || string(got) != "test" {
+			t.Errorf("compact JWE: got %q, %v", got, err)
+		}
+	})
+
 	t.Run("WrongKey", func(t *testing.T) {
 		// Encrypt with one key
 		privateKey1, _ := rsa.GenerateKey(rand.Reader, 2048)
