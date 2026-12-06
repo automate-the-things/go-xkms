@@ -180,11 +180,34 @@ func newUserTestServer(t *testing.T, users qrdbtransport.UserClient) *Server {
 	}
 	// CreateUser mints an invitation for every account created with an
 	// email login key (go-xkms#1294 part B); wire the real qrdb invite
-	// store over an in-memory KV store so that path is reachable here.
+	// store over an in-memory KV store so that path is reachable here, and
+	// the invite user client the invitation would be redeemed through.
 	inviteStore, err := invitetest.New(mcpSingleStoreResolver{store: qrdbsdk.NewMemoryKVStore()})
 	require.NoError(t, err)
 	server.xkmsService.SetInviteStore(inviteStore)
+	server.xkmsService.SetInviteUserClient(mcpInviteUsers{})
 	return server
+}
+
+// errMCPInviteActivation is mcpInviteUsers' answer to every call: these
+// fixtures mint invitations and never redeem one.
+var errMCPInviteActivation = errors.New("mcp test: invite user client does not redeem invitations")
+
+// mcpInviteUsers stands in for the invite user client a host wires from its
+// node's user source. CreateUser refuses an invited account unless one is
+// wired, as it cannot be redeemed otherwise.
+type mcpInviteUsers struct{}
+
+func (mcpInviteUsers) GetUser(context.Context, string, uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPInviteActivation
+}
+
+func (mcpInviteUsers) ActivatePendingUser(context.Context, string, uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPInviteActivation
+}
+
+func (mcpInviteUsers) ActivateWithCertBinding(context.Context, string, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, errMCPInviteActivation
 }
 
 // rpcRequest builds a JSONRPCRequest carrying params marshaled to JSON,
