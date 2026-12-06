@@ -244,6 +244,9 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 			return nil, err
 		}
 		if !signatureFromKey(pinned, digest, sig, opts) {
+			if signedUnderAnotherRSAScheme(pinned, digest, sig, opts) {
+				return nil, &ErrValidation{Sentinel: ErrInvalidSignatureScheme, Detail: "the repository signing key signs with another RSA padding or PSS salt length than requested"}
+			}
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
 		return sig, nil
@@ -392,9 +395,10 @@ func coseAlgorithm(pub crypto.PublicKey, sigAlg x509.SignatureAlgorithm) (cose.A
 	return 0, refvalue.ErrUnsupportedKey
 }
 
-// signatureFromKey reports whether sig over digest verifies under pub. An
-// RSA signature is accepted under PKCS#1 v1.5 or RSASSA-PSS, since the
-// padding is the backend key's; a key type it cannot check is refused.
+// signatureFromKey reports whether sig over digest verifies under pub with
+// the scheme opts asks for: an RSA signature under RSASSA-PSS with the
+// requested hash and salt length when opts is *rsa.PSSOptions, under PKCS#1
+// v1.5 otherwise; a key type it cannot check is refused.
 func signatureFromKey(pub crypto.PublicKey, digest, sig []byte, opts crypto.SignerOpts) bool {
 	var hash crypto.Hash
 	if opts != nil {
@@ -409,15 +413,29 @@ func signatureFromKey(pub crypto.PublicKey, digest, sig []byte, opts crypto.Sign
 		}
 		return ed25519.Verify(k, digest, sig)
 	case *rsa.PublicKey:
-		if rsa.VerifyPKCS1v15(k, hash, digest, sig) == nil {
-			return true
+		if pss, ok := opts.(*rsa.PSSOptions); ok && pss != nil {
+			if hash == 0 {
+				return false
+			}
+			return rsa.VerifyPSS(k, hash, digest, sig, &rsa.PSSOptions{SaltLength: pss.SaltLength, Hash: hash}) == nil
 		}
-		if hash == 0 {
-			return false
-		}
-		return rsa.VerifyPSS(k, hash, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}) == nil
+		return rsa.VerifyPKCS1v15(k, hash, digest, sig) == nil
 	}
 	return false
+}
+
+// signedUnderAnotherRSAScheme reports whether sig over digest is an RSA
+// signature of pub under a padding or PSS salt length other than the one
+// opts asked for: the backend key fixes its own scheme and cannot give the
+// requested one.
+func signedUnderAnotherRSAScheme(pub crypto.PublicKey, digest, sig []byte, opts crypto.SignerOpts) bool {
+	k, ok := pub.(*rsa.PublicKey)
+	if !ok || opts == nil || opts.HashFunc() == 0 {
+		return false
+	}
+	hash := opts.HashFunc()
+	return rsa.VerifyPKCS1v15(k, hash, digest, sig) == nil ||
+		rsa.VerifyPSS(k, hash, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}) == nil
 }
 
 // releaseAlgorithm picks the COSE algorithm for a repository signer from its
