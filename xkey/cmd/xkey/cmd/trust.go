@@ -915,6 +915,20 @@ func osTrustLabel(fingerprint string) string {
 	return "xkey-" + fingerprint
 }
 
+// isFullFingerprint reports whether fingerprint is a full SHA-256
+// fingerprint: 64 lowercase hex digits.
+func isFullFingerprint(fingerprint string) bool {
+	if len(fingerprint) != 64 {
+		return false
+	}
+	for _, c := range fingerprint {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // runTrustInstallXKMSd installs a root of the xkmsd trust-root store into
 // the OS trust store. The certificate comes from TrustRootGet and must carry
 // the requested fingerprint; the local store is neither opened nor written.
@@ -968,11 +982,19 @@ func runTrustInstallXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
 
 // runTrustUninstallXKMSd removes a root's OS trust store entry in server
 // mode. It reads neither the server nor the local store, so a root the
-// server no longer holds can still be removed from the host.
+// server no longer holds can still be removed from the host; the caller has
+// checked the fingerprint is a full one, and the entry must be installed.
 func runTrustUninstallXKMSd(cmd *cobra.Command, fingerprint string) error {
 	osCertStore, err := newOSCertStore()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	}
+	installed, err := osCertStore.IsInstalled(osTrustLabel(fingerprint))
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	}
+	if !installed {
+		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s is not installed in the OS trust store", fingerprint)}
 	}
 	if err := osCertStore.Remove(osTrustLabel(fingerprint)); err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
@@ -1084,6 +1106,11 @@ func runTrustInstall(cmd *cobra.Command, args []string) (err error) {
 func runTrustUninstall(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	fingerprint := strings.ToLower(strings.TrimSpace(args[0]))
+	// The OS store label carries only the first 16 hex digits, so a prefix
+	// would match it: only the full fingerprint is accepted.
+	if !isFullFingerprint(fingerprint) {
+		return &DetailError{Err: ErrTrustUninstallFailed, Detail: fmt.Sprintf(": %q is not a full 64-hex SHA-256 fingerprint", fingerprint)}
+	}
 	if resolveXKMSdURL() != "" {
 		return runTrustUninstallXKMSd(cmd, fingerprint)
 	}
