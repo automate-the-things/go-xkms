@@ -14,12 +14,14 @@
 package appraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -53,12 +55,31 @@ const (
 	// EndorsementAKRoot anchors attestation-key certificates: a CA
 	// certificate the AK certificate must chain to.
 	EndorsementAKRoot EndorsementKind = "ak-root"
+
+	// EndorsementAndroidRoot anchors Android key attestation chains: a CA
+	// certificate, such as a Google hardware attestation root, the chain
+	// must end in.
+	EndorsementAndroidRoot EndorsementKind = "android-root"
+
+	// EndorsementEKRoot anchors TPM endorsement key certificates: a TPM
+	// manufacturer's CA certificate the EK certificate must chain to.
+	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
 // endorsementKinds is the closed set of kinds.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
+	EndorsementAndroidRoot:     true,
+	EndorsementEKRoot:          true,
+}
+
+// certificateOnlyKinds are the endorsement kinds that anchor a certificate
+// chain, so a pinned public key cannot stand in for them.
+var certificateOnlyKinds = map[EndorsementKind]bool{
+	EndorsementAKRoot:      true,
+	EndorsementAndroidRoot: true,
+	EndorsementEKRoot:      true,
 }
 
 // Appraisal check names.
@@ -67,6 +88,8 @@ const (
 	AppraisalCheckQuote         = "quote"
 	AppraisalCheckEventLog      = "event-log"
 	AppraisalCheckBaseline      = "baseline"
+	AppraisalCheckAndroidKey    = "android-key-attestation"
+	AppraisalCheckEKCertificate = "ek-certificate"
 )
 
 // AppraisalOutcome is one check's result.
@@ -227,6 +250,18 @@ type AttestationResult struct {
 	// evaluated.
 	BaselineSource string `json:"baseline_source,omitempty"`
 
+	// TrustAnchor names the stored endorsement a device chain anchored in
+	// (Android key attestation and EK certificate appraisals).
+	TrustAnchor string `json:"trust_anchor,omitempty"`
+
+	// BootState is the verified boot state an Android key attestation
+	// claims in its hardware-enforced root of trust.
+	BootState string `json:"boot_state,omitempty"`
+
+	// KeyOrigin is where an Android attested key was created; always
+	// KeyOriginGenerated for a key that affirms.
+	KeyOrigin string `json:"key_origin,omitempty"`
+
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
 }
@@ -278,14 +313,15 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	if err := validateEndorsement(req); err != nil {
+	certPEM, keyPEM, err := canonicalEndorsement(req)
+	if err != nil {
 		return nil, err
 	}
 	endorsement := &Endorsement{
 		Name:           req.Name,
 		Kind:           req.Kind,
-		CertificatePEM: req.CertificatePEM,
-		PublicKeyPEM:   req.PublicKeyPEM,
+		CertificatePEM: certPEM,
+		PublicKeyPEM:   keyPEM,
 		CreatedAt:      a.now().UTC(),
 	}
 	if err := a.store.PutEndorsement(ctx, tenant, endorsement); err != nil {
@@ -296,30 +332,71 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 
 // validateEndorsement checks the kind and that the anchor material parses.
 func validateEndorsement(req *PutEndorsementRequest) error {
+	_, _, err := canonicalEndorsement(req)
+	return err
+}
+
+// canonicalEndorsement validates an endorsement upload and returns the PEM
+// to persist: the validated certificate's or public key's DER, re-encoded,
+// never the caller's bytes. Input with any PEM block beyond the one
+// certificate or key is refused, so no other material is ever stored.
+func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
 	if !endorsementKinds[req.Kind] {
-		return &EndorsementInvalidError{Reason: "kind must be reference-signer or ak-root"}
+		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
-		return &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
+		return nil, nil, &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
 	}
-	if req.Kind == EndorsementAKRoot && !hasCert {
-		return &EndorsementInvalidError{Reason: "an ak-root endorsement is a CA certificate"}
+	if certificateOnlyKinds[req.Kind] && !hasCert {
+		return nil, nil, &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
 	}
 	if hasCert {
-		cert, err := parseCertificatePEM(req.CertificatePEM)
+		der, err := singlePEMBlock(req.CertificatePEM)
 		if err != nil {
-			return &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate: " + err.Error()}
 		}
 		if !cert.IsCA {
-			return &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
+			return nil, nil, &EndorsementInvalidError{Reason: "certificate is not a CA certificate"}
 		}
-		return nil
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), nil, nil
 	}
-	if _, err := parsePublicKeyPEM(req.PublicKeyPEM); err != nil {
-		return &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	der, err := singlePEMBlock(req.PublicKeyPEM)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
 	}
-	return nil
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return nil, nil, &EndorsementInvalidError{Reason: "public key: " + err.Error()}
+	}
+	return nil, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: canonical}), nil
+}
+
+// maxQuotedPCRs is the number of registers in a TPM 2.0 PC Client PCR bank;
+// a quote appraisal refuses any PCR set larger than it or naming an index
+// outside it.
+const maxQuotedPCRs = 24
+
+// singlePEMBlock returns the DER of the one PEM block in data, or data
+// itself when it is not PEM. Any further PEM block or other trailing data
+// after the block is refused.
+func singlePEMBlock(data []byte) ([]byte, error) {
+	block, rest := pem.Decode(data)
+	if block == nil {
+		return data, nil
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("exactly one PEM block is allowed")
+	}
+	return block.Bytes, nil
 }
 
 // ListEndorsements lists the tenant's endorsements, ordered by name. A nil
@@ -332,7 +409,55 @@ func (a *Appraiser) ListEndorsements(ctx context.Context, tenant string, req *Li
 	if err != nil {
 		return nil, err
 	}
-	return &ListEndorsementsResponse{Endorsements: endorsements}, nil
+	listed := make([]*Endorsement, 0, len(endorsements))
+	for _, e := range endorsements {
+		listed = append(listed, publicEndorsement(e))
+	}
+	return &ListEndorsementsResponse{Endorsements: listed}, nil
+}
+
+// publicEndorsement returns a copy of e carrying only re-encoded public
+// material: the one certificate and the one public key appraisal reads. A
+// record written before uploads were canonicalised may hold raw DER or other
+// blocks (a private key or trailing certificates); only the effective object
+// is listed.
+func publicEndorsement(e *Endorsement) *Endorsement {
+	out := *e
+	out.CertificatePEM = effectiveCertificatePEM(e.CertificatePEM)
+	out.PublicKeyPEM = effectivePublicKeyPEM(e.PublicKeyPEM)
+	return &out
+}
+
+// effectiveCertificatePEM re-encodes the one certificate appraisal reads from
+// data under the legacy PEM-or-DER rules (parseCertificatePEM), or returns nil
+// when there is none.
+func effectiveCertificatePEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	cert, err := parseCertificatePEM(data)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// effectivePublicKeyPEM re-encodes the one PKIX public key appraisal reads
+// from data under the legacy PEM-or-DER rules (parsePublicKeyPEM), or returns
+// nil when there is none.
+func effectivePublicKeyPEM(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	pub, err := parsePublicKeyPEM(data)
+	if err != nil {
+		return nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 }
 
 // loadEndorsements reads the tenant's endorsements, optionally of one kind.
@@ -458,6 +583,9 @@ var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
+	if carriesComponents(manifest) {
+		return nil, &ReferenceValuesRejectedError{Reason: reasonComponentsUnsupported}
+	}
 	indices := map[uint32]bool{}
 	for _, hash := range referenceBanks {
 		digests, err := manifest.PCRDigests(hash)
@@ -487,6 +615,22 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 		StoredAt:    storedAt,
 		SignedCoRIM: signed,
 	}, nil
+}
+
+// reasonComponentsUnsupported is the reason a CoRIM carrying component
+// measurements is refused: quote appraisal compares final PCR values and
+// does not replay component events, so the components would go unchecked.
+const reasonComponentsUnsupported = "the CoRIM carries component measurements, which quote appraisal does not replay"
+
+// carriesComponents reports whether the manifest holds any component
+// measurement (a reference value whose environment carries an index).
+func carriesComponents(manifest *refvalue.Manifest) bool {
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Index != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // GetReferenceValues returns the tenant's stored reference values, with the
@@ -547,6 +691,15 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 	result.Checks = append(result.Checks, akCheck)
 
+	// Bound the caller's PCR set before it is copied or rendered into any
+	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
+	// An invalid set is a forged quote: the checks already run keep their
+	// verdicts in the result.
+	if reason := invalidPCRSet(req.PCRs); reason != "" {
+		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
+		finishVerdict(result)
+		return result, nil, nil
+	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
 		proven[int(idx)] = value
@@ -577,6 +730,28 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	}
 	result.Checks = append(result.Checks, baseline)
 
+	finishVerdict(result)
+	return result, divergences, nil
+}
+
+// invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
+// registers than a bank holds, or an index outside it), or "" when it can.
+// The reason is bounded: it names at most one index.
+func invalidPCRSet(pcrs map[uint32][]byte) string {
+	if len(pcrs) > maxQuotedPCRs {
+		return fmt.Sprintf("%d PCR values exceed the %d a TPM bank holds", len(pcrs), maxQuotedPCRs)
+	}
+	for idx := range pcrs {
+		if idx >= maxQuotedPCRs {
+			return fmt.Sprintf("PCR index %d is outside the bank [0,%d]", idx, maxQuotedPCRs-1)
+		}
+	}
+	return ""
+}
+
+// finishVerdict sets Verified and CryptographicFailure from the checks: the
+// result is verified only when no check is forged or absent.
+func finishVerdict(result *AttestationResult) {
 	result.Verified = true
 	for _, check := range result.Checks {
 		switch check.Outcome {
@@ -587,7 +762,6 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			result.Verified = false
 		}
 	}
-	return result, divergences, nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
@@ -681,7 +855,7 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		var rejected *ReferenceValuesRejectedError
 		if errors.As(err, &rejected) {
-			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejected.Reason), nil, nil
+			return absentCheck(AppraisalCheckBaseline, "reference values are no longer endorsed: "+rejectionReason(rejected)), nil, nil
 		}
 		return AppraisalCheck{}, nil, err
 	}
@@ -695,6 +869,12 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	bankHash, err := tpm2.TPMIAlgHash(quote.Bank).Hash()
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, nil
+	}
+	// Quote appraisal compares final PCR values only. A record stored before
+	// component measurements were refused at upload is never a passing
+	// baseline: its components would go unchecked.
+	if carriesComponents(manifest) {
+		return absentCheck(AppraisalCheckBaseline, reasonComponentsUnsupported), nil, nil
 	}
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {
