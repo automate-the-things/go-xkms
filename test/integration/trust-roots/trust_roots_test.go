@@ -273,8 +273,8 @@ func TestTrustRoots_RemoveHoldsAcrossRestart(t *testing.T) {
 
 	configured := newRoot(t, "Configured Root")
 	configuredLeaf := configured.leaf(t, "Configured Leaf")
-	configOpts := &truststore.AddCertificateOptions{Purpose: truststore.PurposeIDevIDIssuer, Source: truststore.SourceConfig}
-	require.NoError(t, n.store.Add(ctx, configured.cert, configOpts))
+	configRoots := []truststore.ConfigRoot{{Cert: configured.cert, Purpose: truststore.PurposeIDevIDIssuer}}
+	require.NoError(t, n.store.SeedConfig(ctx, configRoots))
 
 	for _, cert := range []*x509.Certificate{operator.cert, configured.cert} {
 		require.NoError(t, n.svc.TrustRootRemove(ctx, &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(cert)}))
@@ -296,8 +296,7 @@ func TestTrustRoots_RemoveHoldsAcrossRestart(t *testing.T) {
 	n.stop()
 	restarted := startNode(t, dir)
 	// The restarted server imports its attestation configuration again.
-	err := restarted.store.Add(ctx, configured.cert, configOpts)
-	require.ErrorIs(t, err, truststore.ErrCertificateExists, "the removal's tombstone refuses the config import")
+	require.NoError(t, restarted.store.SeedConfig(ctx, configRoots), "the removal's tombstone refuses the config import")
 	check(restarted, "after the restart")
 }
 

@@ -88,84 +88,165 @@ func (s *DAOStore) Add(ctx context.Context, cert *x509.Certificate, opts *AddCer
 		if opts.Purpose != "" {
 			purpose = opts.Purpose
 		}
+		// Source is provenance only: it never selects how a tombstone is
+		// handled (startup seeding is SeedConfig).
 		source = opts.Source
 	}
 	if !IsValidPurpose(purpose) {
 		return ErrInvalidPurpose
 	}
 
-	fp := Fingerprint(cert)
-	existing, err := s.dao.Get(ctx, s.computeID(fp))
+	entity := newTrustCertEntity(cert, purpose, source)
+	entity.SetEntityID(s.computeID(entity.Fingerprint))
+
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		existing, err := s.dao.Get(ctx, entity.EntityID())
+		switch {
+		case qrdbsdk.IsDAONotFound(err):
+			stored, err := s.dao.SaveIfAbsent(ctx, entity)
+			if err != nil {
+				return err
+			}
+			if stored {
+				return nil
+			}
+			// Another writer created the record since the read: re-read it.
+			continue
+		case err != nil:
+			return err
+		case !isTombstone(existing):
+			return ErrCertificateExists
+		}
+
+		// An operator adding back a removed root restores it. A removed
+		// config root stays a config root: removing it again leaves a
+		// tombstone. The restore swaps against the tombstone read, so a
+		// concurrent import or removal that wrote first wins and this one
+		// re-reads.
+		next := *entity
+		next.ConfigSeeded = existing.ConfigSeeded
+		swapped, err := s.dao.CompareAndSwap(ctx, existing, &next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return ErrStoreConflict
+}
+
+// newTrustCertEntity builds the stored record of cert (its ID unset).
+func newTrustCertEntity(cert *x509.Certificate, purpose CertPurpose, source string) *TrustCertEntity {
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: pemBlockType, Bytes: cert.Raw})
+	return &TrustCertEntity{
+		Fingerprint: Fingerprint(cert),
+		Purpose:     string(purpose),
+		Subject:     cert.Subject.String(),
+		Issuer:      cert.Issuer.String(),
+		Algorithm:   algorithmName(cert.PublicKeyAlgorithm),
+		NotBefore:   cert.NotBefore,
+		NotAfter:    cert.NotAfter,
+		PEM:         string(pemBytes),
+		Source:      source,
+		AddedAt:     time.Now().UTC(),
+	}
+}
+
+// ConfigRoot is one root the attestation config file lists, with the
+// purpose its format anchors.
+type ConfigRoot struct {
+	Cert    *x509.Certificate
+	Purpose CertPurpose
+}
+
+// SeedConfig imports the attestation config file's roots at startup. It is
+// distinct from Add: a root the store holds is left as stored (its current
+// purpose, a quarantine included, wins) and only marked as a config root;
+// a removed config root's tombstone refuses the seed, so the removal
+// persists across restarts. Every root is validated before any write, and
+// a write that fails rolls back the records this call created, so a
+// rejected seed publishes nothing new to the other nodes.
+func (s *DAOStore) SeedConfig(ctx context.Context, roots []ConfigRoot) error {
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	for _, root := range roots {
+		if root.Cert == nil {
+			return ErrInvalidCertificate
+		}
+		if !IsAnchorPurpose(root.Purpose) {
+			return ErrNotAnchorPurpose
+		}
+	}
+	var created []*TrustCertEntity
+	for _, root := range roots {
+		entity, err := s.seedConfigRoot(ctx, root.Cert, root.Purpose)
+		if err != nil && !errors.Is(err, ErrCertificateExists) {
+			s.rollbackSeed(created)
+			return err
+		}
+		if entity != nil {
+			created = append(created, entity)
+		}
+	}
+	return nil
+}
+
+// rollbackSeed removes the records a failed SeedConfig created, each only
+// while it is still exactly what the seed wrote.
+func (s *DAOStore) rollbackSeed(created []*TrustCertEntity) {
+	ctx := context.Background()
+	for _, entity := range created {
+		_, _ = s.dao.DeleteIfMatch(ctx, entity)
+	}
+}
+
+// seedConfigRoot seeds one config root, returning the record when this call
+// created it. ErrCertificateExists reports a root already stored or removed.
+func (s *DAOStore) seedConfigRoot(ctx context.Context, cert *x509.Certificate, purpose CertPurpose) (*TrustCertEntity, error) {
+	entity := newTrustCertEntity(cert, purpose, SourceConfig)
+	entity.ConfigSeeded = true
+	entity.SetEntityID(s.computeID(entity.Fingerprint))
+
+	existing, err := s.dao.Get(ctx, entity.EntityID())
 	switch {
 	case err == nil:
-		if !isTombstone(existing) {
-			// The config file lists a root the store already holds:
-			// record that, so removing it leaves a tombstone.
-			if source == SourceConfig && !existing.ConfigSeeded {
-				if err := s.markConfigSeeded(ctx, existing); err != nil {
-					return err
-				}
+		// A removed config root's tombstone refuses the seed (the removal
+		// persists). A live root keeps its record; it is recorded as a
+		// config root, so removing it leaves a tombstone.
+		if !isTombstone(existing) && !existing.ConfigSeeded {
+			if err := s.markConfigSeeded(ctx, existing); err != nil {
+				return nil, err
 			}
-			return ErrCertificateExists
 		}
-		// A removed config root's tombstone refuses the config import
-		// (the removal persists) but not an operator's add.
-		if source == SourceConfig {
-			return ErrCertificateExists
-		}
+		return nil, ErrCertificateExists
 	case !qrdbsdk.IsDAONotFound(err):
-		return err
+		return nil, err
 	}
 
-	// An operator adding back a removed config root keeps it a config
-	// root: removing it again leaves a tombstone.
-	configSeeded := source == SourceConfig || (err == nil && existing.ConfigSeeded)
-
-	block := &pem.Block{
-		Type:  pemBlockType,
-		Bytes: cert.Raw,
-	}
-	pemBytes := pem.EncodeToMemory(block)
-
-	now := time.Now().UTC()
-
-	entity := &TrustCertEntity{
-		Fingerprint:  fp,
-		Purpose:      string(purpose),
-		Subject:      cert.Subject.String(),
-		Issuer:       cert.Issuer.String(),
-		Algorithm:    algorithmName(cert.PublicKeyAlgorithm),
-		NotBefore:    cert.NotBefore,
-		NotAfter:     cert.NotAfter,
-		PEM:          string(pemBytes),
-		Source:       source,
-		AddedAt:      now,
-		ConfigSeeded: configSeeded,
-	}
-	entity.SetEntityID(s.computeID(fp))
-
-	if source != SourceConfig || err == nil {
-		return s.dao.Save(ctx, entity)
-	}
-	// Config seeding of a missing root never replaces a record written since the read.
+	// Seeding a missing root never replaces a record written since the read.
 	stored, err := s.dao.SaveIfAbsent(ctx, entity)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if stored {
-		return nil
+		return entity, nil
 	}
 	current, err := s.dao.Get(ctx, entity.EntityID())
 	switch {
 	case qrdbsdk.IsDAONotFound(err):
 	case err != nil:
-		return err
+		return nil, err
 	case !isTombstone(current) && !current.ConfigSeeded:
 		if err := s.markConfigSeeded(ctx, current); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return ErrCertificateExists
+	return nil, ErrCertificateExists
 }
 
 // ImportPEM adds every certificate of a PEM bundle with opts (see Add),
@@ -182,6 +263,10 @@ const maxConfigSeedAttempts = 16
 // ErrConfigSeedConflict reports that markConfigSeeded lost every swap of
 // its bounded retries.
 var ErrConfigSeedConflict = errors.New("truststore: config seed lost every compare-and-swap")
+
+// ErrStoreConflict reports an import or purpose change that lost every
+// compare-and-swap to concurrent writers; the stored record is the winners'.
+var ErrStoreConflict = errors.New("truststore: write lost every compare-and-swap")
 
 // markConfigSeeded records that the config file lists a root the store
 // already holds. It swaps only the record it read: a quarantine or delete
@@ -242,21 +327,34 @@ func (s *DAOStore) SetPurpose(ctx context.Context, fingerprint string, purpose C
 		return nil, ErrInvalidPurpose
 	}
 
-	entity, err := s.dao.Get(ctx, s.computeID(fingerprint))
-	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+	id := s.computeID(fingerprint)
+	for attempt := 0; attempt < maxConfigSeedAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entity, err := s.dao.Get(ctx, id)
+		if err != nil {
+			if qrdbsdk.IsDAONotFound(err) {
+				return nil, ErrCertificateNotFound
+			}
+			return nil, err
+		}
+		if isTombstone(entity) {
 			return nil, ErrCertificateNotFound
 		}
-		return nil, err
+		// The change swaps against the record that passed the check: a
+		// removal written since the read wins, and the next read reports it.
+		next := *entity
+		next.Purpose = string(purpose)
+		swapped, err := s.dao.CompareAndSwap(ctx, entity, &next)
+		if err != nil {
+			return nil, err
+		}
+		if swapped {
+			return entityToMetadata(&next), nil
+		}
 	}
-	if isTombstone(entity) {
-		return nil, ErrCertificateNotFound
-	}
-	entity.Purpose = string(purpose)
-	if err := s.dao.Save(ctx, entity); err != nil {
-		return nil, err
-	}
-	return entityToMetadata(entity), nil
+	return nil, ErrStoreConflict
 }
 
 // Anchors returns the certificates of purpose for use as verification
@@ -410,22 +508,49 @@ func (s *DAOStore) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.P
 	if s.closed.Load() {
 		return qrdbsdk.PageResult[*TrustCertEntity]{}, ErrStoreClosed
 	}
-	result, err := s.dao.Page(ctx, query)
-	if err != nil {
-		return result, err
+	if query.Page < 1 {
+		query.Page = 1
 	}
-	live := result.Entities[:0]
-	for _, entity := range result.Entities {
-		if !isTombstone(entity) {
-			live = append(live, entity)
+	if query.PageSize <= 0 {
+		query.PageSize = defaultPageSize
+	}
+
+	// Paginate the live records: a removed root's tombstone is neither on
+	// a page nor in Total, so a page is empty only past the last live root.
+	scan := qrdbsdk.PageQuery{Page: 1, PageSize: 1000, SortOrder: query.SortOrder, SortField: query.SortField}
+	var live []*TrustCertEntity
+	err := s.dao.ForEachPage(ctx, scan, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if !isTombstone(entity) {
+				live = append(live, entity)
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return qrdbsdk.PageResult[*TrustCertEntity]{}, err
 	}
-	result.Entities = live
+
+	result := qrdbsdk.PageResult[*TrustCertEntity]{
+		Page:     query.Page,
+		PageSize: query.PageSize,
+		Total:    len(live),
+		Entities: []*TrustCertEntity{},
+	}
+	start := (query.Page - 1) * query.PageSize
+	if start < len(live) {
+		end := min(start+query.PageSize, len(live))
+		result.Entities = live[start:end]
+		result.HasMore = end < len(live)
+	}
 	return result, nil
 }
 
 // SourceConfig marks a root imported from the attestation config file.
 const SourceConfig = "config"
+
+// defaultPageSize is Page's size when the query names none.
+const defaultPageSize = 50
 
 // isTombstone reports whether entity is a removed config root's tombstone:
 // no purpose and no PEM, so no read returns it and nothing anchors on it; it

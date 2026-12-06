@@ -257,7 +257,7 @@ func TestDAOStore_ConfigSeed_ConcurrentWithdrawalSurvives(t *testing.T) {
 				GenericDAO: seeder.dao,
 				withdraw:   func() { tc.withdraw(t, other, fp) },
 			}
-			err = seeder.Add(ctx, cert, &AddCertificateOptions{Purpose: PurposeIDevIDIssuer, Source: SourceConfig})
+			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
 			require.ErrorIs(t, err, ErrCertificateExists)
 
 			tc.check(t, other, fp)
@@ -267,7 +267,7 @@ func TestDAOStore_ConfigSeed_ConcurrentWithdrawalSurvives(t *testing.T) {
 
 			// A later rebuild runs the config import again (the DAO
 			// wrapper is spent): the withdrawal still holds.
-			err = seeder.Add(ctx, cert, &AddCertificateOptions{Purpose: PurposeIDevIDIssuer, Source: SourceConfig})
+			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
 			require.ErrorIs(t, err, ErrCertificateExists)
 			tc.check(t, other, fp)
 			anchors, err = other.Anchors(ctx, PurposeIDevIDIssuer)
@@ -322,16 +322,15 @@ func TestDAOStore_ConfigSeed_MissingRootRaceKeepsWithdrawal(t *testing.T) {
 
 			cert := generateTestCert(t, "Config CA")
 			fp := Fingerprint(cert)
-			configOpts := &AddCertificateOptions{Purpose: PurposeIDevIDIssuer, Source: SourceConfig}
 
 			seeder.dao = &withdrawAfterGetDAO{
 				GenericDAO: seeder.dao,
 				withdraw: func() {
-					require.NoError(t, other.Add(ctx, cert, configOpts))
+					require.NoError(t, seedErr(other.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer)))
 					tc.withdraw(t, other, fp)
 				},
 			}
-			err = seeder.Add(ctx, cert, configOpts)
+			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
 			require.ErrorIs(t, err, ErrCertificateExists)
 
 			tc.check(t, other, fp)
