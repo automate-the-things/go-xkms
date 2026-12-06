@@ -58,6 +58,7 @@ func TestGetKey_ConfinedToTheCallersTenant(t *testing.T) {
 func TestDeleteKey_ConfinedToTheCallersTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "acme", "acme-key")
+	withKeyPolicyStore(t, svc)
 
 	err := svc.DeleteKey(identityCtx("globex"), "software", "acme-key")
 	require.Error(t, err)
@@ -66,6 +67,7 @@ func TestDeleteKey_ConfinedToTheCallersTenant(t *testing.T) {
 		"acme's key must survive another tenant's delete")
 
 	require.NoError(t, svc.DeleteKey(identityCtx("acme"), "software", "acme-key"))
+	purgeDeletedKeys(t, svc)
 	assert.False(t, tenantSeesKey(t, svc, "acme", "acme-key"))
 }
 

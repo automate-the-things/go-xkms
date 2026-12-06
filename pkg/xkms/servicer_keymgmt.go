@@ -53,6 +53,8 @@ var keyStatusOf = map[keypolicy.Status]transport.KeyStatus{
 	keypolicy.StatusEnabled:  transport.KeyStatusEnabled,
 	keypolicy.StatusDisabled: transport.KeyStatusDisabled,
 	keypolicy.StatusRevoked:  transport.KeyStatusCompromised,
+
+	keypolicy.StatusPendingDeletion: transport.KeyStatusPendingDeletion,
 }
 
 // settableKeyStatus maps the statuses UpdateKeyStatus sets on a key to the
@@ -214,8 +216,8 @@ func (s *XKMSService) UpdateKeyStatus(ctx context.Context, req *transport.Update
 		return nil, err
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
-		if rec.Status == keypolicy.StatusRevoked {
-			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(keypolicy.StatusRevoked), To: string(req.Status)}
+		if rec.Status == keypolicy.StatusRevoked || rec.Status == keypolicy.StatusPendingDeletion {
+			return &KeyStatusTransitionError{KeyID: k.keyID, From: string(rec.Status), To: string(req.Status)}
 		}
 		rec.Status = status
 		return nil
@@ -838,6 +840,7 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		CreatedAt:      rec.CreatedAt,
 		UpdatedAt:      rec.UpdatedAt,
 		LastUsedAt:     rec.LastUsedAt,
+		DeletionDate:   rec.DeletionDate,
 		RotationPolicy: rotationPolicyOf(rec.Rotation),
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,

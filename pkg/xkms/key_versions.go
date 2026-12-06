@@ -280,6 +280,17 @@ func (s *XKMSService) resolveKeyIn(ctx context.Context, op, backendName, tenantI
 	return s.resolveKey(ctx, b, resolvedName, keyID)
 }
 
+// resolveKeyInTenant resolves keyID among tenantID's own keys only, even on
+// the system tenant's unscoped view of the backend.
+func (s *XKMSService) resolveKeyInTenant(ctx context.Context, backendName, tenantID, keyID string) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	only := recordTenant(tenantID)
+	return s.resolveKeyOf(ctx, b, resolvedName, keyID, only)
+}
+
 // attrsOf returns the backend key of version n, which the record holds.
 func (k *versionedKey) attrsOf(n uint32) (keyVersion, error) {
 	attrs, ok := k.present[n]
@@ -660,10 +671,9 @@ func (s *XKMSService) tpmPolicyOf(ctx context.Context, cur *types.KeyAttributes)
 // versions with no record, which resolve as an unrotated key and are all
 // deleted again by a retry; the other order could leave a record naming keys
 // that no longer exist, which a new key of the same ID would inherit.
-func (s *XKMSService) deleteAllVersions(ctx context.Context, k *versionedKey) error {
+// deleteVersionsLocked is deleteAllVersions for a caller holding k's version lock.
+func (s *XKMSService) deleteVersionsLocked(ctx context.Context, k *versionedKey) error {
 	if store := s.keyVersions.load(); store != nil {
-		unlock := store.Lock(k.tenant, k.backendName, k.keyID)
-		defer unlock()
 		if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
 			return err
 		}

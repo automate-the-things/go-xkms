@@ -59,6 +59,8 @@ const (
 	KeystoreService_GetPublicKey_FullMethodName                 = "/xkms.v1.KeystoreService/GetPublicKey"
 	KeystoreService_RevokeKey_FullMethodName                    = "/xkms.v1.KeystoreService/RevokeKey"
 	KeystoreService_UpdateKeyStatus_FullMethodName              = "/xkms.v1.KeystoreService/UpdateKeyStatus"
+	KeystoreService_ScheduleKeyDeletion_FullMethodName          = "/xkms.v1.KeystoreService/ScheduleKeyDeletion"
+	KeystoreService_CancelKeyDeletion_FullMethodName            = "/xkms.v1.KeystoreService/CancelKeyDeletion"
 	KeystoreService_GetKeyMetadata_FullMethodName               = "/xkms.v1.KeystoreService/GetKeyMetadata"
 	KeystoreService_UpdateKeyMetadata_FullMethodName            = "/xkms.v1.KeystoreService/UpdateKeyMetadata"
 	KeystoreService_SetKeyPolicy_FullMethodName                 = "/xkms.v1.KeystoreService/SetKeyPolicy"
@@ -340,6 +342,12 @@ type KeystoreServiceClient interface {
 	RevokeKey(ctx context.Context, in *RevokeKeyRequest, opts ...grpc.CallOption) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(ctx context.Context, in *UpdateKeyStatusRequest, opts ...grpc.CallOption) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(ctx context.Context, in *GetKeyMetadataRequest, opts ...grpc.CallOption) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -1121,6 +1129,26 @@ func (c *keystoreServiceClient) UpdateKeyStatus(ctx context.Context, in *UpdateK
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateKeyStatusResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_UpdateKeyStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ScheduleKeyDeletion(ctx context.Context, in *ScheduleKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ScheduleKeyDeletion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CancelKeyDeletion(ctx context.Context, in *CancelKeyDeletionRequest, opts ...grpc.CallOption) (*KeyDeletionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KeyDeletionResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_CancelKeyDeletion_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3044,6 +3072,12 @@ type KeystoreServiceServer interface {
 	RevokeKey(context.Context, *RevokeKeyRequest) (*RevokeKeyResponse, error)
 	// UpdateKeyStatus enables or disables a key or key version.
 	UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+	// ScheduleKeyDeletion puts a key in pending deletion until its deletion
+	// date.
+	ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error)
+	// CancelKeyDeletion takes a key out of pending deletion and restores its
+	// earlier state.
+	CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error)
 	// GetKeyMetadata retrieves metadata for a key without exposing key material.
 	GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error)
 	// UpdateKeyMetadata updates mutable metadata fields for a key.
@@ -3578,6 +3612,12 @@ func (UnimplementedKeystoreServiceServer) RevokeKey(context.Context, *RevokeKeyR
 }
 func (UnimplementedKeystoreServiceServer) UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateKeyStatus not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScheduleKeyDeletion not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CancelKeyDeletion(context.Context, *CancelKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelKeyDeletion not implemented")
 }
 func (UnimplementedKeystoreServiceServer) GetKeyMetadata(context.Context, *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetKeyMetadata not implemented")
@@ -4790,6 +4830,42 @@ func _KeystoreService_UpdateKeyStatus_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).UpdateKeyStatus(ctx, req.(*UpdateKeyStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ScheduleKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScheduleKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ScheduleKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ScheduleKeyDeletion(ctx, req.(*ScheduleKeyDeletionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CancelKeyDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelKeyDeletionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CancelKeyDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CancelKeyDeletion(ctx, req.(*CancelKeyDeletionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8220,6 +8296,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateKeyStatus",
 			Handler:    _KeystoreService_UpdateKeyStatus_Handler,
+		},
+		{
+			MethodName: "ScheduleKeyDeletion",
+			Handler:    _KeystoreService_ScheduleKeyDeletion_Handler,
+		},
+		{
+			MethodName: "CancelKeyDeletion",
+			Handler:    _KeystoreService_CancelKeyDeletion_Handler,
 		},
 		{
 			MethodName: "GetKeyMetadata",

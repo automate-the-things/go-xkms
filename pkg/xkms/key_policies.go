@@ -222,19 +222,3 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 	}
 	return rec, nil
 }
-
-// deletePolicyRecord removes k's record once its backend keys are deleted,
-// so a key created again under the same tenant, backend and ID starts with
-// no metadata, restrictions, counters or status of its own predecessor. It
-// runs after the keys are gone: a failure before it leaves the key with its
-// restrictions (a revoked key stays revoked while its material exists),
-// never key material without them.
-func (s *XKMSService) deletePolicyRecord(ctx context.Context, k *versionedKey) error {
-	store := s.keyPolicies.load()
-	if store == nil {
-		return nil
-	}
-	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
-	defer unlock()
-	return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
-}

@@ -304,8 +304,10 @@ func TestDeleteKey_Success(t *testing.T) {
 	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "delete-me", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
 
+	withKeyPolicyStore(t, svc)
 	err = svc.DeleteKey(context.Background(), "software", "delete-me")
 	require.NoError(t, err)
+	purgeDeletedKeys(t, svc)
 
 	// Verify it's gone
 	_, err = software.GetKey(context.Background(), &types.KeyAttributes{CN: "delete-me"})
