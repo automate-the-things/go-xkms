@@ -246,6 +246,28 @@ func TestSeal_DefaultSealingKeyIsPerTenant(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestBackendTest_OmittedTenantProbesTheCallersSealingKey: BackendTest
+// resolves an omitted TenantID to the caller's own tenant, as Seal does, so a
+// tenant caller probes its own default sealing key and never the system's.
+func TestBackendTest_OmittedTenantProbesTheCallersSealingKey(t *testing.T) {
+	svc := setupDeriveService(t)
+	acme := identityCtx("acme")
+
+	_, err := svc.Seal(acme, &transport.SealRequest{Backend: "software", Data: []byte("acme's secret")})
+	require.NoError(t, err)
+
+	resp, err := svc.BackendTest(acme, &transport.BackendRequest{Backend: "software"})
+	require.NoError(t, err, "acme's own default sealing key exists")
+	assert.True(t, resp.Success, resp.Message)
+
+	// With a system default sealing key present, a tenant without one of its
+	// own is told so; the probe does not fall back to the system's key.
+	sealAs(t, svc, "", "", []byte("platform secret"))
+	_, err = svc.BackendTest(identityCtx("globex"), &transport.BackendRequest{Backend: "software"})
+	var unsupported *BackendTestUnsupportedError
+	require.ErrorAs(t, err, &unsupported, "globex has no default sealing key; the system's is not probed")
+}
+
 func TestSeal_NamedKeyResolvesWithinTheCallersTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeTenantECDSAKey(t, svc, "acme", "vault-key")

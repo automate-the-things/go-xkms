@@ -62,8 +62,10 @@ func publicLiteralsCallerProblems(wf digestWorkflow) (problems []string, callers
 // #2203 Makefile:4066, lane-verify hy1082i).
 func TestCIPublicLiteralsCallersPassThePatternInput(t *testing.T) {
 	problems, callers := publicLiteralsCallerProblems(readDigestWorkflow(t))
-	if callers < 3 {
-		t.Fatalf("ci.yml has %d steps running check-public-literals or make lint-gates, want at least 3", callers)
+	// v1.80: lint no longer runs check-public-literals; the callers are the
+	// Lint Gates job's two make lint-gates steps (toolchain image, native).
+	if callers < 2 {
+		t.Fatalf("ci.yml has %d steps running check-public-literals or make lint-gates, want at least 2", callers)
 	}
 	for _, p := range problems {
 		t.Error(p)
