@@ -100,13 +100,6 @@ func newTestGate() (*admin.PermissionGate, *qrdbRoleRBAC) {
 	return admin.NewPermissionGate(auth.NewAuthorizer(client), testLogger()), client
 }
 
-// wantRequested is the exact sequence of permissions the gate asks the
-// authorizer for: exactly the declared permission, for every resource,
-// role mutations included (docs/SPEC.md: no checks beside go-qrdb's RBAC).
-func wantRequested(resource, action string) []string {
-	return []string{resource + ":" + action}
-}
-
 // okHandler records that the handler ran.
 func okHandler(ran *bool) grpc.UnaryHandler {
 	return func(ctx context.Context, req interface{}) (interface{}, error) {
@@ -223,8 +216,8 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_GetEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListEABs_FullMethodName, auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_CreateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_UpdateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_CreateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{adminv1.AdminService_UpdateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{adminv1.AdminService_DeleteTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{adminv1.AdminService_GetTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenantRoles_FullMethodName, auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
@@ -264,7 +257,7 @@ func TestUnaryAuthorizationInterceptor_RequestsExactPermission(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.True(t, ran)
-			assert.Equal(t, wantRequested(tc.resource, tc.action), client.requested)
+			assert.Equal(t, []string{tc.resource + ":" + tc.action}, client.requested)
 		})
 	}
 }
@@ -491,9 +484,10 @@ func TestUnaryAuthorizationInterceptor_HandlerErrorPropagates(t *testing.T) {
 // canonical admin role reaches the ACME admin gRPC methods an Admin should
 // reach, and revoking that role removes access.
 func TestUnaryAuthorizationInterceptor_QRDBAdminReachesGRPCSurface(t *testing.T) {
-	// go-qrdb v0.58.5 grants Admin roles:create and roles:update but not
-	// roles:delete, so role deletion stays with the Security Officer.
+	// SO-exclusive role mutation stays with the Security Officer.
 	soOnly := map[string]bool{
+		adminv1.AdminService_CreateTenantRole_FullMethodName: true,
+		adminv1.AdminService_UpdateTenantRole_FullMethodName: true,
 		adminv1.AdminService_DeleteTenantRole_FullMethodName: true,
 	}
 

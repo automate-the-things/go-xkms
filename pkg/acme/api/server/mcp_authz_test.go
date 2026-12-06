@@ -89,9 +89,9 @@ var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.deleteEAB", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"admin.listEABs", auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
-	{"admin.createRole", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"admin.createRole", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{"admin.getRole", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"admin.updateRole", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"admin.updateRole", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{"admin.deleteRole", auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{"admin.listRoles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 
@@ -131,7 +131,7 @@ func TestAuthorizeMCPMethod_RequestsExactPermission(t *testing.T) {
 			})
 
 			require.NoError(t, s.authorizeMCPMethod(ctx, tc.method))
-			assert.Equal(t, wantRequested(tc.resource, tc.action), client.requested)
+			assert.Equal(t, []string{tc.resource + ":" + tc.action}, client.requested)
 		})
 	}
 }
