@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -69,7 +70,7 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 
 // Compile-time check: the module declares its MCP tool permissions into the
 // unified server's single MCP authorization path.
-var _ qrdbsdk.ModuleMCPToolPermissioner = (*Module)(nil)
+var _ qrdbserver.ModuleMCPToolPermissioner = (*Module)(nil)
 
 // MCPToolPermissions declares every module tool's permission for the
 // unified server's MCP tool registry: permission-mapped methods carry their
@@ -99,8 +100,9 @@ func (m *Module) mcpToolHandler(spec xkmsmcp.MethodSpec) mcpserver.ToolHandlerFu
 			return mcpgo.NewToolResultError(
 				"xkms mcp surface is not yet available (server still composing)"), nil
 		}
-		// An MCP-first request composes the host's key-use sink as the
-		// gRPC and REST surfaces do, before any key use runs.
+		// An MCP-first request composes the host's authorizer, audit sink
+		// and key-use sink as the gRPC and REST surfaces do, before any
+		// call runs.
 		m.composeHostStores()
 
 		paramsJSON := mcpgo.ParseString(req, "params_json", "")
