@@ -122,6 +122,7 @@ type App struct {
 	sealService              *services.SealService
 	passwordProtectionSvc    *services.PasswordProtectionService
 	tpmPolicyService         *services.TPMPolicyService
+	acmeService              *services.ACMEService
 	autoUnsealService        *services.AutoUnsealService
 	barrierAutoUnsealService *services.BarrierAutoUnsealService
 	oidcService              *services.OIDCService
@@ -1799,6 +1800,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// ensureLocalTPMPolicies once the TPM and data directory are known), or
 	// on the connected server.
 	tpmPolicySvc := services.NewTPMPolicyService()
+	acmeSvc := services.NewACMEService()
 
 	// Create auto-unseal service (LUKS volumes).
 	autoUnsealSvc := services.NewAutoUnsealService(sealSvc, storageSvc)
@@ -2009,6 +2011,7 @@ func NewApp(cfg *GUIConfig) *App {
 		sealService:              sealSvc,
 		passwordProtectionSvc:    ppSvc,
 		tpmPolicyService:         tpmPolicySvc,
+		acmeService:              acmeSvc,
 		autoUnsealService:        autoUnsealSvc,
 		barrierAutoUnsealService: barrierAutoUnsealSvc,
 		oidcService:              oidcSvc,
@@ -2063,6 +2066,15 @@ func NewApp(cfg *GUIConfig) *App {
 	a.tpmAccessor = tpmAccessor
 	tpmSvc.SetTPMAccessor(tpmAccessor)
 	sealSvc.SetTPMAccessor(tpmAccessor)
+	acmeSvc.SetTPMSource(services.NewACMETPMSource(tpmAccessor, func() xkmssdk.TPMKeyBackend {
+		a.tpmMu.Lock()
+		factory := a.tpmStorageFactory
+		a.tpmMu.Unlock()
+		if factory == nil {
+			return nil
+		}
+		return factory.KeyBackend()
+	}))
 
 	// Apply persisted sealer backend selection (overrides auto-select).
 	if cfg.SealerBackend != "" {
@@ -2596,6 +2608,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	}
 	if factory != nil {
 		tpmParams.Backend = factory.KeyBackend()
+		tpmParams.CertStore = xkmssdk.NewTPMBlobCertStore(a.log, factory.KeyBackend())
 	}
 
 	tpm, err := a.newTPM(tpmParams)
@@ -2617,6 +2630,11 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 			}
 		}
 		return nil
+	}
+	// A TPM the CLI provisioned holds its IAK under the CLI's handle.
+	// A failed probe keeps the configured handle rather than another key.
+	if _, err := xkmssdk.ResolveIAKHandle(tpm, tpmParams.Config); err != nil {
+		a.log.Warn("could not probe the TPM's IAK handle; keeping the configured one", "error", err)
 	}
 
 	// Attach the Platform Key Store so the Platform SRK is visible, through
@@ -2804,6 +2822,7 @@ func (a *App) Run() error {
 		a.pkcs11Service,
 		a.passwordProtectionSvc,
 		a.tpmPolicyService,
+		a.acmeService,
 		a.autoUnsealService,
 		a.oidcService,
 		a.oidcServerService,
@@ -2909,6 +2928,7 @@ func (a *App) startup(ctx context.Context) {
 	a.pkcs11Service.SetContext(ctx)
 	a.passwordProtectionSvc.SetContext(ctx)
 	a.tpmPolicyService.SetContext(ctx)
+	a.acmeService.SetContext(ctx)
 	a.autoUnsealService.SetContext(ctx)
 	a.oidcService.SetContext(ctx)
 	a.oidcServerService.SetContext(ctx)
@@ -3957,15 +3977,20 @@ func detectEKHandle(log *slog.Logger, device string) uint32 {
 // configured. Falls back to DefaultConfig if no config file is found; a file
 // that cannot be read or parsed is refused with ErrConfigLoad.
 func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
-	cfg := xkmssdk.DefaultTPMConfig
+	return loadTPMConfigFrom(logger, config.ConfigPath(), xkmssdk.DefaultTPMConfig)
+}
 
-	configPath := config.ConfigPath()
+// loadTPMConfigFrom merges the "tpm" section of the config file at
+// configPath over base; a missing file yields base.
+func loadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
+	cfg := base
+
 	if _, err := os.Stat(configPath); err != nil {
 		logger.Debug("no config file found, using TPM defaults", "path", configPath)
 		return cfg, nil
 	}
 
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath) // #nosec G304 -- operator-selected config file
 	if err != nil {
 		return cfg, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
 	}
@@ -3983,6 +4008,20 @@ func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 	merged := mergeTPMConfig(cfg, fileConfig.TPM)
 	logger.Info("loaded TPM config from file", "path", configPath)
 	return merged, nil
+}
+
+// LoadTPMConfig is the TPM configuration the GUI opens the TPM with:
+// xkmssdk.DefaultTPMConfig merged with the "tpm" section of the unified
+// config file. The CLI reads it so both use the same device identity.
+func LoadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
+	return loadTPMConfig(logger)
+}
+
+// LoadTPMConfigFrom merges the "tpm" section of an explicit config file over
+// base, so a front end that resolved --config or a portable home reads the
+// same file and keeps its own defaults for settings the file leaves out.
+func LoadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
+	return loadTPMConfigFrom(logger, configPath, base)
 }
 
 // isYubiKeyLibrary returns true if the library path points to a YubiKey
