@@ -38,7 +38,7 @@ func TestTemplateTrioV170(t *testing.T) {
 		{"automerge.yml", "# automerge v13.7: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.15.2 ", nil},
+		{"code-review.yml", "# code-review-template: v5.16.0 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.
