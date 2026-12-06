@@ -17,7 +17,7 @@ func TestCITemplateV151Note(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.(5[1-9]|[6-9][0-9]) `),
+		regexp.MustCompile(`\A# ci-template: v1\.(5[1-9]|[6-9][0-9])(\.[0-9]+)? `),
 		regexp.MustCompile(`(?m)^# v1\.51 \(handbook c4de1f7d, #86\): `),
 	} {
 		if !want.Match(ci) {
@@ -41,7 +41,9 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.77 runner selection on v1\.34\.1 \+ v1\.42 hermetic gate \(customized\)\n`),
+		regexp.MustCompile(`\A# ci-template: v1\.81\.1 — canonical CI for all first-party Go repos\.\n# v1\.81\.1 \(`),
+		regexp.MustCompile(`(?m)^# v1\.81 \(`),
+		regexp.MustCompile(`(?m)^# v1\.80 \(`),
 		regexp.MustCompile(`(?m)^# v1\.77 \(`),
 		regexp.MustCompile(`(?m)^# v1\.76 \(`),
 		regexp.MustCompile(`(?m)^# v1\.73 \(`),
@@ -51,7 +53,10 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		regexp.MustCompile(`(?m)^# v1\.54 \(handbook 1ad68ab8, #104; Tenant Agent ruling 1137\): `),
 		regexp.MustCompile(`(?m)^# v1\.52 `),
 		regexp.MustCompile(`(?m)^# v1\.53 \(handbook 17803e85\): `),
-		regexp.MustCompile(`(?m)^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'schedule' && format\('schedule-\{0\}', github\.repository\) \|\| \(github\.event_name == 'push' && github\.ref == 'refs/heads/main'\) && format\('main-push-\{0\}', github\.sha\) \|\| github\.ref == 'refs/heads/main' && format\('main-\{0\}', github\.event_name\) \|\| github\.ref \}\}\n  cancel-in-progress: true\n`),
+		// v1.81 (3): the same groups, and cancel-in-progress is true on a
+		// pull request only, so a push to main, a merge_group run or a
+		// schedule run is never cancelled.
+		regexp.MustCompile(`(?m)^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == 'schedule' && format\('schedule-\{0\}', github\.repository\) \|\| github\.ref == 'refs/heads/main' && github\.event_name == 'push' && format\('main-push-\{0\}', github\.sha\) \|\| github\.ref == 'refs/heads/main' && format\('main-\{0\}', github\.event_name\) \|\| github\.ref \}\}\n  cancel-in-progress: \$\{\{ github\.event_name != 'push' && github\.event_name != 'merge_group' && github\.event_name != 'schedule' \}\}\n`),
 		// v1.67 (DS-11073): with CI_MERGE_QUEUE `true` a pull request takes
 		// !cancelled(); the merge_group run keeps always().
 		regexp.MustCompile(`(?m)^    if: \$\{\{ \(\(github\.event_name == 'merge_group' \|\| \(startsWith\(github\.event_name, 'pull_request'\) && vars\.CI_MERGE_QUEUE != 'true'\)\) && always\(\) \|\| !cancelled\(\)\) && \(github\.event_name != 'schedule' \|\| needs\.preflight\.outputs\.verdict != 'busy'\) && !\(github\.event_name == 'pull_request' && vars\.CI_MERGE_QUEUE == 'true' && needs\.preflight\.result == 'success' && needs\.preflight\.outputs\.verdict == 'held' && startsWith\(needs\.preflight\.outputs\.hold, 'draft'\)\) \}\}\n`),
