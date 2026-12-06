@@ -75,11 +75,11 @@ func writeCredFile(t *testing.T, dir, name, content string) string {
 	return p
 }
 
-// TestOpenEngineObjstoreForwardsCredentialFiles is the Codex round 5 P1 on
+// TestOpenEngineObjstoreCredentialFilesReachProvider is the Codex round 5 P1 on
 // #2183: go-qrdb sdk/go v0.58.4-alpha takes object-storage credentials only
 // as file references (WithObjStoreCredentialFiles), so an EngineObjstore
 // with credentials must forward EngineConfig.CredentialFiles to the provider.
-func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
+func TestOpenEngineObjstoreCredentialFilesReachProvider(t *testing.T) {
 	registerCredTestProvider(t)
 	ctx := context.Background()
 	dir := t.TempDir()
