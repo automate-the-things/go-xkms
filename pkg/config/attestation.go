@@ -102,24 +102,23 @@ func (c *AttestationConfig) Verifiers(roots truststore.PurposeLister) (map[strin
 		if key == "" {
 			return nil, ErrAttestationFormatEmpty
 		}
+		// A format always needs its trust store block; an empty block is
+		// enough when the store holds the format's chain purpose.
+		if storeConfig == nil {
+			return nil, &errs.Detail{Err: ErrAttestationTrustStoreMissing, Detail: key}
+		}
 		purpose, live := formatChainPurpose(key)
 		// A format whose chain purpose the store holds has a live anchor
 		// source: its pool may start empty and fill on the first import.
 		live = live && roots != nil
-		if storeConfig == nil && !live {
-			return nil, &errs.Detail{Err: ErrAttestationTrustStoreMissing, Detail: key}
-		}
 
-		var anchors []*x509.Certificate
-		if storeConfig != nil {
-			store, err := truststore.New(storeConfig)
-			if err != nil {
-				return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
-			}
-			anchors, err = store.Certificates()
-			if err != nil {
-				return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
-			}
+		store, err := truststore.New(storeConfig)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
+		}
+		anchors, err := store.Certificates()
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
 		}
 		if len(anchors) == 0 && !live {
 			return nil, &errs.Detail{Err: ErrAttestationTrustStoreEmpty, Detail: key}
