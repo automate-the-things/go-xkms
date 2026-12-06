@@ -238,11 +238,6 @@ type DeviceChallengeConfig struct {
 type StorageConfig struct {
 	Backend string                 `yaml:"backend" json:"backend" mapstructure:"backend"`
 	Options map[string]interface{} `yaml:"options" json:"options" mapstructure:"options"`
-
-	// CredentialKeyFile and CredentialSecretFile name the objstore credential
-	// files handed to qrdb (owned by the process user, mode 0600).
-	CredentialKeyFile    string `yaml:"credential_key_file" json:"credential_key_file" mapstructure:"credential_key_file"`
-	CredentialSecretFile string `yaml:"credential_secret_file" json:"credential_secret_file" mapstructure:"credential_secret_file"`
 }
 
 // XKMSConfig defines the backend used for cryptographic key management.
