@@ -124,7 +124,7 @@ Error: trust: import-platform failed: trust: platform CA bundle fetch failed: Ge
 | Verb | Flags |
 |---|---|
 | `trust add <pem-file>` | `--purpose`, `--source` |
-| `trust list` | `--purpose` |
+| `trust list` | — |
 | `trust show <fingerprint>` | — |
 | `trust remove <fingerprint>` | — |
 
