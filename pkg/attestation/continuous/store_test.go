@@ -513,3 +513,26 @@ func TestErrors_Messages(t *testing.T) {
 		t.Fatal("errors do not unwrap to their cause")
 	}
 }
+
+// TestStore_LatestIsTheNewestAppraisalNotTheLastWrite: two verdicts saved
+// out of order, the older appraisal last; the latest verdict is the newer
+// appraisal, and the history keeps both in append order.
+func TestStore_LatestIsTheNewestAppraisalNotTheLastWrite(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	older := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Minute)
+	for _, at := range []time.Time{newer, older} {
+		if err := store.SaveVerdict(ctx, Verdict{Tenant: "acme", DeviceID: "dev-1", Verified: true, At: at}); err != nil {
+			t.Fatalf("SaveVerdict at %v: %v", at, err)
+		}
+	}
+	latest, err := store.LatestVerdict(ctx, "acme", "dev-1")
+	if err != nil || !latest.At.Equal(newer) {
+		t.Fatalf("LatestVerdict = %+v, %v; want the appraisal at %v", latest, err, newer)
+	}
+	page, err := store.ListVerdictsPage(ctx, "acme", "dev-1", 0, 0)
+	if err != nil || page.Total != 2 || !page.Verdicts[0].At.Equal(newer) || !page.Verdicts[1].At.Equal(older) {
+		t.Fatalf("ListVerdictsPage = %+v, %v; want both verdicts in append order", page, err)
+	}
+}
