@@ -17,7 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -26,6 +26,8 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	guiapp "github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
+	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 	"github.com/spf13/cobra"
 )
 
@@ -105,9 +107,17 @@ func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, err
 		config.Device = ""
 		config.CommandAddress = address
 	}
-	// The blob certificate store keys certificates by CN, so ACME uses the GUI's device identity.
-	config.IDevID.Model = xkms.DefaultTPMConfig.IDevID.Model
-	config.IDevID.Serial = xkms.DefaultTPMConfig.IDevID.Serial
+	// The blob certificate store keys certificates by CN, so ACME uses the
+	// device identity the GUI loads: the defaults merged with xkey.yaml.
+	gui, err := guiapp.LoadTPMConfig(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return nil, fmt.Errorf("acme: load TPM config: %w", err)
+	}
+	config.IDevID.Model, config.IDevID.Serial = "", ""
+	if gui.IDevID != nil {
+		config.IDevID.Model = gui.IDevID.Model
+		config.IDevID.Serial = gui.IDevID.Serial
+	}
 	return config, nil
 }
 
@@ -132,7 +142,15 @@ func (f *acmeEnrollFlags) validate() error {
 		return fmt.Errorf("acme: unknown enroll challenge %q (want %s, %s or %s)", f.challenge,
 			sdkacme.ACMEChallengeTypeEnroll01, sdkacme.ACMEChallengeTypeEndorse01, sdkacme.ACMEChallengeTypeDeviceAttest01)
 	}
-	if f.ip == "" && f.challenge != sdkacme.ACMEChallengeTypeDeviceAttest01 {
+	if f.challenge == sdkacme.ACMEChallengeTypeDeviceAttest01 {
+		// The attested key is named by the common name; without it the TPM
+		// refuses the key only after the ACME order exists.
+		if f.commonName == "" {
+			return fmt.Errorf("acme: enroll challenge %s needs --common-name", f.challenge)
+		}
+		return nil
+	}
+	if f.ip == "" {
 		return fmt.Errorf("acme: enroll challenge %s needs --ip", f.challenge)
 	}
 	return nil

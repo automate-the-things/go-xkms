@@ -4002,6 +4002,13 @@ func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 	return merged, nil
 }
 
+// LoadTPMConfig is the TPM configuration the GUI opens the TPM with:
+// xkmssdk.DefaultTPMConfig merged with the "tpm" section of the unified
+// config file. The CLI reads it so both use the same device identity.
+func LoadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
+	return loadTPMConfig(logger)
+}
+
 // isYubiKeyLibrary returns true if the library path points to a YubiKey
 // PKCS#11 module (libykcs11).
 func isYubiKeyLibrary(libraryPath string) bool {

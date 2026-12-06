@@ -498,6 +498,11 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 			return fmt.Errorf("acme: %s needs an IP address", op)
 		}
 	case sdkacme.ACMEChallengeTypeDeviceAttest01:
+		// The attested key is named by the common name; without it the
+		// TPM refuses the key only after the ACME order exists.
+		if req.CommonName == "" {
+			return fmt.Errorf("acme: %s needs a common name", op)
+		}
 	default:
 		return fmt.Errorf("acme: %s: unknown challenge %q", op, req.Challenge)
 	}
