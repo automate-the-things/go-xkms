@@ -6,6 +6,7 @@ require (
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/go-tpm v0.9.8
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha
+	github.com/jeremyhahn/go-objstore v0.9.1-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms v0.64.0-alpha
@@ -136,7 +137,6 @@ require (
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
 	github.com/jeremyhahn/go-luks2 v1.0.3-alpha // indirect
-	github.com/jeremyhahn/go-objstore v0.9.1-alpha // indirect
 	github.com/jeremyhahn/go-qrdb v0.58.5-alpha // indirect
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.4.2-alpha // indirect

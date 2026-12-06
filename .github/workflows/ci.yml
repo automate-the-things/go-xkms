@@ -2128,6 +2128,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # #2299: the pool registry is a secret; mask it, and its host, before
       # any step prints an image reference.
@@ -2300,6 +2302,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2453,6 +2457,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2630,6 +2636,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -2773,6 +2781,8 @@ jobs:
 
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Route the image build through Athens
         run: |
@@ -2895,6 +2905,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       # A source check on the runner's shell: no make recipe runs here.
       - name: Does the Makefile define lint-gates?
@@ -3377,6 +3389,8 @@ jobs:
       - name: Mask the LAN addresses
         timeout-minutes: 2
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         timeout-minutes: 15
@@ -3566,6 +3580,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -3744,6 +3760,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -3874,6 +3892,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4042,6 +4062,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4170,6 +4192,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4341,6 +4365,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4475,6 +4501,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'
@@ -4630,6 +4658,8 @@ jobs:
       # the step runs; an internal registry is a secret, never a variable.
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
 
       - name: Reap stale CI stacks
         if: runner.environment == 'github-hosted'

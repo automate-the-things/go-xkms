@@ -171,8 +171,31 @@ type CTAPHIDHandler struct {
 	// sends CTAPHID_CANCEL.
 	cancelCBOR context.CancelFunc
 
+	// earlyCancel records a CTAPHID_CANCEL that Submit routed to the report
+	// in flight on earlyCancelCID before its command had set cancelCBOR;
+	// processCBORCommandLocked honours it when the command starts.
+	earlyCancel    bool
+	earlyCancelCID uint32
+
 	mu sync.Mutex
+
+	// Submit's dispatch state, guarded by dispatchMu (taken before mu).
+	dispatchMu      sync.Mutex
+	dispatchQueue   [][]byte
+	dispatchRunning bool
+	dispatchBusy    bool
+	dispatchCID     uint32
+	// dispatchCancels holds the channels a CTAPHID_CANCEL reached while
+	// their reports still waited in the queue.
+	dispatchCancels map[uint32]bool
+	// dispatchDone is closed when the running dispatch worker exits.
+	dispatchDone chan struct{}
 }
+
+// maxDispatchQueue bounds the reports Submit queues behind a busy command:
+// two maximum-size CTAPHID messages (129 packets each). Past it a report gets
+// CTAPHID_ERR_CHANNEL_BUSY; a CTAPHID_CANCEL is always taken.
+const maxDispatchQueue = 2 * 129
 
 // NewCTAPHIDHandler creates a new CTAP-HID handler wrapping an authenticator.
 // The authenticator must not be nil.
@@ -232,10 +255,144 @@ func (h *CTAPHIDHandler) HandleMessage(data []byte) {
 	}
 }
 
-// Close closes the handler and releases resources.
+// Submit hands one host output report to the handler without blocking the
+// caller for the command it completes. A transport's read loop calls it so
+// it keeps reading while a command waits for user presence: reports are
+// processed in arrival order on one dispatch goroutine, one at a time, and a
+// CTAPHID_CANCEL for the channel whose report is in flight goes straight to
+// that command instead of queueing behind it (CTAP 2.1 §11.2.9.1.5).
+func (h *CTAPHIDHandler) Submit(data []byte) {
+	if h.closed.Load() {
+		return
+	}
+	if len(data) < HIDPacketSize {
+		h.sendError(CIDBroadcast, CTAPHIDErrInvalidLen)
+		return
+	}
+	pkt := append([]byte(nil), data...)
+	cid := binary.BigEndian.Uint32(pkt[0:4])
+
+	h.dispatchMu.Lock()
+	if h.closed.Load() {
+		h.dispatchMu.Unlock()
+		return
+	}
+	switch {
+	case pkt[4] == CTAPHIDCancel && h.queuedForLocked(cid):
+		// The command the host cancels has not started: it ends with
+		// CTAP2_ERR_KEEPALIVE_CANCEL when its report is dispatched.
+		if h.dispatchCancels == nil {
+			h.dispatchCancels = make(map[uint32]bool)
+		}
+		h.dispatchCancels[cid] = true
+		h.dispatchMu.Unlock()
+		return
+	case pkt[4] == CTAPHIDCancel && h.dispatchBusy && h.dispatchCID == cid:
+		h.mu.Lock()
+		early := h.cancelCBOR == nil
+		if early {
+			h.earlyCancel = true
+			h.earlyCancelCID = cid
+		}
+		h.mu.Unlock()
+		h.dispatchMu.Unlock()
+		if !early {
+			h.HandleMessage(pkt)
+		}
+		return
+	case pkt[4] != CTAPHIDCancel && len(h.dispatchQueue) >= maxDispatchQueue:
+		h.dispatchMu.Unlock()
+		h.sendError(cid, CTAPHIDErrChannelBusy)
+		return
+	}
+	h.dispatchQueue = append(h.dispatchQueue, pkt)
+	if !h.dispatchRunning {
+		h.dispatchRunning = true
+		h.dispatchDone = make(chan struct{})
+		go h.drainDispatch(h.dispatchDone)
+	}
+	h.dispatchMu.Unlock()
+}
+
+// queuedForLocked reports whether a report on cid waits in the dispatch
+// queue. The caller holds dispatchMu.
+func (h *CTAPHIDHandler) queuedForLocked(cid uint32) bool {
+	for _, q := range h.dispatchQueue {
+		if binary.BigEndian.Uint32(q[0:4]) == cid {
+			return true
+		}
+	}
+	return false
+}
+
+// drainDispatch processes queued reports in order until the queue is empty.
+func (h *CTAPHIDHandler) drainDispatch(done chan struct{}) {
+	defer close(done)
+	for {
+		h.dispatchMu.Lock()
+		if len(h.dispatchQueue) == 0 || h.closed.Load() {
+			h.dispatchQueue = nil
+			h.dispatchRunning = false
+			h.dispatchMu.Unlock()
+			return
+		}
+		pkt := h.dispatchQueue[0]
+		h.dispatchQueue[0] = nil
+		h.dispatchQueue = h.dispatchQueue[1:]
+		cid := binary.BigEndian.Uint32(pkt[0:4])
+		h.dispatchBusy = true
+		h.dispatchCID = cid
+		cancelled := h.dispatchCancels[cid]
+		if cancelled {
+			h.mu.Lock()
+			h.earlyCancel = true
+			h.earlyCancelCID = cid
+			h.mu.Unlock()
+		}
+		h.dispatchMu.Unlock()
+
+		h.HandleMessage(pkt)
+
+		h.dispatchMu.Lock()
+		h.dispatchBusy = false
+		h.mu.Lock()
+		// A command that started took the cancel; a report that started no
+		// command leaves it for the channel's next queued report.
+		if cancelled && (!h.earlyCancel || !h.queuedForLocked(cid)) {
+			delete(h.dispatchCancels, cid)
+		}
+		h.earlyCancel = false
+		h.mu.Unlock()
+		h.dispatchMu.Unlock()
+	}
+}
+
+// Close closes the handler and releases resources. It refuses further
+// reports, cancels the command in flight, and waits for the dispatch worker
+// to stop before it clears the channel state.
 func (h *CTAPHIDHandler) Close() error {
 	if h.closed.Swap(true) {
 		return nil // Already closed
+	}
+
+	h.dispatchMu.Lock()
+	h.dispatchQueue = nil
+	h.dispatchCancels = nil
+	running, done := h.dispatchRunning, h.dispatchDone
+	h.mu.Lock()
+	if h.cancelCBOR != nil {
+		h.cancelCBOR()
+		h.cancelCBOR = nil
+	}
+	if h.dispatchBusy {
+		// The report in flight may not have started its command yet.
+		h.earlyCancel = true
+		h.earlyCancelCID = h.dispatchCID
+	}
+	h.mu.Unlock()
+	h.dispatchMu.Unlock()
+	if running {
+		<-done
 	}
 
 	h.mu.Lock()
@@ -529,8 +686,15 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 
 	// Create a cancellable context for this CBOR command. CTAPHID_CANCEL
 	// calls h.cancelCBOR() to abort blocking operations like user presence.
-	ctx, cancel := context.WithCancel(context.Background())
+	// The context carries the channel ID: a presence grant from an approved
+	// authenticatorSelection is bound to the channel it arrived on.
+	ctx, cancel := context.WithCancel(withCTAPHIDHandlerChannel(context.Background(), h, cid))
 	h.cancelCBOR = cancel
+	if h.earlyCancel && h.earlyCancelCID == cid {
+		// The host cancelled this command while its report was in flight.
+		h.earlyCancel = false
+		cancel()
+	}
 
 	// Multi-authenticator coexistence: when this authenticator has no
 	// matching credentials for a GetAssertion request AND the request
@@ -565,6 +729,12 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 
 	if cmd == CmdGetAssertion && parseable && !hasMatch && !hasPINAuth && !isU2FAppID(assertionRPID) {
 		debugHIDLog("processCBORCommandLocked: GetAssertion no matching credentials, deferring until CANCEL")
+		// This GetAssertion never reaches ProcessCBORWithContext, so apply
+		// its Selection grant rules here: a command from another channel
+		// ends the grant, and the credential operation ends it on whatever
+		// status the deferral answers.
+		h.authenticator.dropForeignPresenceGrant(ctx)
+		defer h.authenticator.endPresenceGrantAfter()()
 		if h.logger != nil {
 			h.logger.Info("GetAssertion: no matching credentials, waiting for CTAPHID_CANCEL",
 				slog.String("cid", fmt.Sprintf("0x%08X", cid)),
@@ -634,7 +804,8 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//     required) and the authenticator is waiting for a physical touch.
 	keepaliveDone := make(chan struct{})
 	var keepaliveWG sync.WaitGroup
-	if cmd == CmdMakeCredential || cmd == CmdGetAssertion {
+	//   - authenticatorSelection always waits for a touch (CTAP 2.1 §6.9).
+	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || cmd == CmdSelection {
 		keepaliveStatus := byte(KeepaliveStatusUpNeeded)
 		if h.authenticator.NeedsPINBeforeTouch(cmd, data) {
 			keepaliveStatus = KeepaliveStatusProcessing

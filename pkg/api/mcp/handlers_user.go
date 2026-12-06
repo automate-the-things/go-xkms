@@ -120,6 +120,10 @@ func mapUserError(err error) error {
 	if errors.Is(err, ErrUsernameRequired) || errors.Is(err, xkms.ErrEmailRequired) {
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
+	// An invited account outside the system tenant is refused by policy.
+	if errors.Is(err, xkms.ErrInviteUnusable) {
+		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
 
 	// A decision the service makes below the method gate (users:invite on
 	// user.create) is the caller's missing grant, answered as the gate

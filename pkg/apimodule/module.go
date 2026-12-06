@@ -53,6 +53,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -142,6 +143,19 @@ func WithQRDBClient(resolve QRDBClientResolver) Option {
 func WithServiceContext(bind qrdbstorage.CallContext) Option {
 	return func(m *Module) {
 		m.serviceContext = bind
+	}
+}
+
+// WithNodeUsers wires the host's embedded go-qrdb node as the user source
+// the module's public routes (WebAuthn ceremonies, invite redemption, the
+// refresh re-check) look users up through. Those routes' request context
+// carries no qrdb credentials, so on a node that enforces authentication the
+// qrdb client's user calls are refused there (ruling 973). A host that
+// embeds a node passes it (*node.Node satisfies auth.NodeUserSource); a
+// host that dials a remote qrdb leaves it unset.
+func WithNodeUsers(node auth.NodeUserSource) Option {
+	return func(m *Module) {
+		m.nodeUsers = node
 	}
 }
 
@@ -271,7 +285,7 @@ func WithTenantStores(resolve TenantStoresResolver) Option {
 }
 
 // WithPINBackend supplies the host's PIN backend (the one its qrdb node was
-// built with, qrdbsdk.WithPINBackend). Its user PIN opens a tenant's
+// built with, qrdbserver.WithPINBackend). Its user PIN opens a tenant's
 // Password Manager session (/api/v1/password-vault/unlock), so without it tenant
 // password stores stay locked; it also backs the /api/v1/pin/* routes.
 func WithPINBackend(pin qrdbsdk.PINBackend) Option {
@@ -351,6 +365,9 @@ type Module struct {
 	resolveMCP        MCPResolver
 	resolveQRDBClient QRDBClientResolver
 
+	// nodeUsers is WithNodeUsers' embedded node; nil without one.
+	nodeUsers auth.NodeUserSource
+
 	// serviceContext is WithServiceContext's binder, applied to every
 	// datastore the module opens (openDatastore).
 	serviceContext qrdbstorage.CallContext
@@ -397,9 +414,12 @@ type Module struct {
 
 	// selfREST memoizes the module's self-built REST surface
 	// (rest.NewHostServer), built the first time restServer() is called
-	// with no WithRESTServer resolver configured. Lock-free: concurrent
-	// first calls may both construct, and CompareAndSwap keeps exactly one.
-	selfREST atomic.Pointer[rest.Server]
+	// with no WithRESTServer resolver configured. Loads are lock-free;
+	// selfRESTMu is held across the empty check, the build and the publish,
+	// so concurrent first calls build exactly one server and the build's
+	// writes to the shared XKMSService never run twice at once.
+	selfREST   atomic.Pointer[rest.Server]
+	selfRESTMu sync.Mutex
 
 	// stores memoizes the host composition (hostStores). Unlike the
 	// service and REST memos it must be built exactly once -- building the

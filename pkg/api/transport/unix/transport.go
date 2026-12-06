@@ -125,7 +125,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 				if err != nil {
 					return &errs.Wrapped{Msg: "failed to load client certificate", Err: err}
 				}
-				tlsConfig.Certificates = []tls.Certificate{cert}
+				transport.PresentClientCertificate(tlsConfig, cert)
 			}
 
 			// SPKI pin verification
@@ -1503,7 +1503,7 @@ func (t *Transport) BeginInviteRegistration(ctx context.Context, req *transport.
 	if err != nil {
 		return nil, err
 	}
-	return &transport.BeginInviteRegistrationResponse{SessionID: resp.SessionId, OptionsJSON: resp.OptionsJson}, nil
+	return &transport.BeginInviteRegistrationResponse{SessionID: resp.SessionId, OptionsJSON: resp.OptionsJson, Ceremony: resp.Ceremony}, nil
 }
 
 // FinishInviteRegistration completes the invite-authorized WebAuthn registration ceremony.

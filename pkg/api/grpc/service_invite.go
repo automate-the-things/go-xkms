@@ -51,6 +51,8 @@ func invitationErrorStatus(err error) error {
 	switch {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		return status.Error(codes.NotFound, xkms.ErrInviteUnusable.Error())
+	case errors.Is(err, xkms.ErrInviteTenantNotServed):
+		return status.Error(codes.PermissionDenied, xkms.ErrInviteTenantNotServed.Error())
 	case errors.As(err, &certDecode):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.As(err, &certRejected):
@@ -97,7 +99,7 @@ func (s *Service) BeginInviteRegistration(ctx context.Context, req *pb.BeginInvi
 	if err != nil {
 		return nil, invitationErrorStatus(err)
 	}
-	return &pb.BeginInviteRegistrationResponse{SessionId: resp.SessionID, OptionsJson: resp.OptionsJSON}, nil
+	return &pb.BeginInviteRegistrationResponse{SessionId: resp.SessionID, OptionsJson: resp.OptionsJSON, Ceremony: resp.Ceremony}, nil
 }
 
 // FinishInviteRegistration completes the invite-authorized WebAuthn
