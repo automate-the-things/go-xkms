@@ -14,9 +14,11 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
@@ -131,11 +133,23 @@ func respondAppraisalDeleted(w http.ResponseWriter, err error) {
 // decodeAppraisal decodes the request body into req, answering 400 when it
 // cannot.
 func decodeAppraisal(w http.ResponseWriter, r *http.Request, req any) bool {
-	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil || !isJSONObject(raw) || dec.Decode(&struct{}{}) != io.EOF {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return false
+	}
+	if err := json.Unmarshal(raw, req); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return false
 	}
 	return true
+}
+
+// isJSONObject reports whether raw, one decoded JSON value, is an object.
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimLeft(raw, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 func nameQuery(r *http.Request) string {
