@@ -3316,7 +3316,7 @@ jobs:
           - shard: 7
             suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
           - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh integration-test-api-mcp integration-test-api-parity
           - shard: 9
             suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
     # <<< CUSTOMIZE
