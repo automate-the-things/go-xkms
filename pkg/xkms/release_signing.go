@@ -226,7 +226,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		// charged: a weak named digest is refused unless the policy admits
 		// it, and a raw PKCS#1 v1.5 RSA signature is refused under FIPS
 		// 140-only mode with the typed error.
-		if err := checkRepositorySignDigest(backendSigner, opts); err != nil {
+		if err := checkRepositorySignDigest(backendSigner, digest, opts); err != nil {
 			return nil, err
 		}
 		if err := s.admitKeyAt(signCtx, use, keypolicy.OpSign, version); err != nil {
@@ -255,15 +255,27 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 }
 
 // checkRepositorySignDigest refuses the digests XKMSService.Sign refuses: a
-// weak named digest while the weak-hash policy is off, and a PKCS#1 v1.5 RSA
+// weak named digest while the weak-hash policy is off, a digest whose length
+// its named hash does not produce, an unnamed ECDSA digest of no SHA-2
+// length, and a PKCS#1 v1.5 RSA
 // signature with no named digest under FIPS 140-only mode.
-func checkRepositorySignDigest(signer crypto.Signer, opts crypto.SignerOpts) error {
+func checkRepositorySignDigest(signer crypto.Signer, digest []byte, opts crypto.SignerOpts) error {
 	h := crypto.Hash(0)
 	if opts != nil {
 		h = opts.HashFunc()
 	}
 	if types.IsWeakHash(h) && !types.AllowWeakHashes() {
 		return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "weak hash algorithm refused: " + h.String()}
+	}
+	// A Signer is always given a digest: one of a named hash must be that
+	// hash's length, and an unnamed ECDSA digest a SHA-2 length.
+	if err := checkSuppliedDigestLength(true, h, digest); err != nil {
+		return err
+	}
+	if _, isECDSA := signer.Public().(*ecdsa.PublicKey); isECDSA && h == 0 {
+		if _, ok := ecdsaDigestHashes[len(digest)]; !ok {
+			return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "an ECDSA digest signed under no named hash must be 28, 32, 48 or 64 bytes (SHA-224/256/384/512)"}
+		}
 	}
 	if _, pss := opts.(*rsa.PSSOptions); pss {
 		return nil
