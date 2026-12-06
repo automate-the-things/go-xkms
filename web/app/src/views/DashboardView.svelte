@@ -31,6 +31,9 @@
     return totals.reduce((a, b) => a + b, 0);
   }
 
+  // A count needs only pagination.total: ask for one record, not every one.
+  const TOTAL_ONLY = { page: 1, page_size: 1 };
+
   const TILES: TileDef[] = [
     {
       id: "keys",
@@ -40,7 +43,7 @@
       perBackend: true,
       fetch: () =>
         sumAcrossBackends(async (backend) => {
-          const r = await getSDKClient().keys.list(backend);
+          const r = await getSDKClient().keys.list(backend, TOTAL_ONLY);
           return r.pagination?.total ?? r.keys.length;
         }),
     },
@@ -52,7 +55,7 @@
       perBackend: true,
       fetch: () =>
         sumAcrossBackends(async (backend) => {
-          const r = await getSDKClient().certs.list(backend);
+          const r = await getSDKClient().certs.list(backend, TOTAL_ONLY);
           return r.pagination?.total ?? r.certificates.length;
         }),
     },
