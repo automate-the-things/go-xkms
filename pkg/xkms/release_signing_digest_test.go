@@ -71,6 +71,20 @@ func TestRepositorySigner_RefusesAWeakDigestBeforeChargingTheUse(t *testing.T) {
 	require.NoError(t, err, "the refused signs spent no use")
 }
 
+// A digest whose length is not the one its named hash produces, or an
+// unnamed ECDSA digest of no SHA-2 length, is refused like XKMSService.Sign
+// refuses it, and the refusal spends none of the key's uses.
+func TestRepositorySigner_RefusesAMislengthDigestBeforeChargingTheUse(t *testing.T) {
+	signer := singleUseRepositorySigner(t, "ecdsa")
+	_, err := signer.Sign(rand.Reader, make([]byte, crypto.SHA384.Size()), crypto.SHA256)
+	require.ErrorIs(t, err, ErrInvalidHashFunction, "a SHA-384-length digest named SHA-256")
+	_, err = signer.Sign(rand.Reader, make([]byte, 20), crypto.Hash(0))
+	require.ErrorIs(t, err, ErrInvalidHashFunction, "an unnamed ECDSA digest of no SHA-2 length")
+	digest := sha256.Sum256([]byte("image"))
+	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err, "the refused signs spent no use")
+}
+
 // Under FIPS 140-only, a raw PKCS#1 v1.5 RSA signature is refused with the
 // typed error before the use is charged, as XKMSService.Sign refuses it.
 func TestRepositorySigner_RefusesRawPKCS1v15BeforeChargingTheUse(t *testing.T) {
