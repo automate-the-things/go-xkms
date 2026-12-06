@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -45,11 +46,11 @@ func newPeerGateAnchorRoot(t *testing.T, cn string) *x509.Certificate {
 // or removing it withdraws it at once.
 func TestAttestedCallerGate_ReadsTheLiveTrustRootStore(t *testing.T) {
 	policy := testAttestedCallerPolicy()
-	policy.Quote.Anchors = nil // store-only anchors
+	policy.DeviceIdentity = &peer.DevIDPolicy{} // store-only device identity issuers
 	s := newPeerGateTestServer(t, &config.AttestationConfig{PeerGate: "required"}, WithAttestedCallerPolicy(policy))
 
 	_, err := s.attestedCallerNodeOptions()
-	require.NoError(t, err, "a policy without anchors builds a gate over the store")
+	require.NoError(t, err, "a device policy without anchors builds a gate over the store")
 	require.NotNil(t, s.peerGate)
 
 	source := s.attestedCallerAnchorSource()

@@ -51,10 +51,13 @@ func (e *AttestedCallerClientError) Error() string {
 // installs the gate on its node with go-qrdb's node.WithPeerAttestationGate,
 // passing Module.PeerAttestationGate.
 //
-// The policy's PCR values are the embedder's; go-xkms ships none. Anchor
-// pools the policy leaves nil (Quote.Anchors, DeviceIdentity.Anchors) are
-// the IDevID-issuer roots in the host node's persisted trust-root store,
-// opened on the first verification and read on every one.
+// The policy's PCR values are the embedder's; go-xkms ships none, and
+// Quote.Anchors (the attestation key issuers) must be given: the store has
+// no AK-issuer purpose. With DeviceIdentity set, the IDevID-issuer roots in
+// the host node's persisted trust-root store, opened on the first
+// verification and read on every one, are authoritative: they are the
+// device pool when DeviceIdentity.Anchors is nil, and a pool the embedder
+// supplied can only narrow them.
 func WithAttestedCallerGate(policy peergate.GatePolicy) Option {
 	return func(m *Module) {
 		policy.Permissions = slices.Clone(policy.Permissions)
@@ -92,11 +95,10 @@ func (m *Module) buildAttestedCallerGate() error {
 	return nil
 }
 
-// attestedCallerNeedsAnchors reports whether policy leaves an anchor pool
-// for the persisted trust-root store to fill.
+// attestedCallerNeedsAnchors reports whether policy checks device
+// identities, whose issuers the persisted trust-root store decides.
 func attestedCallerNeedsAnchors(policy peergate.GatePolicy) bool {
-	return policy.Quote.Anchors == nil ||
-		(policy.DeviceIdentity != nil && policy.DeviceIdentity.Anchors == nil)
+	return policy.DeviceIdentity != nil
 }
 
 // attestedCallerTrustRoots opens the host node's persisted trust-root store

@@ -60,7 +60,7 @@ func (s *Server) attestedCallerNodeOptions() ([]qrdbnode.NodeOption, error) {
 	policy := *s.attestedCallerPolicy
 	policy.Mode = mode
 	cfg := peergate.GateConfig{Policy: policy, DAOs: s.peerEvidenceStorage}
-	if policy.Quote.Anchors == nil || (policy.DeviceIdentity != nil && policy.DeviceIdentity.Anchors == nil) {
+	if policy.DeviceIdentity != nil {
 		cfg.Anchors = s.attestedCallerAnchorSource()
 	}
 	gate, err := peergate.NewGate(cfg)
@@ -73,8 +73,9 @@ func (s *Server) attestedCallerNodeOptions() ([]qrdbnode.NodeOption, error) {
 	return []qrdbnode.NodeOption{qrdbnode.WithPeerAttestationGate(gate.PeerAttestationGate())}, nil
 }
 
-// attestedCallerAnchorSource is the gate's anchor source for the pools its
-// policy leaves nil: the PurposeIDevIDIssuer roots of the persisted
+// attestedCallerAnchorSource is the gate's live device identity issuer
+// pool, authoritative over any pool the policy supplies (which can only
+// narrow it), and never the quote's AK pool: the PurposeIDevIDIssuer roots of the persisted
 // trust-root store (docs/SPEC.md trust-roots), read on every verification,
 // so a root imported, quarantined or removed takes effect on the next peer.
 // The gate is built with the node, before the store opens; until then it

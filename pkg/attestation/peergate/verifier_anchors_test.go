@@ -32,19 +32,16 @@ import (
 // verification, so a root withdrawn from it (quarantined, removed) refuses
 // the very next peer.
 func TestVerifier_AnchorSourceIsConsultedOnEachVerification(t *testing.T) {
-	h := newHarness(t, device{}, device{})
+	tpm := device{serial: "IFX:0a0b:0c0d", permID: "a1a1a1a1"}
+	h := newHarness(t, tpm, tpm)
 	h.submit(t, h.honest(t))
 
 	var current atomic.Pointer[x509.CertPool]
 	current.Store(h.pki.pool)
-	policy := h.policy()
-	policy.Anchors = nil
-	v, err := peergate.NewVerifier(peergate.VerifierConfig{
-		Store:   h.store,
-		Policy:  policy,
-		Anchors: func(context.Context) (*x509.CertPool, error) { return current.Load(), nil },
-	}, peergate.WithClock(h.clock.Now))
-	require.NoError(t, err)
+	v := h.verifier(t, peergate.VerifierConfig{
+		DeviceIdentity: &peer.DevIDPolicy{},
+		Anchors:        func(context.Context) (*x509.CertPool, error) { return current.Load(), nil },
+	})
 
 	verdict := h.verify(t, v)
 	assert.True(t, verdict.Passed, "reason: %s", verdict.Reason)
@@ -117,18 +114,15 @@ func TestVerifier_ExplicitDevicePoolStillRestrictsTheStore(t *testing.T) {
 // TestVerifier_AnchorSourceErrorIsUndecided: a source that cannot answer
 // leaves the verifier unable to decide; it never passes the peer.
 func TestVerifier_AnchorSourceErrorIsUndecided(t *testing.T) {
-	h := newHarness(t, device{}, device{})
+	tpm := device{serial: "IFX:0a0b:0c0d", permID: "a1a1a1a1"}
+	h := newHarness(t, tpm, tpm)
 	h.submit(t, h.honest(t))
 
-	policy := h.policy()
-	policy.Anchors = nil
 	failure := errors.New("store down")
-	v, err := peergate.NewVerifier(peergate.VerifierConfig{
-		Store:   h.store,
-		Policy:  policy,
-		Anchors: func(context.Context) (*x509.CertPool, error) { return nil, failure },
-	}, peergate.WithClock(h.clock.Now))
-	require.NoError(t, err)
+	v := h.verifier(t, peergate.VerifierConfig{
+		DeviceIdentity: &peer.DevIDPolicy{},
+		Anchors:        func(context.Context) (*x509.CertPool, error) { return nil, failure },
+	})
 
 	verdict, err := v.VerifyPeer(context.Background(), h.attested())
 	require.ErrorIs(t, err, failure)
