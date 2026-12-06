@@ -57,11 +57,11 @@ type verdictEntity struct {
 	Device  string  `json:"device" index:"true"`
 	Verdict Verdict `json:"verdict"`
 	// Seq is the verdict's 1-based position in the device's history; on
-	// the device's head record it is the latest verdict's sequence, and
-	// Verdict holds a copy of that verdict.
+	// the device's head record it is the sequence of the newest appraisal
+	// (latest At), and Verdict holds a copy of that verdict.
 	Seq uint64 `json:"seq"`
-	// Count is the number of verdicts stored for the device; set on the
-	// head record only.
+	// Count is the number of verdicts appended for the device, apart from
+	// which one is newest; set on the head record only.
 	Count uint64 `json:"count,omitempty"`
 }
 
@@ -227,7 +227,12 @@ func (s *Store) fold(ctx context.Context, prefix string, head *verdictEntity, up
 		}
 		folded = append(folded, record.Verdict)
 		next.Count = seq
-		next.Seq, next.Verdict = seq, record.Verdict
+		// The latest verdict is the newest appraisal, not the last write:
+		// a slow writer may store an older appraisal after a newer one. On
+		// a tie the later sequence wins.
+		if next.Seq == 0 || !record.Verdict.At.Before(next.Verdict.At) {
+			next.Seq, next.Verdict = seq, record.Verdict
+		}
 	}
 	return &next, folded, nil
 }
