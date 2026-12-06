@@ -161,18 +161,6 @@ configuration from, so adding a server's CA here is enough to let
 
 Everything after `add` is keyed by **fingerprint**, not by name.
 
-`trust list --purpose <purpose>` lists only the certificates of one purpose:
-`general`, `tpm-manufacturer`, `android-hardware`, `user-ca`, `bootstrap-ca`,
-`idevid-issuer`, `image-signer` or `synced`. Locally a certificate with no
-metadata counts as `general`; against a server the filter is sent as the
-`TrustRootList` request's purpose. An unknown purpose fails with
-`ErrTrustListFailed` before any store is read or call is made; a filter that
-matches nothing prints `No trusted certificates found.`
-
-```
-xkey trust list --purpose tpm-manufacturer
-```
-
 ## `xkey trust classify <fingerprint> --purpose <purpose>`
 
 `--purpose` is **required**. The set:
