@@ -735,3 +735,31 @@ func TestEngine_RunOnTheDefaultTicker(t *testing.T) {
 		t.Fatalf("Run = %v, want context.Canceled", err)
 	}
 }
+
+// sharedInventory hands out its own tenant slice, as an inventory backed by
+// a cached list would.
+type sharedInventory struct {
+	tenants []string
+	devices map[string][]string
+}
+
+func (s *sharedInventory) Tenants(context.Context) ([]string, error) { return s.tenants, nil }
+
+func (s *sharedInventory) Devices(_ context.Context, tenant string) ([]string, error) {
+	return s.devices[tenant], nil
+}
+
+func TestPass_LeavesTheInventoryTenantOrderAlone(t *testing.T) {
+	w := newWorld(t)
+	inv := &sharedInventory{
+		tenants: []string{"globex", "acme"},
+		devices: map[string][]string{"acme": {"dev-a"}, "globex": {"dev-g"}},
+	}
+	e := newEngine(t, w, Config{Inventory: inv})
+	if err := e.Pass(context.Background()); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	if inv.tenants[0] != "globex" || inv.tenants[1] != "acme" {
+		t.Fatalf("the pass reordered the inventory's tenant slice: %v", inv.tenants)
+	}
+}
