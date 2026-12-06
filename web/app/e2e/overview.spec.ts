@@ -18,6 +18,26 @@ import { defaultAuthMe, seedAuthenticated } from './support/mockAuth.ts';
 test.describe('Overview', () => {
   test('an empty system offers to generate a key and the link opens the keys screen', async ({ page }) => {
     await installDefaultApiMocks(page);
+    await page.route('**/api/v1/backends*', (route) =>
+      route.fulfill({
+        json: {
+          backends: [{ id: 'soft', type: 'software', hardware_backed: false, capabilities: {} }],
+          pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+        },
+      }),
+    );
+    // The REST handlers answer 400 to a key or certificate list without a backend.
+    for (const [path, field] of [
+      ['keys', 'keys'],
+      ['certs', 'certificates'],
+    ]) {
+      await page.route((url) => url.pathname === `/api/v1/${path}`, (route) => {
+        const backend = new URL(route.request().url()).searchParams.get('backend');
+        return backend
+          ? route.fulfill({ json: { [field]: [], pagination: { page: 1, page_size: 50, total: 0, has_more: false } } })
+          : route.fulfill({ status: 400, json: { error: 'backend is required' } });
+      });
+    }
     await seedAuthenticated(page, defaultAuthMe());
 
     await page.goto('/#/dashboard');
