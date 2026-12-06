@@ -57,7 +57,8 @@ func TestACMERenewWritesOutFileAndCSR(t *testing.T) {
 	env.fake.renewed = renewed
 	dir := t.TempDir()
 	csr := filepath.Join(dir, "req.der")
-	if err := os.WriteFile(csr, []byte{0x30, 0x01, 0x00}, 0o600); err != nil {
+	csrDER := newTestCSRDER(t, "10.0.0.1")
+	if err := os.WriteFile(csr, csrDER, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	outFile := filepath.Join(dir, "renewed.pem")
@@ -67,7 +68,7 @@ func TestACMERenewWritesOutFileAndCSR(t *testing.T) {
 		t.Fatalf("renew: %v (%s)", err, out)
 	}
 	req := env.fake.renewReq
-	if req.AuthzType != "ip" || req.ChallengeType != "http-01" || string(req.CSR) != "\x30\x01\x00" {
+	if req.AuthzType != "ip" || req.ChallengeType != "http-01" || string(req.CSR) != string(csrDER) {
 		t.Fatalf("request = %+v", req)
 	}
 	data, err := os.ReadFile(outFile)

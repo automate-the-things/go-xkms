@@ -70,7 +70,7 @@ func TestACMERenewRequiresChallengeAndCSR(t *testing.T) {
 // client only checks that a CSR arrives, as the real client's Validate does.
 func writeACMETestCSR(t *testing.T) (string, []byte) {
 	t.Helper()
-	der := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	der := newTestCSRDER(t, "device.test")
 	path := filepath.Join(t.TempDir(), "renew.csr")
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
