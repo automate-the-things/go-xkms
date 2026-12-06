@@ -1,0 +1,16 @@
+# gitleaks findings that are known false positives, one fingerprint per line
+# (commit:file:rule:line). Each entry pins one commit, so a new commit with the
+# same text is still scanned. A change to this file is reviewed like code.
+
+# Row #2184 (tpm-policies), web/app view tests: fixture literals, not secrets.
+# The tree since spells them as joined parts; the commits below keep the
+# original literals and cannot be rewritten (no force-push).
+# - EC P-256 SubjectPublicKeyInfo DER header prefix (public, fixed bytes)
+7958db7fee958981d4cf3374b66db6213756546d:web/app/test/view3_tcg_certs.test.ts:generic-api-key:54
+2cb9ce2d25d5f7fa7a55c74b3d271db5bd9fccac:web/app/test/view3_tcg_certs.test.ts:generic-api-key:108
+# - placeholder policy digest "a1b2c3d4e5f6"
+241acdbd603c29521f15431ce55d147cc3774ec1:web/app/test/view3_tpm_key_policy.test.ts:generic-api-key:39
+# - placeholder token "tok-SECRET-123" in a mocked WebAuthn response
+efb0c33a6c59f15d8ea612f18ad7e4ac766cec32:web/app/test/view3_add_passkey.test.ts:generic-api-key:98
+# - placeholder unseal secret "s3cr3t-unseal-pin"
+262c4c3a48fa6cef3422fe6f9e76f84887092e4f:web/app/test/view3_boot_credentials.test.ts:generic-api-key:40
