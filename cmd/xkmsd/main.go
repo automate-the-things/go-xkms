@@ -323,10 +323,17 @@ func serve(shutdownCtx context.Context, srv *server.Server, cfg *config.Config, 
 		return 1
 	}
 
+	var rotationInterval time.Duration
+	if cfg != nil {
+		rotationInterval = cfg.Crypto.KeyRotationInterval()
+	}
+	stopKeyRotator := startKeyRotator(shutdownCtx, srv.XKMSService(), rotationInterval, logger)
+
 	// Wait for shutdown signal
 	<-shutdownCtx.Done()
 
 	logger.Info("Shutting down server...")
+	stopKeyRotator()
 
 	// Gracefully shutdown the ACME server first so it stops accepting new
 	// requests before the primary backends are torn down.
