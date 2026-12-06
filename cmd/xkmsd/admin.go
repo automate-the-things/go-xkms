@@ -140,8 +140,6 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	}
 	adminSvc.SetTenantService(srv.TenantService())
 	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
-	authorizer := auth.NewAuthorizer(qrdbClient.RBAC())
-	adminSvc.SetAuthorizer(authorizer)
 
 	// The core /api/v1/tenants routes own the tenant lifecycle; the admin
 	// service keeps each tenant's CA record beside it (go-xkms#794).
@@ -172,7 +170,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	// the routes are registered without a second, per-route gate. The tenant
 	// lifecycle routes, gated by the tenant they reach, are mounted there
 	// identity-gated and authorized here by gate.
-	gate := admin.NewPermissionGate(authorizer, logger)
+	gate := admin.NewPermissionGate(auth.NewAuthorizer(qrdbClient.RBAC()), logger)
 	router := mux.NewRouter()
 	handlers.RegisterAuthorizedRoutes(router, authHandler, gate)
 	tenantHandlers.RegisterAuthorizedRoutes(router, authHandler, gate)

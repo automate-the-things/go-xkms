@@ -322,10 +322,6 @@ func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
 		Kind:     xkmsstorage.EngineObjstore,
 		Provider: provider,
 		Options:  options,
-		CredentialFiles: xkmsstorage.ObjstoreCredentialFiles{
-			KeyFile:    cfg.CredentialKeyFile,
-			SecretFile: cfg.CredentialSecretFile,
-		},
 	})
 }
 

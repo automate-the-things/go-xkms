@@ -113,13 +113,6 @@ type TenantAwareAdminService struct {
 	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
 	// refuses it as a tenant ID. Empty skips the check.
 	clusterTrustDomain string
-
-	// authorizer is the permission gate's qrdb-backed authorizer, wired via
-	// SetAuthorizer. CreateTenantRole checks a platform caller's grant
-	// against the caller's system-tenant roles with it (see
-	// platformGrantContext). Nil, or one without RBAC, leaves every grant to
-	// qrdb's own check in the target tenant.
-	authorizer *auth.Authorizer
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -1598,56 +1591,7 @@ func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID
 		return nil, ErrRBACNotAvailable
 	}
 	req.TenantID = tenantID
-	ctx, err = s.platformGrantContext(ctx, tenantID, req.Permissions)
-	if err != nil {
-		return nil, err
-	}
 	return s.qrdbService.Roles().CreateRole(ctx, req)
-}
-
-// SetAuthorizer wires the permission gate's authorizer, which
-// CreateTenantRole uses to check a platform caller's cross-tenant grant in
-// the system tenant.
-func (s *TenantAwareAdminService) SetAuthorizer(authorizer *auth.Authorizer) {
-	s.authorizer = authorizer
-}
-
-// platformGrantContext returns the context CreateTenantRole creates the role
-// in. For a platform (system-tenant) caller naming another tenant, every
-// requested permission is first authorised against the caller's
-// system-tenant roles; a refusal unwraps to ErrForbidden and keeps qrdb's
-// *PermissionDeniedError. The role is always written as the authenticated
-// caller (docs/SPEC.md tenant isolation): qrdb then decides the grant in the
-// target tenant, where a system-tenant caller's roles do not resolve, so
-// this check only narrows what qrdb would admit, never widens it.
-func (s *TenantAwareAdminService) platformGrantContext(ctx context.Context, tenantID string, perms []string) (context.Context, error) {
-	identity := auth.GetIdentity(ctx)
-	if identity == nil || !qrdbsdk.IdentityIsSystemTenant(identity) || !s.authorizer.Enabled() {
-		return ctx, nil
-	}
-	if qrdbsdk.NormalizeTenantID(tenantID) == qrdbsdk.NormalizeTenantID(identity.TenantID) {
-		return ctx, nil
-	}
-	parsed := make([]qrdbsdk.Permission, 0, len(perms))
-	for _, raw := range perms {
-		p, err := qrdbsdk.ParsePermission(raw)
-		if err != nil {
-			return ctx, nil
-		}
-		parsed = append(parsed, p)
-	}
-	for _, p := range parsed {
-		err := s.authorizer.Authorize(ctx, identity, qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p))
-		if err == nil {
-			continue
-		}
-		var denied *qrdbsdk.PermissionDeniedError
-		if errors.As(err, &denied) {
-			return nil, fmt.Errorf("%w: %s cannot grant %s in tenant %s: %w", ErrForbidden, identity.Subject, p, tenantID, err)
-		}
-		return nil, fmt.Errorf("create tenant role: authorize grant: %w", err)
-	}
-	return ctx, nil
 }
 
 // GetTenantRole retrieves a role by ID within a tenant. A role of another
