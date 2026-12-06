@@ -173,7 +173,7 @@ func TestAllKeyVersionsCmds(t *testing.T) {
 	assert.Contains(t, out, "No version")
 }
 
-// TestKeyRotateAllCmd sends the tenant flag and prints each key's result,
+// TestKeyRotateAllCmd sends an empty request and prints each key's result,
 // succeeding when keys were only skipped and exiting non-zero when a key
 // failed.
 func TestKeyRotateAllCmd(t *testing.T) {
@@ -184,9 +184,9 @@ func TestKeyRotateAllCmd(t *testing.T) {
 			{Backend: "software", KeyID: "tls", State: client.KeyRotationSkipped, Reason: "has a certificate; re-issue after rotating it explicitly"},
 		},
 	}}
-	out, code := runKeyVersionCmd(t, mock, "text", keyRotateAllCmd, nil, map[string]string{"tenant": "acme"})
+	out, code := runKeyVersionCmd(t, mock, "text", keyRotateAllCmd, nil, nil)
 	assert.Equal(t, -1, code, "a skipped key is not a failure")
-	assert.Equal(t, &client.RotateScopeKeysRequest{TenantID: "acme"}, mock.requests["rotate-all"])
+	assert.Equal(t, &client.RotateScopeKeysRequest{}, mock.requests["rotate-all"])
 	assert.Contains(t, out, "1 rotated, 1 skipped, 0 failed")
 	assert.Contains(t, out, "has a certificate")
 
