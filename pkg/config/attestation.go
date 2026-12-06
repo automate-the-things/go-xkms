@@ -87,45 +87,75 @@ func (c *AttestationConfig) Verifiers(roots truststore.PurposeLister) (map[strin
 		return nil, nil
 	}
 
-	verifiers := make(map[string]*attestation.Verifier, len(c.Formats))
+	// The whole configuration is validated before anything is written:
+	// a format that fails to load leaves the shared store unchanged.
+	type planned struct {
+		key     string
+		anchors []*x509.Certificate
+		purpose truststore.CertPurpose
+		live    bool
+	}
+	plan := make([]planned, 0, len(c.Formats))
+	var seed []truststore.ConfigRoot
 	for format, storeConfig := range c.Formats {
 		key := strings.ToLower(strings.TrimSpace(format))
 		if key == "" {
 			return nil, ErrAttestationFormatEmpty
 		}
-		if storeConfig == nil {
+		purpose, live := formatChainPurpose(key)
+		// A format whose chain purpose the store holds has a live anchor
+		// source: its pool may start empty and fill on the first import.
+		live = live && roots != nil
+		if storeConfig == nil && !live {
 			return nil, &errs.Detail{Err: ErrAttestationTrustStoreMissing, Detail: key}
 		}
 
-		store, err := truststore.New(storeConfig)
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
+		var anchors []*x509.Certificate
+		if storeConfig != nil {
+			store, err := truststore.New(storeConfig)
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
+			}
+			anchors, err = store.Certificates()
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
+			}
 		}
-		anchors, err := store.Certificates()
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
-		}
-		if len(anchors) == 0 {
+		if len(anchors) == 0 && !live {
 			return nil, &errs.Detail{Err: ErrAttestationTrustStoreEmpty, Detail: key}
 		}
+		if live {
+			for _, anchor := range anchors {
+				seed = append(seed, truststore.ConfigRoot{Cert: anchor, Purpose: purpose})
+			}
+		}
+		plan = append(plan, planned{key: key, anchors: anchors, purpose: purpose, live: live})
+	}
 
+	// Seeding is optional and separate from anchor selection: a store that
+	// can take the config roots gets them in one seed, which publishes all
+	// of them or none.
+	if seeder, ok := roots.(configRootSeeder); ok && len(seed) > 0 {
+		if err := seeder.SeedConfig(context.Background(), seed); err != nil {
+			return nil, &errs.Wrapped{Msg: "attestation: import config roots", Err: err}
+		}
+	}
+
+	verifiers := make(map[string]*attestation.Verifier, len(plan))
+	for _, p := range plan {
+		anchors := p.anchors
 		var opts []attestation.VerifierOption
 		if roots != nil {
 			opts = append(opts, attestation.WithTrustStore(roots, nil))
-			if purpose, ok := formatChainPurpose(key); ok {
-				opts = append(opts, attestation.WithChainPurpose(purpose))
-				if importer, ok := roots.(configRootImporter); ok {
-					if err := importConfigRoots(importer, anchors, purpose); err != nil {
-						return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: import config roots for format %q", key), Err: err}
-					}
-					// The store is authoritative from here on: a config
-					// root anchors only through its store entry, so a
-					// quarantine or removal there takes effect.
-					anchors = nil
-				}
-			}
 		}
-		verifiers[key] = attestation.NewVerifier(anchors, opts...)
+		if p.live {
+			// The store is authoritative: a config root anchors only
+			// through its live store entry, so a quarantine or removal
+			// there takes effect, whatever kind of store this is.
+			opts = append(opts, attestation.WithChainPurpose(p.purpose))
+			anchors = nil
+		}
+		verifiers[p.key] = attestation.NewVerifier(anchors, opts...)
 	}
 
 	return verifiers, nil
@@ -135,35 +165,23 @@ func (c *AttestationConfig) Verifiers(roots truststore.PurposeLister) (map[strin
 // a format's attestation chains. Formats without one anchor at their
 // configured roots only.
 func formatChainPurpose(format string) (truststore.CertPurpose, bool) {
-	switch {
-	case format == "tpm" || format == "tpm2":
+	// Only the supported identifiers and their aliases map: a custom
+	// format (say "android-test") keeps its own pool and never seeds, or
+	// reads, a production format's anchors.
+	switch format {
+	case "tpm", attestation.FormatTPM2:
 		return truststore.PurposeTPMManufacturer, true
-	case strings.HasPrefix(format, "android"):
+	case attestation.FormatAndroidKey:
 		return truststore.PurposeAndroidHardware, true
 	}
 	return "", false
 }
 
-// configRootImporter is the writable trust-root store Verifiers migrates
-// config-file roots into (truststore.DAOStore).
-type configRootImporter interface {
-	Add(ctx context.Context, cert *x509.Certificate, opts *truststore.AddCertificateOptions) error
-}
-
-// configRootSource tags the store entries imported from the config file. A
-// removed config root leaves a tombstone in the store, so this import does
-// not bring it back (DAOStore.Delete).
-const configRootSource = truststore.SourceConfig
-
-// importConfigRoots adds each config-file root to the store under purpose,
-// keyed by fingerprint. A root the store already holds keeps its entry and
-// purpose, so an earlier quarantine (PurposeSynced) survives a restart.
-func importConfigRoots(store configRootImporter, roots []*x509.Certificate, purpose truststore.CertPurpose) error {
-	for _, root := range roots {
-		err := store.Add(context.Background(), root, &truststore.AddCertificateOptions{Purpose: purpose, Source: configRootSource})
-		if err != nil && !errors.Is(err, truststore.ErrCertificateExists) {
-			return err
-		}
-	}
-	return nil
+// configRootSeeder is the writable trust-root store Verifiers seeds the
+// config-file roots into (truststore.DAOStore.SeedConfig). A root the store
+// already holds keeps its entry and purpose, so an earlier quarantine
+// (PurposeSynced) survives a restart, and a removed config root's tombstone
+// keeps it removed.
+type configRootSeeder interface {
+	SeedConfig(ctx context.Context, roots []truststore.ConfigRoot) error
 }

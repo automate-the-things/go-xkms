@@ -96,7 +96,7 @@ func TestDAOStore_ConfigSeed_LegacyRecordIsSeeded(t *testing.T) {
 	require.NoError(t, legacyDAO.Save(ctx, legacy))
 
 	err = runBounded(t, 10*time.Second, func() error {
-		return store.Add(ctx, cert, &AddCertificateOptions{Purpose: PurposeIDevIDIssuer, Source: SourceConfig})
+		return seedErr(store.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
 	})
 	require.ErrorIs(t, err, ErrCertificateExists)
 
