@@ -93,7 +93,7 @@ func TestACMEEnrollDeviceAttestNeedsNoIPAndWritesOutDir(t *testing.T) {
 	stubACMETPMModule(t)
 	_, cert := writeTestCert(t)
 	// device-attest-01 runs DeviceAttest, which the fake answers with
-	// endorseCert; its one certificate is written as idevid.pem.
+	// endorseCert; its one certificate is written as attested.pem.
 	env.fake.endorseCert = cert
 	dir := filepath.Join(t.TempDir(), "out")
 	args := append([]string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeDeviceAttest01, "--common-name", "device-1", "--out-dir", dir}, env.common()...)
@@ -108,15 +108,17 @@ func TestACMEEnrollDeviceAttestNeedsNoIPAndWritesOutDir(t *testing.T) {
 	if cfg == nil || cfg.IPAddress != "" || cfg.Port != "8080" || cfg.Timeout != 30*time.Second {
 		t.Fatalf("config = %+v", cfg)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "idevid.pem"))
+	data, err := os.ReadFile(filepath.Join(dir, "attested.pem"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if block, _ := pem.Decode(data); block == nil || string(block.Bytes) != string(cert.Raw) {
-		t.Fatal("idevid.pem does not hold the device-attest-01 certificate")
+		t.Fatal("attested.pem does not hold the device-attest-01 certificate")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "iak.pem")); !os.IsNotExist(err) {
-		t.Fatalf("idevid.pem written without an IDevID certificate: %v", err)
+	for _, name := range []string{"idevid.pem", "iak.pem"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s written for a device-attest-01 certificate: %v", name, err)
+		}
 	}
 	env.assertNoKeyMaterial(t, out+string(data))
 }

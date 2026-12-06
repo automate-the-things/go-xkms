@@ -35,19 +35,23 @@ func (d *dispatchClient) RequestEndorsementKeyCertificate(context.Context, *sdka
 }
 
 func TestRunACMEEnrollment_RunsSelectedChallenge(t *testing.T) {
-	for _, challenge := range []string{
-		sdkacme.ACMEChallengeTypeEnroll01,
-		sdkacme.ACMEChallengeTypeDeviceAttest01,
-		sdkacme.ACMEChallengeTypeEndorse01,
-	} {
+	roles := map[string]ACMECertificateRole{
+		sdkacme.ACMEChallengeTypeEnroll01:       ACMERoleIDevID,
+		sdkacme.ACMEChallengeTypeDeviceAttest01: ACMERoleAttested,
+		sdkacme.ACMEChallengeTypeEndorse01:      ACMERoleEK,
+	}
+	for challenge, role := range roles {
 		t.Run(challenge, func(t *testing.T) {
 			c := &dispatchClient{}
 			res, err := RunACMEEnrollment(context.Background(), c, challenge, &sdkacme.ACMEEnrollmentConfig{})
 			if err != nil {
 				t.Fatalf("RunACMEEnrollment(%s): %v", challenge, err)
 			}
-			if res == nil || res.IDevIDCertificate == nil {
+			if res == nil || res.Certificate == nil {
 				t.Fatalf("RunACMEEnrollment(%s): no certificate in %+v", challenge, res)
+			}
+			if res.Role != role {
+				t.Fatalf("RunACMEEnrollment(%s): role %q, want %q", challenge, res.Role, role)
 			}
 			if len(c.calls) != 1 || c.calls[0] != challenge {
 				t.Fatalf("RunACMEEnrollment(%s) ran %v, want only %s", challenge, c.calls, challenge)

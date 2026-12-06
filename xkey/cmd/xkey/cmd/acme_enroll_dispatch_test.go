@@ -47,7 +47,7 @@ func TestACMEEnroll_RunsSelectedChallenge(t *testing.T) {
 			if err != nil {
 				t.Fatalf("enroll(%s): %v", challenge, err)
 			}
-			if res == nil || res.IDevIDCertificate == nil {
+			if res == nil || res.Certificate == nil {
 				t.Fatalf("enroll(%s): no certificate in %+v", challenge, res)
 			}
 			if len(c.calls) != 1 || c.calls[0] != challenge {
