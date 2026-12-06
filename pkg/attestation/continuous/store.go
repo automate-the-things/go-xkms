@@ -57,7 +57,8 @@ type verdictEntity struct {
 	Device  string  `json:"device" index:"true"`
 	Verdict Verdict `json:"verdict"`
 	// Seq is the verdict's 1-based position in the device's history; on
-	// the device's head record it is the latest verdict's sequence.
+	// the device's head record it is the latest verdict's sequence, and
+	// Verdict holds a copy of that verdict.
 	Seq uint64 `json:"seq"`
 	// Count is the number of verdicts stored for the device; set on the
 	// head record only.
@@ -108,17 +109,25 @@ func (s *Store) SaveVerdict(ctx context.Context, v Verdict) error {
 	if err != nil {
 		return err
 	}
-	head, err := s.head(ctx, prefix)
+	head, found, err := s.readHead(ctx, prefix)
 	if err != nil {
 		return err
 	}
-	seq, err := s.claimSequence(ctx, prefix, head.Count+1, v)
+	if !found {
+		// The head exists before the device's first record, so a reader
+		// that finds no head knows the device has no verdicts, and one
+		// that finds it folds in any record its update missed.
+		if _, err := s.records.SaveIfAbsent(ctx, head); err != nil {
+			return &StoreError{Op: "save", Key: headKey(prefix), Err: err}
+		}
+	}
+	stored, err := s.claimSequence(ctx, prefix, head.Count+1, v)
 	if err != nil {
 		return err
 	}
-	if err := s.advanceHead(ctx, prefix, seq); err != nil {
-		// The record is written and a later save reconciles the head over
-		// it, so the verdict is part of the history: Stored says so.
+	if err := s.advanceHead(ctx, prefix, stored.Seq, stored); err != nil {
+		// The record is written and every read folds it in past the head,
+		// so the verdict is part of the history: Stored says so.
 		return &StoreError{Op: "advance head", Key: headKey(prefix), Err: err, Stored: true}
 	}
 	return nil
@@ -140,26 +149,27 @@ const maxClaimAttempts = 1024
 // never overwrite each other's verdict. The verdict is written before the
 // head that names it, so a reader never follows the head to a missing
 // verdict; a claim whose head write was lost is skipped by the next probe.
-func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v Verdict) (uint64, error) {
+func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v Verdict) (*verdictEntity, error) {
 	for range maxClaimAttempts {
 		key := verdictKey(prefix, seq)
-		stored, err := s.records.SaveIfAbsent(ctx, &verdictEntity{Key: key, Device: prefix, Verdict: v, Seq: seq})
+		record := &verdictEntity{Key: key, Device: prefix, Verdict: v, Seq: seq}
+		stored, err := s.records.SaveIfAbsent(ctx, record)
 		if err != nil {
-			return 0, &StoreError{Op: "save", Key: key, Err: err}
+			return nil, &StoreError{Op: "save", Key: key, Err: err}
 		}
 		if stored {
-			return seq, nil
+			return record, nil
 		}
 		// seq is taken: by a writer whose head update is still to come or
 		// failed. Advance the head over the stored run past it, so a failed
 		// head update never blocks later saves, then probe after the head.
 		head, err := s.reconcileHead(ctx, prefix, seq)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		seq = max(seq+1, head.Count+1)
 	}
-	return 0, &StoreError{Op: "save", Key: verdictKey(prefix, seq),
+	return nil, &StoreError{Op: "save", Key: verdictKey(prefix, seq),
 		Err: fmt.Errorf("no free verdict sequence in %d attempts", maxClaimAttempts)}
 }
 
@@ -168,34 +178,72 @@ func (s *Store) claimSequence(ctx context.Context, prefix string, seq uint64, v 
 // sequence below a stored one is stored too, since each writer claims the
 // first free sequence after the head, so the run keeps verdict order.
 func (s *Store) reconcileHead(ctx context.Context, prefix string, seq uint64) (*verdictEntity, error) {
-	head, err := s.head(ctx, prefix)
-	if err != nil {
-		return nil, err
-	}
-	if head.Count >= seq {
-		return head, nil
-	}
-	last := seq
-	for {
-		key := verdictKey(prefix, last+1)
-		if _, err := s.records.GetByNaturalKey(ctx, key); err != nil {
-			if isNotFound(err) {
-				break
-			}
-			return nil, &StoreError{Op: "read", Key: key, Err: err}
+	key := headKey(prefix)
+	for range maxSequenceAttempts {
+		old, found, err := s.readHead(ctx, prefix)
+		if err != nil {
+			return nil, err
 		}
-		last++
+		if old.Count >= seq {
+			return old, nil
+		}
+		next, _, err := s.fold(ctx, prefix, old, 0, nil)
+		if err != nil {
+			return nil, err
+		}
+		swapped, err := s.swapHead(ctx, old, next, found)
+		if err != nil {
+			return nil, &StoreError{Op: "save", Key: key, Err: err}
+		}
+		if swapped {
+			return next, nil
+		}
 	}
-	if err := s.advanceHead(ctx, prefix, last); err != nil {
-		return nil, err
+	return nil, &StoreError{Op: "save", Key: key,
+		Err: fmt.Errorf("head not advanced in %d attempts", maxSequenceAttempts)}
+}
+
+// fold returns head advanced over the records stored past it: through
+// sequence upto, or, when upto is zero, every record up to the first gap.
+// known, when not nil, is a record the caller holds and is used instead of
+// reading it. The returned verdicts are those of the folded records in
+// sequence order. fold writes nothing; readers use it to see verdicts whose
+// head update failed.
+func (s *Store) fold(ctx context.Context, prefix string, head *verdictEntity, upto uint64, known *verdictEntity) (*verdictEntity, []Verdict, error) {
+	next := *head
+	var folded []Verdict
+	for seq := head.Count + 1; upto == 0 || seq <= upto; seq++ {
+		record := known
+		if record == nil || record.Seq != seq {
+			key := verdictKey(prefix, seq)
+			var err error
+			record, err = s.records.GetByNaturalKey(ctx, key)
+			if err != nil {
+				if upto == 0 && isNotFound(err) {
+					break
+				}
+				return nil, nil, &StoreError{Op: "read", Key: key, Err: err}
+			}
+		}
+		folded = append(folded, record.Verdict)
+		next.Count = seq
+		next.Seq, next.Verdict = seq, record.Verdict
 	}
-	return s.head(ctx, prefix)
+	return &next, folded, nil
+}
+
+// swapHead replaces old with next, or creates next when no head was found.
+func (s *Store) swapHead(ctx context.Context, old, next *verdictEntity, found bool) (bool, error) {
+	if found {
+		return s.records.CompareAndSwap(ctx, old, next)
+	}
+	return s.records.SaveIfAbsent(ctx, next)
 }
 
 // advanceHead moves the device's head to seq unless it is already at or
 // past it, by compare-and-swap, so the head never goes backwards and every
 // sequence at or below it names a stored verdict.
-func (s *Store) advanceHead(ctx context.Context, prefix string, seq uint64) error {
+func (s *Store) advanceHead(ctx context.Context, prefix string, seq uint64, known *verdictEntity) error {
 	key := headKey(prefix)
 	for range maxSequenceAttempts {
 		old, found, err := s.readHead(ctx, prefix)
@@ -205,14 +253,11 @@ func (s *Store) advanceHead(ctx context.Context, prefix string, seq uint64) erro
 		if old.Count >= seq {
 			return nil
 		}
-		next := *old
-		next.Count, next.Seq = seq, seq
-		var swapped bool
-		if found {
-			swapped, err = s.records.CompareAndSwap(ctx, old, &next)
-		} else {
-			swapped, err = s.records.SaveIfAbsent(ctx, &next)
+		next, _, err := s.fold(ctx, prefix, old, seq, known)
+		if err != nil {
+			return err
 		}
+		swapped, err := s.swapHead(ctx, old, next, found)
 		if err != nil {
 			return &StoreError{Op: "save", Key: key, Err: err}
 		}
@@ -222,13 +267,6 @@ func (s *Store) advanceHead(ctx context.Context, prefix string, seq uint64) erro
 	}
 	return &StoreError{Op: "save", Key: key,
 		Err: fmt.Errorf("head not advanced in %d attempts", maxSequenceAttempts)}
-}
-
-// head reads the device's head record; a device with no verdicts yields a
-// new head with a zero count.
-func (s *Store) head(ctx context.Context, prefix string) (*verdictEntity, error) {
-	head, _, err := s.readHead(ctx, prefix)
-	return head, err
 }
 
 // readHead returns the device's head record and whether it is stored; an
@@ -270,14 +308,25 @@ func (s *Store) ListVerdicts(ctx context.Context, tenant, deviceID string) ([]Ve
 	}
 	// Every key read is under this tenant's device prefix; no other
 	// tenant's or device's history is read.
-	head, err := s.head(ctx, prefix)
+	head, found, err := s.readHead(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	if head.Count == 0 {
+	if !found {
 		return []Verdict{}, nil
 	}
-	return s.readRange(ctx, prefix, 1, head.Count)
+	verdicts := []Verdict{}
+	if head.Count > 0 {
+		if verdicts, err = s.readRange(ctx, prefix, 1, head.Count); err != nil {
+			return nil, err
+		}
+	}
+	// Records whose head update failed are part of the history.
+	_, folded, err := s.fold(ctx, prefix, head, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	return append(verdicts, folded...), nil
 }
 
 // DefaultVerdictPageSize is the page size of a history request that names
@@ -315,19 +364,40 @@ func (s *Store) ListVerdictsPage(ctx context.Context, tenant, deviceID string, o
 	if err != nil {
 		return VerdictPage{}, err
 	}
-	head, err := s.head(ctx, prefix)
+	head, found, err := s.readHead(ctx, prefix)
 	if err != nil {
 		return VerdictPage{}, err
 	}
-	page := VerdictPage{Verdicts: []Verdict{}, Total: int(head.Count)}
-	if uint64(offset) >= head.Count {
+	page := VerdictPage{Verdicts: []Verdict{}}
+	if !found {
 		return page, nil
 	}
 	first := uint64(offset) + 1
-	last := min(uint64(offset)+uint64(limit), head.Count)
-	page.Verdicts, err = s.readRange(ctx, prefix, first, last)
-	if err != nil {
-		return VerdictPage{}, err
+	last := uint64(offset) + uint64(limit)
+	// Only a page that reaches the head's end looks past it, for records
+	// whose head update failed; an earlier page reads its records only.
+	var folded []Verdict
+	total := head.Count
+	if last >= head.Count {
+		next, extra, err := s.fold(ctx, prefix, head, 0, nil)
+		if err != nil {
+			return VerdictPage{}, err
+		}
+		folded, total = extra, next.Count
+	}
+	page.Total = int(total)
+	if first > total {
+		return page, nil
+	}
+	last = min(last, total)
+	if first <= head.Count {
+		if page.Verdicts, err = s.readRange(ctx, prefix, first, min(last, head.Count)); err != nil {
+			return VerdictPage{}, err
+		}
+	}
+	if last > head.Count {
+		from := max(first, head.Count+1) - head.Count - 1
+		page.Verdicts = append(page.Verdicts, folded[from:last-head.Count]...)
 	}
 	return page, nil
 }
@@ -339,18 +409,24 @@ func (s *Store) LatestVerdict(ctx context.Context, tenant, deviceID string) (*Ve
 	if err != nil {
 		return nil, err
 	}
-	head, err := s.head(ctx, prefix)
+	head, found, err := s.readHead(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	if head.Count == 0 {
+	if !found {
 		return nil, &VerdictNotFoundError{Tenant: tenant, DeviceID: deviceID}
 	}
-	verdicts, err := s.readRange(ctx, prefix, head.Seq, head.Seq)
+	// The head holds a copy of its newest verdict; fold in any record
+	// whose head update failed.
+	next, _, err := s.fold(ctx, prefix, head, 0, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &verdicts[0], nil
+	if next.Seq == 0 {
+		return nil, &VerdictNotFoundError{Tenant: tenant, DeviceID: deviceID}
+	}
+	latest := next.Verdict
+	return &latest, nil
 }
 
 // devicePrefix returns the key prefix of one device's verdicts.

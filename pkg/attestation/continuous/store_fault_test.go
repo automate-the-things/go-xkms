@@ -83,6 +83,11 @@ func TestStore_SaveRecoversAfterFailedHeadUpdates(t *testing.T) {
 func TestEngine_StoredVerdictIsPublishedWhenTheHeadWriteFails(t *testing.T) {
 	w := newWorld(t)
 	store := newTestStore(t)
+	// The device's head exists before its first record; fail its update,
+	// not its creation.
+	if err := store.SaveVerdict(context.Background(), Verdict{Tenant: w.tenant, DeviceID: "dev-1", At: time.Unix(1, 0)}); err != nil {
+		t.Fatalf("SaveVerdict: %v", err)
+	}
 	store.records = &headFaultRecords{verdictRecords: store.records, failHead: true}
 	pub := newRecordingPublisher(1)
 	engine := newEngine(t, w, Config{Store: store, Publishers: []Publisher{pub}})
