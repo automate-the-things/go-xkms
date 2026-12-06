@@ -40,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,13 +49,16 @@ import (
 
 	xkmsgrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // signingKeyAppKey is the tenant key a repository binding names.
@@ -62,7 +66,7 @@ const signingKeyAppKey = "app-release"
 
 // TestSigningKeyCLI_EveryTransport drives the xkmsctl key signing-key verbs
 // (sign, set, get, list, resolve, delete) end to end against the signing-key
-// service served over REST, gRPC and QUIC, and verifies each signed CoRIM
+// service served over REST, gRPC, the unix socket, MCP and QUIC, and verifies each signed CoRIM
 // with the public key of the key the repository resolves to.
 func TestSigningKeyCLI_EveryTransport(t *testing.T) {
 	bin := xkmsctlBinary(t)
@@ -81,7 +85,17 @@ func TestSigningKeyCLI_EveryTransport(t *testing.T) {
 			return srv.URL
 		}},
 		{"grpc", func(t *testing.T, f *releasesigningtest.Fixture) string {
-			return "grpcs://" + serveSigningKeyGRPC(t, tlsCfg, f)
+			return "grpcs://" + serveSigningKeyGRPC(t, tlsCfg, f, "tcp", "127.0.0.1:0")
+		}},
+		{"unix", func(t *testing.T, f *releasesigningtest.Fixture) string {
+			return "unix://" + serveSigningKeyGRPC(t, tlsCfg, f, "unix", filepath.Join(t.TempDir(), "xkms.sock"))
+		}},
+		{"mcp", func(t *testing.T, f *releasesigningtest.Fixture) string {
+			srv := httptest.NewUnstartedServer(signingKeyMCP(t, f))
+			srv.TLS = tlsCfg
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			return "mcps://" + srv.Listener.Addr().String()
 		}},
 		{"quic", func(t *testing.T, f *releasesigningtest.Fixture) string {
 			return "quic://" + serveSigningKeyHTTP3(t, tlsCfg, signingKeyRouter(f))
@@ -207,9 +221,27 @@ func signingKeyRouter(f *releasesigningtest.Fixture) http.Handler {
 	})
 }
 
+// signingKeyMCP serves the signing-key MCP tools over streamable HTTP at /mcp,
+// as the API module registers them, for the fixture tenant's identity.
+func signingKeyMCP(t *testing.T, f *releasesigningtest.Fixture) http.Handler {
+	t.Helper()
+	backend, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: f.Service, Authenticator: auth.NewNoOpAuthenticator()})
+	require.NoError(t, err)
+	m, err := apimodule.NewModule(func() *xkms.XKMSService { return f.Service },
+		apimodule.WithMCPServer(func() *xkmsmcp.Server { return backend }))
+	require.NoError(t, err)
+	srv := mcpserver.NewMCPServer("xkms-signing-key-it", "0.0.0", mcpserver.WithToolCapabilities(true))
+	m.RegisterMCP(srv)
+	h := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"))
+	identity := releasesigningtest.Identity(releasesigningtest.Tenant)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), identity)))
+	})
+}
+
 // serveSigningKeyGRPC serves the gRPC keystore service over TLS as the
 // tenant's identity and returns its address.
-func serveSigningKeyGRPC(t *testing.T, tlsCfg *tls.Config, f *releasesigningtest.Fixture) string {
+func serveSigningKeyGRPC(t *testing.T, tlsCfg *tls.Config, f *releasesigningtest.Fixture, network, address string) string {
 	t.Helper()
 	identity := releasesigningtest.Identity(releasesigningtest.Tenant)
 	srv := grpclib.NewServer(
@@ -219,7 +251,7 @@ func serveSigningKeyGRPC(t *testing.T, tlsCfg *tls.Config, f *releasesigningtest
 		}),
 	)
 	pb.RegisterKeystoreServiceServer(srv, xkmsgrpc.NewService(auth.NewAuthorizer(nil), nil, f.Service))
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := net.Listen(network, address)
 	require.NoError(t, err)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
@@ -255,6 +287,7 @@ func loopbackCert(t *testing.T) (tls.Certificate, string) {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"}, // gRPC's authority for a unix socket
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
