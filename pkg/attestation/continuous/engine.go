@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"slices"
 	"sort"
 	"time"
@@ -79,6 +80,23 @@ const (
 	// CauseTimeout: the device did not answer, or the appraisal did not
 	// finish, within DeviceTimeout.
 	CauseTimeout = "timeout"
+	// CauseCollectionFailed: the evidence source failed or returned no
+	// evidence.
+	CauseCollectionFailed = "collection failed"
+	// CauseEnrolledKeyNotFound: no enrolled attestation key could be read
+	// for the device.
+	CauseEnrolledKeyNotFound = "enrolled key not found"
+	// CauseNoAKCertificate: the evidence carries no readable AK certificate.
+	CauseNoAKCertificate = "evidence carries no AK certificate"
+	// CauseKeyNotEnrolled: the evidence's AK is not the key enrolled for
+	// the device.
+	CauseKeyNotEnrolled = "the AK is not the key enrolled for the device"
+	// CauseAppraisalFailed: the appraiser failed or returned no result.
+	CauseAppraisalFailed = "appraisal failed"
+	// CauseCryptographicFailure: the evidence failed a cryptographic check.
+	CauseCryptographicFailure = "evidence failed appraisal: cryptographic failure"
+	// CauseEvidenceAbsent: the appraisal found the evidence absent.
+	CauseEvidenceAbsent = "evidence failed appraisal: evidence absent"
 )
 
 type Config struct {
@@ -111,6 +129,9 @@ type Config struct {
 	Now func() time.Time
 	// Rand is the nonce source; defaults to crypto/rand.
 	Rand io.Reader
+	// Logger receives the backend errors behind a verdict's cause; nil
+	// selects slog.Default().
+	Logger *slog.Logger
 }
 
 // Engine re-attests devices on demand (Reattest) and on a schedule (Run).
@@ -142,6 +163,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	if cfg.Rand == nil {
 		cfg.Rand = rand.Reader
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 	return &Engine{cfg: cfg}, nil
 }
@@ -192,10 +216,11 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	// change the challenge the quote is checked against.
 	req, err := e.cfg.Source.Collect(ctx, tenant, deviceID, append([]byte(nil), nonce...))
 	if err != nil {
-		return nil, "collect: " + err.Error()
+		e.logFailure(ctx, CauseCollectionFailed, tenant, deviceID, err)
+		return nil, CauseCollectionFailed
 	}
 	if req == nil {
-		return nil, "collect: no evidence returned"
+		return nil, CauseCollectionFailed
 	}
 	if cause := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
 		return nil, cause
@@ -205,19 +230,27 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	issued.Nonce = nonce
 	result, err := e.cfg.Appraiser.AppraiseQuote(ctx, tenant, &issued)
 	if err != nil {
-		return nil, "appraise: " + err.Error()
+		e.logFailure(ctx, CauseAppraisalFailed, tenant, deviceID, err)
+		return nil, CauseAppraisalFailed
 	}
 	if result == nil {
-		return nil, "appraise: no result returned"
+		return nil, CauseAppraisalFailed
 	}
 	switch {
 	case result.Verified:
 		return result, ""
 	case result.CryptographicFailure:
-		return result, "evidence failed appraisal: cryptographic failure"
+		return result, CauseCryptographicFailure
 	default:
-		return result, "evidence failed appraisal: evidence absent"
+		return result, CauseEvidenceAbsent
 	}
+}
+
+// logFailure records the backend error behind a stable cause. The error
+// text stays in the log; the verdict carries only the cause.
+func (e *Engine) logFailure(ctx context.Context, cause, tenant, deviceID string, err error) {
+	e.cfg.Logger.WarnContext(ctx, "Continuous attestation: "+cause,
+		"tenant", tenant, "device", deviceID, "error", err)
 }
 
 // bindDevice checks that the leaf AK certificate of the evidence carries the
@@ -226,19 +259,21 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 func (e *Engine) bindDevice(ctx context.Context, tenant, deviceID string, akPEM []byte) string {
 	enrolled, err := e.cfg.EnrolledKeys.AttestationKey(ctx, tenant, deviceID)
 	if err != nil {
-		return "enrolled key: " + err.Error()
+		e.logFailure(ctx, CauseEnrolledKeyNotFound, tenant, deviceID, err)
+		return CauseEnrolledKeyNotFound
 	}
 	block, _ := pem.Decode(akPEM)
 	if block == nil || block.Type != "CERTIFICATE" {
-		return "enrolled key: evidence carries no AK certificate"
+		return CauseNoAKCertificate
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "enrolled key: AK certificate: " + err.Error()
+		e.logFailure(ctx, CauseNoAKCertificate, tenant, deviceID, err)
+		return CauseNoAKCertificate
 	}
 	key, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
 	if !ok || enrolled == nil || !key.Equal(enrolled) {
-		return "enrolled key: the AK is not the key enrolled for the device"
+		return CauseKeyNotEnrolled
 	}
 	return ""
 }
