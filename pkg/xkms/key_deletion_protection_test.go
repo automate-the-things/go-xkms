@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 )
 
 func protect(t *testing.T, svc *XKMSService, keyID string, on *bool) *transport.KeyMetadata {
@@ -24,6 +25,9 @@ func protect(t *testing.T, svc *XKMSService, keyID string, on *bool) *transport.
 // DeleteKey before the backend is touched.
 func TestDeletionProtection_SetReadBackAndRefuseDelete(t *testing.T) {
 	svc := keyManagementService(t)
+	// Clearing protection is audited, so the service needs a sink.
+	svc.SetAuditLogger(&audittest.Recorder{})
+	t.Cleanup(func() { svc.SetAuditLogger(nil) })
 	ctx := ctxFor("")
 	on, off := true, false
 
