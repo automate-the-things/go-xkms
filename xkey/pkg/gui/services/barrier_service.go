@@ -614,8 +614,13 @@ func (s *BarrierService) Seal() error {
 // work ran, so the work claims the barrier first: a barrier already claimed
 // by the post-unseal hook or an earlier pass returns ErrBarrierAlreadyBound
 // without running start, and a missing or sealed barrier returns
-// ErrBarrierNotInitialized or ErrBarrierSealed.
+// ErrBarrierNotInitialized or ErrBarrierSealed. A nil start (the only value
+// a frontend call through the Wails binding can pass) returns
+// ErrBarrierStartRequired without binding the stores.
 func (s *BarrierService) CompleteAutoUnseal(start func() error) error {
+	if start == nil {
+		return ErrBarrierStartRequired
+	}
 	s.mu.Lock()
 	barrier, base := s.barrier, s.baseBackend
 	switch {
