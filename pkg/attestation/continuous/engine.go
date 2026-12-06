@@ -73,6 +73,14 @@ type Verdict struct {
 }
 
 // Config configures an Engine.
+// The causes an unverified verdict carries. They are stable and safe to
+// show any caller: backend error text never enters a verdict.
+const (
+	// CauseTimeout: the device did not answer, or the appraisal did not
+	// finish, within DeviceTimeout.
+	CauseTimeout = "timeout"
+)
+
 type Config struct {
 	// Source fetches evidence. Required.
 	Source EvidenceSource
@@ -156,6 +164,11 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 		deviceCtx, cancel = context.WithTimeout(ctx, e.cfg.DeviceTimeout)
 	}
 	v.Result, v.Cause = e.appraise(deviceCtx, tenant, deviceID, nonce)
+	// A backend that answers after the deadline answered too late: its
+	// result, even a success, is a timeout.
+	if errors.Is(deviceCtx.Err(), context.DeadlineExceeded) {
+		v.Result, v.Cause = nil, CauseTimeout
+	}
 	cancel()
 	v.Verified = v.Cause == ""
 	v.At = e.cfg.Now()
