@@ -175,6 +175,31 @@ func TestKeyMetadata_OnlyAEADEncryptionsAreSafetyOperations(t *testing.T) {
 	assert.Equal(t, uint64(6), stats.Bytes)
 }
 
+// TestKeyMetadata_DeletedKeyLeavesNoCounters checks that deleting an
+// unversioned key removes its policy record: a new key created under the
+// same ID reports its own usage, not its predecessor's.
+func TestKeyMetadata_DeletedKeyLeavesNoCounters(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	generate := func() {
+		_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+			Backend: "software", KeyID: "reused", KeyType: "encryption", Algorithm: "rsa", KeySize: 2048,
+		})
+		require.NoError(t, err)
+	}
+	generate()
+	_, err := svc.EncryptAsym(ctx, &transport.EncryptAsymRequest{Backend: "software", KeyID: "reused", Plaintext: []byte("secret"), Hash: "SHA-256"})
+	require.NoError(t, err)
+	require.NoError(t, svc.DeleteKey(ctx, "software", "reused"))
+
+	generate()
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("reused"))
+	require.NoError(t, err)
+	if stats := got.Metadata.UsageStats; stats != nil {
+		assert.Zero(t, stats.Uses, "the new key inherits no uses")
+	}
+}
+
 // Without a policy store nothing counts uses, so metadata reports no usage
 // statistics rather than zero counts for a key that has been used.
 func TestKeyMetadata_NoPolicyStoreOmitsUsageStats(t *testing.T) {

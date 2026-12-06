@@ -56,6 +56,30 @@ func TestDeletionProtection_SetReadBackAndRefuseDelete(t *testing.T) {
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
 }
 
+// TestDeletionProtection_RefusesVersionRetirement checks that retiring a
+// rotated-out version of a protected key is refused before its material is
+// removed: the version still decrypts older ciphertext.
+func TestDeletionProtection_RefusesVersionRetirement(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	on := true
+
+	enc, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("old")})
+	require.NoError(t, err)
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+	protect(t, svc, "aead", &on)
+
+	_, err = svc.RetireKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "aead", Version: 1})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrKeyDeletionProtected), "got %v", err)
+
+	_, err = svc.Decrypt(ctx, &transport.DecryptRequest{
+		Backend: "software", KeyID: "aead", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, KeyVersion: enc.KeyVersion,
+	})
+	require.NoError(t, err, "version 1 still decrypts")
+}
+
 // Protection enabled while a deletion is between its guard and the removal
 // of the key material either fails, or wins and refuses the deletion: never
 // both succeed (Codex P1, #2466).
