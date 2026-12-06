@@ -170,13 +170,23 @@ func LoadACMECSR(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("acme: csr %s: %w", path, err)
 	}
+	der := data
 	if block, _ := pem.Decode(data); block != nil {
 		if block.Type != "CERTIFICATE REQUEST" && block.Type != "NEW CERTIFICATE REQUEST" {
 			return nil, fmt.Errorf("acme: %s holds no PEM certificate request", path)
 		}
-		return block.Bytes, nil
+		der = block.Bytes
 	}
-	return data, nil
+	// Parse and verify before the bytes can reach a CA, so a key or any
+	// other file chosen by mistake is never sent to the finalize endpoint.
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, fmt.Errorf("acme: %s holds no certificate request", path)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("acme: certificate request in %s: bad signature: %w", path, err)
+	}
+	return der, nil
 }
 
 // NewACMETPMSource returns a TPM source for ACMEService.SetTPMSource over the

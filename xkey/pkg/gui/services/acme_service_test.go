@@ -277,7 +277,7 @@ func TestACMEService_RenewCertificate(t *testing.T) {
 func TestACMEService_RenewCertificate_CSRPath(t *testing.T) {
 	fx := newACMEFixture(t)
 	dir := t.TempDir()
-	der := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	der := newTestCSRDER(t, "device.test")
 	csrPath := dir + "/req.csr"
 	require.NoError(t, os.WriteFile(csrPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), 0o600))
 	_, err := fx.svc.RenewCertificate(fx.conn, ACMERenewRequest{CertPath: fx.certPath, Domain: "example.test", Challenge: "http-01", CSRPath: csrPath})
