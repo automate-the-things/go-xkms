@@ -293,7 +293,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 	}
 
 	ctx := context.Background()
-	keyName, err := b.resolvePrimaryVersionName(ctx, providerKeyID(attrs))
+	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +336,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	}
 
 	ctx := context.Background()
-	keyName, err := b.resolvePrimaryVersionName(ctx, providerKeyID(attrs))
+	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
 		return err
 	}
@@ -445,15 +445,15 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 
 	req := &kmspb.CreateCryptoKeyRequest{
 		Parent:      b.config.KeyRingName(),
-		CryptoKeyId: providerKeyID(attrs),
+		CryptoKeyId: attrs.CN,
 		CryptoKey: &kmspb.CryptoKey{
 			Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
+			Labels: map[string]string{
 				"created-by": "go-xkms",
-			}),
+			},
 		},
 	}
 
@@ -476,7 +476,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 		b.mu.Unlock()
 		return nil, &errs.Wrapped{Msg: "key creation failed", Err: err}
 	}
-	b.versionCache.Store(providerKeyID(attrs), keyVersionName)
+	b.versionCache.Store(attrs.CN, keyVersionName)
 
 	// Store metadata
 	metadata := map[string]interface{}{
@@ -496,7 +496,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 	}
 
 	if b.config.KeyStorage != nil {
-		if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 			b.mu.Unlock()
 			return nil, &errs.Wrapped{Msg: "failed to save metadata", Err: err}
 		}
@@ -529,15 +529,15 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 
 	req := &kmspb.CreateCryptoKeyRequest{
 		Parent:      b.config.KeyRingName(),
-		CryptoKeyId: providerKeyID(attrs),
+		CryptoKeyId: attrs.CN,
 		CryptoKey: &kmspb.CryptoKey{
 			Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: algorithm,
 			},
-			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
+			Labels: map[string]string{
 				"created-by": "go-xkms",
-			}),
+			},
 		},
 	}
 
@@ -560,7 +560,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 		b.mu.Unlock()
 		return nil, &errs.Wrapped{Msg: "key creation failed", Err: err}
 	}
-	b.versionCache.Store(providerKeyID(attrs), keyVersionName)
+	b.versionCache.Store(attrs.CN, keyVersionName)
 
 	// Store metadata
 	metadata := map[string]interface{}{
@@ -581,7 +581,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 	}
 
 	if b.config.KeyStorage != nil {
-		if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 			b.mu.Unlock()
 			return nil, &errs.Wrapped{Msg: "failed to save metadata", Err: err}
 		}
@@ -628,17 +628,17 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	req := &kmspb.CreateCryptoKeyRequest{
 		Parent:      b.config.KeyRingName(),
-		CryptoKeyId: providerKeyID(attrs),
+		CryptoKeyId: attrs.CN,
 		CryptoKey: &kmspb.CryptoKey{
 			Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
 			},
-			Labels: withOwnerLabel(attrs.TenantID, map[string]string{
+			Labels: map[string]string{
 				"created-by":    "go-xkms",
 				"key-type":      string(attrs.KeyType),
 				"key-algorithm": string(attrs.SymmetricAlgorithm),
-			}),
+			},
 		},
 	}
 
@@ -676,7 +676,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	if b.config.KeyStorage != nil {
-		if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to save metadata", Err: err}
 		}
 	}
@@ -726,7 +726,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("attributes specify asymmetric algorithm %s", attrs.KeyAlgorithm)}
 	}
 
-	keyName := b.cryptoKeyName(providerKeyID(attrs))
+	keyName := b.cryptoKeyName(attrs.CN)
 
 	// Only a gRPC NotFound status -- Cloud KMS's signal that the crypto key
 	// resource genuinely does not exist -- is reported as ErrKeyNotFound.
@@ -741,9 +741,6 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
-	}
-	if err := checkOwner(providerKeyID(attrs), cryptoKey); err != nil {
-		return nil, err
 	}
 
 	// Verify this is a symmetric encryption key
@@ -793,7 +790,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// Resolve the current primary key version and pin the signer to it, so
 	// Public() always matches the exact version Sign() uses even if the key
 	// is rotated later.
-	keyName, err := b.resolvePrimaryVersionName(ctx, providerKeyID(attrs))
+	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
@@ -842,7 +839,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 	}
 
 	ctx := context.Background()
-	keyName, err := b.resolvePrimaryVersionName(ctx, providerKeyID(attrs))
+	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
@@ -982,13 +979,13 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// same metadata specifically to learn KeyAlgorithm, so an ID() keyed on
 	// KeyAlgorithm can never be computed by the reader in the first place.
 	// Every write site in this package (GenerateRSA, GenerateECDSA,
-	// GenerateSymmetricKey, ImportKey) persists under providerKeyID(attrs) for the same
+	// GenerateSymmetricKey, ImportKey) persists under attrs.CN for the same
 	// reason (go-xkms#705).
 	// Only a genuine storage.ErrNotFound is reported as ErrKeyNotFound; any
 	// other failure from the metadata store (I/O error, unavailable backend)
 	// must not be conflated with "no key yet".
 	if b.config.KeyStorage != nil {
-		_, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs))
+		_, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
@@ -1003,9 +1000,9 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// transport fault, an IAM/authorization denial) must not be conflated
 	// with "no key yet": getOrGenerateCAKey relies on that distinction to
 	// decide whether generating a replacement key is safe.
-	keyName := b.cryptoKeyName(providerKeyID(attrs))
+	keyName := b.cryptoKeyName(attrs.CN)
 
-	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
+	_, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
 		Name: keyName,
 	})
 	if err != nil {
@@ -1013,9 +1010,6 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
-	}
-	if err := checkOwner(providerKeyID(attrs), cryptoKey); err != nil {
-		return nil, err
 	}
 
 	// Return nil for private key since it's not extractable from KMS
@@ -1068,7 +1062,7 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 	// Remove metadata. Best-effort: the key may not have metadata stored,
 	// and Delete below is the operation that must succeed.
 	if b.config.KeyStorage != nil {
-		_ = storage.DeleteKey(ctx, b.config.KeyStorage, providerKeyID(attrs)) // best-effort metadata cleanup; see comment above -- the explicit `_ =` already satisfies errcheck
+		_ = storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN) // best-effort metadata cleanup; see comment above -- the explicit `_ =` already satisfies errcheck
 	}
 
 	// Delegate to existing Delete method
@@ -1106,17 +1100,14 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		}
 		keyID := parts[len(parts)-1]
 
-		// The Cloud KMS key ID carries the tenant that owns the key.
-		tenantID, cn := backend.ParseProviderKeyID(keyID, key.GetLabels()[backend.ProviderOwnerLabel])
 		attrs := &types.KeyAttributes{
-			CN:        cn,
-			TenantID:  tenantID,
+			CN:        keyID,
 			StoreType: backend.STORE_GCPKMS,
 		}
 
 		// Try to load metadata to get additional attributes
 		if b.config.KeyStorage != nil {
-			metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs))
+			metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
 			if err == nil {
 				var metadata map[string]interface{}
 				if err := json.Unmarshal(metadataBytes, &metadata); err == nil {
@@ -1214,7 +1205,7 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 	// Resolve the current primary key version and pin the decrypter to it,
 	// so Public() always matches the exact version Decrypt() uses even if
 	// the key is rotated later.
-	keyName, err := b.resolvePrimaryVersionName(ctx, providerKeyID(attrs))
+	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
@@ -1275,10 +1266,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return ErrNotInitialized
 	}
 
-	if err := b.checkTenantOwner(ctx, attrs); err != nil {
-		return err
-	}
-	keyName := b.cryptoKeyName(providerKeyID(attrs))
+	keyName := b.cryptoKeyName(attrs.CN)
 
 	// Create a new crypto key version
 	createReq := &kmspb.CreateCryptoKeyVersionRequest{
@@ -1310,9 +1298,9 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	// already constructed keep the version name they captured at
 	// construction and are unaffected by this update.
 	if updatedKey.Primary != nil && updatedKey.Primary.Name != "" {
-		b.versionCache.Store(providerKeyID(attrs), updatedKey.Primary.Name)
+		b.versionCache.Store(attrs.CN, updatedKey.Primary.Name)
 	} else {
-		b.versionCache.Store(providerKeyID(attrs), newVersion.Name)
+		b.versionCache.Store(attrs.CN, newVersion.Name)
 	}
 
 	// Reset AEAD tracking after successful rotation
@@ -1347,10 +1335,10 @@ func (b *Backend) Client() KMSClient {
 // call this method again after construction; they hold the resolved name
 // directly instead.
 func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (string, error) {
-	// The owner label is read on every call, even when the version name is
-	// cached: an operator may remove or correct it, and a new handle must not
-	// outlive that change.
-	//
+	if cached, ok := b.versionCache.Load(keyID); ok {
+		return cached.(string), nil
+	}
+
 	// Only a gRPC NotFound status -- Cloud KMS's signal that the crypto key
 	// resource genuinely does not exist -- is reported as ErrKeyNotFound.
 	// Any other failure (throttling, a transport fault, an IAM/authorization
@@ -1364,12 +1352,6 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 			return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
 		}
 		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
-	}
-	if err := checkOwner(keyID, cryptoKey); err != nil {
-		return "", err
-	}
-	if cached, ok := b.versionCache.Load(keyID); ok {
-		return cached.(string), nil
 	}
 
 	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
@@ -1458,50 +1440,6 @@ func (b *Backend) versionNameFor(ctx context.Context, cryptoKey *kmspb.CryptoKey
 // Format: projects/{project}/locations/{location}/keyRings/{keyRing}/cryptoKeys/{key}
 func (b *Backend) cryptoKeyName(keyID string) string {
 	return fmt.Sprintf("%s/cryptoKeys/%s", b.config.KeyRingName(), keyID)
-}
-
-// providerKeyID returns the Cloud KMS key ID of attrs: its common name,
-// qualified by its tenant, so two tenants may hold keys of the same name in
-// one key ring and ListKeys reports each under its owner.
-func providerKeyID(attrs *types.KeyAttributes) string {
-	return backend.ProviderKeyID(attrs.TenantID, attrs.CN)
-}
-
-// withOwnerLabel adds the owner mark of tenantID to labels: the mark, not
-// the key's name, makes a crypto key a tenant's.
-func withOwnerLabel(tenantID string, labels map[string]string) map[string]string {
-	if tag := backend.ProviderOwnerTag(tenantID); tag != "" {
-		labels[backend.ProviderOwnerLabel] = tag
-	}
-	return labels
-}
-
-// checkOwner refuses a crypto key fetched under the tenant-encoded keyID
-// that lacks that tenant's owner mark: a key made before the tenant
-// encoding, whose literal name only looks like a tenant's, is no tenant's.
-func checkOwner(keyID string, key *kmspb.CryptoKey) error {
-	if backend.ProviderKeyMarkMatches(keyID, key.GetLabels()[backend.ProviderOwnerLabel]) {
-		return nil
-	}
-	return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: key carries no owner mark of its tenant", keyID)}
-}
-
-// checkTenantOwner refuses a tenant's operation on an existing crypto key
-// (a rotation, an import) that lacks the tenant's owner mark. System keys
-// carry no mark and need no lookup.
-func (b *Backend) checkTenantOwner(ctx context.Context, attrs *types.KeyAttributes) error {
-	if backend.ProviderOwnerTag(attrs.TenantID) == "" {
-		return nil
-	}
-	keyID := providerKeyID(attrs)
-	key, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: b.cryptoKeyName(keyID)})
-	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
-		}
-		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
-	}
-	return checkOwner(keyID, key)
 }
 
 // parsePublicKey parses a PEM-encoded public key.

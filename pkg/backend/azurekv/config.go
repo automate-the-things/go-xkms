@@ -59,13 +59,6 @@ type Config struct {
 	// production. Off by default: a local vault URL fails Validate.
 	AllowLocalVaultURL bool `yaml:"allow_local_vault_url,omitempty" json:"allow_local_vault_url,omitempty" mapstructure:"allow_local_vault_url"`
 
-	// LegacyKeyOwners maps the bare common name of a tenant's symmetric key
-	// made before keys carried their tenant in the Key Vault name to the
-	// tenant that owns it. The old layout recorded no owner, so only this
-	// explicit mapping lets that tenant reach the key; an unmapped legacy
-	// key stays a system key.
-	LegacyKeyOwners map[string]string `yaml:"legacy_key_owners,omitempty" json:"legacy_key_owners,omitempty" mapstructure:"legacy_key_owners"`
-
 	// KeyStorage is the underlying storage for key metadata.
 	// This can be file-based, memory-based, or any implementation
 	// of the storage.Backend interface.
