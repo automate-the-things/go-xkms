@@ -22,8 +22,9 @@ const page = (total: number) => ({ page: 1, page_size: 50, total, has_more: fals
 // GET /health/ready aggregates the checks, answering 503 when one failed.
 const health = vi.fn<() => Promise<HealthResponse>>();
 const ready = vi.fn<() => Promise<HealthCheckResponse>>();
-const keysList = vi.fn<(backend?: string) => Promise<unknown>>();
-const certsList = vi.fn<(backend?: string) => Promise<unknown>>();
+type PageQuery = { page?: number; page_size?: number };
+const keysList = vi.fn<(backend?: string, page?: PageQuery) => Promise<unknown>>();
+const certsList = vi.fn<(backend?: string, page?: PageQuery) => Promise<unknown>>();
 
 // The REST handlers answer 400 to a key or certificate list without a backend.
 function perBackend(rows: Record<string, unknown>): (backend?: string) => Promise<unknown> {
@@ -195,6 +196,20 @@ describe("DashboardView overview", () => {
     expect(keysList.mock.calls.map((c) => c[0]).sort()).toEqual(["pkcs11", "soft"]);
     expect(certsList.mock.calls.map((c) => c[0]).sort()).toEqual(["pkcs11", "soft"]);
     expect(backendsList).toHaveBeenCalledOnce();
+  });
+
+  it("asks for one record per backend and counts from pagination.total", async () => {
+    health.mockResolvedValue({ status: "ok" });
+    populated();
+    render(DashboardView);
+    const keys = await screen.findByRole("region", { name: "Keys" });
+    await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
+    // An unpaginated list returns every record; the count needs only the total.
+    for (const call of [...keysList.mock.calls, ...certsList.mock.calls]) {
+      expect(call[1]).toEqual({ page: 1, page_size: 1 });
+    }
+    expect(keysList).toHaveBeenCalledTimes(2);
+    expect(certsList).toHaveBeenCalledTimes(2);
   });
 
   it("says so when the role may see no summary at all", async () => {
