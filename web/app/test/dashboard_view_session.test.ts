@@ -24,7 +24,10 @@ const backendsList = vi.fn<() => Promise<unknown>>();
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
     auth: { me },
-    health: { health: () => Promise.resolve({ status: "ok" }) },
+    health: {
+      health: () => Promise.resolve({ status: "ok" }),
+      ready: () => Promise.resolve({ status: "healthy" }),
+    },
     keys: { list: keysList },
     certs: { list: certsList },
     backends: { list: backendsList },

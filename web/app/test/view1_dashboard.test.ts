@@ -16,11 +16,12 @@ import { render, screen, waitFor } from "@testing-library/svelte";
 import type { HealthResponse, ListBackendsResponse } from "@go-xkms/sdk";
 
 const health = vi.fn<() => Promise<HealthResponse>>();
+const ready = vi.fn<() => Promise<{ status: string }>>();
 const backendsList = vi.fn<() => Promise<ListBackendsResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
-    health: { health },
+    health: { health, ready },
     backends: { list: backendsList },
   }),
   resetSDKClient: () => {},
@@ -38,6 +39,7 @@ import DashboardView from "../src/views/DashboardView.svelte";
 beforeEach(() => {
   vi.clearAllMocks();
   hasCapabilityMock.mockReturnValue(false);
+  ready.mockResolvedValue({ status: "healthy" });
 });
 
 describe("DashboardView", () => {
@@ -63,6 +65,7 @@ describe("DashboardView", () => {
 
   it("surfaces the health error while still attempting the best-effort panels", async () => {
     health.mockRejectedValue(new Error("health check failed"));
+    ready.mockRejectedValue(new Error("health check failed"));
     backendsList.mockResolvedValue({ backends: [], pagination: { page: 1, page_size: 50, total: 0, has_more: false } });
 
     render(DashboardView);

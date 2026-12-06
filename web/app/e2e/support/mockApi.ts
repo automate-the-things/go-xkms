@@ -38,6 +38,7 @@ type RouteKey = `${Method} ${string}`;
 /** Keyed by "METHOD pathname" (query string ignored). */
 export const DEFAULT_RESPONSES: Record<RouteKey, unknown> = {
   'GET /health': { status: 'ok', version: 'mock' },
+  'GET /health/ready': { status: 'healthy', message: 'All checks passed' },
   'GET /api/v1/algorithms': { algorithms: [] },
 
   'GET /api/v1/backends': { backends: [], pagination: { total: 0 } },

@@ -3,7 +3,8 @@
   import PageHeader from "$components/PageHeader.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { can, hasCapability, sessionStore } from "$stores/session.svelte.ts";
-  import type { HealthResponse, ListBackendsResponse } from "@go-xkms/sdk";
+  import { XkmsApiError } from "@go-xkms/sdk";
+  import type { ListBackendsResponse } from "@go-xkms/sdk";
 
   type TileId = "keys" | "certs" | "backends";
   type TileState = { status: "loading" | "ready" | "error"; count: number; error: string };
@@ -77,13 +78,20 @@
   const canCreateKey = $derived(can("keys", "create"));
   const clustered = $derived(hasCapability("cluster"));
 
-  let health = $state<HealthResponse | null>(null);
+  // Operational status comes from the readiness probe (GET /health/ready),
+  // which aggregates the dependency checks; GET /health always answers
+  // "healthy" and is read only for the version.
+  type Health = { status: string; version?: string };
+  let health = $state<Health | null>(null);
   let healthError = $state<string | null>(null);
   let healthLoading = $state(true);
   let tiles = $state<Record<string, TileState>>({});
   const started = new Set<TileId>();
 
   const healthy = $derived(health !== null && ["ok", "healthy", "pass"].includes(health.status.toLowerCase()));
+  const healthLabel = $derived(
+    healthy ? "Healthy" : health?.status.toLowerCase() === "unhealthy" ? "Unhealthy" : "Degraded",
+  );
   const emptySystem = $derived(tiles.keys?.status === "ready" && tiles.keys.count === 0);
 
   function blocked(t: TileDef): boolean {
@@ -94,11 +102,31 @@
     return e instanceof Error ? e.message : String(e);
   }
 
+  // readiness resolves the probe's status; a 503 is the server's answer that
+  // a check failed, not a failure to reach it.
+  async function readiness(): Promise<string> {
+    try {
+      return (await getSDKClient().health.ready()).status;
+    } catch (e) {
+      if (e instanceof XkmsApiError && e.status === 503) return "unhealthy";
+      throw e;
+    }
+  }
+
+  async function version(): Promise<string | undefined> {
+    try {
+      return (await getSDKClient().health.health()).version;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function loadHealth(): Promise<void> {
     healthLoading = true;
     healthError = null;
     try {
-      health = await getSDKClient().health.health();
+      const [status, v] = await Promise.all([readiness(), version()]);
+      health = { status, version: v };
     } catch (e) {
       health = null;
       healthError = message(e);
@@ -148,8 +176,8 @@
       </div>
     {:else if health !== null}
       <div class="flex flex-wrap items-center gap-3">
-        <span class="badge {healthy ? 'badge-success' : 'badge-warning'} font-medium">
-          {healthy ? "Healthy" : "Degraded"}
+        <span class="badge {healthy ? 'badge-success' : healthLabel === 'Unhealthy' ? 'badge-error' : 'badge-warning'} font-medium">
+          {healthLabel}
         </span>
         {#if health.version}
           <span class="text-sm text-base-content">Version {health.version}</span>
