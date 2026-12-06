@@ -47,6 +47,11 @@ var WithAttestationAppraiserClock = appraisal.WithClock
 // verify a repository's signatures; an XKMSService is one.
 var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 
+// WithAttestationPlatformRoots makes the platform trust-root store
+// authoritative over ak-root endorsements: a root it holds in quarantine
+// anchors no attestation key. Pass the service's TrustRootStore.
+var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
