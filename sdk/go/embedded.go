@@ -14,6 +14,8 @@
 package xkms
 
 import (
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -36,6 +38,14 @@ type EmbeddedServiceConfig struct {
 	// service consumes go-qrdb's barrier rather than any bespoke sealer.
 	KeyStorage StorageBackend
 
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, supplied by the host. When nil, none is installed and every
+	// key use fails closed with ErrKeyUseAuditNotConfigured; a key use never
+	// runs unaudited. A host that keeps its trail in process passes a go-qrdb
+	// ring buffer (qrdbsdk.NewAuditRingBuffer); one that keeps it past the
+	// process passes qrdbsdk.NewAuditFileLogger.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
+
 	// KeyVersions is the key-version store the service rotates and states
 	// keys through. Nil leaves key versions unconfigured.
 	KeyVersions *KeyVersionStore
@@ -44,6 +54,11 @@ type EmbeddedServiceConfig struct {
 	// rotation policies and safety limits from. Nil leaves them unconfigured.
 	KeyPolicies *KeyPolicyStore
 }
+
+// embeddedPublished runs the moment NewEmbeddedService has published the
+// package singleton, where another goroutine's pkgxkms.Get can first see
+// it; tests replace it to make a first use there.
+var embeddedPublished = func() {}
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
 // file-backed software backend, returning the servicer. Pass the result to
@@ -90,9 +105,17 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if err := pkgxkms.Initialize(&pkgxkms.ServiceConfig{
 		Backends:       map[string]pkgxkms.Backend{name: keystore},
 		DefaultBackend: name,
+		// Only this process reaches the embedded servicer, so a key use
+		// that binds no identity is the local service's.
+		LocalService: true,
+		// The host's sink is part of the construction, so the singleton is
+		// never visible without it; with none, every key use fails closed
+		// with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: cfg.KeyUseAudit,
 	}); err != nil {
 		return nil, err
 	}
+	embeddedPublished()
 
 	svc, err := pkgxkms.Get()
 	if err != nil {

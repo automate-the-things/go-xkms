@@ -545,29 +545,33 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
-		return nil, err
-	}
-	versions, err := k.trialVersions(req.KeyVersion)
+	// The audit event names the version that verified the signature; a
+	// signature no version verifies records every version tried.
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.trialVersions(req.KeyVersion)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			result, err := verifyWith(ctx, k.backend, v.attrs, req)
+			if err != nil {
+				return "", err
+			}
+			if result.Valid {
+				result.KeyVersion = v.number
+				resp = result
+				return keyVersionList(v.number), nil
+			}
+			if resp == nil {
+				resp = result
+			}
+		}
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var first *transport.VerifyResponse
-	for _, v := range versions {
-		result, err := verifyWith(ctx, k.backend, v.attrs, req)
-		if err != nil {
-			return nil, err
-		}
-		if result.Valid {
-			result.KeyVersion = v.number
-			return result, nil
-		}
-		if first == nil {
-			first = result
-		}
-	}
-	return first, nil
+	return resp, nil
 }
 
 // verifyWith verifies req's signature with the key attrs describes in b. See
@@ -883,10 +887,18 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: decryptionAuthenticated(k.representative(), req)}, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req)
+		if err != nil {
+			return "", err
+		}
+		resp = opened
+		return keyVersionList(opened.KeyVersion), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return decryptVersioned(ctx, k, req)
+	return resp, nil
 }
 
 // decryptVersioned decrypts req with the resolved key's selected versions and
@@ -1479,13 +1491,10 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	version, err := k.use(req.KeyVersion)
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := version.attrs
-
-	if attrs.KeyAlgorithm != x509.ECDSA {
+	// Every version of a key shares its algorithm, so the request is
+	// validated against any one of them; the version used is resolved in
+	// the audited decision below, so a version refusal is audited too.
+	if attrs := k.representative(); attrs.KeyAlgorithm != x509.ECDSA {
 		return nil, &ErrValidation{
 			Sentinel: ErrInvalidKeyAlgorithm,
 			Detail:   "key must be an ECDSA key for ECDH, got: " + attrs.KeyAlgorithm.String(),
@@ -1501,19 +1510,23 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	resp = &transport.DeriveKeyECDHResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: req.KeyVersion}, func() (string, error) {
+		version, err := k.use(req.KeyVersion)
+		if err != nil {
+			return "", roleLookupError("key", req.KeyID, err)
+		}
+		derivedKey, err := agreement.DeriveKeyECDH(ctx, version.attrs, req.PeerPublicKey, params)
+		if err != nil {
+			return keyVersionList(version.number), &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
+		}
+		resp.DerivedKey, resp.KeyVersion = derivedKey, version.number
+		return keyVersionList(version.number), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	derivedKey, err := agreement.DeriveKeyECDH(ctx, attrs, req.PeerPublicKey, params)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
-	}
-
-	return &transport.DeriveKeyECDHResponse{
-		DerivedKey: derivedKey,
-		KeyVersion: version.number,
-	}, nil
+	return resp, nil
 }
 
 // AttestKey returns a cryptographic attestation proving a key resides in

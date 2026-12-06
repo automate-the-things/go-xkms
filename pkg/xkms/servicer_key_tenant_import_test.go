@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -293,6 +294,7 @@ func setupImportUnsupportedService(t *testing.T) *XKMSService {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": b,
 			"mock":     newMockKeyStore("mock"),

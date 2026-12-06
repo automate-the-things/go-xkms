@@ -91,6 +91,10 @@ func ParseFirmwareVersion(version string) uint32 {
 	return major*10000 + minor*100 + patch
 }
 
+// keyUseAuditRingCapacity is the event capacity of the in-process go-qrdb
+// ring buffer the desktop app keeps its key-use trail in.
+const keyUseAuditRingCapacity = 1024
+
 // App is the central Wails v2 application. It wires the config, services,
 // tray manager, and Wails lifecycle hooks together.
 type App struct {
@@ -1399,6 +1403,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity),
 		Datastore:      ds,
 		DefaultBackend: "software",
 		BackendConfigs: backendConfigs,

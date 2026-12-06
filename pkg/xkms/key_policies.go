@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -134,10 +135,211 @@ func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*k
 // resolve k again to its newest version, so a caller reads k's version
 // (k.current) only after admitKey returns.
 func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolicy.Operation, sizes ...uint64) error {
-	store := s.keyPolicies.load()
-	if store == nil {
+	return s.admitKeyUse(ctx, k, op, keyUse{}, sizes...)
+}
+
+// keyUse names the key versions one use may run with.
+type keyUse struct {
+	// requested is the version the request names; 0 names none.
+	requested uint32
+	// trial is set when a use naming no version tries every enabled version.
+	trial bool
+	// single is set when a use naming no version takes the key's one
+	// enabled version (an input a wrong key does not reliably fail on)
+	// instead of the current version.
+	single bool
+	// check, when set, refuses a use of the resolved version inside the
+	// decision (a sensitive key's material export), before anything runs.
+	check func(keyVersion) error
+	// inDecision runs the use's backend operation inside the decision,
+	// before its event is written, for an operation whose refusal only the
+	// backend can tell (an export of a key that is not exportable).
+	inDecision bool
+}
+
+// version resolves the one version a use that is not a trial takes: the
+// requested version when enabled, else the single enabled version for a
+// single use, else the current version.
+func (u keyUse) version(k *versionedKey) (keyVersion, error) {
+	if u.single {
+		return k.singleVersion(u.requested)
+	}
+	return k.use(u.requested)
+}
+
+// selected lists the versions use selects in k: the named one, every enabled
+// one for a trial, else the current one.
+func (u keyUse) selected(k *versionedKey) []uint32 {
+	if u.requested != 0 {
+		return []uint32{u.requested}
+	}
+	if k.record == nil {
 		return nil
 	}
+	if !u.trial && !u.single {
+		return []uint32{k.record.Current}
+	}
+	return k.record.Enabled()
+}
+
+// keyUseVersions is the audit record of the versions uses select in k, each
+// listed once in first-selected order.
+func keyUseVersions(k *versionedKey, uses []keyUse) string {
+	seen := make(map[uint32]bool)
+	var names []string
+	for _, u := range uses {
+		for _, n := range u.selected(k) {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, fmt.Sprint(n))
+			}
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// refuseSensitiveExport refuses the export of a sensitive key's material,
+// a denial by the key's own policy.
+func refuseSensitiveExport(v keyVersion) error {
+	if v.attrs != nil && v.attrs.Sensitive {
+		return &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: ErrKeySensitive}
+	}
+	return nil
+}
+
+// refuseUnexportable refuses the export of a key whose backend record is not
+// exportable, a denial by the key's own policy.
+// keyVersionList is the audit record of the versions ns, each listed once in
+// first-listed order.
+func keyVersionList(ns ...uint32) string {
+	seen := make(map[uint32]bool, len(ns))
+	names := make([]string, 0, len(ns))
+	for _, n := range ns {
+		if n != 0 && !seen[n] {
+			seen[n] = true
+			names = append(names, fmt.Sprint(n))
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// admitKeyUse is admitKey for a use selecting its versions as use says, and
+// records those versions in the key-use audit event.
+func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, sizes ...uint64) error {
+	return s.admitKeyUses(ctx, k, op, []keyUse{use}, sizes...)
+}
+
+// admitKeyUses is admitKeyUse for a request carrying several uses, such as a
+// batch; with no policy store the use is an implicit allow, still audited.
+func (s *XKMSService) admitKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, uses []keyUse, sizes ...uint64) error {
+	// A single use of a known version (the current one, or the one it
+	// names) resolves that version inside the decision: one whose material
+	// is unavailable is a denial, never an allow the caller then fails.
+	var known *keyUse
+	if len(uses) == 1 && !uses[0].trial && !uses[0].inDecision {
+		known = &uses[0]
+	}
+	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, uses) }, known, nil, sizes...)
+}
+
+// keyUseRun is the operation a gated use runs once it is allowed. It reports
+// the versions it actually used, for the audit event; "" leaves the versions
+// the use selected.
+type keyUseRun func() (version string, err error)
+
+// admitKeyRun is admitKeyUse for an operation whose version is known only once
+// it runs, such as a trial verification: run runs inside the gate, and the
+// audit event names the version it used.
+func (s *XKMSService) admitKeyRun(ctx context.Context, k *versionedKey, op keypolicy.Operation, use keyUse, run keyUseRun, sizes ...uint64) error {
+	var known *keyUse
+	if !use.trial && !use.inDecision {
+		known = &use
+	}
+	return s.gateKeyUse(ctx, k, op, func() string { return keyUseVersions(k, []keyUse{use}) }, known, run, sizes...)
+}
+
+// gateKeyUse decides one use of k, runs run when it is allowed, and writes the
+// use's audit event. The charge of a counted use is persisted only after its
+// event is written, under the record's lock, so a failed audit write neither
+// charges the key nor returns a result.
+func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, known *keyUse, run keyUseRun, sizes ...uint64) error {
+	return s.gateKeyUses(ctx, k, op, selected, known, run, nil, sizes...)
+}
+
+// gateKeyUses is gateKeyUse for a run of several uses, one per size, some
+// of which the run itself may refuse: admitted, called once the run is
+// done, reports which uses ran (nil: every use did). A refused use is
+// audited by the run as a denial of its own and is not charged.
+func (s *XKMSService) gateKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, known *keyUse, run keyUseRun, admitted func() []bool, sizes ...uint64) error {
+	// No backend operation, not even a trial one, runs while no audit sink
+	// is configured: its use could never be recorded.
+	if s.keyUseAudit.load() == nil {
+		return ErrKeyUseAuditNotConfigured
+	}
+	// after is the backend operation of a use whose version is known before
+	// it runs: it runs only once the use's event is written and its charge
+	// persisted, so a use that cannot be recorded never reaches the backend.
+	var after keyUseRun
+	finish := func(decision error) (bool, error) {
+		if decision == nil && known != nil {
+			// The version is resolved inside the decision: one that is
+			// unavailable is a denial, before anything runs.
+			if v, err := known.version(k); err != nil {
+				decision = err
+			} else if known.check != nil {
+				decision = known.check(v)
+			}
+		}
+		outcome, reason, decided := keyUseDecision(decision)
+		if !decided {
+			return false, decision
+		}
+		version := selected()
+		var opErr error
+		if decision == nil && run != nil {
+			if known != nil {
+				after = run
+			} else {
+				var used string
+				if used, opErr = run(); used != "" {
+					version = used
+				}
+				// The use's version is part of the decision: a run refused
+				// because its selected version is unavailable is a denial.
+				if o, r, d := keyUseDecision(opErr); d && opErr != nil {
+					outcome, reason, decision = o, r, opErr
+				}
+			}
+		}
+		if err := s.auditKeyUse(ctx, k, op, version, outcome, reason); err != nil {
+			return false, err
+		}
+		if decision != nil {
+			after = nil
+			return false, decision
+		}
+		return true, opErr
+	}
+	if s.beforeKeyGate != nil {
+		s.beforeKeyGate(k)
+	}
+	var err error
+	if store := s.keyPolicies.load(); store == nil {
+		_, err = finish(nil)
+	} else {
+		err = s.admitKeyDecision(ctx, store, k, op, finish, admitted, sizes...)
+	}
+	if err != nil || after == nil {
+		return err
+	}
+	_, err = after()
+	return err
+}
+
+// admitKeyDecision is the per-key policy gate's decision for one use of k;
+// finish audits the decision (running the use when allowed) and reports
+// whether the use may be charged.
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, finish func(decision error) (bool, error), admitted func() []bool, sizes ...uint64) error {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -149,7 +351,8 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		return err
 	}
 	if !rec.Tracks() {
-		return rec.Check(principal, op, sizes[0], now)
+		_, err := finish(rec.Check(principal, op, sizes[0], now))
+		return err
 	}
 
 	// Counting is one step under the record's lock: the counters are pointed
@@ -167,7 +370,7 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 		// past (keyRotated runs after the new version is recorded), so the
 		// key is resolved again and the operation uses, and is charged to,
 		// the new version.
-		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
+		fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 		if err != nil {
 			return err
 		}
@@ -176,13 +379,38 @@ func (s *XKMSService) admitKey(ctx context.Context, k *versionedKey, op keypolic
 			return &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 		}
 	}
+	var decision error
 	for _, n := range sizes {
-		if err := rec.Check(principal, op, n, now); err != nil {
-			return err
+		if decision = rec.Check(principal, op, n, now); decision != nil {
+			break
 		}
 		rec.Use(op, n, now)
 	}
-	return store.Put(ctx, k.tenant, rec)
+	charge, err := finish(decision)
+	if !charge {
+		return err
+	}
+	if admitted != nil {
+		if mask := admitted(); mask != nil {
+			// Some uses were refused inside the run: each is a denial of
+			// its own and is not charged, so the record is charged again,
+			// from its stored state, with the admitted uses only.
+			var loadErr error
+			if rec, _, loadErr = store.Load(ctx, k.tenant, k.backendName, k.keyID); loadErr != nil {
+				return loadErr
+			}
+			rec.Material(k.record.Current)
+			for i, n := range sizes {
+				if i < len(mask) && mask[i] {
+					rec.Use(op, n, now)
+				}
+			}
+		}
+	}
+	if putErr := store.Put(ctx, k.tenant, rec); putErr != nil {
+		return putErr
+	}
+	return err
 }
 
 // updatePolicyRecord applies change to k's record under its lock and stores

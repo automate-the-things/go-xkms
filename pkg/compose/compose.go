@@ -119,6 +119,11 @@ type Deps struct {
 	// Audit receives the OIDC credential events. Nil logs them only.
 	Audit qrdbsdk.NodeAuditLogger
 
+	// KeyUseAudit receives one event per key-use decision. It is separate
+	// from Audit so the credential trail is not changed by key-use
+	// auditing. Nil leaves the service's own sink in place.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
+
 	// Logger receives one line per feature built or left off. Nil selects
 	// slog.Default().
 	Logger *slog.Logger
@@ -157,6 +162,9 @@ type Stores struct {
 
 	// KeyPolicies is the key-policy record store.
 	KeyPolicies *keypolicy.Store
+
+	// KeyUseAudit receives one event per key-policy gate decision.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 
 	// OIDCCredentials is the server-side OIDC credential service, its
 	// refresh scheduler running.
@@ -279,6 +287,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildKeyPolicyStore(d.DAOs)
 		})
 	}
+	st.KeyUseAudit = d.KeyUseAudit
 
 	if b.need(FeatureTrustRoots, d.DAOs != nil, "DAO factory") {
 		st.TrustRoots = built(b, FeatureTrustRoots, func() (*truststore.DAOStore, error) {
@@ -307,6 +316,14 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	return st, nil
 }
 
+// wireStepKeyUseAudit names the step of Wire that installs the
+// composition's key-use audit sink.
+const wireStepKeyUseAudit = "key-use audit"
+
+// wireStep, when set, runs after a named step of Wire; tests use it to
+// observe the service between two steps.
+var wireStep func(step string)
+
 // Wire publishes every composed store into svc. A nil store is skipped, so
 // the Service keeps answering its "not configured" error for a feature that
 // is off.
@@ -332,8 +349,19 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyVersions != nil {
 		svc.SetKeyVersionStore(st.KeyVersions)
 	}
+	// The key-policy store is wired before the audit sink: a key use the
+	// service admits meanwhile either fails closed (no sink yet) or is
+	// decided against the store, never admitted unchecked by a live sink
+	// with no store behind it.
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
+	}
+	// A composition without a sink (no QRDB client) keeps the host's sink.
+	if st.KeyUseAudit != nil {
+		svc.SetKeyUseAuditLogger(st.KeyUseAudit)
+		if wireStep != nil {
+			wireStep(wireStepKeyUseAudit)
+		}
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)

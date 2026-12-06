@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -157,6 +158,7 @@ func admissionService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	return svc
 }
 
@@ -337,7 +339,7 @@ func nonExtractableService(t *testing.T, wrapper *nonExtractableBackend) *XKMSSe
 	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
 	wrapper.Backend = b
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

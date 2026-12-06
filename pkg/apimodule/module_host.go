@@ -21,6 +21,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -131,6 +132,19 @@ func (m *Module) restServer() (*rest.Server, error) {
 // (xkmsd) serves what that host composed and never composes stores itself.
 func (m *Module) selfBuilds() bool { return m.resolveREST == nil }
 
+// composeHostStores composes the host stores, and with them the host's
+// key-use sink, before a transport serves its first request. Every surface
+// calls it, so whichever transport a request arrives on first, no key use
+// runs before the sink is wired.
+func (m *Module) composeHostStores() {
+	if !m.selfBuilds() {
+		return
+	}
+	if x := m.resolve(); x != nil {
+		m.hostStores(x)
+	}
+}
+
 // hostStores composes the module's store-backed features from the host's
 // inputs through pkg/compose -- the construction path xkmsd uses -- and
 // wires them into x, exactly once. Every transport's first use (REST
@@ -205,6 +219,9 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		}
 		deps.Storage = open
 		deps.DAOs = daos
+		// Key-use decisions go to the host node's audit log; the
+		// OIDC credential trail (Deps.Audit) is left as it was.
+		deps.KeyUseAudit = audit.ClientSink(client)
 		// The host node's lease primitive serializes OIDC credential
 		// refreshes and elects their scheduler across the host's
 		// cluster. A client whose transport carries no coordination

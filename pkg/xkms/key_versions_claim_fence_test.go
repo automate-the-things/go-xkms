@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/claimclock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -214,6 +215,7 @@ func TestUpdateVersions_StaleReadDoesNotDropANewerVersion(t *testing.T) {
 		}
 	}}
 	svc, err := NewService(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": lb},
 		DefaultBackend: "software",
 	})
@@ -280,7 +282,7 @@ func TestRetireKeyVersion_ConcurrentChangeNeverStrandsAnAdvertisedVersion(t *tes
 			require.NoError(t, err)
 			hook := &deleteHookBackend{Backend: shared}
 			newProcess := func(b Backend) *XKMSService {
-				svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
+				svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
 				require.NoError(t, err)
 				store, err := keyversion.NewStore(dao.NewStoreFactory(kv))
 				require.NoError(t, err)
@@ -343,7 +345,7 @@ func TestRetireKeyVersion_RetryFinishesAnInterruptedDelete(t *testing.T) {
 	inner, err := setupDeriveService(t).LookupBackend("software")
 	require.NoError(t, err)
 	fb := &failDeleteBackend{Backend: inner}
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": fb}, DefaultBackend: "software"})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": fb}, DefaultBackend: "software"})
 	require.NoError(t, err)
 	store, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)
