@@ -177,7 +177,7 @@ func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 func TestCIImageSplitStages(t *testing.T) {
 	jobs := readSplitJobs(t)
 	want := map[string][]string{
-		splitLintJob:     {"make lint", "make test-buildgates", "make check-public-literals", "make gosec"},
+		splitLintJob:     {"make lint"},
 		splitBuildJob:    {"scripts/assert-build-tags.sh", "make build"},
 		splitCoverageJob: {"make coverage"},
 	}
@@ -202,6 +202,41 @@ func TestCIImageSplitStages(t *testing.T) {
 				}
 			}
 		}
+	}
+	// v1.80 de-duplicated lint: test-buildgates and check-public-literals
+	// run once, as prerequisites of make lint-gates in the Lint Gates job,
+	// and gosec runs nightly in scans.yml (make security). None of them is
+	// back in lint, and each still runs where v1.80 moved it.
+	for _, s := range []string{"make test-buildgates", "make check-public-literals", "make gosec"} {
+		if stepRunning(jobs[splitLintJob], s) >= 0 {
+			t.Errorf("%s runs %q, which v1.80 moved out of it", splitLintJob, s)
+		}
+	}
+	if stepRunning(jobs["lint-gates"], "make lint-gates") < 0 {
+		t.Errorf("lint-gates has no step running %q", "make lint-gates")
+	}
+	mk := readMakefile(t)
+	for target, wants := range map[string][]string{
+		"lint-gates": {"test-buildgates", "check-public-literals"},
+		"security":   {"gosec"},
+	} {
+		prereqs, ok := makePrerequisites(mk, target)
+		if !ok {
+			t.Errorf("Makefile has no %s target", target)
+			continue
+		}
+		for _, w := range wants {
+			if !slices.Contains(prereqs, w) {
+				t.Errorf("Makefile %s does not run %s (prerequisites %q)", target, w, prereqs)
+			}
+		}
+	}
+	scans, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "scans.yml"))
+	if err != nil {
+		t.Fatalf("read scans.yml: %v", err)
+	}
+	if !strings.Contains(string(scans), `"make security `) {
+		t.Errorf("scans.yml runs no make security, so gosec runs nowhere")
 	}
 	// coverage reads no step of the job it was split from.
 	for _, s := range jobs[splitCoverageJob].Steps {

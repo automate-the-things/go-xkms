@@ -11,7 +11,10 @@ import (
 // held run (v1.70)` step, is its only job: no merge job, no schedule, no
 // repository variable) and code-review.yml v5.14.8 (the config-only review
 // class of v5.14.7 and the review tier of v5.14.6), and preflight runs every
-// testdata file they ship with that runs inside this repository.
+// testdata file they ship with that runs inside this repository. The trio
+// now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.16.2
+// (handbook #227), whose v5.15.2 and v5.16.0 suites preflight runs;
+// automerge.yml stays v13.7.
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
@@ -27,16 +30,19 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.77 ", []string{
+		{"ci.yml", "# ci-template: v1.81.1 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
 		{"automerge.yml", "# automerge v13.7: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.14.8 ", nil},
+		{"code-review.yml", "# code-review-template: v5.16.2 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.
@@ -59,7 +65,7 @@ func TestTemplateTrioV170(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "hold-tests.py"} {
+	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "hold-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)

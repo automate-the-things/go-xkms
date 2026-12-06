@@ -185,7 +185,8 @@ def context(action, draft, labels, label=None, server=GH, fork=False, state="ope
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": server, "repository": REPO, "event": event},
+    # v5.16.2: these cases test the local-model review with its switch on (REVIEW_GPU).
+    return {"github": {"server_url": server, "repository": REPO, "event": event}, "vars": {"REVIEW_GPU": "on"},
             "needs": {"scope": {"outputs": {"skip": skip, "code": code, "row": row, "trusted": trusted}},
                       "review": {"outputs": {"agent": "opencode" if label == "agent:opencode" else ""}}}}
 
@@ -252,7 +253,9 @@ def layout_problems(ev, src):
                     sup = server == GH and action in ("synchronize", "reopened")
                     if ran["supersede"] != sup:
                         bad.append(f"{tag}: supersede ran={ran['supersede']}, want {sup}")
-                if ran["review-opencode"] and (server == GH or not ran["review"]):
+                # v5.15.0: review-opencode runs on GitHub too (no server_url
+                # fence); never without the codex job, never for a fork head.
+                if ran["review-opencode"] and (fork or not ran["review"]):
                     bad.append(f"{tag}: review-opencode ran")
     return bad, n
 
@@ -415,7 +418,7 @@ def main():
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software")),
                       (f"code-review-gate-codex-7-{sha}", context("labeled", False, ready + ("needs-owner",), "needs-owner")),
                       (f"code-review-7-{sha}", context("labeled", False, ready + ("dept:software",), "dept:software", GITEA)),
-                      # PR #2518: a removal other than needs-owner gates only, in the gate group;
+                      # v5.15.2 (go-xkms PR #2518): a removal other than needs-owner gates only, in the gate group;
                       # the needs-owner removal starts a review in the review's group.
                       (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "dept:software")),
                       (f"code-review-gate-codex-7-{sha}", context("unlabeled", False, ready, "owner-resume")),
