@@ -421,6 +421,10 @@ reading stored verdicts back is a library call, not a wire verb.
   evidence's AK certificate with the key `EnrolledKeys`
   (pkg/attestation/continuous/engine.go:34) names for the device; a quote
   from another device's key is an unverified verdict.
+- **Baseline from the enrolment record.** The engine appraises against the
+  reference values `EnrolledKeys.ReferenceValues` names for the device and
+  overwrites whatever baseline the collected request names, so a device
+  cannot pick another of its tenant's baselines.
 - **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:289)
   makes one `Pass` (pkg/attestation/continuous/engine.go:259) per `Interval`
   tick of an injected `Ticker`: every enrolled device of every tenant the

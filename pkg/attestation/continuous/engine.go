@@ -32,9 +32,14 @@ type Appraiser interface {
 
 // EnrolledKeys names the attestation key the composing product enrolled for
 // a device. The engine compares it with the AK certificate of the evidence
-// before appraisal, so a verdict is bound to the device it names.
+// before appraisal, so a verdict is bound to the device it names. It also
+// names the reference-value baseline the device is appraised against: the
+// baseline comes from this trusted record, never from the evidence.
 type EnrolledKeys interface {
 	AttestationKey(ctx context.Context, tenant, deviceID string) (crypto.PublicKey, error)
+	// ReferenceValues names the tenant's stored reference values the
+	// device's evidence must match.
+	ReferenceValues(ctx context.Context, tenant, deviceID string) (string, error)
 }
 
 // Publisher receives every verdict the engine reaches.
@@ -73,7 +78,6 @@ type Verdict struct {
 	Cause string `json:"cause,omitempty"`
 }
 
-// Config configures an Engine.
 // The causes an unverified verdict carries. They are stable and safe to
 // show any caller: backend error text never enters a verdict.
 const (
@@ -97,8 +101,12 @@ const (
 	CauseCryptographicFailure = "evidence failed appraisal: cryptographic failure"
 	// CauseEvidenceAbsent: the appraisal found the evidence absent.
 	CauseEvidenceAbsent = "evidence failed appraisal: evidence absent"
+	// CauseBaselineNotFound: no trusted reference-value baseline could be
+	// read for the device.
+	CauseBaselineNotFound = "enrolled baseline not found"
 )
 
+// Config configures an Engine.
 type Config struct {
 	// Source fetches evidence. Required.
 	Source EvidenceSource
@@ -225,9 +233,17 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	if cause := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
 		return nil, cause
 	}
+	// The verifier names the baseline, from the device's enrolment record;
+	// a device cannot pick another of the tenant's baselines.
+	baseline, err := e.cfg.EnrolledKeys.ReferenceValues(ctx, tenant, deviceID)
+	if err != nil {
+		e.logFailure(ctx, CauseBaselineNotFound, tenant, deviceID, err)
+		return nil, CauseBaselineNotFound
+	}
 	// The verifier issued the nonce; the device does not get to name it.
 	issued := *req
 	issued.Nonce = nonce
+	issued.ReferenceValues = baseline
 	result, err := e.cfg.Appraiser.AppraiseQuote(ctx, tenant, &issued)
 	if err != nil {
 		e.logFailure(ctx, CauseAppraisalFailed, tenant, deviceID, err)
