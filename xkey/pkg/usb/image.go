@@ -329,7 +329,12 @@ func admitPassphraseCopy(buf *secure.Buffer) (enclave.ByteAccess, error) {
 		})
 	})
 	if err == nil {
-		err = freezePassphrase(pass)
+		var freezer enclave.Freezer
+		if !enclave.As(pass, &freezer) {
+			err = errors.New("usb: passphrase enclave cannot be frozen")
+		} else {
+			err = freezer.Freeze()
+		}
 	}
 	if err != nil {
 		if pass != nil {

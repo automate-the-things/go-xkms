@@ -182,7 +182,7 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 	}
 
 	unsealErr := d.barrier.Unseal(d.ctx, creds)
-	if creds.Secret != nil { // the zero Credentials of a hardware strategy hold no secret
+	if creds.Secret != nil {
 		if destroyErr := creds.Secret.Destroy(); destroyErr != nil {
 			d.logger.Warn("failed to wipe unlock credentials", slog.String("error", destroyErr.Error()))
 		}

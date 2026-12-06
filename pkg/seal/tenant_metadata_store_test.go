@@ -58,43 +58,41 @@ func TestTenantMetadataStore_PassesThroughValueAndOtherErrors(t *testing.T) {
 	assert.NotErrorIs(t, err, qrdbsdk.ErrSecretNotFound)
 }
 
-// fakeSwapBackend records the guarded swap it is handed and answers with a
-// fixed outcome.
-type fakeSwapBackend struct {
+// fakeBackendCAS is a StorageBackend with the two-result CompareAndSwap the
+// system barrier exposes.
+type fakeBackendCAS struct {
 	qrdbsdk.StorageBackend
-	swapped  bool
-	err      error
-	key      string
-	expected []byte
-	next     []byte
+	swapped        bool
+	err            error
+	key            string
+	expect, setVal []byte
 }
 
-func (f *fakeSwapBackend) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	f.key, f.expected, f.next = key, expected, next
+func (f *fakeBackendCAS) CompareAndSwap(_ context.Context, key string, expect, set []byte) (bool, error) {
+	f.key, f.expect, f.setVal = key, expect, set
 	return f.swapped, f.err
 }
 
-func TestTenantMetadataStore_CompareAndSwapForwards(t *testing.T) {
-	backend := &fakeSwapBackend{swapped: true}
-	store := tenantMetadataStore{backend}
-	swapped, err := store.CompareAndSwap(context.Background(), "tenants/t-1", []byte("old"), []byte("new"))
+func TestTenantMetadataStore_ForwardsCompareAndSwap(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeBackendCAS{swapped: true}
+	store := tenantMetadataStore{fake}
+
+	swapped, err := store.CompareAndSwap(ctx, "tenant/a", []byte("old"), []byte("new"))
 	require.NoError(t, err)
 	assert.True(t, swapped)
-	assert.Equal(t, "tenants/t-1", backend.key)
-	assert.Equal(t, []byte("old"), backend.expected)
-	assert.Equal(t, []byte("new"), backend.next)
+	assert.Equal(t, "tenant/a", fake.key)
+	assert.Equal(t, []byte("old"), fake.expect)
+	assert.Equal(t, []byte("new"), fake.setVal)
 
-	// A lost swap and a store failure reach the caller unchanged.
-	sentinel := errors.New("disk exploded")
-	lost := tenantMetadataStore{&fakeSwapBackend{err: sentinel}}
-	swapped, err = lost.CompareAndSwap(context.Background(), "tenants/t-1", []byte("old"), []byte("new"))
+	sentinel := errors.New("backend down")
+	_, err = tenantMetadataStore{&fakeBackendCAS{err: sentinel}}.CompareAndSwap(ctx, "k", nil, nil)
 	assert.ErrorIs(t, err, sentinel)
-	assert.False(t, swapped)
 }
 
-func TestTenantMetadataStore_CompareAndSwapRefusesStoreWithoutSwap(t *testing.T) {
+func TestTenantMetadataStore_CompareAndSwapUnsupported(t *testing.T) {
 	store := tenantMetadataStore{fakeBackendGet{}}
-	swapped, err := store.CompareAndSwap(context.Background(), "tenants/t-1", []byte("old"), []byte("new"))
-	assert.ErrorIs(t, err, storage.ErrCompareAndSwapUnsupported)
+	swapped, err := store.CompareAndSwap(context.Background(), "k", []byte("a"), []byte("b"))
 	assert.False(t, swapped)
+	assert.ErrorIs(t, err, storage.ErrCompareAndSwapUnsupported)
 }

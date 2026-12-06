@@ -25,6 +25,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -145,7 +146,7 @@ type XKMSService struct {
 	// tenantTarget decides a request that names a tenant other than the
 	// caller's (SetTenantTargetAuthorizer). Nil confines decisions to the
 	// caller's own tenant.
-	tenantTarget qrdbsdk.TenantTargetAuthorizer
+	tenantTarget qrdbserver.TenantTargetAuthorizer
 
 	// escrow holds the configured external key-escrow agents (pkg/escrow).
 	// Nil when escrow is not configured, in which case every EscrowServicer
@@ -377,7 +378,7 @@ func (s *XKMSService) AuditLogger() qrdbsdk.NodeAuditLogger {
 // AuthMiddleware its transports gate on), which decides a request naming a
 // tenant other than the caller's under go-qrdb's scope rules. Nil confines
 // every decision to the caller's own tenant.
-func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbsdk.TenantTargetAuthorizer) {
+func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
 	s.tenantTarget = a
 }
 
