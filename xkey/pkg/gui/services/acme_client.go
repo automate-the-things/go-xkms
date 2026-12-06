@@ -80,6 +80,7 @@ func NewACMEClient(opts ACMEClientOptions) (ACMEClient, error) {
 			DirectoryURL:   opts.DirectoryURL,
 			TrustedRoots:   opts.TrustedRoots,
 			SystemCertPool: opts.SystemRoots,
+			RequireHTTPS:   true,
 			Timeout:        acmeClientTimeout,
 		},
 	})
