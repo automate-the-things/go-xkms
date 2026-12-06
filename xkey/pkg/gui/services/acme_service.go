@@ -77,9 +77,13 @@ type ACMEEnrollRequest struct {
 // ACMEEnrollmentInfo is the PEM view of an enrollment result: certificates
 // only, never key material.
 type ACMEEnrollmentInfo struct {
-	IDevIDPEM string `json:"idevidPem"`
-	IAKPEM    string `json:"iakPem"`
-	ChainPEM  string `json:"chainPem"`
+	// Role is the role of CertificatePEM: idevid, ek or attested.
+	Role string `json:"role"`
+	// Label is the display name of Role.
+	Label          string `json:"label"`
+	CertificatePEM string `json:"certificatePem"`
+	IAKPEM         string `json:"iakPem"`
+	ChainPEM       string `json:"chainPem"`
 }
 
 // ACMEService is the Wails-bound ACME client of the GUI: a thin caller of
@@ -416,9 +420,11 @@ func (s *ACMEService) EnrollDevice(conn ACMEConnection, req ACMEEnrollRequest) (
 			return err
 		}
 		info = &ACMEEnrollmentInfo{
-			IDevIDPEM: certificatesPEM(res.IDevIDCertificate),
-			IAKPEM:    certificatesPEM(res.IAKCertificate),
-			ChainPEM:  certificatesPEM(res.Chain...),
+			Role:           string(res.Role),
+			Label:          res.Role.Label(),
+			CertificatePEM: certificatesPEM(res.Certificate),
+			IAKPEM:         certificatesPEM(res.IAKCertificate),
+			ChainPEM:       certificatesPEM(res.Chain...),
 		}
 		return nil
 	})
@@ -433,9 +439,10 @@ func (s *ACMEService) EnrollDevice(conn ACMEConnection, req ACMEEnrollRequest) (
 // enroll-01 runs EnrollDevice (IDevID and IAK), device-attest-01 runs
 // DeviceAttest (attObj on the permanent-identifier order) and endorse-01
 // runs RequestEndorsementKeyCertificate (EK identifier and finalize). The
-// single certificate the last two issue is returned as IDevIDCertificate.
+// result carries the role of the certificate issued: IDevID, EK or attested.
 // An unknown challenge is an error.
-func RunACMEEnrollment(ctx context.Context, c ACMEClient, challenge string, cfg *sdkacme.ACMEEnrollmentConfig) (*sdkacme.ACMEEnrollmentResult, error) {
+func RunACMEEnrollment(ctx context.Context, c ACMEClient, challenge string, cfg *sdkacme.ACMEEnrollmentConfig) (*ACMEEnrollment, error) {
+	role := ACMERoleAttested
 	var single func(context.Context, *sdkacme.ACMEEnrollmentConfig) (*x509.Certificate, error)
 	switch challenge {
 	case sdkacme.ACMEChallengeTypeEnroll01:
@@ -446,11 +453,16 @@ func RunACMEEnrollment(ctx context.Context, c ACMEClient, challenge string, cfg 
 		if res == nil {
 			return nil, errors.New("acme: enroll device: no result")
 		}
-		return res, nil
+		return &ACMEEnrollment{
+			Role:           ACMERoleIDevID,
+			Certificate:    res.IDevIDCertificate,
+			IAKCertificate: res.IAKCertificate,
+			Chain:          res.Chain,
+		}, nil
 	case sdkacme.ACMEChallengeTypeDeviceAttest01:
 		single = c.DeviceAttest
 	case sdkacme.ACMEChallengeTypeEndorse01:
-		single = c.RequestEndorsementKeyCertificate
+		single, role = c.RequestEndorsementKeyCertificate, ACMERoleEK
 	default:
 		return nil, fmt.Errorf("acme: unknown enroll challenge %q", challenge)
 	}
@@ -461,7 +473,44 @@ func RunACMEEnrollment(ctx context.Context, c ACMEClient, challenge string, cfg 
 	if cert == nil {
 		return nil, fmt.Errorf("acme: %s: no certificate", challenge)
 	}
-	return &sdkacme.ACMEEnrollmentResult{IDevIDCertificate: cert}, nil
+	return &ACMEEnrollment{Role: role, Certificate: cert}, nil
+}
+
+// ACMECertificateRole is the role of the certificate an enrollment
+// challenge issues.
+type ACMECertificateRole string
+
+const (
+	// ACMERoleIDevID is the device identity enroll-01 issues.
+	ACMERoleIDevID ACMECertificateRole = "idevid"
+	// ACMERoleEK is the endorsement key certificate endorse-01 issues.
+	ACMERoleEK ACMECertificateRole = "ek"
+	// ACMERoleAttested is the attested certificate device-attest-01 issues.
+	ACMERoleAttested ACMECertificateRole = "attested"
+)
+
+// FileName is the file the CLI writes a certificate of this role to.
+func (r ACMECertificateRole) FileName() string { return string(r) + ".pem" }
+
+// Label is the display name of the role.
+func (r ACMECertificateRole) Label() string {
+	switch r {
+	case ACMERoleIDevID:
+		return "IDevID"
+	case ACMERoleEK:
+		return "EK"
+	default:
+		return "Attested"
+	}
+}
+
+// ACMEEnrollment is the outcome of RunACMEEnrollment: the certificate
+// issued and its role, plus the IAK certificate and chain enroll-01 adds.
+type ACMEEnrollment struct {
+	Role           ACMECertificateRole
+	Certificate    *x509.Certificate
+	IAKCertificate *x509.Certificate
+	Chain          []*x509.Certificate
 }
 
 // EndorseDevice requests an EK certificate with the endorse-01 challenge on

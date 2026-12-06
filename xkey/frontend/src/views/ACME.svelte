@@ -47,7 +47,8 @@
   let port = '';
   let listenHost = '';
   let commonName = '';
-  let idevidPem = '';
+  let certificatePem = '';
+  let certificateLabel = '';
   let iakPem = '';
   let chainPem = '';
   let ekPem = '';
@@ -159,7 +160,8 @@
 
   function enroll() {
     if (!canEnroll) return;
-    idevidPem = '';
+    certificatePem = '';
+    certificateLabel = '';
     iakPem = '';
     chainPem = '';
     const req = enrollRequest();
@@ -167,7 +169,8 @@
       const { result, error: err } = await callBackendWithError<ACMEEnrollmentInfo>(
         'ACMEService', 'EnrollDevice', connection(), req);
       if (!err && result) {
-        idevidPem = result.idevidPem;
+        certificatePem = result.certificatePem;
+        certificateLabel = result.label;
         iakPem = result.iakPem;
         chainPem = result.chainPem;
       }
@@ -268,9 +271,9 @@
     <Input id="acme-common-name" label="Common name" bind:value={commonName} />
     <Button disabled={!canEnroll} on:click={enroll}>Enroll</Button>
     <Button variant="secondary" disabled={!canEndorse} on:click={endorse}>Request EK certificate</Button>
-    {#if idevidPem}
-      <label class="field-label" for="acme-idevid">IDevID certificate</label>
-      <textarea id="acme-idevid" class="field mono" rows="8" readonly value={idevidPem}></textarea>
+    {#if certificatePem}
+      <label class="field-label" for="acme-issued">{certificateLabel} certificate</label>
+      <textarea id="acme-issued" class="field mono" rows="8" readonly value={certificatePem}></textarea>
     {/if}
     {#if iakPem}
       <label class="field-label" for="acme-iak">IAK certificate</label>

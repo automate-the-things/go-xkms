@@ -195,21 +195,23 @@ func (f *acmeEnrollFlags) config(tpm sdkacme.ACMETPMModule) *sdkacme.ACMEEnrollm
 
 // writeEnrollment writes the enrolled certificates as PEM: one file each in
 // outDir, or all of them to stdout when outDir is empty.
-func writeEnrollment(c *cobra.Command, outDir string, res *sdkacme.ACMEEnrollmentResult) error {
+func writeEnrollment(c *cobra.Command, outDir string, res *services.ACMEEnrollment) error {
 	var chain [][]byte
 	for _, cert := range res.Chain {
 		chain = append(chain, cert.Raw)
 	}
+	// Each certificate goes to the file of its role, so an EK or attested
+	// certificate never overwrites a device's idevid.pem.
 	parts := []struct {
 		name string
 		ders [][]byte
 	}{
-		{"idevid.pem", nil},
+		{res.Role.FileName(), nil},
 		{"iak.pem", nil},
 		{"chain.pem", chain},
 	}
-	if res.IDevIDCertificate != nil {
-		parts[0].ders = [][]byte{res.IDevIDCertificate.Raw}
+	if res.Certificate != nil {
+		parts[0].ders = [][]byte{res.Certificate.Raw}
 	}
 	if res.IAKCertificate != nil {
 		parts[1].ders = [][]byte{res.IAKCertificate.Raw}
@@ -236,7 +238,7 @@ func writeEnrollment(c *cobra.Command, outDir string, res *sdkacme.ACMEEnrollmen
 
 // enroll runs the protocol of the selected --challenge through the dispatch
 // the GUI shares.
-func (f *acmeEnrollFlags) enroll(ctx context.Context, client acmeClient, cfg *sdkacme.ACMEEnrollmentConfig) (*sdkacme.ACMEEnrollmentResult, error) {
+func (f *acmeEnrollFlags) enroll(ctx context.Context, client acmeClient, cfg *sdkacme.ACMEEnrollmentConfig) (*services.ACMEEnrollment, error) {
 	return services.RunACMEEnrollment(ctx, client, f.challenge, cfg)
 }
 
@@ -280,6 +282,6 @@ ever written.`,
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
 	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
 	fl.BoolVar(&ef.simulator, "tpm-simulator", false, "use the TPM simulator")
-	fl.StringVar(&ef.outDir, "out-dir", "", "directory for idevid.pem, iak.pem and chain.pem (default stdout)")
+	fl.StringVar(&ef.outDir, "out-dir", "", "directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout)")
 	return c
 }

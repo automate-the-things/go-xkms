@@ -890,7 +890,11 @@ export interface ACMEEnrollRequest {
 }
 
 export interface ACMEEnrollmentInfo {
-  idevidPem: string;
+  /** Role of certificatePem: idevid, ek or attested. */
+  role: string;
+  /** Display name of the role. */
+  label: string;
+  certificatePem: string;
   iakPem: string;
   chainPem: string;
 }

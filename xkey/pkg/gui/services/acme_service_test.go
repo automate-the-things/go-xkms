@@ -411,7 +411,7 @@ func TestACMEService_EnrollDevice(t *testing.T) {
 	assert.Empty(t, cfg.PCRSelection, "xkey offers no PCR selection: device-attest-01 evidence carries no PCRs")
 	assert.Equal(t, 45*time.Second, cfg.Timeout)
 	assert.Equal(t, stubACMETPM{}, cfg.TPMModule)
-	assert.Equal(t, certPEM(fx.cert), info.IDevIDPEM)
+	assert.Equal(t, certPEM(fx.cert), info.CertificatePEM)
 	assert.Equal(t, certPEM(fx.cert), info.IAKPEM)
 	assert.Equal(t, certPEM(fx.cert)+certPEM(fx.cert), info.ChainPEM)
 	assert.True(t, fx.fake.closed)
@@ -428,7 +428,7 @@ func TestACMEService_EnrollDevice_DeviceAttestNeedsNoIP(t *testing.T) {
 		CommonName: "device-1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, certPEM(fx.cert), info.IDevIDPEM)
+	assert.Equal(t, certPEM(fx.cert), info.CertificatePEM)
 	assert.Empty(t, info.IAKPEM)
 	assert.Empty(t, info.ChainPEM)
 	assert.Equal(t, 1, *released)
