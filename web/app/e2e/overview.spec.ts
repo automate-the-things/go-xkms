@@ -26,12 +26,22 @@ test.describe('Overview', () => {
         },
       }),
     );
-    // The REST handlers answer 400 to a key or certificate list without a backend.
+    // The REST handlers answer 400 to a key or certificate list without a
+    // backend, and to a key generation without a backend or an algorithm.
+    const generated: Array<Record<string, unknown>> = [];
     for (const [path, field] of [
       ['keys', 'keys'],
       ['certs', 'certificates'],
     ]) {
       await page.route((url) => url.pathname === `/api/v1/${path}`, (route) => {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataJSON() as Record<string, unknown>;
+          if (!body.backend || !body.algorithm) {
+            return route.fulfill({ status: 400, json: { error: 'missing backend or algorithm' } });
+          }
+          generated.push(body);
+          return route.fulfill({ status: 201, json: { key_id: body.key_id, key_type: body.key_type } });
+        }
         const backend = new URL(route.request().url()).searchParams.get('backend');
         return backend
           ? route.fulfill({ json: { [field]: [], pagination: { page: 1, page_size: 50, total: 0, has_more: false } } })
@@ -52,5 +62,17 @@ test.describe('Overview', () => {
 
     await expect(page).toHaveURL(/#\/keys$/);
     await expect(page.getByRole('heading', { level: 1, name: 'Keys' })).toBeVisible();
+    await expect(page.getByText('No keys yet. Generate one to get started.')).toBeVisible();
+
+    await page.getByRole('button', { name: '+ Generate' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Generate key' });
+    await dialog.getByPlaceholder('my-key').fill('first-key');
+    await expect(dialog.getByLabel('Backend')).toHaveValue('soft');
+    await dialog.getByRole('button', { name: 'Generate', exact: true }).click();
+
+    await expect(dialog).toBeHidden();
+    expect(generated).toEqual([
+      { key_id: 'first-key', backend: 'soft', key_type: 'ecdsa', algorithm: 'ecdsa', exportable: false, curve: 'P-256' },
+    ]);
   });
 });

@@ -13,15 +13,20 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
-import type { ListKeysResponse, TPMPolicyListResponse } from "@go-xkms/sdk";
+import type { ListBackendsResponse, ListKeysResponse, TPMPolicyListResponse } from "@go-xkms/sdk";
 
 const list = vi.fn<() => Promise<ListKeysResponse>>();
 const generate = vi.fn();
 const rotate = vi.fn();
 const tpmPolicyList = vi.fn<() => Promise<TPMPolicyListResponse>>();
+const backendsList = vi.fn<() => Promise<ListBackendsResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ keys: { list, generate, rotate }, tpmPolicies: { list: tpmPolicyList } }),
+  getSDKClient: () => ({
+    keys: { list, generate, rotate },
+    tpmPolicies: { list: tpmPolicyList },
+    backends: { list: backendsList },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -49,6 +54,10 @@ beforeEach(() => {
   // Default: every action permitted, matching the "signed-in admin" case.
   canMock.mockReturnValue(true);
   tpmPolicyList.mockResolvedValue({ policies: [] });
+  backendsList.mockResolvedValue({
+    backends: [{ id: "soft" }],
+    pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+  } as ListBackendsResponse);
 });
 
 describe("KeysView", () => {
@@ -136,6 +145,43 @@ describe("KeysView", () => {
       key_size: 2048,
     });
     expect(req).not.toHaveProperty("curve");
+  });
+
+  it("follows the overview's first-key action to a generation the server accepts", async () => {
+    // The REST handlers answer 400 to a key list without a backend, and to a
+    // generation without a backend or an algorithm.
+    backendsList.mockResolvedValue({
+      backends: [{ id: "soft" }, { id: "pkcs11" }],
+      pagination: { page: 1, page_size: 50, total: 2, has_more: false },
+    } as ListBackendsResponse);
+    const empty = { keys: [], pagination: { page: 1, page_size: 50, total: 0, has_more: false } };
+    list.mockImplementation(((backend?: string) =>
+      backend ? Promise.resolve(empty) : Promise.reject(new Error("backend is required"))) as typeof list);
+    generate.mockImplementation((req: Record<string, unknown>) =>
+      req.backend && req.algorithm
+        ? Promise.resolve({ key_id: req.key_id, key_type: req.key_type })
+        : Promise.reject(new Error("missing backend or algorithm")),
+    );
+
+    render(KeysView);
+    await screen.findByText("No keys yet. Generate one to get started.");
+    expect(list.mock.calls.map((c) => (c as unknown[])[0]).sort()).toEqual(["pkcs11", "soft"]);
+
+    await fireEvent.click(screen.getByRole("button", { name: "+ Generate" }));
+    await fireEvent.input(screen.getByPlaceholderText("my-key"), { target: { value: "first-key" } });
+    await fireEvent.change(await screen.findByLabelText("Backend"), { target: { value: "pkcs11" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
+
+    await waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    expect(generate.mock.calls[0]![0]).toEqual({
+      key_id: "first-key",
+      backend: "pkcs11",
+      key_type: "ecdsa",
+      algorithm: "ecdsa",
+      exportable: false,
+      curve: "P-256",
+    });
+    await waitFor(() => expect(toasts.some((t) => t.kind === "success" && t.message.includes("first-key"))).toBe(true));
   });
 
   it("generates a symmetric key with algorithm instead of curve/key_size", async () => {
