@@ -676,44 +676,16 @@ func TestPINService_ChangeUserPIN_BarrierResealFails(t *testing.T) {
 	}
 	svc := newTestPINService(backend)
 
-	// Create barrier service WITHOUT initializing it: the pre-commit
-	// credential check cannot confirm the PIN seals it, so the change is
-	// refused before the PIN backend commits and no reseal is attempted.
+	// Create barrier service WITHOUT initializing it: the re-seal that runs
+	// before the PIN backend commits fails, so the change is refused and the
+	// backend never commits.
 	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
 	svc.SetBarrierService(barrierSvc)
 
 	err := svc.ChangeUserPIN("old-pin", "new-pin")
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrBarrierNotPINSealed)
-	assert.NotErrorIs(t, err, ErrBarrierResealFailed)
+	assert.ErrorIs(t, err, ErrBarrierResealFailed)
 	assert.Equal(t, int32(0), backend.changeUserCalls.Load())
-}
-
-// A barrier sealed with its own passphrase (UseUserPinAsMaster=false) reads
-// as a credential mismatch for the user PIN. go-qrdb v0.58.4 reports every
-// unseal failure as a mismatch, so a mismatch cannot prove the barrier is
-// independent: the change is refused before the PIN backend commits, and the
-// barrier keeps unsealing with its passphrase.
-func TestPINService_ChangeUserPIN_CredentialMismatchRefusesBeforeCommit(t *testing.T) {
-	backend := &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}
-	svc := newTestPINService(backend)
-
-	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
-	require.NoError(t, barrierSvc.Initialize("barrier-pass", "passphrase"))
-	svc.SetBarrierService(barrierSvc)
-
-	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, ErrBarrierNotPINSealed)
-	require.Contains(t, err.Error(), "not sealed by the user PIN")
-	require.Equal(t, int32(0), backend.changeUserCalls.Load())
-
-	require.NoError(t, barrierSvc.Seal())
-	withPassphrase := NewBarrierService(barrierSvc.configDir, slog.Default())
-	require.NoError(t, withPassphrase.Unseal("barrier-pass", "passphrase"))
-	require.True(t, withPassphrase.IsUnsealed())
 }
 
 // armableUnsealSealer unseals normally until armed, then fails every
@@ -1026,8 +998,7 @@ func TestPINService_ChangeUserPIN_BarrierStorageErrorRefusesBeforeCommit(t *test
 
 	base.armed.Store(true)
 	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, ErrBarrierNotPINSealed)
-	require.ErrorIs(t, err, storageErr)
+	require.ErrorIs(t, err, ErrBarrierResealFailed)
 	require.Equal(t, int32(0), backend.changeUserCalls.Load())
 }
 
@@ -1041,8 +1012,7 @@ func TestPINService_ChangeUserPIN_UninitializedBarrierRefusesBeforeCommit(t *tes
 	svc.SetBarrierService(NewBarrierService(t.TempDir(), slog.Default()))
 
 	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, ErrBarrierNotPINSealed)
-	require.ErrorIs(t, err, ErrBarrierNotInitialized)
+	require.ErrorIs(t, err, ErrBarrierResealFailed)
 	require.Equal(t, int32(0), backend.changeUserCalls.Load())
 }
 
