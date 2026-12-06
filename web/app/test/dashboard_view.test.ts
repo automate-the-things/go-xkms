@@ -13,11 +13,15 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/svelte";
-import type { HealthResponse } from "@go-xkms/sdk";
+import { XkmsApiError } from "@go-xkms/sdk";
+import type { HealthCheckResponse, HealthResponse } from "@go-xkms/sdk";
 
 const page = (total: number) => ({ page: 1, page_size: 50, total, has_more: false });
 
+// GET /health answers "healthy" whatever the dependencies say (HealthHandler);
+// GET /health/ready aggregates the checks, answering 503 when one failed.
 const health = vi.fn<() => Promise<HealthResponse>>();
+const ready = vi.fn<() => Promise<HealthCheckResponse>>();
 const keysList = vi.fn<(backend?: string) => Promise<unknown>>();
 const certsList = vi.fn<(backend?: string) => Promise<unknown>>();
 
@@ -30,7 +34,7 @@ const backendsList = vi.fn<() => Promise<unknown>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
-    health: { health },
+    health: { health, ready },
     keys: { list: keysList },
     certs: { list: certsList },
     backends: { list: backendsList },
@@ -74,6 +78,7 @@ function empty(): void {
 beforeEach(() => {
   vi.clearAllMocks();
   granted = new Set(ALL);
+  ready.mockResolvedValue({ status: "healthy", message: "All checks passed" });
 });
 
 describe("DashboardView overview", () => {
@@ -93,18 +98,35 @@ describe("DashboardView overview", () => {
     expect(within(region).getByText("Version 1.2.3")).toBeInTheDocument();
   });
 
-  it("shows a degraded service with what it reported and what to do", async () => {
-    health.mockResolvedValue({ status: "degraded" });
+  it("shows a degraded service from the readiness probe, not the always-healthy /health", async () => {
+    health.mockResolvedValue({ status: "healthy", version: "1.2.3" });
+    ready.mockResolvedValue({ status: "degraded", message: "Service is degraded" });
     populated();
     render(DashboardView);
     const region = await screen.findByRole("region", { name: "Service health" });
     await waitFor(() => expect(within(region).getByText("Degraded")).toBeInTheDocument());
+    expect(within(region).queryByText("Healthy")).toBeNull();
     expect(within(region).getByText(/reports "degraded"/)).toBeInTheDocument();
     expect(within(region).getByText(/check the server logs/i)).toBeInTheDocument();
+    expect(ready).toHaveBeenCalledOnce();
+  });
+
+  it("shows an unhealthy service when the readiness probe answers 503", async () => {
+    health.mockResolvedValue({ status: "healthy", version: "1.2.3" });
+    ready.mockRejectedValue(new XkmsApiError(503, "http_503", "Service Unavailable"));
+    populated();
+    render(DashboardView);
+    const region = await screen.findByRole("region", { name: "Service health" });
+    await waitFor(() => expect(within(region).getByText("Unhealthy")).toBeInTheDocument());
+    expect(within(region).queryByText("Healthy")).toBeNull();
+    expect(within(region).queryByRole("alert")).toBeNull();
+    expect(within(region).getByText(/reports "unhealthy"/)).toBeInTheDocument();
+    expect(within(region).getByText("Version 1.2.3")).toBeInTheDocument();
   });
 
   it("keeps the summary tiles when the health check fails, and retries it", async () => {
-    health.mockRejectedValueOnce(new Error("connection refused"));
+    ready.mockRejectedValueOnce(new Error("connection refused"));
+    health.mockResolvedValue({ status: "healthy" });
     populated();
     render(DashboardView);
     const alert = await screen.findByRole("alert");
@@ -113,10 +135,9 @@ describe("DashboardView overview", () => {
     const keys = await screen.findByRole("region", { name: "Keys" });
     await waitFor(() => expect(within(keys).getByText("3")).toBeInTheDocument());
 
-    health.mockResolvedValueOnce({ status: "ok" });
     screen.getByRole("button", { name: "Check again" }).click();
     await waitFor(() => expect(screen.getByText("Healthy")).toBeInTheDocument());
-    expect(health).toHaveBeenCalledTimes(2);
+    expect(ready).toHaveBeenCalledTimes(2);
   });
 
   it("shows each tile's count with a link to its screen", async () => {
