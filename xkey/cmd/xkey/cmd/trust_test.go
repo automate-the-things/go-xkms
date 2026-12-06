@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
@@ -1855,4 +1857,46 @@ func TestRunTrustAdd_ReportsMixedAddedAndSkipped(t *testing.T) {
 
 	assert.Contains(t, secondOut.String(), "Certificates added: 1")
 	assert.Contains(t, secondOut.String(), "Certificates skipped (already present): 1")
+}
+
+// TestTrustStandalone_AddListUsesEmbeddedService checks that, with no xkmsd
+// endpoint, trust add and trust list reach the local FileStore through the
+// sdk/go embedded transport's TrustRootService, not a second code path.
+func TestTrustStandalone_AddListUsesEmbeddedService(t *testing.T) {
+	isolateXKMSdEndpoint(t)
+	isolateLocalTrustStore(t, "standalone existing root")
+
+	opened := 0
+	previous := openLocalTrustRoots
+	openLocalTrustRoots = func(ctx context.Context) (trustRootClient, error) {
+		client, err := previous(ctx)
+		if err == nil {
+			opened++
+			local, ok := client.(*localTrustRoots)
+			require.True(t, ok, "standalone client is %T, want *localTrustRoots", client)
+			var embedded *sdkembedded.Transport = local.Transport
+			require.NotNil(t, embedded)
+		}
+		return client, err
+	}
+	t.Cleanup(func() { openLocalTrustRoots = previous })
+
+	pemFile, fingerprint := writeTrustPEMFile(t, "standalone added root")
+	var addBuf bytes.Buffer
+	addCmd := &cobra.Command{}
+	addCmd.SetOut(&addBuf)
+	addCmd.Flags().String("purpose", "", "")
+	addCmd.Flags().String("source", "", "")
+	require.NoError(t, runTrustAdd(addCmd, []string{pemFile}))
+	require.Contains(t, addBuf.String(), "Certificates added: 1")
+
+	var listBuf bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listBuf)
+	require.NoError(t, runTrustList(listCmd, nil))
+	require.Contains(t, listBuf.String(), "standalone added root")
+	require.Contains(t, listBuf.String(), "standalone existing root")
+	require.Contains(t, listBuf.String(), fingerprint[:16])
+
+	require.Equal(t, 2, opened, "add and list must each open the embedded service")
 }
