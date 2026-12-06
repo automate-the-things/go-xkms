@@ -570,9 +570,7 @@ func TestLinuxHIDDevice_WriteWithFile(t *testing.T) {
 
 			written, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.Len(t, written, HIDPacketSize+1)
-			assert.Equal(t, byte(hidrawUnnumberedReportID), written[0])
-			assert.Equal(t, tt.packet, written[1:])
+			assert.Equal(t, append([]byte{0x00}, tt.packet...), written)
 		})
 	}
 }
@@ -618,7 +616,8 @@ func TestLinuxHIDDevice_WriteCountExcludesReportID(t *testing.T) {
 
 		written, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.Len(t, written, HIDPacketSize+1)
+		// hidraw write(): report number 0 for an unnumbered device, then the packet.
+		assert.Equal(t, append([]byte{0x00}, original...), written)
 	})
 
 	t.Run("failed write", func(t *testing.T) {
@@ -664,8 +663,7 @@ func TestLinuxHIDDevice_SendCommandPrefixesEveryPacket(t *testing.T) {
 	require.Len(t, written, len(packets)*(HIDPacketSize+1))
 	for i, packet := range packets {
 		report := written[i*(HIDPacketSize+1) : (i+1)*(HIDPacketSize+1)]
-		assert.Equal(t, byte(hidrawUnnumberedReportID), report[0], "report %d", i)
-		assert.Equal(t, packet, report[1:], "report %d", i)
+		assert.Equal(t, append([]byte{0x00}, packet...), report, "report %d", i)
 	}
 }
 
