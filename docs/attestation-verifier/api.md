@@ -94,12 +94,14 @@ receives verdicts through the engine's `Publisher`.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Re-attest now | `POST /api/v1/attestation/verdicts` with `{"device_id": ...}` | `ReattestDevice` | not yet | `attestation.verdict.reattest` | `ReattestDevice` | `attestation_verdicts:create` |
+| Re-attest now | `POST /api/v1/attestation/verdicts` with `{"device_id": ...}` | `ReattestDevice` | `ReattestDevice` (the same POST over HTTP/3 on the REST port) | `attestation.verdict.reattest` | `ReattestDevice` | `attestation_verdicts:create` |
 
 The errors map through `apierrors.VerdictClassOf` on every transport: a
 missing device ID is invalid argument (400), a refused permission is
 permission denied (403; 401 without an identity), and no engine or a store
-failure is unavailable (503). A device the evidence source cannot reach or
+failure is unavailable (503). The QUIC client posts to the REST route through
+`wire.AttestationVerdictClient`
+(`pkg/api/transport/quic/transport_attestation_verdicts.go:34`). A device the evidence source cannot reach or
 does not know gets an unverified verdict; the composing product checks
 enrolment before it asks for a re-attest.
 
