@@ -26,10 +26,6 @@ import (
 // wal_reboot_defect_test.go, whose TestWALRebootDefect_ guards run them in
 // the default tag set and require the defects to still reproduce.
 
-// (1b), acknowledged but unsynced writes surviving an unclean stop, passes
-// at the pinned go-qrdb and runs in the default tag set from
-// wal_reboot_defect_test.go.
-
 // (2c) A torn or zero-extended WAL tail replays.
 func TestWALReboot_DamagedTailReplays(t *testing.T) {
 	for _, delta := range walRebootDamageDeltas {

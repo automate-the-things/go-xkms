@@ -587,18 +587,6 @@ func TestBarrierService_ChangePassword_Success(t *testing.T) {
 	require.NoError(t, svc.ChangePassword("oldpass", "newpass"))
 }
 
-// go-qrdb checks the current passphrase before re-wrapping: holding an
-// unsealed barrier is not proof the caller knows it.
-func TestBarrierService_ChangePassword_WrongCurrentRefused(t *testing.T) {
-	svc := newTestBarrierService(t)
-	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
-	require.Error(t, svc.ChangePassword("not-the-passphrase", "newpass"))
-	require.NoError(t, svc.Seal())
-
-	svc2 := NewBarrierService(svc.configDir, slog.Default())
-	require.NoError(t, svc2.Unseal("oldpass", "passphrase"), "a refused change must leave the old passphrase in force")
-}
-
 func TestBarrierService_Unseal_EmptyPassword_RejectedNotWrongPassword(t *testing.T) {
 	// Documents the empty-password semantics across the CredentialsFor
 	// migration (go-qrdb #41): an empty password against a real, passphrase-

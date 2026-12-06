@@ -147,10 +147,8 @@ func TestTrustDomain(t *testing.T) {
 	assert.Equal(t, "example.org", TrustDomain(cfg))
 }
 
-// The qrdb node pins the cluster trust domain go-xkms names its cluster with,
-// so a node SAN under a foreign trust domain is rejected. go-qrdb v0.58 dropped
-// the separate SPIFFETrustDomain: tenant SANs carry the tenant ID as their
-// trust domain, and ClusterTrustDomain is the one pinned domain left.
+// go-qrdb pins one trust domain, ClusterTrustDomain, for node identities and
+// for the mTLS authenticator, so it must be the one go-xkms issues under.
 func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	qcfg := EmbeddedNodeStorageConfig(&config.Config{}, ResolvedNodeSeal{})
 	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.ClusterTrustDomain)
