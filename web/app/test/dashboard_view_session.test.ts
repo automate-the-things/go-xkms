@@ -68,7 +68,7 @@ describe("DashboardView before the session loads", () => {
     await waitFor(() => expect(within(keys).getByText("0")).toBeInTheDocument());
     const next = await screen.findByRole("region", { name: "Get started" });
     expect(within(next).getByRole("link", { name: "Generate a key" })).toHaveAttribute("href", "#/keys");
-    expect(keysList).toHaveBeenCalledWith("soft");
-    expect(certsList).toHaveBeenCalledWith("soft");
+    expect(keysList).toHaveBeenCalledWith("soft", { page: 1, page_size: 1 });
+    expect(certsList).toHaveBeenCalledWith("soft", { page: 1, page_size: 1 });
   });
 });
