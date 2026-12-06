@@ -3100,6 +3100,16 @@ devcontainer-server-build:
 # suite of integration-test used to run `up -d --build xkms-server`, which
 # rebuilt softhsm, swtpm and xkms-server each time. The images carry the
 # per-run XKMS_IMAGE_TAG, so clean-run-images removes them after the run.
+# DS-11365 / DS-11374: IMAGES_BUILDER names a buildx builder for these builds
+# alone (CI's Integration job sets it to a docker-container builder on a
+# self-hosted runner). Every FROM here is a registry image, so a builder that
+# cannot see the daemon's local images builds them all. Empty keeps the
+# default builder, and no other target reads it.
+IMAGES_BUILDER ?=
+ifneq ($(IMAGES_BUILDER),)
+integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)
+endif
+
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
