@@ -20,6 +20,9 @@ type world struct {
 	source *fixtureSource
 	akCA   *appraisaltest.Authority
 	keys   *worldKeys
+	// rvCert and rvKey sign further reference-value baselines.
+	rvCert *x509.Certificate
+	rvKey  crypto.Signer
 }
 
 // worldKeys is the composing product's enrolment record: every device holds
@@ -28,6 +31,29 @@ type worldKeys struct {
 	mu       sync.Mutex
 	fallback crypto.PublicKey
 	byDevice map[string]crypto.PublicKey
+	// baselines names a device's trusted reference values; unlisted
+	// devices use "golden".
+	baselines map[string]string
+}
+
+// ReferenceValues names the trusted baseline configured for the device.
+func (k *worldKeys) ReferenceValues(_ context.Context, _, deviceID string) (string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if name, ok := k.baselines[deviceID]; ok {
+		return name, nil
+	}
+	return "golden", nil
+}
+
+// setBaseline configures the trusted baseline of a device.
+func (k *worldKeys) setBaseline(deviceID, name string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.baselines == nil {
+		k.baselines = map[string]string{}
+	}
+	k.baselines[deviceID] = name
 }
 
 func (k *worldKeys) enrol(deviceID string, key crypto.PublicKey) {
@@ -77,7 +103,7 @@ func newWorld(t testing.TB) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{tenant: "acme", app: app, akCA: akCA, keys: &worldKeys{fallback: ak.Key.Public(), byDevice: map[string]crypto.PublicKey{}}}
+	w := &world{tenant: "acme", app: app, akCA: akCA, keys: &worldKeys{fallback: ak.Key.Public(), byDevice: map[string]crypto.PublicKey{}}, rvCert: signerCert, rvKey: signerKey}
 	for _, tenant := range []string{"acme", "globex"} {
 		if _, err := app.PutEndorsement(ctx, tenant, &appraisal.PutEndorsementRequest{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: akCA.CertificatePEM()}); err != nil {
 			t.Fatal(err)
