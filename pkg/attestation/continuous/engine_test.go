@@ -614,14 +614,16 @@ func TestPass_SlowDeviceDoesNotBlockOthers(t *testing.T) {
 	store := newTestStore(t)
 	pub := newRecordingPublisher(2)
 	engine := newEngine(t, w, Config{
-		Source:        stallingSource{inner: w.source, stall: map[string]bool{"dev-a": true}},
-		Store:         store,
-		Publishers:    []Publisher{pub},
-		Inventory:     staticInventory{"acme": {"dev-a", "dev-b"}},
-		Interval:      time.Minute,
-		DeviceTimeout: 20 * time.Millisecond,
+		Source:     stallingSource{inner: w.source, stall: map[string]bool{"dev-a": true}},
+		Store:      store,
+		Publishers: []Publisher{pub},
+		Inventory:  staticInventory{"acme": {"dev-a", "dev-b"}},
+		Interval:   time.Minute,
+		// dev-a stalls until this timeout; dev-b must finish inside it on a
+		// loaded machine, so it is far above a healthy collect+appraise.
+		DeviceTimeout: 2 * time.Second,
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := engine.Pass(ctx); err != nil {
 		t.Fatalf("Pass: %v", err)
@@ -779,9 +781,11 @@ func TestEngine_AppraisalPastTheDeadlineIsATimeout(t *testing.T) {
 	w := newWorld(t)
 	store := newTestStore(t)
 	engine := newEngine(t, w, Config{
-		Appraiser:     lateAppraiser{inner: w.app},
-		Store:         store,
-		DeviceTimeout: 20 * time.Millisecond,
+		Appraiser: lateAppraiser{inner: w.app},
+		Store:     store,
+		// Collection must finish inside this timeout on a loaded machine so
+		// the late appraisal, not the collect, is what times out.
+		DeviceTimeout: 2 * time.Second,
 	})
 	ctx := context.Background()
 	v, err := engine.Reattest(ctx, w.tenant, "dev-1")
