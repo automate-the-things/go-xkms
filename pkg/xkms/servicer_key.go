@@ -89,6 +89,11 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, err
 	}
 
+	done, err := s.reserveKey(ctx, "GenerateKey", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	privKey, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
 	if err != nil {
 		return nil, err
@@ -483,6 +488,11 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		Metadata:    req.Metadata,
 	}
 
+	done, err := s.reserveKey(ctx, "ImportKey", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 	}
@@ -839,6 +849,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
+	done, err := s.reserveKey(ctx, "CopyKey", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
 	if err != nil {
 		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
@@ -1396,6 +1411,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	// obstacle to route around: for a TPM, an HSM or a cloud KMS the ceremony
 	// is the whole reason plaintext key material never crosses the boundary.
 	// Re-wrapping keeps C_UnwrapKey working the same way on all of them.
+	done, err := s.reserveKey(ctx, "UnwrapKeyByID", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if err := importKeyMaterial(ctx, targetImporter, targetAttrs, keyMaterial); err != nil {
 		return nil, &ErrKeyOperation{Operation: "import unwrapped key", KeyID: req.TargetKeyID, Err: err}
 	}
