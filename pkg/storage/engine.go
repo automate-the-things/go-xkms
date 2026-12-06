@@ -385,25 +385,18 @@ type EngineConfig struct {
 
 	// Options carries provider-specific settings for EngineObjstore, passed
 	// verbatim to go-objstore (e.g. "path" for local, bucket/region for cloud
-	// providers). They never carry a credential: go-qrdb refuses one inline
-	// with an ObjStoreCredentialSettingError; use CredentialFiles.
+	// providers). Credentials never go here: go-qrdb refuses them inline.
 	Options map[string]string
 
-	// CredentialFiles references the EngineObjstore provider's credential by
-	// file. Nil means none: the provider uses its SDK's default chain.
-	CredentialFiles *ObjStoreCredentialFiles
+	// CredentialFiles references an explicit EngineObjstore provider
+	// credential by file (owner-only files). Zero means the provider SDK's
+	// default credential chain.
+	CredentialFiles ObjstoreCredentialFiles
 }
 
-// ObjStoreCredentialFiles names the files holding an object-storage
-// credential: KeyFile the access key identifier, SecretFile the secret (a
-// provider whose only secret is one key, such as an Azure storage account
-// key, takes SecretFile alone). Each file must be owned by the process user
-// and accessible by nobody else. go-qrdb reads them into protected memory
-// for the open only.
-type ObjStoreCredentialFiles struct {
-	KeyFile    string
-	SecretFile string
-}
+// ObjstoreCredentialFiles names the files holding an object-store provider's
+// access key (KeyFile) and secret (SecretFile).
+type ObjstoreCredentialFiles = qrdbstorage.ObjStoreCredentialFiles
 
 // OpenEngine constructs a Backend backed by the go-qrdb storage engine selected
 // by cfg. It is the single configuration-driven entry point for local xkms
@@ -442,11 +435,8 @@ func OpenEngine(cfg EngineConfig) (Backend, error) {
 			provider = "local"
 		}
 		var opts []qrdbstorage.ObjStoreOption
-		if f := cfg.CredentialFiles; f != nil {
-			opts = append(opts, qrdbstorage.WithObjStoreCredentialFiles(qrdbstorage.ObjStoreCredentialFiles{
-				KeyFile:    f.KeyFile,
-				SecretFile: f.SecretFile,
-			}))
+		if !cfg.CredentialFiles.IsZero() {
+			opts = append(opts, qrdbstorage.WithObjStoreCredentialFiles(cfg.CredentialFiles))
 		}
 		eng, err := qrdbstorage.NewObjStoreStorage(provider, cfg.Options, opts...)
 		if err != nil {

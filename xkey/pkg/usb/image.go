@@ -311,17 +311,6 @@ func formatLUKS(ctx context.Context, partition string, passphrase *secure.Secret
 // admitPassphraseCopy copies buf into a frozen enclave for go-luks2, admitted
 // against the process locked-memory budget. The copy goes from locked page to
 // locked page; a refusal is returned, never bypassed.
-// freezeHandle makes h read-only. Allocator.NewSized documents its enclaves
-// as Freezers; a handle without the capability is refused with an
-// enclave.CapabilityError rather than left writable.
-func freezeHandle(h enclave.ByteAccess) error {
-	f, ok := h.(enclave.Freezer)
-	if !ok {
-		return &enclave.CapabilityError{Backend: h.Backend().Name(), Capability: enclave.CapabilityFreeze}
-	}
-	return f.Freeze()
-}
-
 func admitPassphraseCopy(buf *secure.Buffer) (enclave.ByteAccess, error) {
 	alloc, err := enclave.ProcessAllocator()
 	if err != nil {
@@ -340,7 +329,12 @@ func admitPassphraseCopy(buf *secure.Buffer) (enclave.ByteAccess, error) {
 		})
 	})
 	if err == nil {
-		err = freezeHandle(pass)
+		var freezer enclave.Freezer
+		if !enclave.As(pass, &freezer) {
+			err = errors.New("usb: passphrase enclave cannot be frozen")
+		} else {
+			err = freezer.Freeze()
+		}
 	}
 	if err != nil {
 		if pass != nil {

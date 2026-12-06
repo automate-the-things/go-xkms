@@ -32,8 +32,8 @@ import (
 // These allow SDK consumers to split and reconstruct secrets without importing
 // the internal shamir package directly.
 type (
-	// ShamirProtectedShare represents a single share in a Shamir secret
-	// sharing scheme, its value held in protected memory.
+	// ShamirProtectedShare is a single share in a Shamir secret sharing
+	// scheme, its value held in protected memory.
 	ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
 )
 

@@ -18,13 +18,13 @@ import (
 	"io"
 	"sync/atomic"
 
-	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
-	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
-	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
+	qrdbstatemachine "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // GUARDED WRITES (PutIfAbsent, CompareAndSwap, CompareAndDelete) ARE
@@ -134,7 +134,7 @@ func NewPebble(path string) (*Backend, error) {
 // error logged from a goroutine nobody is waiting on. For a key store that is
 // silent data loss.
 func newEmbedded(store qrdbstorage.Storage, engine string) (*Backend, error) {
-	fsm := qrdbsm.NewFastStateMachine(1, 1, store)
+	fsm := qrdbstatemachine.NewFastStateMachine(1, 1, store)
 	host := qrdbbackend.NewLocalBackend(fsm)
 	kvSvc := qrdbsdk.NewKVService(host, 1)
 	adminSvc := qrdbsdk.NewAdminService(host)
