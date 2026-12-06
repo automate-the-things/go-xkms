@@ -333,12 +333,11 @@ func admitPassphraseCopy(buf *secure.Buffer) (enclave.ByteAccess, error) {
 		})
 	})
 	if err == nil {
-		// go-enclave v0.11.1: Freeze lives on enclave.Freezer, not on
-		// ByteAccess. A copy that cannot be made read-only is refused.
-		if f, ok := pass.(enclave.Freezer); ok {
-			err = f.Freeze()
-		} else {
+		var freezer enclave.Freezer
+		if !enclave.As(pass, &freezer) {
 			err = errPassphraseNotFreezable
+		} else {
+			err = freezer.Freeze()
 		}
 	}
 	if err != nil {

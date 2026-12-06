@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -95,6 +96,12 @@ type PINService struct {
 	// policy is the enterprise policy section whose UserCanChangeOwnPIN
 	// field gates ChangeUserPIN. nil in personal mode. See SetPolicy.
 	policy atomic.Pointer[config.PolicySection]
+
+	// changeMu serializes ChangeUserPIN across the barrier re-seal, the PIN
+	// update and the rollback.
+	changeMu sync.Mutex
+	// changeWait, when set, runs when a change waits for another one.
+	changeWait func()
 }
 
 // NewPINService creates a new PINService. The underlying qrdbsdk.PINService must
@@ -373,6 +380,22 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		return err
 	}
 
+	if !s.changeMu.TryLock() {
+		if wait := s.changeWait; wait != nil {
+			wait()
+		}
+		s.changeMu.Lock()
+	}
+	defer s.changeMu.Unlock()
+
+	// The barrier must not seal (app lock, inactivity timer) between the
+	// re-seal below and its rollback: a rollback on a sealed barrier fails
+	// and leaves the barrier on a PIN the backend refused.
+	bsvc := s.barrierSvc.Load()
+	if bsvc != nil {
+		defer bsvc.beginCredentialTx()()
+	}
+
 	s.log.Debug("ChangeUserPIN: attempting PIN change", "strategy", svc.Strategy())
 
 	// Setup may give the barrier a password of its own (BarrierPassword),
@@ -386,7 +409,6 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	// the current PIN does not open stops the change (fail closed). An
 	// unreadable record or a failed check stops it too, so PIN and barrier
 	// never go out of sync.
-	bsvc := s.barrierSvc.Load()
 	barrierBound := false
 	if bsvc != nil {
 		refuse := func(err error) error {
@@ -415,8 +437,41 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		}
 	}
 
-	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
+	// Re-seal a PIN-bound barrier root key before the PIN changes, so a
+	// failed re-seal leaves both credentials as they were.
+	// An error after the barrier committed the new PIN (an audit write) does
+	// not undo the re-seal: the PIN update still runs, then the error is
+	// reported.
+	resealed, resealPostErr, err := s.resealBarrierWithPIN(bsvc, barrierBound, currentUserPIN, newUserPIN)
+	if err != nil {
+		return err
+	}
+
+	if err := svc.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil && pinChangeCommitted(err) {
+		// The backend installed the new PIN before a later step failed (the
+		// TPM backend's FIDO2 hash cache): the barrier stays on the new PIN,
+		// since rolling it back would lock the next unlock out, and the
+		// error still reaches the caller.
+		s.log.Warn("ChangeUserPIN: PIN changed, then failed", "strategy", svc.Strategy(), "error", err)
+		if auditErr := s.logPINOperation(audit.OpPINChanged, true, nil, map[string]any{
+			"operation": "change",
+			"type":      "user_pin",
+		}); auditErr != nil {
+			return errors.Join(err, resealPostErr, auditErr)
+		}
+		return errors.Join(err, resealPostErr)
+	} else if err != nil {
 		s.log.Warn("ChangeUserPIN: failed", "strategy", svc.Strategy(), "error", err)
+		if resealed {
+			committed, rbErr := bsvc.changePassword(newUserPIN, currentUserPIN)
+			switch {
+			case !committed:
+				s.log.Error("ChangeUserPIN: barrier rollback failed", "error", rbErr)
+				err = errors.Join(err, ErrBarrierResealFailed, rbErr)
+			case rbErr != nil:
+				err = errors.Join(err, rbErr)
+			}
+		}
 		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
 			"operation": "change",
 			"type":      "user_pin",
@@ -431,37 +486,43 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		"operation": "change",
 		"type":      "user_pin",
 	}); auditErr != nil {
-		return auditErr
+		return errors.Join(resealPostErr, auditErr)
 	}
+	return resealPostErr
+}
 
-	// Re-seal a PIN-bound barrier root key with the new PIN so that the
-	// next unseal after restart uses the updated credential. A barrier
-	// with its own password keeps it.
-	if barrierBound {
-		if err := bsvc.ChangePassword(currentUserPIN, newUserPIN); err != nil {
-			// The rewrite committed and only a later step failed: the
-			// barrier is on the new PIN, so the PIN change stands.
-			var committed *barrierCommittedError
-			if errors.As(err, &committed) {
-				s.log.Error("ChangeUserPIN: barrier re-sealed, post-commit step failed", "error", err)
-				return err
-			}
-			s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
-			if rbErr := svc.ChangeUserPIN(newUserPIN, currentUserPIN); rbErr != nil {
-				s.log.Error("ChangeUserPIN: PIN rollback failed", "error", rbErr)
-				err = errors.Join(err, rbErr)
-			}
-			if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
-				"operation": "barrier_reseal",
-				"type":      "user_pin",
-			}); auditErr != nil {
-				return auditErr
-			}
-			return ErrBarrierResealFailed
-		}
-		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
+// pinChangeCommitted reports whether a ChangeUserPIN error came after the
+// backend committed the new PIN. A backend marks such an error with a
+// PINChangeCommitted method (pkg/pintpm2.PINChangeCommittedError); any
+// other error means the change was rejected and the PIN is unchanged.
+func pinChangeCommitted(err error) bool {
+	var c interface{ PINChangeCommitted() bool }
+	return errors.As(err, &c) && c.PINChangeCommitted()
+}
+
+// resealBarrierWithPIN re-seals a PIN-bound barrier root key from
+// currentUserPIN to newUserPIN, so the next unseal after restart uses the new
+// PIN. It reports whether it re-sealed: a barrier that is not bound to the PIN
+// (bound false) keeps its own password and is left alone. A failure after the
+// new PIN was committed (an audit write) is returned as postCommitErr; any
+// other failure is ErrBarrierResealFailed.
+func (s *PINService) resealBarrierWithPIN(bsvc *BarrierService, bound bool, currentUserPIN, newUserPIN string) (resealed bool, postCommitErr, err error) {
+	if bsvc == nil || !bound {
+		return false, nil, nil
 	}
-	return nil
+	committed, err := bsvc.changePassword(currentUserPIN, newUserPIN)
+	if committed {
+		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
+		return true, err, nil
+	}
+	s.log.Error("ChangeUserPIN: barrier re-seal failed", "error", err)
+	if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+		"operation": "barrier_reseal",
+		"type":      "user_pin",
+	}); auditErr != nil {
+		return false, nil, auditErr
+	}
+	return false, nil, ErrBarrierResealFailed
 }
 
 // VerifyUserPIN verifies the provided user PIN.

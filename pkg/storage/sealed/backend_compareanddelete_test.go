@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -361,6 +362,68 @@ func TestCompareAndDelete_RefusesASealerThatCannotUnsealIntoLockedMemory(t *test
 	ok, existsErr := b.Exists(ctx, key)
 	require.NoError(t, existsErr)
 	assert.True(t, ok, "a refused release must leave the value in place")
+}
+
+// plainBackend hides every method of its store but storage.Backend's, so it
+// offers no atomic CompareAndDelete.
+type plainBackend struct{ storage.Backend }
+
+// A matched guard over a store with no atomic CompareAndDelete must refuse
+// with ErrCompareAndDeleteUnsupported, never fall back to a racy Delete.
+func TestCompareAndDelete_RefusesAnInnerStoreWithoutCompareAndDelete(t *testing.T) {
+	ctx := context.Background()
+	mem := storage.NewMemory()
+	t.Cleanup(func() { _ = mem.Close() })
+	inner := plainBackend{Backend: mem}
+	_, isCAD := any(inner).(storage.CompareAndDeleter)
+	require.False(t, isCAD, "the fixture must not offer CompareAndDelete")
+
+	b, err := New(inner, randomizingSealer{}, nil)
+	require.NoError(t, err)
+
+	const key = "keys/no-cad"
+	require.NoError(t, b.Put(ctx, key, []byte("value-A")))
+
+	deleted, err := b.CompareAndDelete(ctx, key, []byte("value-A"))
+	require.ErrorIs(t, err, storage.ErrCompareAndDeleteUnsupported)
+	assert.False(t, deleted)
+
+	ok, existsErr := b.Exists(ctx, key)
+	require.NoError(t, existsErr)
+	assert.True(t, ok, "a refused release must leave the value in place")
+}
+
+// scriptedUnsealer reports a fixed plaintext length and a fixed unseal error,
+// so each refusal of unsealAndCompare can be reached without a real barrier.
+type scriptedUnsealer struct {
+	n         int
+	lenErr    error
+	unsealErr error
+}
+
+func (s scriptedUnsealer) PlaintextLen(*types.SealedData) (int, error) { return s.n, s.lenErr }
+
+func (s scriptedUnsealer) UnsealInto(_ context.Context, dst []byte, _ *types.SealedData, _ *types.UnsealOptions) ([]byte, error) {
+	return dst, s.unsealErr
+}
+
+// A malformed envelope (PlaintextLen fails) and an empty envelope that fails
+// authentication are both unseal failures, never a "match" or a refusal.
+func TestUnsealAndCompare_UnsealFailuresAreErrorsNotOutcomes(t *testing.T) {
+	ctx := context.Background()
+	cause := errors.New("envelope refused")
+
+	for name, u := range map[string]scriptedUnsealer{
+		"malformed envelope":               {lenErr: cause},
+		"empty plaintext failing its AEAD": {n: 0, unsealErr: cause},
+	} {
+		t.Run(name, func(t *testing.T) {
+			matched, err := unsealAndCompare(ctx, u, &types.SealedData{}, nil)
+			require.ErrorIs(t, err, ErrUnsealFailed)
+			require.ErrorIs(t, err, cause)
+			assert.False(t, matched, "an unauthenticated envelope must not match an empty guard")
+		})
+	}
 }
 
 // heapOnlySealer implements types.Sealer but NOT types.UnsealerInto, which is

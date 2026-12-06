@@ -126,12 +126,15 @@ func (c *Controller) Seal() error {
 func (c *Controller) Rekey(oldPassphrase, newPassphrase []byte) (err error) {
 	ctx := context.Background()
 
-	wasSealed := c.barrier.IsSealed()
+	// go-qrdb checks the current passphrase before it re-wraps the root key,
+	// so the old credentials are needed whether or not the barrier is sealed.
 	oldCreds, credErr := seal.CredentialsFor(ctx, oldPassphrase)
 	if credErr != nil {
 		return credErr
 	}
 	defer func() { err = errors.Join(err, destroyCredentials(oldCreds)) }()
+
+	wasSealed := c.barrier.IsSealed()
 	if wasSealed {
 		unsealErr := c.barrier.Unseal(ctx, oldCreds)
 		if isUninitialized(unsealErr) {
