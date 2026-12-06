@@ -1932,3 +1932,52 @@ func TestTrustList_FullFingerprintShowRoundTrip(t *testing.T) {
 	require.NoError(t, runTrustShow(showCmd, []string{listed}))
 	require.Contains(t, showBuf.String(), "Fingerprint:    "+listed)
 }
+
+// TestTrustUninstall_VerifiesFullFingerprint checks that trust uninstall
+// takes only an installed root's full fingerprint: a truncated or a wrong
+// one is refused, in server and in standalone mode, and the OS store entry
+// stays.
+func TestTrustUninstall_VerifiesFullFingerprint(t *testing.T) {
+	wrong := strings.Repeat("ab", 32)
+
+	t.Run("server", func(t *testing.T) {
+		fake := c704cOS(t, nil)
+		fingerprint := startTrustXKMSd(t)
+		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
+		require.Len(t, fake.installed, 1)
+
+		for _, arg := range []string{fingerprint[:16], wrong} {
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
+			require.Len(t, fake.installed, 1, "uninstall %q removed the OS entry", arg)
+		}
+	})
+
+	t.Run("standalone", func(t *testing.T) {
+		isolateXKMSdEndpoint(t)
+		isolateLocalTrustStore(t, "uninstall verify root")
+		fake := c704cOS(t, nil)
+
+		var listBuf bytes.Buffer
+		listCmd := &cobra.Command{}
+		listCmd.SetOut(&listBuf)
+		require.NoError(t, runTrustList(listCmd, nil))
+		var fingerprint string
+		for _, field := range strings.Fields(listBuf.String()) {
+			if len(field) == 64 {
+				fingerprint = field
+			}
+		}
+		require.NotEmpty(t, fingerprint)
+		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
+		require.Len(t, fake.installed, 1)
+
+		for _, arg := range []string{fingerprint[:16], wrong} {
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
+			require.Len(t, fake.installed, 1, "uninstall %q removed the OS entry", arg)
+		}
+	})
+}
