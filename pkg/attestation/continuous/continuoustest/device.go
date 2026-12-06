@@ -51,3 +51,11 @@ func (EnrolledKeys) AttestationKey(context.Context, string, string) (crypto.Publ
 	}
 	return k.Key.Public(), nil
 }
+
+// ReferenceValuesName is the baseline EnrolledKeys names for every device.
+const ReferenceValuesName = "golden"
+
+// ReferenceValues names ReferenceValuesName for every device.
+func (EnrolledKeys) ReferenceValues(context.Context, string, string) (string, error) {
+	return ReferenceValuesName, nil
+}
