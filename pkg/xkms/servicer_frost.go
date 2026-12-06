@@ -22,7 +22,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -571,6 +573,9 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 	if err != nil {
 		return nil, frostKeyError(err)
 	}
+	if err := s.admitFrostSign(ctx, req); err != nil {
+		return nil, err
+	}
 
 	nonces := &frost.NoncePackage{
 		ParticipantID: meta.ParticipantID,
@@ -590,6 +595,30 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 		return nil, frostKeyError(err)
 	}
 	return share, nil
+}
+
+// admitFrostSign charges a signing round to the caller's FROST key once,
+// through the same admission every other key use takes, so GetKeyMetadata
+// reports it and the key's access policy applies. A literal versioned ID
+// such as "group--v2" is charged to its parent's record, as FrostDeleteKey
+// guards it.
+func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundRequest) error {
+	if s.keyPolicies.load() == nil {
+		return nil
+	}
+	name, _, err := s.frostBackendNamed()
+	if err != nil {
+		return err
+	}
+	keyID := req.KeyID
+	if base, _, ok := keyversion.Parse(keyID); ok {
+		keyID = base
+	}
+	k, err := s.resolveKeyIn(ctx, "FrostSignRound", name, "", keyID)
+	if err != nil {
+		return err
+	}
+	return s.admitKey(ctx, k, keypolicy.OpSign, uint64(len(req.Message)))
 }
 
 // FrostAggregate combines signature shares into the group signature of the
