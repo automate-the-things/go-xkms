@@ -4832,6 +4832,7 @@ message SSHPublicKeyResponse {
 message SSHSignRequest {
   SSHKeyRef key = 1;
   bytes digest = 2;
+  string algorithm = 3;   // optional SSH signature algorithm (rsa-sha2-256 | rsa-sha2-512); empty = key default
 }
 
 message SSHSignResponse {

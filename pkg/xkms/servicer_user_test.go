@@ -203,6 +203,7 @@ func (m *mockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtra
 	return nil, errors.New("not used")
 }
 
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
 func (m *mockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
 	return nil, errors.New("not used")
 }

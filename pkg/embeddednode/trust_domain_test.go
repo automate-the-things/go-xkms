@@ -23,10 +23,11 @@ import (
 
 // TestEmbeddedNodeStorageConfig_OneClusterTrustDomain pins the
 // trust-domain-grammar row: the embedded go-qrdb node uses the trust domain
-// go-xkms names its cluster with in Auth.ClusterTrustDomain, which go-qrdb
-// stamps into node SANs, pins in clusterkeys and holds client certificate
-// SANs to (go-qrdb v0.58 has no separate tenant trust-domain field). Without
-// it go-qrdb falls back to its own "qrdb.cluster".
+// go-xkms names its cluster with, for both its peer identities
+// (Auth.ClusterTrustDomain, which go-qrdb stamps into node SANs and pins in
+// clusterkeys) and its tenant principals (go-qrdb v0.58.5 pins the same
+// field for its mTLS authenticator). Without
+// ClusterTrustDomain go-qrdb falls back to its own "qrdb.cluster".
 func TestEmbeddedNodeStorageConfig_OneClusterTrustDomain(t *testing.T) {
 	cases := []struct {
 		name string

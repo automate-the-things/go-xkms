@@ -87,7 +87,7 @@ func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
 		Kind:     EngineObjstore,
 		Provider: credTestProvider,
 		Options:  map[string]string{"path": filepath.Join(dir, "store")},
-		CredentialFiles: &ObjStoreCredentialFiles{
+		CredentialFiles: ObjstoreCredentialFiles{
 			KeyFile:    writeCredFile(t, dir, "key", "AKIDEXAMPLE"),
 			SecretFile: writeCredFile(t, dir, "secret", "s3cr3t-example"),
 		},
@@ -122,7 +122,7 @@ func TestOpenEngineObjstoreMissingCredentialFile(t *testing.T) {
 		Kind:     EngineObjstore,
 		Provider: credTestProvider,
 		Options:  map[string]string{"path": filepath.Join(dir, "store")},
-		CredentialFiles: &ObjStoreCredentialFiles{
+		CredentialFiles: ObjstoreCredentialFiles{
 			KeyFile:    missing,
 			SecretFile: writeCredFile(t, dir, "secret", "s3cr3t-example"),
 		},
