@@ -583,6 +583,9 @@ var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
+	if carriesComponents(manifest) {
+		return nil, &ReferenceValuesRejectedError{Reason: reasonComponentsUnsupported}
+	}
 	indices := map[uint32]bool{}
 	for _, hash := range referenceBanks {
 		digests, err := manifest.PCRDigests(hash)
@@ -612,6 +615,22 @@ func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manife
 		StoredAt:    storedAt,
 		SignedCoRIM: signed,
 	}, nil
+}
+
+// reasonComponentsUnsupported is the reason a CoRIM carrying component
+// measurements is refused: quote appraisal compares final PCR values and
+// does not replay component events, so the components would go unchecked.
+const reasonComponentsUnsupported = "the CoRIM carries component measurements, which quote appraisal does not replay"
+
+// carriesComponents reports whether the manifest holds any component
+// measurement (a reference value whose environment carries an index).
+func carriesComponents(manifest *refvalue.Manifest) bool {
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Index != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // GetReferenceValues returns the tenant's stored reference values, with the
@@ -850,6 +869,12 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	bankHash, err := tpm2.TPMIAlgHash(quote.Bank).Hash()
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, "quoted PCR bank names no supported hash: "+err.Error()), nil, nil
+	}
+	// Quote appraisal compares final PCR values only. A record stored before
+	// component measurements were refused at upload is never a passing
+	// baseline: its components would go unchecked.
+	if carriesComponents(manifest) {
+		return absentCheck(AppraisalCheckBaseline, reasonComponentsUnsupported), nil, nil
 	}
 	reference, err := manifest.PCRDigests(bankHash)
 	if err != nil {
