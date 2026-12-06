@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -67,14 +68,33 @@ func composeCPUProblems(path string, data []byte) ([]string, error) {
 	return problems, nil
 }
 
+// integrationComposeFiles lists every docker-compose*.yml at any depth under
+// root (nested stacks such as challenges/dns01 or tpm2/idevid included).
+func integrationComposeFiles(root string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if ok, _ := filepath.Match("docker-compose*.yml", d.Name()); ok {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files, err
+}
+
 func TestIntegrationComposeCPUsFitHostedRunner(t *testing.T) {
-	pattern := filepath.Join(repoRoot, integrationComposeRoot, "*", "docker-compose*.yml")
-	files, err := filepath.Glob(pattern)
+	root := filepath.Join(repoRoot, integrationComposeRoot)
+	files, err := integrationComposeFiles(root)
 	if err != nil {
-		t.Fatalf("glob %s: %v", pattern, err)
+		t.Fatalf("walk %s: %v", root, err)
 	}
 	if len(files) == 0 {
-		t.Fatalf("no compose files match %s", pattern)
+		t.Fatalf("no docker-compose*.yml under %s", root)
 	}
 	for _, path := range files {
 		data, err := os.ReadFile(path)
@@ -89,6 +109,31 @@ func TestIntegrationComposeCPUsFitHostedRunner(t *testing.T) {
 		for _, p := range problems {
 			t.Error(p)
 		}
+	}
+}
+
+func TestIntegrationComposeFilesIncludesNestedStacks(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		"a/docker-compose.yml",
+		"a/b/docker-compose.extra.yml",
+		"a/b/c/docker-compose.yml",
+		"a/compose.yaml",
+	} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte("services: {}\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	files, err := integrationComposeFiles(root)
+	if err != nil {
+		t.Fatalf("integrationComposeFiles: %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("want the three docker-compose*.yml files at every depth, got %q", files)
 	}
 }
 
@@ -109,7 +154,27 @@ func TestComposeCPUProblemsCatchesNumberAndString(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if len(problems) != 2 {
+	if len(problems) != 2 ||
+		!strings.Contains(problems[0], "service a ") ||
+		!strings.Contains(problems[1], "service b ") {
 		t.Fatalf("want two problems (a and b), got %q", problems)
+	}
+}
+
+// The pre-#2563 challenges value (cpus: 8) is a violation; the capped value
+// (cpus: 4) is not.
+func TestComposeCPUProblemsOldAndCappedValue(t *testing.T) {
+	for _, tc := range []struct {
+		cpus string
+		want int
+	}{{"8", 1}, {"4", 0}} {
+		compose := "services:\n  challenges-test:\n    cpus: " + tc.cpus + "\n"
+		problems, err := composeCPUProblems("docker-compose.yml", []byte(compose))
+		if err != nil {
+			t.Fatalf("cpus %s: parse: %v", tc.cpus, err)
+		}
+		if len(problems) != tc.want {
+			t.Errorf("cpus %s: want %d problems, got %q", tc.cpus, tc.want, problems)
+		}
 	}
 }
