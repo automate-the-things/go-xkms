@@ -1876,8 +1876,8 @@ func TestTrustStandalone_AddListUsesEmbeddedService(t *testing.T) {
 			opened++
 			local, ok := client.(*localTrustRoots)
 			require.True(t, ok, "standalone client is %T, want *localTrustRoots", client)
-			var embedded *sdkembedded.Transport = local.Transport
-			require.NotNil(t, embedded)
+			require.NotNil(t, local.Transport)
+			require.IsType(t, &sdkembedded.Transport{}, local.Transport)
 		}
 		return client, err
 	}
