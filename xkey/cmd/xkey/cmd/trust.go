@@ -687,12 +687,10 @@ func listTrustRoots(cmd *cobra.Command, purpose string) (err error) {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintf(w, "FINGERPRINT\tSUBJECT\tPURPOSE\tSOURCE\tALGORITHM\tNOT BEFORE\tNOT AFTER\n")
 	for _, root := range resp.Roots {
-		displayFP := root.Fingerprint
-		if len(displayFP) > 16 {
-			displayFP = displayFP[:16] + "..."
-		}
+		// The full fingerprint, so it can be pasted into show, remove,
+		// install or uninstall, which take nothing shorter.
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			displayFP,
+			root.Fingerprint,
 			root.Subject,
 			root.Purpose,
 			root.Source,
