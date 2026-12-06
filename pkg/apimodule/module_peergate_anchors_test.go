@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -122,13 +124,29 @@ func TestAttestedCallerAnchors_FollowsTheStore(t *testing.T) {
 func TestWithAttestedCallerGate_AnchorsFromTrustRootStore(t *testing.T) {
 	client := newHostNodeClient(t)
 	policy := testAttestedCallerPolicy()
-	policy.Quote.Anchors = nil
+	policy.DeviceIdentity = &peer.DevIDPolicy{}
 
 	m, err := NewModule(func() *xkms.XKMSService { return nil },
 		WithQRDBClient(func() *qrdbsdk.Client { return client }),
 		WithAttestedCallerGate(policy))
 	require.NoError(t, err)
 	require.NotNil(t, m.PeerAttestationGate())
+}
+
+// The store holds IDevID issuers, not attestation key issuers: a policy
+// without its own AK anchors is refused rather than filled from the store.
+func TestWithAttestedCallerGate_QuoteAnchorsRequired(t *testing.T) {
+	client := newHostNodeClient(t)
+	policy := testAttestedCallerPolicy()
+	policy.Quote.Anchors = nil
+	policy.DeviceIdentity = &peer.DevIDPolicy{}
+
+	_, err := NewModule(func() *xkms.XKMSService { return nil },
+		WithQRDBClient(func() *qrdbsdk.Client { return client }),
+		WithAttestedCallerGate(policy))
+	var cfgErr *peergate.ConfigError
+	require.ErrorAs(t, err, &cfgErr)
+	assert.Equal(t, "Policy.Anchors", cfgErr.Field)
 }
 
 // TestWithAttestedCallerGate_AnchorsLoadOnFirstUse: NewModule runs before
@@ -138,7 +156,7 @@ func TestWithAttestedCallerGate_AnchorsFromTrustRootStore(t *testing.T) {
 func TestWithAttestedCallerGate_AnchorsLoadOnFirstUse(t *testing.T) {
 	var resolved atomic.Pointer[qrdbsdk.Client]
 	policy := testAttestedCallerPolicy()
-	policy.Quote.Anchors = nil
+	policy.DeviceIdentity = &peer.DevIDPolicy{}
 
 	m, err := NewModule(func() *xkms.XKMSService { return nil },
 		WithQRDBClient(resolved.Load),
