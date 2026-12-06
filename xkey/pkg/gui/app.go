@@ -3974,15 +3974,20 @@ func detectEKHandle(log *slog.Logger, device string) uint32 {
 // configured. Falls back to DefaultConfig if no config file is found; a file
 // that cannot be read or parsed is refused with ErrConfigLoad.
 func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
-	cfg := xkmssdk.DefaultTPMConfig
+	return loadTPMConfigFrom(logger, config.ConfigPath(), xkmssdk.DefaultTPMConfig)
+}
 
-	configPath := config.ConfigPath()
+// loadTPMConfigFrom merges the "tpm" section of the config file at
+// configPath over base; a missing file yields base.
+func loadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
+	cfg := base
+
 	if _, err := os.Stat(configPath); err != nil {
 		logger.Debug("no config file found, using TPM defaults", "path", configPath)
 		return cfg, nil
 	}
 
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath) // #nosec G304 -- operator-selected config file
 	if err != nil {
 		return cfg, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
 	}
@@ -4007,6 +4012,13 @@ func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 // config file. The CLI reads it so both use the same device identity.
 func LoadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 	return loadTPMConfig(logger)
+}
+
+// LoadTPMConfigFrom merges the "tpm" section of an explicit config file over
+// base, so a front end that resolved --config or a portable home reads the
+// same file and keeps its own defaults for settings the file leaves out.
+func LoadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
+	return loadTPMConfigFrom(logger, configPath, base)
 }
 
 // isYubiKeyLibrary returns true if the library path points to a YubiKey

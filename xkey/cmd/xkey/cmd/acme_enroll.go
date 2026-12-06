@@ -26,6 +26,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 	guiapp "github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 	"github.com/spf13/cobra"
@@ -99,26 +100,50 @@ const tcpTPMDevicePrefix = "tcp://"
 
 // acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
 func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, error) {
-	config, err := newTPMConfig(device, useSimulator, ekCertHandleRSA)
+	base, err := newTPMConfig(device, useSimulator, ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}
+	// The blob certificate store keys certificates by CN, so the identity
+	// default is the GUI's, as for a device the GUI enrolled.
+	if def := xkms.DefaultTPMConfig.IDevID; def != nil && base.IDevID != nil {
+		base.IDevID.Model, base.IDevID.Serial = def.Model, def.Serial
+	}
+	// The device's provisioning settings (EK algorithm, IAK and IDevID
+	// handles, certificate indexes, passwords, identity) come from the
+	// config file the root command selected, over the CLI's provisioning
+	// defaults; the CLI's explicit choices are applied last.
+	merged, err := guiapp.LoadTPMConfigFrom(slog.New(slog.NewTextHandler(io.Discard, nil)), acmeConfigPath(), *base)
+	if err != nil {
+		return nil, fmt.Errorf("acme: load TPM config: %w", err)
+	}
+	config := merged
+	config.Device = device
+	config.UseSimulator = useSimulator
+	config.CommandAddress = ""
 	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP && !useSimulator {
 		config.Device = ""
 		config.CommandAddress = address
 	}
-	// The blob certificate store keys certificates by CN, so ACME uses the
-	// device identity the GUI loads: the defaults merged with xkey.yaml.
-	gui, err := guiapp.LoadTPMConfig(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		return nil, fmt.Errorf("acme: load TPM config: %w", err)
+	if tpmCfg.hierarchyAuth != "" && config.EK != nil {
+		ek := *config.EK
+		ek.HierarchyAuth = base.EK.HierarchyAuth
+		config.EK = &ek
 	}
-	config.IDevID.Model, config.IDevID.Serial = "", ""
-	if gui.IDevID != nil {
-		config.IDevID.Model = gui.IDevID.Model
-		config.IDevID.Serial = gui.IDevID.Serial
+	return &config, nil
+}
+
+// acmeConfigPath is the config file the root command loaded: --config,
+// else the resolved xkey home, else the per-user default.
+func acmeConfigPath() string {
+	switch {
+	case cfgFile != "":
+		return cfgFile
+	case resolvedHome != nil:
+		return resolvedHome.ConfigPath()
+	default:
+		return xkeyconfig.ConfigPath()
 	}
-	return config, nil
 }
 
 type acmeEnrollFlags struct {
