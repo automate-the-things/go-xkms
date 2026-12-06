@@ -428,7 +428,10 @@ reading stored verdicts back is a library call, not a wire verb.
 - **No silent skip.** A failed collection, a failed appraisal call or
   evidence that fails appraisal is still a `Verdict`
   (pkg/attestation/continuous/engine.go:56) with `Verified=false` and a
-  `Cause` (pkg/attestation/continuous/engine.go:71).
+  `Cause` (pkg/attestation/continuous/engine.go:71). The cause is one of the
+  stable `Cause*` phrases (`collection failed`, `enrolled key not found`,
+  `appraisal failed`, `timeout`, ...); backend error text goes only to
+  `Config.Logger`, never into a verdict.
 - **Stored per tenant.** `Store.SaveVerdict`
   (pkg/attestation/continuous/store.go:102) keeps every verdict in the
   `attestation_verdicts` DAO of the appraisal database, keyed under the
