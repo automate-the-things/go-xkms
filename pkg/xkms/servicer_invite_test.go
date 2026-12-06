@@ -255,6 +255,62 @@ func TestFinishInviteRegistration_ActivatesAndRedeemsExactlyOnce(t *testing.T) {
 	require.ErrorIs(t, err, ErrInviteUnusable)
 }
 
+// A session begun with one account's invitation must not be finished with
+// another account's token: the token's invitation would be spent for the
+// wrong account and the session's account activated without its own.
+func TestFinishInviteRegistration_RefusesCrossedSessionAndToken(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+
+	// A second pending account B in the same tenant.
+	idB := inviteFixtureQRDBUserID + 1
+	userB := &qrdbtransport.User{
+		ID: idB, Username: "b@example.com", Email: "b@example.com", Name: "Invitee B",
+		TenantID: inviteFixtureTenant, Lifecycle: string(qrdbsdk.LifecyclePending),
+	}
+	getA, getByEmailA, updateA := f.users.getUser, f.users.getUserByEmail, f.users.updateUser
+	f.users.getUser = func(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+		if id == idB {
+			return userB, nil
+		}
+		return getA(ctx, id)
+	}
+	f.users.getUserByEmail = func(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+		if tenantID == userB.TenantID && email == userB.Email {
+			return userB, nil
+		}
+		return getByEmailA(ctx, tenantID, email)
+	}
+	f.users.updateUser = func(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
+		if req.ID == idB {
+			if req.Lifecycle != "" {
+				userB.Lifecycle = req.Lifecycle
+			}
+			return userB, nil
+		}
+		return updateA(ctx, req)
+	}
+
+	tokenA := f.mintInvite(t)
+	infoB, err := f.svc.createInvite(ctx, inviteFixtureTenant, idB, f.inviteTTL)
+	require.NoError(t, err)
+
+	beginA, err := f.beginRegistration(inviteFixtureTenant, tokenA)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, beginA.OptionsJSON, newInviteEC2Credential(t))
+
+	_, err = f.finishRegistration(inviteFixtureTenant, infoB.Token, beginA.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	// Neither account was activated and B's invitation is still usable.
+	a, err := f.users.GetUser(ctx, inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	assert.Equal(t, string(qrdbsdk.LifecyclePending), a.Lifecycle)
+	assert.Equal(t, string(qrdbsdk.LifecyclePending), userB.Lifecycle)
+	_, err = f.getInvite(inviteFixtureTenant, infoB.Token)
+	require.NoError(t, err)
+}
+
 func TestFinishInviteRegistration_RefusesUnknownToken(t *testing.T) {
 	f := newInviteFixture(t)
 	token := f.mintInvite(t)

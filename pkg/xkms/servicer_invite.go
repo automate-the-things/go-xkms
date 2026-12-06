@@ -206,7 +206,7 @@ func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteReq
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(ctx, userID)
+	u, err := s.inviteUsers(req.TenantID).GetUser(ctx, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -239,12 +239,17 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(ctx, userID)
+	u, err := s.inviteUsers(req.TenantID).GetUser(ctx, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
 
-	options, sessionID, err := s.webauthnService.BeginInviteRegistration(ctx, u.Email)
+	// The invitation enrols through its tenant's relying party (go-xkms#2319).
+	rp, err := s.webauthnFor(ctx, req.TenantID)
+	if err != nil {
+		return nil, ErrInviteUnusable
+	}
+	options, sessionID, err := rp.BeginInviteRegistration(ctx, u.Email)
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
@@ -273,8 +278,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	// expensive, failure-prone work must not burn a single-use token when it
 	// fails, and a caller whose attestation is rejected can retry with a
 	// working authenticator instead of needing to be re-invited.
-	if _, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token); err != nil {
+	entity, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token)
+	if err != nil {
 		return nil, classifyInviteError(err)
+	}
+	invitedID, err := inviteUserID(entity)
+	if err != nil {
+		return nil, err
 	}
 
 	parsed, err := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON))
@@ -282,7 +292,21 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, &ErrWebAuthnCeremony{Operation: "parse attestation", Err: err}
 	}
 
-	user, err := s.webauthnService.FinishInviteRegistration(ctx, req.SessionID, parsed)
+	rp, err := s.webauthnFor(ctx, req.TenantID)
+	if err != nil {
+		return nil, ErrInviteUnusable
+	}
+	// The session must be the invitation's own account, checked before the
+	// credential is persisted: otherwise a session begun with one account's
+	// token, finished with another's, would enrol the first and spend the
+	// second's invitation.
+	user, err := rp.FinishInviteRegistrationBound(ctx, req.SessionID, parsed, func(u xkmswebauthn.User) error {
+		id, err := xkmswebauthn.UserIDFromHandle(u.WebAuthnID())
+		if err != nil || id != invitedID {
+			return xkmswebauthn.ErrRegistrationRefused
+		}
+		return nil
+	})
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
@@ -295,7 +319,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, &ErrUserOperation{Operation: "decode invite user handle", Err: err}
 	}
 
-	if err := s.activateInviteUser(ctx, userID); err != nil {
+	if err := s.activateInviteUser(ctx, s.inviteUsers(req.TenantID), userID); err != nil {
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
@@ -350,7 +374,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrPIVCertRejected{Err: err}
 	}
 
-	u, err := s.users.GetUser(ctx, userID)
+	u, err := s.inviteUsers(req.TenantID).GetUser(ctx, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -359,11 +383,11 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	}
 
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	if _, err := s.users.AddCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+	if _, err := s.inviteUsers(req.TenantID).AddCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		return nil, &ErrUserOperation{Operation: "bind piv certificate", Err: err}
 	}
 
-	if err := s.activateInviteUser(ctx, userID); err != nil {
+	if err := s.activateInviteUser(ctx, s.inviteUsers(req.TenantID), userID); err != nil {
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
@@ -383,10 +407,10 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 // other outcome (including a failed re-read) keeps the fail-closed refusal,
 // which leaves the invitation intact and the account recoverable — mirrors
 // go-quicbaas's ActivateFIDO2Finish / PIVActivator.Activate.
-func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) error {
+func (s *XKMSService) activateInviteUser(ctx context.Context, users qrdbtransport.UserClient, userID uint64) error {
 	active := string(qrdbsdk.LifecycleActive)
-	if _, err := s.users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: active}); err != nil {
-		if u, gErr := s.users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+	if _, err := users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: active}); err != nil {
+		if u, gErr := users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
 			return nil
 		}
 		return &ErrUserOperation{Operation: "activate invited user", Err: err}

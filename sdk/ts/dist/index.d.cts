@@ -231,6 +231,8 @@ interface WebAuthnBeginLoginRequest {
     user_id?: string;
     /** email alternative to user_id */
     email?: string;
+    /** tenant whose relying party the login reaches (optional; omit for the server's default) */
+    tenant_id?: string;
 }
 /** Mirrors pkg/webauthn/http/types.go AuthResponse (finish registration/login). */
 interface WebAuthnAuthResponse {
@@ -248,6 +250,8 @@ interface WebAuthnCeremonyStart {
     options: unknown;
     /** X-Session-Id header value; echo it back on the finish call. */
     sessionId: string;
+    /** X-Tenant-Id header from add-passkey begin; echo it on registration finish. */
+    tenantId?: string;
 }
 
 /**
@@ -406,15 +410,17 @@ declare class AuthClient {
      * POST /api/v1/webauthn/credentials/begin — start adding a passkey to the
      * signed-in account. Rides the configured TokenProvider: the account is the
      * session's own, never one named in the request. Complete the ceremony with
-     * webAuthnRegisterFinish under the returned session ID.
+     * webAuthnRegisterFinish under the returned session ID and, when the server
+     * returned one, the tenant ID.
      */
     webAuthnAddCredentialBegin(): Promise<WebAuthnCeremonyStart>;
     /**
      * POST /api/v1/webauthn/registration/finish — submit the encoded
      * attestation (encodeAttestationResponse) under the session's
-     * X-Session-Id header.
+     * X-Session-Id header. Pass the add-passkey begin's tenantId so the
+     * server finishes on that tenant's relying party (X-Tenant-Id).
      */
-    webAuthnRegisterFinish(sessionId: string, credential: AttestationCredentialJSON): Promise<WebAuthnAuthResponse>;
+    webAuthnRegisterFinish(sessionId: string, credential: AttestationCredentialJSON, tenantId?: string): Promise<WebAuthnAuthResponse>;
     /**
      * POST /api/v1/webauthn/login/begin — returns the raw go-webauthn
      * request options envelope plus X-Session-Id. Feed `options` to
@@ -426,8 +432,13 @@ declare class AuthClient {
     /**
      * POST /api/v1/webauthn/login/finish — submit the encoded assertion
      * (encodeAssertionResponse) under the session's X-Session-Id header.
+     *
+     * tenantId is the tenant the login named at begin (`tenant_id`); when it
+     * is non-empty it is sent as X-Tenant-Id so finish selects the same
+     * tenant's relying party that holds the ceremony session (go-xkms#2319).
+     * Omit it when begin named no tenant.
      */
-    webAuthnFinishLogin(sessionId: string, credential: AssertionCredentialJSON): Promise<WebAuthnAuthResponse>;
+    webAuthnFinishLogin(sessionId: string, credential: AssertionCredentialJSON, tenantId?: string): Promise<WebAuthnAuthResponse>;
 }
 
 /**

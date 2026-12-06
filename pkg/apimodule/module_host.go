@@ -111,6 +111,7 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if m.serviceContext != nil {
 		hc.ServiceCallContext = webauthn.CallContext(m.serviceContext)
 	}
+	hc.CeremonyUserService = m.ceremonyUserService
 	if m.webauthnConfig != nil {
 		hc.WebAuthn = rest.WebAuthnConfigFromXKMS(m.webauthnConfig)
 		hc.WebAuthnCredentialStoreDecorator = m.webauthnCredentialStoreDecorator

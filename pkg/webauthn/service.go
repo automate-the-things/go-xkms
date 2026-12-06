@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -68,10 +69,35 @@ type Service struct {
 	// once per process and never leaves memory.
 	decoyKey []byte
 
+	// tenantID scopes the decoy subjects (decoy.go) to the tenant.
+	tenantID string
+
 	// credMu makes the credential ID lookup and Save one step within this
 	// service, whatever the store does on Save. Across services sharing one
 	// store, the store's Save refuses a duplicate ID atomically.
-	credMu sync.Mutex
+	// It is a pointer so tenant-scoped copies (forTenant) share it.
+	credMu *sync.Mutex
+}
+
+// TenantID returns the tenant this relying party serves: the tenant of its
+// user store when that store is tenant-scoped, else the tenant it was built
+// or scoped for (forTenant), or "" for neither.
+func (s *Service) TenantID() string {
+	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
+		if id := scoped.TenantID(); id != "" {
+			return id
+		}
+	}
+	return s.tenantID
+}
+
+// forTenant returns a shallow copy of s whose decoys are scoped to
+// tenantID. The copy shares every store, so a ceremony begun on it is
+// finished on any other copy.
+func (s *Service) forTenant(tenantID string) *Service {
+	c := *s
+	c.tenantID = tenantID
+	return &c
 }
 
 // createCredential saves cred through the store's Save only if no credential
@@ -92,6 +118,11 @@ func (s *Service) createCredential(ctx context.Context, cred *Credential) error 
 
 // ServiceParams contains dependencies for creating a WebAuthn service.
 type ServiceParams struct {
+	// TenantID is the tenant whose accounts this relying party serves. It
+	// scopes the decoy ceremonies (go-xkms#2319); empty for a single-tenant
+	// service.
+	TenantID string
+
 	// Config is the WebAuthn configuration (required).
 	Config *Config
 
@@ -166,6 +197,8 @@ func NewService(params ServiceParams) (*Service, error) {
 		auditLogger: params.AuditLogger,
 		configured:  true,
 		decoyKey:    decoyKey,
+		tenantID:    params.TenantID,
+		credMu:      &sync.Mutex{},
 	}, nil
 }
 
@@ -410,9 +443,20 @@ func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, 
 // retryable rather than a redeemed invite pointing at a still-pending
 // account with no way back in.
 func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
+	return s.FinishInviteRegistrationBound(ctx, sessionID, response, nil)
+}
+
+// FinishInviteRegistrationBound is FinishInviteRegistration with bind run
+// on the session's account before the credential is created or persisted,
+// so a caller can refuse a session begun for another account than the
+// invitation it redeems (bind's error is returned as is; nil binds none).
+func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error) {
 	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
 		if user.Lifecycle() != qrdbsdk.LifecyclePending {
 			return ErrRegistrationRefused
+		}
+		if bind != nil {
+			return bind(user)
 		}
 		return nil
 	})
@@ -529,7 +573,7 @@ func (s *Service) BeginLoginForEmail(ctx context.Context, email string) (*protoc
 		return nil, "", NewError("begin login", ErrInvalidRequest)
 	}
 	user, err := s.users.GetByEmail(ctx, email)
-	return s.beginLoginOrDecoy(ctx, user, err, decoySubject(decoyKindEmail, []byte(email)))
+	return s.beginLoginOrDecoy(ctx, user, err, s.scopedDecoySubject(decoyKindEmail, []byte(email)))
 }
 
 // BeginLoginForHandle is BeginLoginForEmail for a caller that addresses the
@@ -543,7 +587,7 @@ func (s *Service) BeginLoginForHandle(ctx context.Context, userID []byte) (*prot
 		return nil, "", NewError("begin login", ErrInvalidRequest)
 	}
 	user, err := s.users.GetByID(ctx, userID)
-	return s.beginLoginOrDecoy(ctx, user, err, decoySubject(decoyKindHandle, userID))
+	return s.beginLoginOrDecoy(ctx, user, err, s.scopedDecoySubject(decoyKindHandle, userID))
 }
 
 // beginLoginOrDecoy starts the real ceremony for a resolved account in good
@@ -680,6 +724,9 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	if err != nil {
 		return nil, nil, sessionClaimError("take login session", err)
 	}
+	if err := s.checkTenantOrigin(response); err != nil {
+		return nil, nil, err
+	}
 
 	var user User
 	var credential *webauthn.Credential
@@ -784,6 +831,27 @@ func (s *Service) finishLoginUser(ctx context.Context, sessionID string, respons
 	return user, credential.ID, nil
 }
 
+// checkTenantOrigin refuses an assertion whose signed origin is a host that
+// TenantHosts maps to a tenant other than this service's (go-xkms#2319).
+// Every tenant's relying party carries the full RPOrigins list, and the
+// router picks the tenant from the API request host, which need not be the
+// origin the authenticator signed; without this an origin mapped only to
+// tenant A could vouch for a tenant B login. Unmapped origins stay shared.
+// The refusal is the bare verification failure, like a wrong assertion.
+func (s *Service) checkTenantOrigin(response *protocol.ParsedCredentialAssertionData) error {
+	if response == nil {
+		return nil // validation refuses it
+	}
+	origin, err := url.Parse(response.Response.CollectedClientData.Origin)
+	if err != nil {
+		return NewVerificationError("validate login origin", nil)
+	}
+	if tenant, ok := s.config.TenantForHost(origin.Hostname()); ok && tenant != s.tenantID {
+		return NewVerificationError("validate login origin", nil)
+	}
+	return nil
+}
+
 // logStandingRefusal records, for the operator, why a ceremony was refused
 // for an account not in good standing. The client only ever sees the
 // ceremony's generic refusal.
@@ -874,15 +942,6 @@ func (s *Service) DeleteUser(ctx context.Context, userID []byte) error {
 // Config returns the service configuration.
 func (s *Service) Config() *Config {
 	return s.config
-}
-
-// TenantID returns the tenant of the service's user store, or "" when the
-// store is not tenant-scoped.
-func (s *Service) TenantID() string {
-	if scoped, ok := s.users.(interface{ TenantID() string }); ok {
-		return scoped.TenantID()
-	}
-	return ""
 }
 
 // generateToken creates a token for the authenticated user.
