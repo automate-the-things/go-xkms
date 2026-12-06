@@ -146,6 +146,12 @@ func (c *Client) createHTTPClient(directoryURL string) (*http.Client, error) {
 	defer c.mutex.Unlock()
 	c.mutex.Lock()
 
+	if c.config.RequireHTTPS {
+		if u, err := url.Parse(directoryURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, fmt.Errorf("%w: directory URL must be https", ErrInvalidConfiguration)
+		}
+	}
+
 	// Create x509 root CA certificate pool using the OS trusted root CA store
 	rootCAs, err := c.createCACertPool(directoryURL)
 	if err != nil {
@@ -172,10 +178,28 @@ func (c *Client) createHTTPClient(directoryURL string) (*http.Client, error) {
 		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 	}
 
+	var rt http.RoundTripper = transport
+	if c.config.RequireHTTPS {
+		// Every request, redirects included, passes through RoundTrip.
+		rt = httpsOnlyTransport{next: transport}
+	}
 	return &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   c.config.Timeout,
 	}, nil
+}
+
+// httpsOnlyTransport refuses any request whose URL is not https.
+type httpsOnlyTransport struct {
+	next http.RoundTripper
+}
+
+// RoundTrip implements http.RoundTripper.
+func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("acme client: refusing non-https request to %s", req.URL.Redacted())
+	}
+	return t.next.RoundTrip(req)
 }
 
 // createCACertPool creates a certificate pool for TLS verification
