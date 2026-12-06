@@ -466,14 +466,28 @@ func TestLinuxHIDDeviceEnumerator_Enumerate_NoDevices(t *testing.T) {
 	// depending on whether /sys/class/hidraw exists
 	devices, err := enum.Enumerate(0, 0)
 
-	// If /sys/class/hidraw doesn't exist, we'll get an error
-	// If it exists but is empty (no FIDO devices), we get empty list (nil is acceptable)
+	// A missing /sys/class/hidraw lists no devices (see _NoHidrawClass);
+	// an unreadable one is an error naming hidraw.
 	if err != nil {
 		assert.Contains(t, err.Error(), "hidraw")
 	}
 	// nil or empty slice are both acceptable when no FIDO devices are present
 	// (non-FIDO HID devices are filtered out)
 	assert.True(t, err != nil || len(devices) >= 0, "should return error or empty/nil device list")
+}
+
+// TestLinuxHIDDeviceEnumerator_Enumerate_NoHidrawClass checks that a host
+// without the hidraw class (no hidraw driver loaded, as in a container) has
+// no FIDO devices rather than an enumeration error: `xkmsctl fido2
+// list-devices` on such a host lists none (#2321).
+func TestLinuxHIDDeviceEnumerator_Enumerate_NoHidrawClass(t *testing.T) {
+	saved := hidrawClassDir
+	t.Cleanup(func() { hidrawClassDir = saved })
+	hidrawClassDir = filepath.Join(t.TempDir(), "no-such-hidraw")
+
+	devices, err := NewLinuxHIDDeviceEnumerator().Enumerate(0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, devices)
 }
 
 // TestLinuxHIDDeviceEnumerator_Open_InvalidPath tests opening a non-existent device.

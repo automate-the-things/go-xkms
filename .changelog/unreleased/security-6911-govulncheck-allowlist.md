@@ -1,0 +1,1 @@
+- **`make vuln` fails on any reached vulnerability not in `.govulncheck-allow`.** `scripts/govulncheck-allow.sh` runs govulncheck with JSON output and fails on any reached vulnerability that `.govulncheck-allow` does not list. The file holds no entry, so every reached vulnerability fails the gate.
