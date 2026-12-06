@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -442,4 +443,21 @@ func TestTenantBinding_SystemIdentityReachesEveryTenant(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, id, got.Tenant.ID)
 	}
+}
+
+func TestCallerTenant_NilContextIsSystem(t *testing.T) {
+	var ctx context.Context
+	require.NotPanics(t, func() {
+		assert.Equal(t, scope.SystemTenant, callerTenant(ctx))
+	})
+}
+
+func TestRefuseTenant_NilContextHasNoCaller(t *testing.T) {
+	var ctx context.Context
+	var err error
+	require.NotPanics(t, func() { err = refuseTenant(ctx, "delete", "tenant-a") })
+	var refusal *TenantBindingError
+	require.True(t, errors.As(err, &refusal))
+	assert.Empty(t, refusal.CallerTenantID)
+	assert.Equal(t, "tenant-a", refusal.TargetTenantID)
 }
