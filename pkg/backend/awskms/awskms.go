@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,6 +55,14 @@ type Backend struct {
 	client  KMSClient
 	tracker types.AEADSafetyTracker // AEAD safety tracker for nonce/bytes tracking
 	mu      sync.RWMutex            // guards client initialization only
+
+	// localLocks is the process's CN lock table (cnLocks when nil); a
+	// test gives a Backend its own table to stand in for another process.
+	localLocks *cnLockTable
+	// leaseTTL and leaseWait override the lifecycle lease's expiry and the
+	// time spent waiting for another node's lease (defaults when zero).
+	leaseTTL  time.Duration
+	leaseWait time.Duration
 }
 
 // kmsSigner implements the crypto.Signer interface using AWS KMS.
@@ -224,6 +233,11 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	if err := b.initClient(ctx); err != nil {
 		return err
 	}
+	lease, err := b.lockLifecycle(ctx, attrs.CN)
+	if err != nil {
+		return err
+	}
+	defer lease.unlock(ctx)
 
 	// Check if metadata already exists
 	if !overwrite {
@@ -255,33 +269,173 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err := b.initClient(ctx); err != nil {
 		return err
 	}
+	lease, err := b.lockLifecycle(ctx, attrs.CN)
+	if err != nil {
+		return err
+	}
+	defer lease.unlock(ctx)
 
+	// The metadata record this Delete resolves the key from; only this
+	// record is removed at the end, never one a replacement wrote.
+	observed, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", attrs.CN), Cause: err}
+	}
 	keyID, err := b.getKeyID(ctx, attrs.CN)
 	if err != nil {
 		return err
 	}
 
-	// Remove metadata. A missing entry is not an error here (Delete is
-	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
-	// like ScheduleKeyDeletion's below.
-	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
+	// Resolve the alias target first, but release the alias only after the
+	// key is pending deletion: for a CN without metadata the alias is the
+	// key's only reference, so deleting it before a scheduling failure (or
+	// a stop between the two calls) would orphan a still-enabled key.
+	keyID, ownsAlias, err := b.resolveAlias(ctx, attrs.CN, keyID)
+	if err != nil {
+		return err
+	}
+	// Releasing the alias needs DeleteAlias, which the exported KMSClient
+	// contract does not list. Refuse before scheduling anything when the
+	// client cannot release it, so no key is left half deleted.
+	deleter, canRelease := b.client.(aliasDeleter)
+	if ownsAlias && !canRelease {
+		return fmt.Errorf("awskms: delete %q: releasing alias/%s needs a KMS client with DeleteAlias: %w", attrs.CN, attrs.CN, errors.ErrUnsupported)
 	}
 
-	// Schedule key deletion in KMS (7 day minimum waiting period)
+	// Schedule key deletion in KMS (7 day minimum waiting period).
+	// Only "already gone" outcomes (the key does not exist, or it is
+	// already pending deletion) count as success; any other failure
+	// (access denial, outage) is returned and the metadata is kept, so the
+	// still-enabled key stays discoverable through ListKeys.
 	pendingWindowInDays := int32(7)
 
 	_, err = b.client.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{
 		KeyId:               aws.String(keyID),
 		PendingWindowInDays: &pendingWindowInDays,
 	})
-	if err != nil {
-		// If key doesn't exist, that's okay (idempotent operation)
-		// We still removed the metadata above
+	if err != nil && !isKeyAlreadyGone(err) {
+		return &errs.Wrapped{Msg: "failed to schedule KMS key deletion", Err: err}
+	}
+
+	// KMS keeps an alias pointing at a pending-deletion key, and getKeyID
+	// resolves a CN without metadata through it, so a reused CN would hit
+	// KMSInvalidStateException for the whole waiting period: release it.
+	if ownsAlias {
+		// The lease must stay this Delete's for the whole release: once
+		// it expired, another node may have deleted the key and given the
+		// CN a replacement, whose alias this would remove. hold renews it
+		// while the target is re-checked and DeleteAlias runs, and cancels
+		// the call when a renewal fails.
+		if err := lease.hold(ctx, func(ctx context.Context) error {
+			// Re-check the target: never release an alias that moved
+			// to another key while this one was being scheduled.
+			_, still, err := b.resolveAlias(ctx, attrs.CN, keyID)
+			if err != nil || !still {
+				return err
+			}
+			return deleteAlias(ctx, deleter, attrs.CN)
+		}); err != nil {
+			return err
+		}
+	}
+
+	// Remove metadata. A missing entry is not an error here (Delete is
+	// idempotent), and a record other than the one this Delete read
+	// belongs to a replacement and is kept.
+	if observed == nil {
 		return nil
+	}
+	if err := lease.check(ctx); err != nil {
+		return err
+	}
+	if err := b.removeMetadata(ctx, attrs.CN, observed); err != nil {
+		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
 	return nil
+}
+
+// isKeyAlreadyGone reports whether a ScheduleKeyDeletion error means the key
+// no longer needs deleting: it does not exist, or it is already pending
+// deletion.
+func isKeyAlreadyGone(err error) bool {
+	var notFound *awstypes.NotFoundException
+	if errors.As(err, &notFound) {
+		return true
+	}
+	var invalidState *awstypes.KMSInvalidStateException
+	if errors.As(err, &invalidState) {
+		return strings.Contains(strings.ToLower(invalidState.ErrorMessage()), "pending deletion")
+	}
+	return false
+}
+
+// resolveAlias reports whether alias/<cn> targets keyID, the key Delete is
+// about to schedule for deletion, and returns the key ID to schedule (the
+// alias's target when keyID is the alias itself). An alias that targets
+// another key (a newer generation's) is not owned and is left in place. A
+// missing alias is not owned; any other lookup failure is returned.
+func (b *Backend) resolveAlias(ctx context.Context, cn, keyID string) (string, bool, error) {
+	target, arn, found, err := b.describeAlias(ctx, cn)
+	if err != nil || !found {
+		return keyID, false, err
+	}
+	if keyID == fmt.Sprintf("alias/%s", cn) {
+		return target, true, nil
+	}
+	return keyID, keyID == target || keyID == arn, nil
+}
+
+// describeAlias resolves alias/<cn> to its target key ID and ARN. found is
+// false when the alias does not exist.
+func (b *Backend) describeAlias(ctx context.Context, cn string) (target, arn string, found bool, err error) {
+	aliasName := fmt.Sprintf("alias/%s", cn)
+	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(aliasName)})
+	if err != nil {
+		var notFound *awstypes.NotFoundException
+		if errors.As(err, &notFound) {
+			return "", "", false, nil
+		}
+		return "", "", false, &errs.Wrapped{Msg: "failed to resolve KMS key alias", Err: err}
+	}
+	if described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil {
+		return "", "", false, nil
+	}
+	return aws.ToString(described.KeyMetadata.KeyId), aws.ToString(described.KeyMetadata.Arn), true, nil
+}
+
+// aliasDeleter is the alias release Delete needs. It is not part of the
+// exported KMSClient contract: the AWS SDK client and MockKMSClient provide
+// it, and Delete refuses with errors.ErrUnsupported for a custom client that
+// does not.
+type aliasDeleter interface {
+	DeleteAlias(ctx context.Context, params *kms.DeleteAliasInput, optFns ...func(*kms.Options)) (*kms.DeleteAliasOutput, error)
+}
+
+// The SDK client NewBackend builds releases aliases.
+var _ aliasDeleter = (*kms.Client)(nil)
+
+// deleteAlias deletes alias/<cn> after its key went pending deletion. A
+// missing alias is success; any other failure is returned, since a kept
+// alias blocks the CN.
+func deleteAlias(ctx context.Context, client aliasDeleter, cn string) error {
+	if _, err := client.DeleteAlias(ctx, &kms.DeleteAliasInput{AliasName: aws.String(fmt.Sprintf("alias/%s", cn))}); err != nil {
+		var notFound *awstypes.NotFoundException
+		if !errors.As(err, &notFound) {
+			return &errs.Wrapped{Msg: "failed to delete KMS key alias", Err: err}
+		}
+	}
+	return nil
+}
+
+// cnLocks serializes alias and metadata changes per CN across every Backend
+// in the process; the lifecycle lease (lifecycle_lease.go) extends it across
+// nodes.
+var cnLocks = newCNLockTable()
+
+type cnLock struct {
+	sync.Mutex
+	refs int
 }
 
 // Close releases any resources held by the backend. Config.KeyStorage's
@@ -308,6 +462,11 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if err := b.initClient(ctx); err != nil {
 		return "", err
 	}
+	lease, err := b.lockLifecycle(ctx, attrs.CN)
+	if err != nil {
+		return "", err
+	}
+	defer lease.unlock(ctx)
 
 	keySpec, err := b.getKeySpec(attrs)
 	if err != nil {
@@ -832,6 +991,14 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		KeyId: aws.String(keyID),
 	})
 	if err != nil {
+		// Only KMS's NotFoundException (no key behind the alias or ID) is
+		// absence; any other failure stays a lookup failure, so a caller
+		// that provisions on absence never generates over a key it could
+		// not read.
+		var notFound *awstypes.NotFoundException
+		if errors.As(err, &notFound) {
+			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
+		}
 		return nil, &errs.Wrapped{Msg: "failed to get public key", Err: err}
 	}
 
