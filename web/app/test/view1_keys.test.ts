@@ -112,11 +112,13 @@ describe("KeysView", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
 
     await waitFor(() => expect(generate).toHaveBeenCalledOnce());
-    // GenerateKeyRequest.key_type IS the algorithm; key_size/algorithm must
-    // be absent for an ecdsa request, and curve must be present.
+    // An asymmetric key's algorithm is its key type; key_size must be absent
+    // for an ecdsa request, and curve must be present.
     expect(generate.mock.calls[0]![0]).toEqual({
       key_id: "my-ec-key",
+      backend: "soft",
       key_type: "ecdsa",
+      algorithm: "ecdsa",
       exportable: false,
       curve: "P-256",
     });
@@ -140,7 +142,9 @@ describe("KeysView", () => {
     const req = generate.mock.calls[0]![0];
     expect(req).toEqual({
       key_id: "my-rsa-key",
+      backend: "soft",
       key_type: "rsa",
+      algorithm: "rsa",
       exportable: false,
       key_size: 2048,
     });
@@ -201,6 +205,7 @@ describe("KeysView", () => {
     const req = generate.mock.calls[0]![0];
     expect(req).toEqual({
       key_id: "my-sym-key",
+      backend: "soft",
       key_type: "symmetric",
       exportable: false,
       algorithm: "aes-256-gcm",
