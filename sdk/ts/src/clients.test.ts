@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { createClient } from './client.js';
 import { newFakeFetch } from './testutil.js';
+import { UnsupportedSignatureAlgorithmError } from './errors.js';
 
 const BASE = 'https://xkms.example.com';
 
@@ -283,9 +284,10 @@ describe('SshClient', () => {
     await c.ssh.getKey('user', 'alice', 'id1');
     expect(fake.calls[1]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1`);
 
-    fake.respond({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
-    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    fake.respond({ body: { format: 'rsa-sha2-512', blob: 'AQ==' } });
+    await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-512' });
     expect(fake.calls[2]?.url).toBe(`${BASE}/xkms/v1/ssh/keys/user/alice/id1/sign`);
+    expect(fake.calls[2]?.body).toEqual({ digest: 'ZGln', algorithm: 'rsa-sha2-512' });
 
     fake.respond({ status: 204 });
     await c.ssh.removeKnownHost('db1.example.com', 'user', 'alice');
@@ -304,6 +306,25 @@ describe('SshClient', () => {
     fake.respond({ body: { line: 'ssh-ed25519 AAAA' } });
     await c.ssh.emitAuthorizedKey({ public_key: 'ssh-ed25519 AAAA' });
     expect(fake.calls[5]?.url).toBe(`${BASE}/xkms/v1/ssh/authorized-keys/emit`);
+  });
+
+  it('refuses a signature in a format other than the requested algorithm', async () => {
+    // An older server that ignores algorithm answers in the key's default.
+    const fake = newFakeFetch({ body: { format: 'ssh-rsa', blob: 'AQ==' } });
+    const c = make(fake);
+    const err = await c.ssh
+      .sign('user', 'alice', 'id1', { digest: 'ZGln', algorithm: 'rsa-sha2-512' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnsupportedSignatureAlgorithmError);
+    expect((err as UnsupportedSignatureAlgorithmError).algorithm).toBe('rsa-sha2-512');
+    expect((err as UnsupportedSignatureAlgorithmError).format).toBe('ssh-rsa');
+  });
+
+  it('keeps the server default when no algorithm is requested', async () => {
+    const fake = newFakeFetch({ body: { format: 'ssh-ed25519', blob: 'AQ==' } });
+    const c = make(fake);
+    const sig = await c.ssh.sign('user', 'alice', 'id1', { digest: 'ZGln' });
+    expect(sig.format).toBe('ssh-ed25519');
   });
 
 });

@@ -325,7 +325,7 @@ func (kp *KeyProtector) withKey(ctx context.Context, req keyRequest, fn func(dk 
 	})
 }
 
-// lockedMemory is the part of enclave.MemoryEnclave withKey uses.
+// lockedMemory is the part of enclave.ByteAccess withKey uses.
 type lockedMemory interface {
 	WithBytes(fn func([]byte) error) error
 	Destroy() error
@@ -336,7 +336,7 @@ type lockedMemory interface {
 var (
 	deriveFn        = deriveKey
 	newLockedMemory = func(n int) (lockedMemory, error) {
-		m, err := enclave.NewMemoryEnclaveSized(n)
+		m, err := enclave.NewMemorySized(n)
 		if err != nil {
 			return nil, err
 		}
@@ -347,7 +347,7 @@ var (
 // receiveKey runs fill on a response buffer in locked memory, then copies
 // the derived key into dst; the buffer is wiped and freed on every path.
 func receiveKey(dst []byte, fill func(resp *[keyResponseSize]byte) error) (err error) {
-	mem, err := enclave.NewMemoryEnclaveSized(keyResponseSize)
+	mem, err := enclave.NewMemorySized(keyResponseSize)
 	if err != nil {
 		return &DerivedKeyError{Op: opMemory, Cause: err}
 	}
