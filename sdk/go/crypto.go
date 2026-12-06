@@ -17,9 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -33,57 +31,17 @@ import (
 // Shamir secret sharing types and functions re-exported via go-qrdb/sdk/go.
 // These allow SDK consumers to split and reconstruct secrets without importing
 // the internal shamir package directly.
-//
-// ShamirShare is the plain JSON shape a Shamir share is persisted and
-// distributed in. It is the SDK's original share type, kept so consumers
-// that name it keep compiling: go-qrdb v0.58 dropped its plain-bytes share
-// for a protected-memory one, and the SDK converts at its own boundary.
-// Value is the base64 [version:1][x:1][y...] payload.
-type ShamirShare struct {
-	Index     int               `json:"index"`
-	Threshold int               `json:"threshold"`
-	Total     int               `json:"total"`
-	Value     string            `json:"value"`
-	Metadata  map[string]string `json:"metadata,omitempty"`
-}
+type (
+	// ShamirProtectedShare is a single share in a Shamir secret sharing
+	// scheme, its value held in protected memory.
+	ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
+)
 
-// protect copies the share into protected memory. A nil share stays nil, so
-// the verifier reports it. The caller owns the returned share and must
-// Destroy it.
-func (s *ShamirShare) protect() (*qrdbsdk.ShamirProtectedShare, error) {
-	if s == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return nil, fmt.Errorf("shamir: encode share: %w", err)
-	}
-	p := new(qrdbsdk.ShamirProtectedShare)
-	if err := p.UnmarshalJSON(raw); err != nil {
-		return nil, fmt.Errorf("shamir: protect share %d: %w", s.Index, err)
-	}
-	return p, nil
-}
-
-// ShamirVerifyShare checks if a share is valid and consistent with other shares.
-func ShamirVerifyShare(share *ShamirShare, otherShares []*ShamirShare) error {
-	all := make([]*qrdbsdk.ShamirProtectedShare, 0, len(otherShares)+1)
-	defer func() {
-		for _, p := range all {
-			if p != nil {
-				p.Destroy()
-			}
-		}
-	}()
-	for _, s := range append([]*ShamirShare{share}, otherShares...) {
-		p, err := s.protect()
-		if err != nil {
-			return err
-		}
-		all = append(all, p)
-	}
-	return qrdbsdk.ShamirVerifyShare(all[0], all[1:])
-}
+// Shamir secret sharing functions.
+var (
+	// ShamirVerifyShare checks if a share is valid and consistent with other shares.
+	ShamirVerifyShare = qrdbsdk.ShamirVerifyShare
+)
 
 // Signing types re-exported from pkg/signing.
 type (

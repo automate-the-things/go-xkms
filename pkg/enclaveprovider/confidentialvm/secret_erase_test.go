@@ -34,7 +34,7 @@ func newSecretKey(t *testing.T) *secretKey {
 	var err error
 	for _, e := range []*enclave.ByteAccess{&s.key, &s.exact, &s.swapped} {
 		if *e, err = enclave.NewMemorySized(derivedKeySize); err != nil {
-			t.Fatalf("NewMemoryEnclaveSized: %v", err)
+			t.Fatalf("NewMemorySized: %v", err)
 		}
 	}
 	t.Cleanup(func() {

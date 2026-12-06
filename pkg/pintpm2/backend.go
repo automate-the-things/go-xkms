@@ -62,9 +62,8 @@ type TPM2Backend struct {
 	fido2Enclave  atomic.Pointer[fido2Hash]
 }
 
-// fido2Hash holds the cached FIDO2 PIN hash in a memory enclave. go-enclave
-// returns memory enclaves as the enclave.ByteAccess interface; the struct
-// lets the cache live in an atomic.Pointer.
+// fido2Hash is the cached FIDO2 PIN hash: a locked-memory enclave behind the
+// atomic pointer, which cannot hold the enclave.ByteAccess interface itself.
 type fido2Hash struct {
 	enclave.ByteAccess
 }
@@ -153,26 +152,14 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 		return err
 	}
 	// ChangeAuth proved the current auth value and installed the new one, so
-	// the credential is now known either way.
+	// the credential is now known either way. A cache failure from here on
+	// comes after the PIN moved, so it is marked as a committed change.
 	b.userPINSet.Store(true)
 	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
 		return &PINChangeCommittedError{Err: err}
 	}
 	return nil
 }
-
-// PINChangeCommittedError reports a user PIN change that installed the new
-// PIN and then failed a follow-up step: the new PIN is in force, so a caller
-// keeping another credential in step must not roll it back.
-type PINChangeCommittedError struct {
-	Err error
-}
-
-func (e *PINChangeCommittedError) Error() string {
-	return "pintpm2: new user PIN installed, follow-up failed: " + e.Err.Error()
-}
-
-func (e *PINChangeCommittedError) Unwrap() error { return e.Err }
 
 // VerifySOPIN is not supported for the TPM2 backend.
 func (b *TPM2Backend) VerifySOPIN(_ string) error { return qrdbsdk.ErrPINNotSet }
@@ -267,7 +254,7 @@ func (b *TPM2Backend) Close() error {
 
 // destroyFIDO2Enclave wipes enc, reporting a failure as
 // ErrFIDO2HashDestroyFailed.
-func destroyFIDO2Enclave(enc *fido2Hash) error {
+func destroyFIDO2Enclave(enc enclave.ByteAccess) error {
 	if err := enc.Destroy(); err != nil {
 		return &errs.Joined{Lead: ErrFIDO2HashDestroyFailed, Cause: err}
 	}
@@ -318,7 +305,7 @@ func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte) error {
 	if err != nil {
 		return b.failFIDO2HashCache(err)
 	}
-	if old := b.fido2Enclave.Swap(&fido2Hash{enc}); old != nil {
+	if old := b.fido2Enclave.Swap(&fido2Hash{ByteAccess: enc}); old != nil {
 		return destroyFIDO2Enclave(old)
 	}
 	return nil

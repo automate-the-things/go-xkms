@@ -23,32 +23,6 @@ import (
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
-// writeCredentialFile writes a 0600 credential file for the objstore tests.
-func writeCredentialFile(t *testing.T, name string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte("secret"), 0o600); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	return p
-}
-
-// The credential file references reach qrdb: the local provider reads no
-// credentials, so qrdb refuses the files it was handed instead of ignoring them.
-func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
-	_, err := OpenEngine(EngineConfig{
-		Kind:                 EngineObjstore,
-		Provider:             "local",
-		Options:              map[string]string{"path": t.TempDir()},
-		CredentialKeyFile:    writeCredentialFile(t, "key"),
-		CredentialSecretFile: writeCredentialFile(t, "secret"),
-	})
-	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
-	if !errors.As(err, &ignored) {
-		t.Fatalf("OpenEngine err = %v; want *ObjStoreCredentialIgnoredError (files not forwarded)", err)
-	}
-}
-
 // TestOpenEngineObjstoreLocal verifies object storage is a first-class engine:
 // a storage.Backend over the objstore "local" provider round-trips Put/Get/List,
 // so the same DAOs persist to object storage as they do to file/pebble.
@@ -78,4 +52,50 @@ func TestOpenEngineObjstoreDefaultsProviderLocal(t *testing.T) {
 		t.Fatalf("OpenEngine(objstore, empty provider): %v", err)
 	}
 	_ = b.Close()
+}
+
+// writeCredentialFile writes one owner-only credential file and returns its path.
+func writeCredentialFile(t *testing.T, name, value string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+// TestOpenEngineObjstoreForwardsCredentialFiles verifies the credential files
+// reach go-qrdb: the local provider reads no credential and refuses them.
+func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
+	_, err := OpenEngine(EngineConfig{
+		Kind:     EngineObjstore,
+		Provider: "local",
+		Options:  map[string]string{"path": t.TempDir()},
+		CredentialFiles: ObjstoreCredentialFiles{
+			SecretFile: writeCredentialFile(t, "secret-key", "example-secret"),
+		},
+	})
+	var ignored *qrdbstorage.ObjStoreCredentialIgnoredError
+	if !errors.As(err, &ignored) {
+		t.Fatalf("OpenEngine(objstore/local with credential files) = %v, want ObjStoreCredentialIgnoredError", err)
+	}
+}
+
+// TestOpenEngineObjstoreRefusesInlineCredentials verifies an inline secret in
+// the provider settings is refused in favour of credential files.
+func TestOpenEngineObjstoreRefusesInlineCredentials(t *testing.T) {
+	_, err := OpenEngine(EngineConfig{
+		Kind:     EngineObjstore,
+		Provider: "s3",
+		Options: map[string]string{
+			"bucket":    "xkms-test",
+			"region":    "us-east-1",
+			"accessKey": "AKIAEXAMPLEKEY",
+			"secretKey": "example-secret-access-key",
+		},
+	})
+	var setting *qrdbstorage.ObjStoreCredentialSettingError
+	if !errors.As(err, &setting) {
+		t.Fatalf("OpenEngine(objstore/s3 with inline credentials) = %v, want ObjStoreCredentialSettingError", err)
+	}
 }

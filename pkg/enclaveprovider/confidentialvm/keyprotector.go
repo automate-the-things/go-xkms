@@ -325,7 +325,7 @@ func (kp *KeyProtector) withKey(ctx context.Context, req keyRequest, fn func(dk 
 	})
 }
 
-// lockedMemory is the part of enclave.MemoryEnclave withKey uses.
+// lockedMemory is the part of enclave.ByteAccess withKey uses.
 type lockedMemory interface {
 	WithBytes(fn func([]byte) error) error
 	Destroy() error

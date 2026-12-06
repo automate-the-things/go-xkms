@@ -25,8 +25,8 @@ import (
 // trust-domain-grammar row: the embedded go-qrdb node uses the trust domain
 // go-xkms names its cluster with for its peer identities
 // (Auth.ClusterTrustDomain, which go-qrdb stamps into node SANs and pins in
-// clusterkeys). Since go-qrdb v0.58 tenant principals carry the tenant ID as
-// their trust domain, so there is no separate SPIFFETrustDomain. Without
+// clusterkeys) and its tenant principals (go-qrdb v0.58.5 pins the same
+// field for its mTLS authenticator). Without
 // ClusterTrustDomain go-qrdb falls back to its own "qrdb.cluster".
 func TestEmbeddedNodeStorageConfig_OneClusterTrustDomain(t *testing.T) {
 	cases := []struct {
