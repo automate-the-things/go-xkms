@@ -930,6 +930,13 @@ func runTrustInstallXKMSd(cmd *cobra.Command, fingerprint string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: fmt.Errorf("TrustRootGet: %w", err)}
 	}
+	// Only a TLS anchor belongs in the OS store; a quarantined or
+	// attestation-only root anchors no TLS chain there.
+	switch truststore.CertPurpose(root.Purpose) {
+	case truststore.PurposeGeneral, truststore.PurposeUserCA, truststore.PurposeBootstrapCA:
+	default:
+		return &DetailError{Err: ErrTrustInstallFailed, Detail: fmt.Sprintf(": server root %s has purpose %q, which anchors no TLS chain", fingerprint, root.Purpose)}
+	}
 
 	block, _ := pem.Decode([]byte(root.PEM))
 	if block == nil || block.Type != "CERTIFICATE" {
