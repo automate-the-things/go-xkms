@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
 // This file is the attestation Verifier of RFC 9334 (handbook doc 00 §R:
@@ -243,10 +244,24 @@ type Appraiser struct {
 	store       *Store
 	now         func() time.Time
 	signingKeys SigningKeySource
+	// platformRoots is the platform trust-root store; an ak-root it holds
+	// in quarantine anchors no attestation key. Nil consults no store.
+	platformRoots truststore.PurposeLister
 }
 
 // Option configures an Appraiser.
 type Option func(*Appraiser)
+
+// WithPlatformRoots makes the platform trust-root store authoritative over
+// the tenant's ak-root endorsements: an endorsed root the store holds in
+// quarantine (the synced purpose) anchors no attestation key, and a store
+// error fails the appraisal. A root removed from the store is a tombstone
+// the store no longer lists, so only quarantine withdraws an endorsement.
+func WithPlatformRoots(roots truststore.PurposeLister) Option {
+	return func(a *Appraiser) {
+		a.platformRoots = roots
+	}
+}
 
 // WithClock sets the clock that appraisal times and certificate and CoRIM
 // validity are judged against. The default is time.Now; nil keeps it.
@@ -603,7 +618,12 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), nil
 	}
+	withdrawn, err := a.quarantinedPlatformRoots()
+	if err != nil {
+		return nil, AppraisalCheck{}, err
+	}
 	pool := x509.NewCertPool()
+	anchored, skipped := 0, 0
 	for _, root := range roots {
 		// PutEndorsement only stores a parseable CA certificate; a record
 		// that no longer parses anchors nothing and is passed over.
@@ -611,7 +631,15 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		if err != nil {
 			continue
 		}
+		if _, quarantined := withdrawn[truststore.Fingerprint(cert)]; quarantined {
+			skipped++
+			continue
+		}
 		pool.AddCert(cert)
+		anchored++
+	}
+	if anchored == 0 && skipped > 0 {
+		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine"), nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
@@ -622,6 +650,24 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), nil
 	}
 	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, nil
+}
+
+// quarantinedPlatformRoots returns the fingerprints the platform trust-root
+// store holds in quarantine, read afresh on each appraisal so a withdrawal
+// takes effect at once. With no store configured it returns none.
+func (a *Appraiser) quarantinedPlatformRoots() (map[string]struct{}, error) {
+	if a.platformRoots == nil {
+		return nil, nil
+	}
+	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
+	}
+	withdrawn := make(map[string]struct{}, len(certs))
+	for _, cert := range certs {
+		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
+	}
+	return withdrawn, nil
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot
