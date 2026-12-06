@@ -60,26 +60,17 @@ func (s tenantMetadataStore) PutIfAllAbsent(ctx context.Context, key string, val
 	return fc.PutIfAllAbsent(ctx, key, value, fences...)
 }
 
-// guardedSwapper is the guarded swap go-qrdb's TenantService commits every
-// tenant record update through (go-qrdb v0.58 pkg/tenant record_swap.go): the
-// write lands only while the stored value still equals expected.
-type guardedSwapper interface {
-	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
-}
-
-// CompareAndSwap forwards the guarded swap go-qrdb's TenantService updates a
-// tenant record with. The metadata store is the system barrier, whose own
-// CompareAndSwap compares the decrypted record with expected and hands its
-// base the ciphertext it read as the guard -- the xkms backend under
-// guardedStorageBackend, which decides it atomically. A store without the
-// capability reports storage.ErrCompareAndSwapUnsupported; there is no read
-// followed by an unguarded write.
-func (s tenantMetadataStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	cas, ok := s.StorageBackend.(guardedSwapper)
+// CompareAndSwap forwards the atomic update go-qrdb's TenantService commits a
+// changed tenant record with; a store without it reports
+// storage.ErrCompareAndSwapUnsupported.
+func (s tenantMetadataStore) CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error) {
+	cas, ok := s.StorageBackend.(interface {
+		CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error)
+	})
 	if !ok {
 		return false, storage.ErrCompareAndSwapUnsupported
 	}
-	return cas.CompareAndSwap(ctx, key, expected, next)
+	return cas.CompareAndSwap(ctx, key, expect, set)
 }
 
 // guardedStorageBackend adapts an xkms storage.Backend to go-qrdb's

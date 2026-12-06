@@ -33,7 +33,7 @@ import (
 // the internal shamir package directly.
 type (
 	// ShamirProtectedShare is a single share in a Shamir secret sharing
-	// scheme, its share bytes held in a go-enclave handle.
+	// scheme, its value held in protected memory.
 	ShamirProtectedShare = qrdbsdk.ShamirProtectedShare
 )
 

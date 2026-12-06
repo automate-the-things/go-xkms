@@ -147,8 +147,8 @@ func TestTrustDomain(t *testing.T) {
 	assert.Equal(t, "example.org", TrustDomain(cfg))
 }
 
-// The deployment's trust domain becomes qrdb's cluster trust domain, the one
-// node certificates are issued and pinned under.
+// go-qrdb pins one trust domain, ClusterTrustDomain, for node identities and
+// for the mTLS authenticator, so it must be the one go-xkms issues under.
 func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	qcfg := EmbeddedNodeStorageConfig(&config.Config{}, ResolvedNodeSeal{})
 	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.ClusterTrustDomain)

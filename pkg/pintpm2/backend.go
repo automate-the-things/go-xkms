@@ -59,7 +59,13 @@ const minPINLength = 6
 type TPM2Backend struct {
 	platformStore PlatformAuthProvider
 	userPINSet    atomic.Bool
-	fido2Enclave  atomic.Pointer[enclave.ByteAccess]
+	fido2Enclave  atomic.Pointer[fido2Hash]
+}
+
+// fido2Hash is the cached FIDO2 PIN hash: a locked-memory enclave behind the
+// atomic pointer, which cannot hold the enclave.ByteAccess interface itself.
+type fido2Hash struct {
+	enclave.ByteAccess
 }
 
 // NewTPM2Backend creates a new TPM2Backend that delegates PIN verification
@@ -146,9 +152,13 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 		return err
 	}
 	// ChangeAuth proved the current auth value and installed the new one, so
-	// the credential is now known either way.
+	// the credential is now known either way. A cache failure from here on
+	// comes after the PIN moved, so it is marked as a committed change.
 	b.userPINSet.Store(true)
-	return b.cacheFIDO2Hash([]byte(newUserPIN))
+	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
+		return &PINChangeCommittedError{Err: err}
+	}
+	return nil
 }
 
 // VerifySOPIN is not supported for the TPM2 backend.
@@ -221,7 +231,7 @@ func (b *TPM2Backend) VerifyFIDO2Hash(hash []byte) bool {
 	if len(hash) != qrdbsdk.FIDO2PINHashSize {
 		return false
 	}
-	enc := b.loadFIDO2Enclave()
+	enc := b.fido2Enclave.Load()
 	if enc == nil {
 		return false
 	}
@@ -295,8 +305,8 @@ func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte) error {
 	if err != nil {
 		return b.failFIDO2HashCache(err)
 	}
-	if old := b.fido2Enclave.Swap(&enc); old != nil {
-		return destroyFIDO2Enclave(*old)
+	if old := b.fido2Enclave.Swap(&fido2Hash{ByteAccess: enc}); old != nil {
+		return destroyFIDO2Enclave(old)
 	}
 	return nil
 }
