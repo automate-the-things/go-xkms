@@ -264,6 +264,7 @@ type RevokeKeyResponse = pkgtransport.RevokeKeyResponse
 type UpdateKeyStatusRequest = pkgtransport.UpdateKeyStatusRequest
 type UpdateKeyStatusResponse = pkgtransport.UpdateKeyStatusResponse
 type KeyMetadata = pkgtransport.KeyMetadata
+type KeyUsageStats = pkgtransport.KeyUsageStats
 type KeyMetadataResponse = pkgtransport.KeyMetadataResponse
 type UpdateKeyMetadataRequest = pkgtransport.UpdateKeyMetadataRequest
 type KeyPolicy = pkgtransport.KeyPolicy

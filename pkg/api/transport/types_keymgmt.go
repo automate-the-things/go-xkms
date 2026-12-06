@@ -149,6 +149,17 @@ type KeyMetadata struct {
 	RotationPolicy     *RotationPolicy   `json:"rotation_policy,omitempty"`
 	Tags               map[string]string `json:"tags,omitempty"`
 	Owner              string            `json:"owner,omitempty"`
+	UsageStats         *KeyUsageStats    `json:"usage_stats,omitempty"`
+}
+
+// KeyUsageStats reports a key's usage counters and its safety level.
+type KeyUsageStats struct {
+	Uses             uint64            `json:"uses"`
+	Operations       map[string]uint64 `json:"operations,omitempty"`
+	SafetyOperations uint64            `json:"safety_operations,omitempty"`
+	Bytes            uint64            `json:"bytes,omitempty"`
+	SafetyLevel      string            `json:"safety_level,omitempty"`
+	UsagePercent     float64           `json:"usage_percent,omitempty"`
 }
 
 // KeyMetadataResponse carries a key's metadata: GetKeyMetadata and
@@ -169,6 +180,9 @@ type UpdateKeyMetadataRequest struct {
 	Tags        map[string]string `json:"tags,omitempty"`
 	RemoveTags  []string          `json:"remove_tags,omitempty"`
 	TenantID    string            `json:"tenant_id,omitempty"`
+	// DeletionProtection sets (true) or clears (false) the key's deletion
+	// protection; nil leaves it unchanged.
+	DeletionProtection *bool `json:"deletion_protection,omitempty"`
 }
 
 // KeyPolicy is a key's access policy. It narrows what RBAC grants and never

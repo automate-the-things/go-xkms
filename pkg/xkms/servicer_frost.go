@@ -22,7 +22,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -171,6 +173,13 @@ type FrostVerifyResponse struct {
 // visited in name order, so a deployment with more than one resolves the
 // same one every time.
 func (s *XKMSService) frostBackend() (*frost.FrostBackend, error) {
+	_, fb, err := s.frostBackendNamed()
+	return fb, err
+}
+
+// frostBackendNamed returns the FROST backend and the name it is registered
+// under, which keys its policy records.
+func (s *XKMSService) frostBackendNamed() (string, *frost.FrostBackend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -181,10 +190,10 @@ func (s *XKMSService) frostBackend() (*frost.FrostBackend, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		if fb, ok := s.backends[name].KeyProvider().(*frost.FrostBackend); ok {
-			return fb, nil
+			return name, fb, nil
 		}
 	}
-	return nil, ErrFrostNotConfigured
+	return "", nil, ErrFrostNotConfigured
 }
 
 // frostTenant returns the tenant FROST keys are scoped to for the caller on
@@ -489,14 +498,21 @@ func (s *XKMSService) FrostDeleteKey(ctx context.Context, keyID string) (err err
 	if err != nil {
 		return err
 	}
-	be, err := s.frostBackend()
+	name, be, err := s.frostBackendNamed()
 	if err != nil {
 		return err
 	}
-	if err := be.DeleteKey(ctx, attrs); err != nil {
-		return frostKeyError(err)
-	}
-	return nil
+	// FROST keys are listed by the registered backend, so UpdateKeyMetadata
+	// can protect them: the deletion guard of the package-level DeleteKey
+	// applies here, before the backend is touched, and the policy record
+	// goes with the key. It takes any ID FrostGenerateKey and FrostImportKey
+	// accept, a literal "group--v2" included (guarded by group's record).
+	return s.guardedDelete(ctx, name, scopedTenantIDFromContext(ctx), keyID, func() error {
+		if err := be.DeleteKey(ctx, attrs); err != nil {
+			return frostKeyError(err)
+		}
+		return nil
+	})
 }
 
 // frostStorageKeyID resolves keyID inside the caller's tenant to the storage
@@ -557,6 +573,9 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 	if err != nil {
 		return nil, frostKeyError(err)
 	}
+	if err := s.admitFrostSign(ctx, req); err != nil {
+		return nil, err
+	}
 
 	nonces := &frost.NoncePackage{
 		ParticipantID: meta.ParticipantID,
@@ -576,6 +595,30 @@ func (s *XKMSService) FrostSignRound(ctx context.Context, req *FrostSignRoundReq
 		return nil, frostKeyError(err)
 	}
 	return share, nil
+}
+
+// admitFrostSign charges a signing round to the caller's FROST key once,
+// through the same admission every other key use takes, so GetKeyMetadata
+// reports it and the key's access policy applies. A literal versioned ID
+// such as "group--v2" is charged to its parent's record, as FrostDeleteKey
+// guards it.
+func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundRequest) error {
+	if s.keyPolicies.load() == nil {
+		return nil
+	}
+	name, _, err := s.frostBackendNamed()
+	if err != nil {
+		return err
+	}
+	keyID := req.KeyID
+	if base, _, ok := keyversion.Parse(keyID); ok {
+		keyID = base
+	}
+	k, err := s.resolveKeyIn(ctx, "FrostSignRound", name, "", keyID)
+	if err != nil {
+		return err
+	}
+	return s.admitKey(ctx, k, keypolicy.OpSign, uint64(len(req.Message)))
 }
 
 // FrostAggregate combines signature shares into the group signature of the

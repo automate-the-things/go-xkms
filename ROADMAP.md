@@ -123,6 +123,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **key-version-cas** — `rotateKey` writes the version record as a compare-and-swap against the record read before the rotation, and orphan cleanup never deletes a version newer than it; after the next release it is pinned into go-quicbaas, replacing the fence go-quicbaas #2469 adds — [#2218](../../issues/2218), [SPEC](docs/SPEC.md#features) — open
 - **kms-embedded-stores** — `NewEmbeddedService` wires key-version, key-policy stores and audit logger — [#2423](../../issues/2423) — open
 - **kms-dek-lifecycle** — named per-tenant DEKs under a KEK: create, rotate, rewrap, destroy — [#2418](../../issues/2418) — open
+- **kms-key-metadata** — persisted key metadata, deletion protection and usage counters — [#2421](../../issues/2421) — open
 
 ## Later
 

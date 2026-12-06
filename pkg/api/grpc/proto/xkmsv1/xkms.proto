@@ -1986,6 +1986,9 @@ message UpdateKeyMetadataRequest {
   map<string, string> tags = 4;
   repeated string remove_tags = 5;
   string backend = 6;
+  // Sets (true) or clears (false) the key's deletion protection; absent
+  // leaves it unchanged.
+  optional bool deletion_protection = 7;
 }
 
 message UpdateKeyMetadataResponse {
@@ -2236,6 +2239,17 @@ message KeyMetadata {
   RotationPolicy rotation_policy = 13;
   map<string, string> tags = 14;
   string owner = 15;
+  KeyUsageStats usage_stats = 16;
+}
+
+// KeyUsageStats reports a key's usage counters and its safety level.
+message KeyUsageStats {
+  uint64 uses = 1;
+  map<string, uint64> operations = 2;
+  uint64 safety_operations = 3;
+  uint64 bytes = 4;
+  string safety_level = 5;
+  double usage_percent = 6;
 }
 
 // KeyPolicy defines access control and usage policies.

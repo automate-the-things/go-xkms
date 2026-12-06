@@ -998,6 +998,11 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			if algo, exists := types.AvailableKeyAlgorithms()[algorithmStr]; exists {
 				attrs.KeyAlgorithm = algo
 			}
+			// A symmetric key's metadata names its AEAD (GenerateSymmetricKey),
+			// which the service reads to meter the key's encryptions.
+			if symmetric, _ := metadata["symmetric"].(bool); symmetric {
+				attrs.SymmetricAlgorithm = types.SymmetricAlgorithm(algorithmStr)
+			}
 		}
 
 		// Set store type

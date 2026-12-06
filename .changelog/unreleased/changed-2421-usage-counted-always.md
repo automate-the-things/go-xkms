@@ -1,0 +1,1 @@
+- **Key usage counted for every key (#2421)** — admitted operations are counted and persisted whether or not a safety or usage-count limit is set, and clearing a key's last policy keeps a record that holds usage history. `max_usage_count` therefore counts every recorded use of the key, including uses made before the limit was set.

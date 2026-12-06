@@ -15,12 +15,14 @@ package rest
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // versionConflicts are the shapes a key-version conflict reaches a
@@ -49,5 +51,18 @@ func TestMapKeyOpError_KeyVersionConflict(t *testing.T) {
 				t.Errorf("body %q lost the retry guidance", w.Body.String())
 			}
 		})
+	}
+}
+
+// TestMapKeyOpError_KeyPolicyConflict proves a policy record that kept
+// changing under a use reports 409 Conflict with retry guidance, not a 500.
+func TestMapKeyOpError_KeyPolicyConflict(t *testing.T) {
+	w := httptest.NewRecorder()
+	mapKeyOpError(w, fmt.Errorf("encrypt: %w", &xkms.KeyPolicyConflictError{KeyID: "k", Backend: "software"}))
+	if w.Code != http.StatusConflict {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusConflict)
+	}
+	if !strings.Contains(w.Body.String(), "retry") {
+		t.Errorf("body %q lost the retry guidance", w.Body.String())
 	}
 }

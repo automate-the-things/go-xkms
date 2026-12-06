@@ -21,11 +21,14 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -262,7 +265,36 @@ func (s *XKMSService) GetKeyMetadata(ctx context.Context, req *transport.KeyMana
 	if err != nil {
 		return nil, err
 	}
-	return &transport.KeyMetadataResponse{Metadata: keyMetadataOf(k, rec), Timestamp: time.Now().Unix()}, nil
+	md, err := s.keyMetadataAt(ctx, k, rec)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
+}
+
+// keyMetadataAt returns the metadata of k with rec's counters for the
+// version it reports. Counters of an older version are reported as the
+// current version's (none yet, as admission would move them); counters of a
+// newer version mean k was resolved before a rotation, so k is resolved again.
+func (s *XKMSService) keyMetadataAt(ctx context.Context, k *versionedKey, rec *keypolicy.Record) (*transport.KeyMetadata, error) {
+	for range maxPolicyChargeAttempts {
+		view := *rec
+		if view.Material(k.record.Current) {
+			md := keyMetadataOf(k, &view)
+			if s.keyPolicies.load() == nil {
+				// Nothing counts uses without a policy store: report no
+				// statistics rather than zero counts.
+				md.UsageStats = nil
+			}
+			return md, nil
+		}
+		fresh, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant)
+		if err != nil {
+			return nil, err
+		}
+		k = fresh
+	}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // UpdateKeyMetadata sets a key's display name and description when given,
@@ -278,7 +310,17 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if err != nil {
 		return nil, err
 	}
-	rec, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
+	// Clearing deletion protection is audited before it is committed: the
+	// change refuses to clear it (errClearUnaudited) until the event has
+	// reached the audit sink, so no failed emission leaves the key deletable
+	// unaudited, and a retry of a failed clear finds protection still set
+	// and audits again. Should the commit then fail, the event records a
+	// clear that was attempted.
+	audited := false
+	update := func(rec *keypolicy.Record, _ time.Time) error {
+		if req.DeletionProtection != nil && !*req.DeletionProtection && rec.DeletionProtection && !audited {
+			return errClearUnaudited
+		}
 		if req.Name != "" {
 			rec.DisplayName = req.Name
 		}
@@ -294,12 +336,64 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 		for _, name := range req.RemoveTags {
 			delete(rec.Tags, name)
 		}
+		if req.DeletionProtection != nil {
+			rec.DeletionProtection = *req.DeletionProtection
+		}
 		return nil
-	})
+	}
+	rec, err := s.updatePolicyRecord(ctx, k, update)
+	if errors.Is(err, errClearUnaudited) {
+		if err := s.auditDeletionProtectionCleared(ctx, k); err != nil {
+			return nil, err
+		}
+		audited = true
+		rec, err = s.updatePolicyRecord(ctx, k, update)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &transport.KeyMetadataResponse{Metadata: keyMetadataOf(k, rec), Timestamp: time.Now().Unix()}, nil
+	md, err := s.keyMetadataAt(ctx, k, rec)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.KeyMetadataResponse{Metadata: md, Timestamp: time.Now().Unix()}, nil
+}
+
+// errClearUnaudited stops an update that would clear deletion protection
+// before its audit event is recorded (UpdateKeyMetadata).
+var errClearUnaudited = errors.New("deletion protection clear not yet audited")
+
+// ErrAuditSinkRequired refuses clearing a key's deletion protection on a
+// service with no audit sink: the SPEC row requires the clear be audited,
+// and with no sink no event would be recorded.
+var ErrAuditSinkRequired = fmt.Errorf("%w: an audit sink is required to clear deletion protection", ErrNotConfigured)
+
+// auditActionClearDeletionProtection is the audit action of turning a key's
+// deletion protection off.
+const auditActionClearDeletionProtection = "keys:deletion-protection:clear"
+
+// auditDeletionProtectionCleared emits the audit event the SPEC row requires
+// when k's deletion protection is turned off, in the shape of the service's
+// other audit events (authorizeAudited). A sink that fails the emit fails
+// the call, as it does for authorization events.
+func (s *XKMSService) auditDeletionProtectionCleared(ctx context.Context, k *versionedKey) error {
+	if s.auditLogger == nil {
+		return ErrAuditSinkRequired
+	}
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		Action:    auditActionClearDeletionProtection,
+		Resource:  "keys/" + k.backendName + "/" + k.keyID,
+		Outcome:   audit.OutcomeAllow,
+		Details:   map[string]string{"layer": "service", "backend": k.backendName, "key_id": k.keyID},
+	}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		event.Subject = identity.Subject
+	}
+	if k.tenant != "" {
+		event.Details["target_tenant"] = k.tenant
+	}
+	return audit.Emit(ctx, s.auditLogger, event)
 }
 
 // SetKeyPolicy sets or replaces a key's access policy. Each replacement
@@ -328,7 +422,16 @@ func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPol
 		if rec.Policy != nil {
 			version = rec.Policy.Version + 1
 		}
+		// A usage limit counts the uses from when a usage count was first
+		// limited: uses the record counted only for reporting, under no
+		// limit, consume no allowance, and replacing a limited policy keeps
+		// the uses already counted against it.
+		usesBase := rec.Usage.Uses
+		if rec.Policy != nil && rec.Policy.MaxUsageCount > 0 {
+			usesBase = rec.Policy.UsesBase
+		}
 		rec.Policy = &keypolicy.Policy{
+			UsesBase:          usesBase,
 			Version:           version,
 			AllowedOperations: operations,
 			AllowedPrincipals: req.Policy.AllowedPrincipals,
@@ -482,7 +585,7 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 		return nil, err
 	}
 	algorithm := k.representative().SymmetricAlgorithm
-	if _, aead := symmetricKeyAlgorithms[algorithm]; !aead || k.representative().KeyType == types.KeyTypeHMAC {
+	if !aeadKey(k) {
 		return nil, &KeyKindError{KeyID: k.keyID, Operation: "usage limits", Reason: "usage limits apply to symmetric AEAD keys"}
 	}
 	if isAESGCM(algorithm) && req.MaxOperations > keypolicy.MaxGCMInvocations {
@@ -490,7 +593,7 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 	}
 	if _, err := s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Safety = &keypolicy.Safety{MaxOperations: req.MaxOperations, MaxBytes: req.MaxBytes, WarningPercent: req.WarningPercent}
-		rec.Usage.Operations, rec.Usage.Bytes = 0, 0
+		rec.Usage.RestartSafety()
 		return nil
 	}); err != nil {
 		return nil, err
@@ -583,18 +686,33 @@ func (s *XKMSService) safetyItems(ctx context.Context, tenantID string) ([]trans
 	if err != nil {
 		return nil, err
 	}
+	versions := s.keyVersions.load()
 	items := make([]transport.SafetyWarning, 0, len(records))
-	for _, rec := range records {
-		if rec.Safety == nil {
+	for _, stored := range records {
+		if stored.Safety == nil {
 			continue
+		}
+		// As GetKeyMetadata does (keyMetadataAt), the usage is viewed at the
+		// key's committed version: counters a rotation's lost policy update
+		// left on an older version are not the current version's.
+		view := *stored
+		rec := &view
+		if versions != nil {
+			vr, found, err := versions.Load(ctx, recordTenant(tenantID), rec.Backend, rec.KeyID)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				rec.Material(vr.Current)
+			}
 		}
 		items = append(items, transport.SafetyWarning{
 			Type:           "key",
 			Path:           rec.Backend + "/" + rec.KeyID,
 			UsagePercent:   rec.UsagePercent(),
 			Status:         rec.Level(),
-			OperationsUsed: rec.Usage.Operations,
-			BytesUsed:      rec.Usage.Bytes,
+			OperationsUsed: rec.Usage.SafetyOperations(),
+			BytesUsed:      rec.Usage.SafetyBytes(),
 			MaxOperations:  rec.Safety.MaxOperations,
 			MaxBytes:       rec.Safety.MaxBytes,
 		})
@@ -807,20 +925,46 @@ func (s *XKMSService) keyRotated(ctx context.Context, k *versionedKey) error {
 		return nil
 	}
 	rec, err := s.loadPolicyRecord(ctx, k)
-	if err != nil || (rec.Safety == nil && rec.Rotation == nil) {
+	if err != nil || (rec.Safety == nil && rec.Rotation == nil && rec.Usage.Uses == 0) {
 		return err
 	}
 	_, err = s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
-		// The counters move to the new version only if an admission has not
-		// already moved them there: Material never zeroes the counters of
-		// the version they count (see admitKey).
-		rec.Material(k.record.Current)
-		if rec.Rotation != nil && rec.Rotation.Enabled {
-			rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
+		// Reconciliation is idempotent against the committed version: the
+		// counters move to it only if nothing has already moved them there
+		// (Material never zeroes the counters of the version they count,
+		// see admitKey), and a record already past it is left alone.
+		if rec.Usage.Version >= k.record.Current {
+			return nil
 		}
+		rec.Material(k.record.Current)
+		rotationReconciled(rec, versionCreatedAt(k, now))
 		return nil
 	})
 	return err
+}
+
+// rotationReconciled moves the next scheduled rotation of a record whose
+// counters just moved to a new key version to one interval after rotatedAt,
+// when that version was created.
+func rotationReconciled(rec *keypolicy.Record, rotatedAt time.Time) {
+	if rec.Rotation != nil && rec.Rotation.Enabled {
+		rec.Rotation.NextRotation = rotatedAt.Unix() + rec.Rotation.IntervalSeconds
+	}
+}
+
+// versionCreatedAt is when k's current version was created, or now when the
+// record does not say (version 1 of a key first rotated before versions
+// carried a creation time). A reconciliation deferred to a later use
+// schedules from the rotation, not from that use.
+func versionCreatedAt(k *versionedKey, now time.Time) time.Time {
+	if k.record == nil {
+		return now
+	}
+	v, err := k.record.Version(k.record.Current)
+	if err != nil || v.CreatedAt.IsZero() {
+		return now
+	}
+	return v.CreatedAt
 }
 
 // keyMetadataOf returns the metadata of k with its record rec.
@@ -841,7 +985,28 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 		RotationPolicy: rotationPolicyOf(rec.Rotation),
 		Tags:           rec.Tags,
 		Owner:          rec.Owner,
+		UsageStats:     keyUsageStatsOf(rec),
+
+		DeletionProtection: rec.DeletionProtection,
 	}
+}
+
+// keyUsageStatsOf reports a record's usage counters and safety level.
+func keyUsageStatsOf(rec *keypolicy.Record) *transport.KeyUsageStats {
+	stats := &transport.KeyUsageStats{
+		Uses:             rec.Usage.Uses,
+		SafetyOperations: rec.Usage.Operations,
+		Bytes:            rec.Usage.Bytes,
+		SafetyLevel:      rec.Level(),
+		UsagePercent:     rec.UsagePercent(),
+	}
+	if len(rec.OperationCounts) > 0 {
+		stats.Operations = make(map[string]uint64, len(rec.OperationCounts))
+		for op, n := range rec.OperationCounts {
+			stats.Operations[string(op)] = n
+		}
+	}
+	return stats
 }
 
 // keyPolicyOf returns p as the policy of keyID, nil when p is.

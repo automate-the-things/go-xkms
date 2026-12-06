@@ -419,11 +419,20 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 	if err != nil {
 		return err
 	}
-
-	if err := s.deleteAllVersions(ctx, k); err != nil {
+	// Deletion protection is checked before any backend call.
+	claim, err := s.refuseProtectedDeletion(ctx, k, 0)
+	if err != nil {
 		return err
 	}
-	if err := s.deletePolicyRecord(ctx, k); err != nil {
+	if testHookBeforeKeyMaterialDelete != nil {
+		testHookBeforeKeyMaterialDelete()
+	}
+
+	if err := s.deleteAllVersions(ctx, k); err != nil {
+		claim.Release(ctx)
+		return err
+	}
+	if err := claim.Finish(ctx); err != nil {
 		return err
 	}
 
@@ -1156,7 +1165,15 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if err != nil {
 		return nil, roleLookupError("wrapping key", req.WrappingKeyID, err)
 	}
-	if err := s.admitKey(ctx, wrappingKey, keypolicy.OpWrapKey, uint64(len(keyMaterial))); err != nil {
+	mech, err := resolveWrapMechanism(req.Algorithm, "wrap")
+	if err != nil {
+		return nil, err
+	}
+	// Only an AES-GCM wrap invokes the authenticated encryption function the
+	// key's safety limit bounds; AES key wrap, AES-CBC and RSA wraps are
+	// counted as uses but leave the AEAD allowance untouched.
+	metered := mech.kind == kindAESGCM && aeadKey(wrappingKey)
+	if err := s.admitKeyUse(ctx, wrappingKey, keypolicy.OpWrapKey, metered, uint64(len(keyMaterial))); err != nil {
 		return nil, err
 	}
 	wrappingVersion, err := wrappingKey.current()
