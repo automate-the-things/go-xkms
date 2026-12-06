@@ -504,15 +504,11 @@ func newTrustBootstrapTestCommand(t *testing.T, buf *bytes.Buffer) *cobra.Comman
 	return cmd
 }
 
-func newTrustListTestCommand(t *testing.T, buf *bytes.Buffer, purpose string) *cobra.Command {
+func newTrustListTestCommand(t *testing.T, buf *bytes.Buffer) *cobra.Command {
 	t.Helper()
 
 	cmd := &cobra.Command{}
 	cmd.SetOut(buf)
-	cmd.Flags().String("purpose", "", "")
-	if purpose != "" {
-		require.NoError(t, cmd.Flags().Set("purpose", purpose))
-	}
 	return cmd
 }
 
@@ -555,7 +551,7 @@ func TestTrustFetchXKMSd_ImportsToServer(t *testing.T) {
 	require.Equal(t, "bootstrap-ca", string(root.Purpose))
 
 	var buf bytes.Buffer
-	require.NoError(t, runTrustList(newTrustListTestCommand(t, &buf, ""), nil))
+	require.NoError(t, runTrustList(newTrustListTestCommand(t, &buf), nil))
 	require.Contains(t, buf.String(), "Trust Fetch CA")
 
 	requireLocalTrustStoreUntouched(t)
@@ -659,63 +655,7 @@ func TestTrustBootstrapXKMSd_ReportsSkipped(t *testing.T) {
 	requireLocalTrustStoreUntouched(t)
 }
 
-func TestTrustListXKMSd_PurposeFilter(t *testing.T) {
-	startTrustXKMSd(t)
-	pemFile, _ := writeTrustPEMFile(t, "strotf image signer")
-	var addBuf bytes.Buffer
-	require.NoError(t, runTrustAdd(newTrustAddTestCommand(t, &addBuf, "image-signer", "test"), []string{pemFile}))
-
-	var buf bytes.Buffer
-	require.NoError(t, runTrustList(newTrustListTestCommand(t, &buf, "image-signer"), nil))
-	require.Contains(t, buf.String(), "strotf image signer")
-	require.NotContains(t, buf.String(), "strotb server root")
-
-	var empty bytes.Buffer
-	require.NoError(t, runTrustList(newTrustListTestCommand(t, &empty, "tpm-manufacturer"), nil))
-	require.Contains(t, empty.String(), "No trusted certificates found.")
-
-	requireLocalTrustStoreUntouched(t)
-}
-
-func TestTrustList_PurposeFilterLocal(t *testing.T) {
-	isolateXKMSdEndpoint(t)
-	isolateLocalTrustStore(t, "strotf other root")
-	pemFile, _ := writeTrustPEMFile(t, "strotf image signer")
-	var addBuf bytes.Buffer
-	require.NoError(t, runTrustAdd(newTrustAddTestCommand(t, &addBuf, "image-signer", "test"), []string{pemFile}))
-
-	var buf bytes.Buffer
-	require.NoError(t, runTrustList(newTrustListTestCommand(t, &buf, "image-signer"), nil))
-	require.Contains(t, buf.String(), "strotf image signer")
-	require.NotContains(t, buf.String(), "strotf other root")
-
-	var empty bytes.Buffer
-	require.NoError(t, runTrustList(newTrustListTestCommand(t, &empty, "tpm-manufacturer"), nil))
-	require.Contains(t, empty.String(), "No trusted certificates found.")
-}
-
-func TestTrustList_BadPurpose(t *testing.T) {
-	t.Run("server", func(t *testing.T) {
-		fingerprint := startTrustXKMSd(t)
-
-		var buf bytes.Buffer
-		err := runTrustList(newTrustListTestCommand(t, &buf, "nope"), nil)
-		require.Error(t, err)
-		require.True(t, errors.Is(err, ErrTrustListFailed), "got %v", err)
-		require.Empty(t, buf.String())
-
-		_, err = getServerTrustRoot(t, fingerprint)
-		require.NoError(t, err)
-		requireLocalTrustStoreUntouched(t)
-	})
-	t.Run("local", func(t *testing.T) {
-		isolateXKMSdEndpoint(t)
-		isolateLocalTrustStore(t, "strotf general root")
-
-		var buf bytes.Buffer
-		err := runTrustList(newTrustListTestCommand(t, &buf, "nope"), nil)
-		require.Error(t, err)
-		require.True(t, errors.Is(err, ErrTrustListFailed), "got %v", err)
-		require.Empty(t, buf.String())
-	})
+func TestTrustList_NoPurposeFlag(t *testing.T) {
+	require.Nil(t, trustListCmd.Flags().Lookup("purpose"),
+		"trust list takes no --purpose flag")
 }
