@@ -23,6 +23,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -31,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -1899,4 +1901,34 @@ func TestTrustStandalone_AddListUsesEmbeddedService(t *testing.T) {
 	require.Contains(t, listBuf.String(), fingerprint[:16])
 
 	require.Equal(t, 2, opened, "add and list must each open the embedded service")
+}
+
+// TestTrustList_FullFingerprintShowRoundTrip checks that trust list prints
+// each root's full 64-hex fingerprint and that trust show accepts the value
+// list printed.
+func TestTrustList_FullFingerprintShowRoundTrip(t *testing.T) {
+	isolateXKMSdEndpoint(t)
+	isolateLocalTrustStore(t, "listed root")
+
+	var listBuf bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listBuf)
+	require.NoError(t, runTrustList(listCmd, nil))
+
+	var listed string
+	for _, field := range strings.Fields(listBuf.String()) {
+		if len(field) == 64 {
+			if _, err := hex.DecodeString(field); err == nil {
+				listed = field
+			}
+		}
+	}
+	require.NotEmpty(t, listed, "trust list printed no full fingerprint:\n%s", listBuf.String())
+	require.NotContains(t, listBuf.String(), "...")
+
+	var showBuf bytes.Buffer
+	showCmd := &cobra.Command{}
+	showCmd.SetOut(&showBuf)
+	require.NoError(t, runTrustShow(showCmd, []string{listed}))
+	require.Contains(t, showBuf.String(), "Fingerprint:    "+listed)
 }
