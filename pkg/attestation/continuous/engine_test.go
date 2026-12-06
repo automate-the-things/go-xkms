@@ -795,3 +795,38 @@ func TestEngine_AppraisalPastTheDeadlineIsATimeout(t *testing.T) {
 		t.Fatalf("stored = %+v, %v; want the unverified timeout", stored, err)
 	}
 }
+
+// leakySource fails with a backend error that carries a signed URL.
+type leakySource struct{}
+
+const leakyURL = "https://evidence.example/quote?token=s3cr3t&sig=abc"
+
+func (leakySource) Collect(context.Context, string, string, []byte) (*appraisal.AppraiseQuoteRequest, error) {
+	return nil, errors.New("Get \"" + leakyURL + "\": connection refused")
+}
+
+// TestEngine_CauseCarriesNoBackendErrorText: a verdict's cause is a stable,
+// caller-safe phrase; the collector's error text, here a URL with a query
+// string, reaches neither the returned nor the stored verdict.
+func TestEngine_CauseCarriesNoBackendErrorText(t *testing.T) {
+	w := newWorld(t)
+	store := newTestStore(t)
+	engine := newEngine(t, w, Config{Source: leakySource{}, Store: store})
+	ctx := context.Background()
+	v, err := engine.Reattest(ctx, w.tenant, "dev-1")
+	if err != nil {
+		t.Fatalf("Reattest: %v", err)
+	}
+	stored, err := store.LatestVerdict(ctx, w.tenant, "dev-1")
+	if err != nil {
+		t.Fatalf("LatestVerdict: %v", err)
+	}
+	for name, cause := range map[string]string{"returned": v.Cause, "stored": stored.Cause} {
+		if strings.Contains(cause, "token=") || strings.Contains(cause, "evidence.example") {
+			t.Fatalf("%s cause %q carries the backend error text", name, cause)
+		}
+		if cause != "collection failed" {
+			t.Fatalf("%s cause = %q, want %q", name, cause, "collection failed")
+		}
+	}
+}
