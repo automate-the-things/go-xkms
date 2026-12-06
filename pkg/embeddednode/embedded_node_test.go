@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/factor"
+	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 )
 
 // testLogger returns a logger that discards output, matching the other
@@ -158,6 +159,27 @@ func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	}}
 	qcfg = EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{})
 	assert.Equal(t, "example.org", qcfg.Auth.ClusterTrustDomain)
+}
+
+// TestEmbeddedNodeStorageConfig_CarriesTheCORSPolicy: go-qrdb's outer CORS
+// layer answers preflights and auth refusals before the REST router's
+// CORSMiddleware runs, so it carries the whole configured policy: origins,
+// the REST policy's request headers and the credentials flag.
+func TestEmbeddedNodeStorageConfig_CarriesTheCORSPolicy(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.CORS.Enabled = true
+	cfg.CORS.AllowedOrigins = []string{"https://rp.example"}
+	cfg.CORS.AllowCredentials = true
+	cfg.CORS.MaxAgeSeconds = 600
+
+	qcfg := EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{})
+	require.Equal(t, []string{"https://rp.example"}, qcfg.CORS.AllowedOrigins)
+	require.Equal(t, webauthnhttp.CORSAllowedHeaders(), qcfg.CORS.AllowedHeaders)
+	require.True(t, qcfg.CORS.AllowCredentials)
+	require.Equal(t, 600, qcfg.CORS.MaxAge)
+
+	cfg.CORS.AllowCredentials = false
+	require.False(t, EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{}).CORS.AllowCredentials)
 }
 
 // A relative datastore path (the webauthn-browser harness uses
