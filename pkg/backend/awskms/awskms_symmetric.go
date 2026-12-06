@@ -85,7 +85,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	// Check if key already exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, keyName(attrs))
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}
@@ -126,7 +126,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	keyID := aws.ToString(output.KeyMetadata.KeyId)
 
 	// Create an alias for easier reference
-	aliasName := "alias/" + keyName(attrs)
+	aliasName := fmt.Sprintf("alias/%s", attrs.CN)
 	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
@@ -148,7 +148,6 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"algorithm": string(attrs.SymmetricAlgorithm),
 		"cn":        attrs.CN,
 		"key_type":  attrs.KeyType.String(),
-		ownerField:  backend.ProviderOwnerTag(attrs.TenantID),
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -156,7 +155,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, keyName(attrs), metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -200,7 +199,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	// must not be conflated with "no key yet" (go-xkms#1119) -- callers such
 	// as seal.EnsureSealKey rely on that distinction to decide whether
 	// generating a replacement key is safe.
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, keyName(attrs))
+	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
@@ -258,13 +257,13 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	}
 
 	// Get the key ID
-	keyID, err := b.ownedKeyID(ctx, attrs)
+	keyID, err := b.getKeyID(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
 
 	// Verify key exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, keyName(attrs))
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}

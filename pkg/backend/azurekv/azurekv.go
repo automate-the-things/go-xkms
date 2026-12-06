@@ -354,7 +354,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For metadata/blob extensions, return stored metadata
 	if extension == backend.FSEXT_PRIVATE_BLOB || extension == backend.FSEXT_PUBLIC_BLOB {
-		data, err := storage.GetKey(ctx, b.config.KeyStorage, providerKeyID(attrs))
+		data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: attrs.CN}
 		}
@@ -363,7 +363,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For public key extensions, retrieve from Azure Key Vault
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
-		pubKey, err := b.client.GetPublicKey(ctx, providerKeyID(attrs), "")
+		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, "")
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
 		}
@@ -387,7 +387,7 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 
 	// Check if metadata already exists
 	if !overwrite {
-		exists, err := storage.KeyExists(ctx, b.config.KeyStorage, providerKeyID(attrs))
+		exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 		}
@@ -397,7 +397,7 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	}
 
 	// Store metadata
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), data); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, data); err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -416,19 +416,15 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	if err := b.requireVaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
-		return err
-	}
-
 	// Remove metadata. A missing entry is not an error here (Delete is
 	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
 	// like the Key Vault client's DeleteKey error below.
-	if err := storage.DeleteKey(ctx, b.config.KeyStorage, providerKeyID(attrs)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
 	// Delete key from Azure Key Vault
-	_, err := b.client.DeleteKey(ctx, providerKeyID(attrs), nil)
+	_, err := b.client.DeleteKey(ctx, attrs.CN, nil)
 	if err != nil {
 		// If key doesn't exist, that's okay (idempotent operation)
 		// We still removed the metadata above
@@ -477,7 +473,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	// Check if key already exists (idempotent operation)
 	b.mu.RLock()
-	existingResp, err := b.client.GetKey(ctx, providerKeyID(attrs), "", nil)
+	existingResp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
 	b.mu.RUnlock()
 
 	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
@@ -492,7 +488,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	}
 
 	// Create the key
-	resp, err := b.client.CreateKey(ctx, providerKeyID(attrs), params, nil)
+	resp, err := b.client.CreateKey(ctx, attrs.CN, params, nil)
 	if err != nil {
 		return "", &errs.Wrapped{Msg: "failed to create Azure Key Vault key", Err: err}
 	}
@@ -510,11 +506,10 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// json.Marshal as a JSON number and silently fails ListKeys' .(string)
 	// type assertion, dropping the key's type on every read (go-xkms#705).
 	metadata := map[string]interface{}{
-		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
-		"key_id":                   keyID,
-		"key_type":                 attrs.KeyType.String(),
-		"cn":                       attrs.CN,
-		"algorithm":                attrs.KeyAlgorithm.String(),
+		"key_id":    keyID,
+		"key_type":  attrs.KeyType.String(),
+		"cn":        attrs.CN,
+		"algorithm": attrs.KeyAlgorithm.String(),
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -522,7 +517,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		return string(keyID), &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 		return string(keyID), &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -558,7 +553,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	}
 
 	// Perform signing
-	resp, err := b.client.Sign(ctx, providerKeyID(attrs), "", params, nil)
+	resp, err := b.client.Sign(ctx, attrs.CN, "", params, nil)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "Azure Key Vault sign operation failed", Err: err}
 	}
@@ -622,7 +617,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	// Perform verification
-	resp, err := b.client.Verify(ctx, providerKeyID(attrs), "", params, nil)
+	resp, err := b.client.Verify(ctx, attrs.CN, "", params, nil)
 	if err != nil {
 		return &errs.Wrapped{Msg: "Azure Key Vault verify operation failed", Err: err}
 	}
@@ -654,7 +649,7 @@ var eccCurves = map[string]azkeys.CurveName{
 }
 
 func (b *Backend) getKeyParameters(attrs *types.KeyAttributes) (azkeys.CreateKeyParameters, error) {
-	params := azkeys.CreateKeyParameters{Tags: ownerTags(attrs.TenantID)}
+	params := azkeys.CreateKeyParameters{}
 
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
@@ -787,7 +782,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 
 	// Check if key already exists (idempotent operation)
 	b.mu.RLock()
-	existingResp, err := b.client.GetKey(ctx, providerKeyID(attrs), "", nil)
+	existingResp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
 	b.mu.RUnlock()
 
 	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
@@ -800,7 +795,6 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	keySizeInt32 := int32(keySize * 8) // Convert bytes to bits
 
 	params := azkeys.CreateKeyParameters{
-		Tags:    ownerTags(attrs.TenantID),
 		Kty:     &keyType,
 		KeySize: &keySizeInt32,
 		KeyOps: []*azkeys.KeyOperation{
@@ -812,7 +806,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	}
 
 	// Create the key
-	resp, err := b.client.CreateKey(ctx, providerKeyID(attrs), params, nil)
+	resp, err := b.client.CreateKey(ctx, attrs.CN, params, nil)
 	if err != nil {
 		return "", &errs.Wrapped{Msg: "failed to create symmetric key in Azure Key Vault", Err: err}
 	}
@@ -826,12 +820,11 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	// Store metadata. See the identical comment in CreateKey: key_type must
 	// be attrs.KeyType.String(), not the raw KeyType value.
 	metadata := map[string]interface{}{
-		backend.ProviderOwnerLabel: backend.ProviderOwnerTag(attrs.TenantID),
-		"key_id":                   keyID,
-		"key_type":                 attrs.KeyType.String(),
-		"cn":                       attrs.CN,
-		"key_size":                 keySize,
-		"symmetric":                true,
+		"key_id":    keyID,
+		"key_type":  attrs.KeyType.String(),
+		"cn":        attrs.CN,
+		"key_size":  keySize,
+		"symmetric": true,
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -839,7 +832,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 		return string(keyID), &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, providerKeyID(attrs), metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
 		return string(keyID), &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -886,7 +879,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	}
 
 	// Check if metadata exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, providerKeyID(attrs))
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
 	}
@@ -900,7 +893,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// RBAC/authorization denial) must not be conflated with "no key yet":
 	// getOrGenerateCAKey relies on that distinction to decide whether
 	// generating a replacement key is safe.
-	_, err = b.client.GetKey(ctx, providerKeyID(attrs), "", nil)
+	_, err = b.client.GetKey(ctx, attrs.CN, "", nil)
 	if err != nil {
 		var respErr *azcore.ResponseError
 		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
@@ -983,12 +976,8 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			continue // Skip invalid metadata
 		}
 
-		// The Key Vault key name carries the tenant that owns the key.
-		owner, _ := metadata[backend.ProviderOwnerLabel].(string)
-		tenantID, name := backend.ParseProviderKeyID(cn, owner)
 		attrs := &types.KeyAttributes{
-			CN:       name,
-			TenantID: tenantID,
+			CN: cn,
 		}
 
 		// Extract key type
@@ -1022,13 +1011,6 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	}
 
 	return allKeys, nil
-}
-
-// providerKeyID returns the Key Vault key name of attrs: its common name,
-// qualified by its tenant, so two tenants may hold keys of the same name in
-// one vault and ListKeys reports each under its owner.
-func providerKeyID(attrs *types.KeyAttributes) string {
-	return backend.ProviderKeyID(attrs.TenantID, attrs.CN)
 }
 
 // azurekvSigner implements crypto.Signer using Azure Key Vault. It pins the
@@ -1076,60 +1058,7 @@ func (b *Backend) resolveKeyVersion(ctx context.Context, name string) (string, e
 	if resp.Key == nil || resp.Key.KID == nil {
 		return "", &errs.Detail{Err: ErrKeyNotFound, Detail: name}
 	}
-	var owner string
-	if tag := resp.Tags[backend.ProviderOwnerLabel]; tag != nil {
-		owner = *tag
-	}
-	if !backend.ProviderKeyMarkMatches(name, owner) {
-		return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: name + ": key carries no owner mark of its tenant"}
-	}
 	return parseKeyVersion(*resp.Key.KID)
-}
-
-// vaultKeyOwned reports whether Key Vault holds a key at name (exists) and,
-// if so, whether it carries the owner mark of the tenant name encodes
-// (owned), as resolveKeyVersion requires before using it. A key stored under
-// that literal name before the tenant encoding carries no mark: it is never
-// imported over, rotated or deleted on the tenant's behalf. A failure other
-// than 404 is returned, never read as "no key".
-func (b *Backend) vaultKeyOwned(ctx context.Context, name string) (exists, owned bool, err error) {
-	resp, err := b.client.GetKey(ctx, name, "", nil)
-	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-			return false, false, nil
-		}
-		return false, false, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
-	}
-	var owner string
-	if tag := resp.Tags[backend.ProviderOwnerLabel]; tag != nil {
-		owner = *tag
-	}
-	return true, backend.ProviderKeyMarkMatches(name, owner), nil
-}
-
-// requireVaultKeyOwned refuses to change the vault key at name when another
-// owner holds it; a missing key is left to the caller.
-func (b *Backend) requireVaultKeyOwned(ctx context.Context, name string) error {
-	exists, owned, err := b.vaultKeyOwned(ctx, name)
-	if err != nil {
-		return err
-	}
-	if exists && !owned {
-		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: name + ": key carries no owner mark of its tenant"}
-	}
-	return nil
-}
-
-// ownerTags returns the Key Vault tags recording the owner mark of
-// tenantID: the mark, not the key's name, makes a key a tenant's. System
-// keys carry no mark.
-func ownerTags(tenantID string) map[string]*string {
-	tag := backend.ProviderOwnerTag(tenantID)
-	if tag == "" {
-		return nil
-	}
-	return map[string]*string{backend.ProviderOwnerLabel: &tag}
 }
 
 // parseKeyVersion extracts the version segment from an Azure Key Vault key
@@ -1157,13 +1086,13 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// Resolve the current key version and pin the signer to it, so Public()
 	// always matches the exact version Sign() uses even if the key is
 	// rotated later.
-	version, err := b.resolveKeyVersion(ctx, providerKeyID(attrs))
+	version, err := b.resolveKeyVersion(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get the public key for that exact version
-	pubKeyBytes, err := b.client.GetPublicKey(ctx, providerKeyID(attrs), version)
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to get public key", Err: err}
 	}
@@ -1200,13 +1129,13 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 	// Resolve the current key version and pin the decrypter to it, so
 	// Public() always matches the exact version Decrypt() uses even if the
 	// key is rotated later.
-	version, err := b.resolveKeyVersion(ctx, providerKeyID(attrs))
+	version, err := b.resolveKeyVersion(ctx, attrs.CN)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get the public key for that exact version
-	pubKeyBytes, err := b.client.GetPublicKey(ctx, providerKeyID(attrs), version)
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to get public key", Err: err}
 	}
@@ -1236,12 +1165,8 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	if err := b.requireVaultKeyOwned(ctx, providerKeyID(attrs)); err != nil {
-		return err
-	}
-
 	// Rotate the key using Azure Key Vault's RotateKey API
-	_, err := b.client.RotateKey(ctx, providerKeyID(attrs), nil)
+	_, err := b.client.RotateKey(ctx, attrs.CN, nil)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to rotate key", Err: err}
 	}
@@ -1291,7 +1216,7 @@ func (s *azurekvSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOp
 	// Sign against the version pinned at construction, not the latest
 	// version, so this call always uses the same key whose public half
 	// Public() reports.
-	resp, err := s.backend.client.Sign(ctx, providerKeyID(s.attrs), s.version, params, nil)
+	resp, err := s.backend.client.Sign(ctx, s.attrs.CN, s.version, params, nil)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "Azure Key Vault sign operation failed", Err: err}
 	}
@@ -1415,7 +1340,7 @@ func (d *azurekvDecrypter) Decrypt(rand io.Reader, ciphertext []byte, opts crypt
 	// Decrypt against the version pinned at construction, not the latest
 	// version, so this call always uses the same key whose public half
 	// Public() reports.
-	resp, err := d.backend.client.Decrypt(ctx, providerKeyID(d.attrs), d.version, params, nil)
+	resp, err := d.backend.client.Decrypt(ctx, d.attrs.CN, d.version, params, nil)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "Azure Key Vault decrypt operation failed", Err: err}
 	}
