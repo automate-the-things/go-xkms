@@ -68,23 +68,27 @@ func installModeBlind(t *testing.T, svc *XKMSService) *modeBlindProvider {
 // A backend that ignores the requested mode runs authenticated encryption
 // anyway, so a mode it cannot honour is refused before admission: it is never
 // an unmetered way past an exhausted AEAD limit.
-func TestEncrypt_ModeTheBackendIgnoresIsRefusedBeforeAdmission(t *testing.T) {
+func TestEncrypt_ModeTheBackendIgnoresIsMeteredAsAEAD(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := ctxFor("")
-	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
-	require.NoError(t, err)
 	p := installModeBlind(t, svc)
 
-	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	// No new provider contract: a mode is passed on, never refused, and the
+	// encryption is metered as the AEAD invocation it may be.
+	_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), p.encrypts.Load())
-
-	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
-	require.Error(t, err)
-	require.Equal(t, int64(1), p.encrypts.Load(), "the backend must not run an encryption the limit forbids")
-
 	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
 	require.NoError(t, err)
-	require.NotNil(t, got.Metadata.UsageStats)
-	require.Equal(t, uint64(1), got.Metadata.UsageStats.Uses, "a refused mode is not charged")
+	require.Equal(t, uint64(1), got.Metadata.UsageStats.SafetyOperations)
+	require.Equal(t, uint64(32), got.Metadata.UsageStats.Bytes)
+
+	// So the safety limit bounds it.
+	_, err = svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 1})
+	require.NoError(t, err)
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
+	require.NoError(t, err)
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
+	require.Error(t, err)
+	require.Equal(t, int64(2), p.encrypts.Load(), "the backend must not run an encryption the limit forbids")
 }

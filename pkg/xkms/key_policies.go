@@ -15,9 +15,11 @@ package xkms
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -142,19 +144,23 @@ var ErrKeyDeletionInProgress = errors.New("keystore: key is being deleted")
 
 // refuseProtectedDeletion refuses to delete k while its policy record has
 // deletion protection set, and otherwise claims the record for the deletion
-// (keypolicy.Record.Deleting). It runs before any backend call; release
-// clears the claim of a deletion that fails before removing the record.
-func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey) (release func(), err error) {
+// (keypolicy.Record.Deleting) under an owner of its own; version is the one
+// version a retirement deletes, or 0 for the key. It runs before any backend
+// call. A live claim of another deletion refuses this one.
+func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedKey, version uint32) (*deletionClaim, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
-		return func() {}, nil
+		return &deletionClaim{}, nil
 	}
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 
 	// The check and the claim are one compare-and-swap against the record
 	// read: protection another instance enables after the read fails the
-	// swap, and an update after the swap sees the claim and is refused.
+	// swap, and an update after the swap sees the claim and is refused. The
+	// claim names its owner: a second deletion is refused while it is live,
+	// and only its owner releases it or removes the record.
+	owner := crand.Text()
 	for range maxPolicyChargeAttempts {
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
@@ -163,47 +169,92 @@ func (s *XKMSService) refuseProtectedDeletion(ctx context.Context, k *versionedK
 		if rec.DeletionProtection {
 			return nil, &KeyDeletionProtectedError{KeyID: k.keyID}
 		}
+		now := time.Now()
+		if rec.DeletionClaimLive(now, deletionClaimTTL) {
+			return nil, ErrKeyDeletionInProgress
+		}
 		var expected *keypolicy.Record
 		if found {
 			expected = rec
 		}
 		claimed := rec.Clone()
-		claimed.Deleting = true
+		claimed.Deleting, claimed.DeletingOwner, claimed.DeletingSince, claimed.DeletingVersion = true, owner, now.Unix(), version
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, claimed)
 		if err != nil {
 			return nil, err
 		}
 		if swapped {
-			return func() { s.releaseDeletionClaim(ctx, k) }, nil
+			return &deletionClaim{s: s, k: k, owner: owner}, nil
 		}
 	}
 	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
-// releaseDeletionClaim clears the claim of a deletion that failed before
-// removing the key's record, so its metadata can be updated again. It is
-// best effort: a claim left behind is cleared by the next deletion, which
-// removes the record, and refuses only metadata updates meanwhile.
-func (s *XKMSService) releaseDeletionClaim(ctx context.Context, k *versionedKey) {
-	store := s.keyPolicies.load()
-	if store == nil {
-		return
+// settle ends c: it clears the claim (remove false) or deletes the claimed
+// record (remove true), only while the claim is still c's.
+func (c *deletionClaim) settle(ctx context.Context, remove bool) error {
+	if c == nil || c.s == nil {
+		return nil
 	}
+	store := c.s.keyPolicies.load()
+	if store == nil {
+		return nil
+	}
+	k := c.k
 	ctx = context.WithoutCancel(ctx)
 	unlock := store.Lock(k.tenant, k.backendName, k.keyID)
 	defer unlock()
 	for range maxPolicyChargeAttempts {
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
-		if err != nil || !found || !rec.Deleting {
-			return
+		if err != nil {
+			return err
+		}
+		// A claim another deletion took over (this one outlived its
+		// lifetime) is that deletion's to settle.
+		if !found || !rec.Deleting || rec.DeletingOwner != c.owner {
+			return nil
+		}
+		if remove {
+			// While the claim is held every writer refuses the record, so
+			// nothing lands between this read and the delete.
+			return store.Delete(ctx, k.tenant, k.backendName, k.keyID)
 		}
 		next := rec.Clone()
-		next.Deleting = false
-		if swapped, err := store.CompareAndPut(ctx, k.tenant, rec, next); err != nil || swapped {
-			return
+		next.ClearDeletionClaim()
+		swapped, err := store.CompareAndPut(ctx, k.tenant, rec, next)
+		if err != nil || swapped {
+			return err
 		}
 	}
+	return &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
+
+// deletionClaim is a deletion's claim on a key's policy record
+// (refuseProtectedDeletion). Release gives it up when the deletion failed or
+// left material; Finish removes the record with the key's last material.
+// Both act only while the claim is still this deletion's, and the zero
+// claim (no policy store) does nothing.
+type deletionClaim struct {
+	s     *XKMSService
+	k     *versionedKey
+	owner string
+}
+
+// Release clears the claim, best effort: a claim left behind expires
+// (deletionClaimTTL).
+func (c *deletionClaim) Release(ctx context.Context) {
+	_ = c.settle(ctx, false)
+}
+
+// Finish removes the claimed record: the key's last material is gone, so a
+// key created again under its ID starts with no counters or protection.
+func (c *deletionClaim) Finish(ctx context.Context) error {
+	return c.settle(ctx, true)
+}
+
+// deletionClaimTTL is how long a deletion claim refuses metadata updates and
+// other deletions. A deletion that has not settled its claim by then died.
+var deletionClaimTTL = 10 * time.Minute
 
 // guardedDelete runs del, the deletion of the backend key cn of tenantID in
 // the backend registered as backendName, behind the deletion-protection
@@ -213,17 +264,69 @@ func (s *XKMSService) releaseDeletionClaim(ctx context.Context, k *versionedKey)
 // is refused with KeyDeletionProtectedError on every path. A version's
 // backend key ("K--v2") is guarded by its key K's record.
 func (s *XKMSService) guardedDelete(ctx context.Context, backendName, tenantID, cn string, del func() error) error {
-	keyID := cn
-	if base, _, ok := keyversion.Parse(cn); ok {
-		keyID = base
+	if s.keyPolicies.load() == nil {
+		return del()
 	}
-	k := &versionedKey{backendName: backendName, keyID: keyID, tenant: recordTenant(tenantID)}
-	release, err := s.refuseProtectedDeletion(ctx, k)
+	keyID, version := cn, uint32(0)
+	if base, v, ok := keyversion.Parse(cn); ok {
+		keyID, version = base, v
+	}
+	b, err := s.lookupBackend(backendName)
 	if err != nil {
 		return err
 	}
-	defer release()
-	return del()
+	// A backend may find the key to delete by its CN alone, whatever tenant
+	// the caller named, so every tenant holding a key under that CN in this
+	// backend is checked and claimed: the guard covers whichever key the
+	// backend deletes.
+	keys, err := b.ListKeys(ctx)
+	if err != nil {
+		return err
+	}
+	var claims []*deletionClaim
+	releaseAll := func() {
+		for _, c := range claims {
+			c.Release(ctx)
+		}
+	}
+	for _, tenant := range deletionTenants(keys, cn, recordTenant(tenantID)) {
+		k := &versionedKey{backend: b, backendName: backendName, keyID: keyID, tenant: tenant}
+		c, err := s.refuseProtectedDeletion(ctx, k, version)
+		if err != nil {
+			releaseAll()
+			return err
+		}
+		claims = append(claims, c)
+	}
+	if err := del(); err != nil {
+		releaseAll()
+		return err
+	}
+	// The record goes with the key's last material; while other versions
+	// survive it is kept, with the claim released.
+	left, listErr := b.ListKeys(ctx)
+	var errs []error
+	for _, c := range claims {
+		if listErr == nil && len(versionsIn(left, keyID, c.k.tenant)) == 0 {
+			errs = append(errs, c.Finish(ctx))
+		} else {
+			c.Release(ctx)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// deletionTenants returns the record tenant of every key listed under cn,
+// with requested, sorted and without repeats.
+func deletionTenants(keys []*types.KeyAttributes, cn, requested string) []string {
+	tenants := []string{requested}
+	for _, attrs := range keys {
+		if attrs != nil && attrs.CN == cn {
+			tenants = append(tenants, recordTenant(attrs.TenantID))
+		}
+	}
+	slices.Sort(tenants)
+	return slices.Compact(tenants)
 }
 
 // guardPackageDelete runs del, the package-level deletion of the backend key
@@ -313,6 +416,13 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 		if err != nil {
 			return err
 		}
+		// A key whose deletion is under way, or died before its material
+		// went, is not used: the deletion is unresolved until it settles or
+		// an operator update recovers the key. A retirement claims one
+		// version only and leaves the key in use.
+		if rec.Deleting && rec.DeletingVersion == 0 {
+			return ErrKeyDeletionInProgress
+		}
 		var expected *keypolicy.Record
 		if found {
 			// The charge below edits rec's maps and pointers in place
@@ -349,9 +459,11 @@ func (s *XKMSService) admitKeyUse(ctx context.Context, k *versionedKey, op keypo
 		// Each attempt checks the policy at its own time, after its read: a
 		// retry that waited past a deadline is refused.
 		now := time.Now()
-		if counted != 0 && rec.Usage.Version != counted {
+		if rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
 			// The counters moved to a version a rotation published, which
-			// keyRotated did not reconcile: its schedule moves on here.
+			// keyRotated did not reconcile: its schedule moves on here. A key
+			// never used before (counted 0) is reconciled too once it is past
+			// version 1, from when that version was created.
 			rotationReconciled(rec, versionCreatedAt(k, now))
 		}
 		for _, n := range sizes {
@@ -419,10 +531,24 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 		if stillFound != found {
 			continue
 		}
-		if rec.Deleting {
+		now := time.Now()
+		if rec.DeletionClaimLive(now, deletionClaimTTL) {
 			return nil, ErrKeyDeletionInProgress
 		}
-		now := time.Now()
+		// A claim past its lifetime is a deletion that died: the update
+		// recovers the key from it, so an operator can secure a surviving
+		// key without deleting it. A claim settled later by its owner finds
+		// the record no longer its own and leaves it alone.
+		rec.ClearDeletionClaim()
+		if !found && k.backend != nil {
+			// No record: the key is new, or a deletion removed it (with its
+			// material) after k was resolved. The key is resolved again so
+			// an update never creates a record for a deleted key, which a
+			// key created again under the same ID would inherit.
+			if _, err := s.resolveKeyOf(ctx, k.backend, k.backendName, k.keyID, k.tenant); err != nil {
+				return nil, err
+			}
+		}
 		// A record admission created to count uses is initialized here too.
 		if !found || rec.CreatedAt == 0 {
 			rec.CreatedAt = now.Unix()

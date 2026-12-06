@@ -122,7 +122,11 @@ type Policy struct {
 	ExpiresAt         int64       `json:"expires_at,omitempty"`
 	RotationRequired  bool        `json:"rotation_required,omitempty"`
 	MaxUsageCount     uint64      `json:"max_usage_count,omitempty"`
-	UpdatedAt         int64       `json:"updated_at"`
+	// UsesBase is the key's Usage.Uses when a usage count was first
+	// limited: MaxUsageCount counts the uses after it, so uses the record
+	// counted only for reporting, under no limit, consume no allowance.
+	UsesBase  uint64 `json:"uses_base,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 // Rotation is a key's automatic rotation policy.
@@ -202,8 +206,16 @@ type Record struct {
 	DeletionProtection bool `json:"deletion_protection,omitempty"`
 	// Deleting is the claim a deletion writes, by compare-and-swap, once
 	// it has checked DeletionProtection and before the key material goes;
-	// a metadata update refuses a record carrying it, in any instance.
-	Deleting   bool      `json:"deleting,omitempty"`
+	// a metadata update refuses a record carrying a live one, in any
+	// instance. DeletingOwner names the deletion holding it, so only that
+	// deletion releases it or removes the record; DeletingSince lets a claim
+	// whose deletion died be recovered (DeletionClaimLive); DeletingVersion
+	// is the one version a retirement deletes, or 0 for the whole key.
+	Deleting        bool   `json:"deleting,omitempty"`
+	DeletingOwner   string `json:"deleting_owner,omitempty"`
+	DeletingSince   int64  `json:"deleting_since,omitempty"`
+	DeletingVersion uint32 `json:"deleting_version,omitempty"`
+
 	CreatedAt  int64     `json:"created_at"`
 	UpdatedAt  int64     `json:"updated_at"`
 	LastUsedAt int64     `json:"last_used_at,omitempty"`
@@ -268,6 +280,20 @@ func (r *Record) Clone() *Record {
 	return &c
 }
 
+// DeletionClaimLive reports whether r carries a deletion claim taken less
+// than ttl before now. A claim older than that belongs to a deletion that
+// died (the process stopped, or its release failed): it no longer refuses
+// metadata updates, so an operator can revoke or protect the surviving key,
+// and another deletion may take it over.
+func (r *Record) DeletionClaimLive(now time.Time, ttl time.Duration) bool {
+	return r.Deleting && now.Sub(time.Unix(r.DeletingSince, 0)) < ttl
+}
+
+// ClearDeletionClaim removes r's deletion claim.
+func (r *Record) ClearDeletionClaim() {
+	r.Deleting, r.DeletingOwner, r.DeletingSince, r.DeletingVersion = false, "", 0, 0
+}
+
 // Check returns why the record refuses op by principal at now, or nil. A
 // key that is not enabled is refused first, then each policy condition is
 // checked, then an authenticated encryption of n bytes is checked against
@@ -312,7 +338,7 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 		return "the principal is not allowed"
 	case len(p.AllowedOperations) > 0 && !slices.Contains(p.AllowedOperations, op.permission()):
 		return "the operation is not allowed"
-	case p.MaxUsageCount > 0 && r.Usage.Uses >= p.MaxUsageCount:
+	case p.MaxUsageCount > 0 && r.Usage.Uses-min(p.UsesBase, r.Usage.Uses) >= p.MaxUsageCount:
 		return "the usage count is exhausted"
 	case p.RotationRequired && r.Rotation != nil && r.Rotation.NextRotation > 0 && now.Unix() >= r.Rotation.NextRotation:
 		return "the key is overdue for rotation"

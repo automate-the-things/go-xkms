@@ -299,12 +299,6 @@ func (e *pkcs11SymmetricEncrypter) claimNonce(wasCallerSupplied bool, nonce []by
 	return nil
 }
 
-// SupportsCipherMode implements types.CipherModeSupporter: the HSM runs the
-// non-AEAD AES mechanisms selected by Mode.
-func (e *pkcs11SymmetricEncrypter) SupportsCipherMode(mode types.CipherMode) bool {
-	return types.SupportsNonAEADModes(mode)
-}
-
 // Encrypt encrypts plaintext using the symmetric key on the HSM.
 // For AES-GCM, this provides authenticated encryption with additional data support.
 func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (encrypted *types.EncryptedData, err error) {

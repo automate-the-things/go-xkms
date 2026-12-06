@@ -2181,24 +2181,6 @@ type SymmetricEncrypter interface {
 	Decrypt(data *EncryptedData, opts *DecryptOptions) ([]byte, error)
 }
 
-// CipherModeSupporter is implemented by a SymmetricEncrypter that honours
-// EncryptOptions.Mode and DecryptOptions.Mode. An encrypter that does not
-// implement it runs only the key's native AEAD mode whatever Mode says, so a
-// caller must refuse a nonempty Mode for it rather than assume it was used.
-type CipherModeSupporter interface {
-	SupportsCipherMode(mode CipherMode) bool
-}
-
-// SupportsNonAEADModes reports whether mode is one of the non-AEAD AES modes
-// (CBC, CBC-PAD, ECB) an encrypter implementing CipherModeSupporter runs.
-func SupportsNonAEADModes(mode CipherMode) bool {
-	switch mode {
-	case CipherModeCBC, CipherModeCBCPad, CipherModeECB:
-		return true
-	}
-	return false
-}
-
 // SymmetricKeyProvider extends KeyProvider with symmetric encryption capabilities.
 // Key providers that support symmetric operations should implement this interface.
 type SymmetricKeyProvider interface {
