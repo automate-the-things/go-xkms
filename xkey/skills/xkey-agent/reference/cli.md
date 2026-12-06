@@ -95,7 +95,7 @@ Usage: `xkey acme enroll [flags]`
 | `--data-dir` | string |  | xkey data directory (TPM key store) |
 | `--ip` | string |  | device IP address the server validates (required unless device-attest-01) |
 | `--listen-host` | string |  | host the challenge listener binds |
-| `--out-dir` | string |  | directory for idevid.pem, iak.pem and chain.pem (default stdout) |
+| `--out-dir` | string |  | directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout) |
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | enrollment timeout |
 | `--tpm-device` | string |  | TPM device path |
