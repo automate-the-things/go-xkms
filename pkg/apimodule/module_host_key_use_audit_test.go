@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/require"
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
@@ -24,7 +25,7 @@ import (
 // composition root routes key-use events to the host node's audit sink.
 func TestModule_HostStores_KeyUseAuditReachesHostSink(t *testing.T) {
 	sink := qrdbsdk.NewAuditRingBuffer(64)
-	node, err := testutil.NewFirstBootNode(t, qrdbsdk.WithAuditLogger(sink))
+	node, err := testutil.NewFirstBootNode(t, qrdbserver.WithAuditLogger(sink))
 	require.NoError(t, err)
 	svc := hostdeps.NewService(t)
 	m, err := NewModule(func() *xkms.XKMSService { return svc },
@@ -57,7 +58,7 @@ func TestModule_HostStores_KeyUseAuditReachesHostSink(t *testing.T) {
 // key use runs: the event lands in the host node's audit log.
 func TestModule_MCPFirstKeyUseReachesHostSink(t *testing.T) {
 	sink := qrdbsdk.NewAuditRingBuffer(64)
-	node, err := testutil.NewFirstBootNode(t, qrdbsdk.WithAuditLogger(sink))
+	node, err := testutil.NewFirstBootNode(t, qrdbserver.WithAuditLogger(sink))
 	require.NoError(t, err)
 	svc := hostdeps.NewService(t)
 	mcpSrv, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
@@ -89,7 +90,7 @@ func TestModule_MCPFirstKeyUseReachesHostSink(t *testing.T) {
 // composed module: the caller gets the error and no signature.
 func TestModule_HostStores_KeyUseAuditFailureReachesCaller(t *testing.T) {
 	node, err := testutil.NewFirstBootNode(t,
-		qrdbsdk.WithAuditLogger(&audittest.Failing{Err: errors.New("audit store down")}))
+		qrdbserver.WithAuditLogger(&audittest.Failing{Err: errors.New("audit store down")}))
 	require.NoError(t, err)
 	svc := hostdeps.NewService(t)
 	m, err := NewModule(func() *xkms.XKMSService { return svc },
