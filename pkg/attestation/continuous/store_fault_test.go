@@ -169,3 +169,40 @@ func TestStore_SaveAdvancesHeadOverOrphanedSequences(t *testing.T) {
 		}
 	}
 }
+
+// TestStore_FailedHeadUpdateIsReadableWithoutAnotherSave: a verdict whose
+// head update failed is part of the history (Stored), so once storage
+// recovers the very next read returns it, with no further save.
+func TestStore_FailedHeadUpdateIsReadableWithoutAnotherSave(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	save := func(i int) error {
+		return store.SaveVerdict(ctx, Verdict{Tenant: "acme", DeviceID: "dev-1", Verified: true,
+			At: at.Add(time.Duration(i) * time.Second)})
+	}
+	if err := save(0); err != nil {
+		t.Fatalf("SaveVerdict 0: %v", err)
+	}
+	faults := &headFaultRecords{verdictRecords: store.records, failHead: true}
+	store.records = faults
+	var se *StoreError
+	if err := save(1); !errors.As(err, &se) || !se.Stored {
+		t.Fatalf("SaveVerdict 1 with the head write rejected = %v, want a Stored *StoreError", err)
+	}
+	faults.failHead = false
+
+	want := at.Add(time.Second)
+	latest, err := store.LatestVerdict(ctx, "acme", "dev-1")
+	if err != nil || !latest.At.Equal(want) {
+		t.Fatalf("LatestVerdict = %+v, %v; want the verdict at %v", latest, err, want)
+	}
+	all, err := store.ListVerdicts(ctx, "acme", "dev-1")
+	if err != nil || len(all) != 2 || !all[1].At.Equal(want) {
+		t.Fatalf("ListVerdicts = %+v, %v; want both verdicts", all, err)
+	}
+	page, err := store.ListVerdictsPage(ctx, "acme", "dev-1", 0, 0)
+	if err != nil || page.Total != 2 || len(page.Verdicts) != 2 || !page.Verdicts[1].At.Equal(want) {
+		t.Fatalf("ListVerdictsPage = %+v, %v; want both verdicts, total 2", page, err)
+	}
+}
