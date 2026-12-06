@@ -1050,6 +1050,9 @@ func (s *Server) composedStores() *compose.Stores {
 	} else {
 		stores.Invite = invite
 	}
+	// No continuous-attestation engine is configured in xkmsd, so no
+	// verdict store is opened: without an engine, re-attestation only
+	// refuses. A host that configures an engine wires its own store.
 	return stores
 }
 

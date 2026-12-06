@@ -19,6 +19,8 @@ import (
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -84,6 +86,11 @@ type Deps struct {
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
 	// with TPMBackend, the TPM policy service.
 	DAOs *qrdbsdk.DAOFactory
+
+	// VerdictDAOs serves the continuous-attestation verdict database that
+	// VerdictDatabases names. A composition root opens it apart from
+	// Databases, so a failure to open it disables only the verdict store.
+	VerdictDAOs *qrdbsdk.DAOFactory
 
 	// TPMBackend is the TPM2 key backend. With DAOs it enables
 	// the TPM policy service, which Build installs as the backend's scope
@@ -168,6 +175,9 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
+	// Verdicts is the continuous-attestation verdict store.
+	Verdicts *continuous.Store
+
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off.
 	Disabled []error
@@ -186,6 +196,14 @@ func Databases(d Deps) []string {
 		databases = append(databases, tpmpolicy.DatabaseName, tpmstore.DatabaseName)
 	}
 	return databases
+}
+
+// VerdictDatabases returns the go-qrdb database the continuous-attestation
+// verdict store persists in. A composition root opens it apart from
+// Databases and sets d.VerdictDAOs to the factory serving it, so a failure
+// to open it leaves only the verdict store off.
+func VerdictDatabases() []string {
+	return []string{appraisal.DatabaseName}
 }
 
 // Build composes every feature d supplies the dependencies for, logging
@@ -286,6 +304,12 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
+	if b.need(FeatureVerdicts, d.VerdictDAOs != nil, "verdict DAO factory") {
+		st.Verdicts = built(b, FeatureVerdicts, func() (*continuous.Store, error) {
+			return BuildVerdictStore(d.VerdictDAOs)
+		})
+	}
+
 	if b.need(FeatureOIDCCredentials, d.BarrierRegistry != nil, "barrier registry") &&
 		b.need(FeatureOIDCCredentials, d.Leases != nil, "qrdb coordination") {
 		st.OIDCCredentials = built(b, FeatureOIDCCredentials, func() (*credential.Service, error) {
@@ -337,6 +361,11 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+	}
+	if st.Verdicts != nil {
+		// No engine is composed, so the store-only default goes in only
+		// when the host has not wired its own engine/store pair.
+		svc.SetDefaultContinuousAttestation(st.Verdicts)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)

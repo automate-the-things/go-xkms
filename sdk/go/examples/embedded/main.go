@@ -218,6 +218,11 @@ func (m *MockXKMSService) GetInvite(ctx context.Context, req *xkms.GetInviteRequ
 	return nil, xkms.ErrNotSupported
 }
 
+// ReattestDevice returns an empty verdict.
+func (m *MockXKMSService) ReattestDevice(_ context.Context, _ *xkms.AttestationVerdictRequest) (*xkms.AttestationVerdict, error) {
+	return &xkms.AttestationVerdict{}, nil
+}
+
 func (m *MockXKMSService) BeginInviteRegistration(ctx context.Context, req *xkms.BeginInviteRegistrationRequest) (*xkms.BeginInviteRegistrationResponse, error) {
 	return nil, xkms.ErrNotSupported
 }
