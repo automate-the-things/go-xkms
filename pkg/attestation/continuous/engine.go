@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"time"
 
@@ -240,6 +241,8 @@ func (e *Engine) Pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The inventory may hand out a slice it keeps; sort a copy.
+	tenants = slices.Clone(tenants)
 	sort.Strings(tenants)
 	var errs []error
 	for _, tenant := range tenants {
