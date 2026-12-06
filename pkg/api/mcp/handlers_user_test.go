@@ -152,9 +152,8 @@ func (m *mcpMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdb
 	return nil, errMCPMockUnused
 }
 
-// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
-func (m *mcpMockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
-	return nil, errors.New("not used")
+func (m *mcpMockRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
+	return nil, errMCPMockUnused
 }
 
 // newUserTestServer builds a real *Server (createTestServer) and, when users
