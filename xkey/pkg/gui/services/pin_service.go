@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
@@ -380,6 +381,47 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 		return err
 	}
 
+	// Order matters: the barrier re-seal below tests the current PIN in
+	// software, outside any retry counter, so it must never see a PIN the
+	// backend has not authenticated. First refuse an invalid replacement
+	// PIN, so the answer cannot depend on the current PIN; then authenticate
+	// the current PIN through the backend's retry-enforced verification
+	// (TPM2 dictionary-attack protection, PKCS#11 token lockout), which
+	// counts a wrong guess and honours lockout, returning its error
+	// unchanged.
+	if err := validateReplacementUserPIN(newUserPIN); err != nil {
+		s.log.Warn("ChangeUserPIN: replacement PIN rejected", "error", err)
+		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+			"operation": "change",
+			"type":      "user_pin",
+			"reason":    "invalid_new_pin",
+		}); auditErr != nil {
+			return errors.Join(err, auditErr)
+		}
+		return err
+	}
+	if err := svc.VerifyUserPIN(currentUserPIN); err != nil {
+		s.log.Warn("ChangeUserPIN: current PIN not authenticated", "strategy", svc.Strategy(), "error", err)
+		// A locked backend is audited as the login path audits it (the
+		// lockout event security monitoring keys on), not as a failed
+		// attempt; a plain wrong PIN keeps the failed-attempt audit.
+		locked, auditErr := s.auditUserPINLockout(svc)
+		if auditErr != nil {
+			return errors.Join(err, auditErr)
+		}
+		if locked {
+			return err
+		}
+		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+			"operation": "change",
+			"type":      "user_pin",
+			"reason":    "current_pin_rejected",
+		}); auditErr != nil {
+			return errors.Join(err, auditErr)
+		}
+		return err
+	}
+
 	if !s.changeMu.TryLock() {
 		if wait := s.changeWait; wait != nil {
 			wait()
@@ -388,10 +430,21 @@ func (s *PINService) ChangeUserPIN(currentUserPIN, newUserPIN string) (retErr er
 	}
 	defer s.changeMu.Unlock()
 
+	// Only a passphrase barrier can be sealed by the user PIN. A hardware or
+	// external strategy (TPM2, PKCS#11, cloud KMS) is not, so it is not
+	// re-sealed below: its PIN change rests on the backend's retry-enforced
+	// verify above. An unknown strategy (nothing initialized or recorded)
+	// stays on the passphrase path.
+	bsvc := s.barrierSvc.Load()
+	if bsvc != nil {
+		if strategy := bsvc.sealStrategy(); strategy != "" && strategy != xkms.StrategyPassphrase {
+			s.log.Debug("ChangeUserPIN: barrier not PIN-sealed by strategy; skipping re-seal", "barrier_strategy", strategy)
+			bsvc = nil
+		}
+	}
 	// The barrier must not seal (app lock, inactivity timer) between the
 	// re-seal below and its rollback: a rollback on a sealed barrier fails
 	// and leaves the barrier on a PIN the backend refused.
-	bsvc := s.barrierSvc.Load()
 	if bsvc != nil {
 		defer bsvc.beginCredentialTx()()
 	}
@@ -513,6 +566,45 @@ func isBarrierCredentialMismatch(err error) bool {
 		}
 	}
 	return false
+}
+
+// errReplacementPINAccepted is what replacementPINProbe returns once
+// go-qrdb's PIN service has accepted the replacement PIN.
+var errReplacementPINAccepted = errors.New("pin_service: replacement PIN accepted")
+
+// replacementPINProbe is a PIN backend that commits nothing: go-qrdb's
+// Service.ChangeUserPIN validates the replacement PIN before it calls the
+// backend, so reaching ChangeUserPIN here means the PIN passed. No other
+// method is ever called; the embedded interface is nil.
+type replacementPINProbe struct{ qrdbsdk.PINBackend }
+
+func (replacementPINProbe) ChangeUserPIN(_, _ string) error { return errReplacementPINAccepted }
+
+// validateReplacementUserPIN applies go-qrdb's own replacement-PIN rules
+// (its unexported length validator, reached through Service.ChangeUserPIN
+// on a probe backend) without touching the real backend, so the rules are
+// never copied here and cannot drift from the commit path.
+func validateReplacementUserPIN(newUserPIN string) error {
+	err := qrdbsdk.NewPINService(replacementPINProbe{}, slog.Default()).ChangeUserPIN("", newUserPIN)
+	if errors.Is(err, errReplacementPINAccepted) {
+		return nil
+	}
+	return err
+}
+
+// auditUserPINLockout records the OpPINLocked event when the backend reports
+// the user PIN locked after a refused verification, and reports whether it
+// was locked. VerifyUserPIN and ChangeUserPIN share it so a lockout reached
+// through either is audited the same way.
+func (s *PINService) auditUserPINLockout(svc *qrdbsdk.PINService) (bool, error) {
+	status := svc.GetLockoutStatus()
+	if status == nil || !status.IsLocked {
+		return false, nil
+	}
+	return true, s.logPINOperation(audit.OpPINLocked, false, nil, map[string]any{
+		"type":            "user_pin",
+		"failed_attempts": status.FailedAttempts,
+	})
 }
 
 // VerifyUserPIN verifies the provided user PIN.
