@@ -853,7 +853,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
-	attestationAppraiser, err := s.buildAttestationAppraiser()
+	appraiserService, _ := xkms.Get()
+	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
 	if err != nil {
 		cancel()
 		s.closeBackends()
