@@ -1,0 +1,8 @@
+# Fingerprints of reviewed gitleaks false positives (commit:file:rule:line).
+#
+# dafddbff20: the A128KW test key "0123456789abcdef" and the JWE test vector
+# wrapped under it in pkg/encoding/jwe/alg_refusal_test.go (row #2250). They are
+# public test values, not credentials; a later commit on the branch joins them
+# from short parts, but the per-commit diff scan still reads this commit.
+dafddbff20da1427c89c57d26f8069103fb26ca3:pkg/encoding/jwe/alg_refusal_test.go:generic-api-key:39
+dafddbff20da1427c89c57d26f8069103fb26ca3:pkg/encoding/jwe/alg_refusal_test.go:generic-api-key:41
