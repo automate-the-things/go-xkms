@@ -308,6 +308,12 @@ func (c *Config) CredentialsBarrierStrategySupported() bool {
 // xkmsd --host flag, in that ascending precedence.
 const DefaultServerHost = ""
 
+// DefaultMCPPort is the port the MCP server listens on when server.mcp_port is
+// not set. It matches the SDK's DefaultMCPAddress (localhost:9444), so a stock
+// node serves MCP where a client with no MCP address dials. It differs from the
+// trust-bootstrap Noise default (8445).
+const DefaultMCPPort = 9444
+
 // ServerConfig contains server-level settings
 type ServerConfig struct {
 	// Host is the bind host shared by every network listener xkmsd opens
@@ -614,7 +620,8 @@ type CORSConfig struct {
 	Enabled bool `yaml:"enabled"`
 
 	// AllowedOrigins lists the exact origins (scheme://host[:port]) allowed
-	// to make cross-origin requests.
+	// to make cross-origin requests. The wildcard "*" and malformed entries
+	// are refused at start by rest.CORSOptions.Validate.
 	AllowedOrigins []string `yaml:"allowed_origins"`
 
 	// AllowCredentials sets Access-Control-Allow-Credentials for allowed
@@ -1323,6 +1330,12 @@ type PhoneConfig struct {
 
 	// PhoneStaticKey is the hex-encoded Noise static public key of the paired phone
 	PhoneStaticKey string `yaml:"phone_static_key"`
+
+	// Tenant and DeviceID name the phone's record in the device registry
+	// (pkg/devicereg). In backend mode go-xkms accepts the phone only while
+	// that record is active and its identity key is PhoneStaticKey.
+	Tenant   string `yaml:"tenant"`
+	DeviceID string `yaml:"device_id"`
 
 	// RequestTimeout is the per-operation timeout for JSON-RPC requests to the phone.
 	// If zero, the phone backend applies its default (30s).
