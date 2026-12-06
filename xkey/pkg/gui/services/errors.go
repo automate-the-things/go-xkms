@@ -414,6 +414,11 @@ var (
 	// ErrBarrierSealed reports that start-up work was refused because the
 	// barrier is sealed.
 	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
+
+	// ErrBarrierStartRequired reports that start-up work was refused
+	// because no start function was given (a frontend call can only pass
+	// null).
+	ErrBarrierStartRequired = errors.New("barrier_service: start-up work is required")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy

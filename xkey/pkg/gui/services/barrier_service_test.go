@@ -91,6 +91,23 @@ func TestBarrierService_CompleteAutoUnsealNeedsUnsealedBarrier(t *testing.T) {
 	require.ErrorIs(t, svc.CompleteAutoUnseal(func() error { return nil }), ErrBarrierSealed)
 }
 
+// CompleteAutoUnseal is bound to the frontend, where a call can only pass
+// null: it must refuse a nil start without binding the stores, so the real
+// start-up pass still runs.
+func TestBarrierService_CompleteAutoUnsealRefusesNilStart(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
+
+	require.ErrorIs(t, svc.CompleteAutoUnseal(nil), ErrBarrierStartRequired)
+
+	ran := false
+	require.NoError(t, svc.CompleteAutoUnseal(func() error {
+		ran = true
+		return nil
+	}))
+	assert.True(t, ran, "a refused nil start must leave the stores unbound")
+}
+
 // The seal-state hook fires once per successful transition, after the state
 // has changed, so a listener reading IsSealed sees the new state.
 func TestBarrierService_SealStateHookFollowsTransitions(t *testing.T) {
