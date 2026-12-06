@@ -94,10 +94,6 @@ var (
 	// attestation chain or a TPM EK certificate) that did not verify under
 	// the tenant's endorsements. See EvidenceRefusedError.
 	ErrEvidenceRefused = errors.New("attestation: evidence refused")
-
-	// ErrNoAttestedApplication indicates an Android key attestation that
-	// names no attesting application.
-	ErrNoAttestedApplication = errors.New("attestation: android attestation names no application")
 )
 
 // EvidenceRefusedError refuses device evidence: the chain is empty or does

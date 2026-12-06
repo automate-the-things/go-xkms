@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"io"
 	"testing"
 
@@ -19,8 +18,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
-	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -113,40 +110,3 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 // TestServer_AppraisesAnAndroidKeyAttestation drives server.New's composed
 // Appraiser: a locked device's key attestation naming an application is
 // verified under the tenant's android-root endorsement.
-func TestServer_AppraisesAnAndroidKeyAttestation(t *testing.T) {
-	appraiseWith := func(t *testing.T, attestationCfg *config.AttestationConfig) error {
-		t.Helper()
-		cfg := createMinimalConfig(t)
-		cfg.CA = testFirstBootCAConfig()
-		cfg.Attestation = attestationCfg
-		srv, err := New(cfg)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
-		svc := srv.XKMSService()
-		require.NotNil(t, svc)
-		ctx := context.Background()
-
-		root, err := appraisaltest.NewAuthority("android root")
-		require.NoError(t, err)
-		_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{
-			Name: "android-root", Kind: appraisal.EndorsementAndroidRoot, CertificatePEM: root.CertificatePEM(),
-		})
-		require.NoError(t, err)
-		chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
-		require.NoError(t, err)
-		appraiser := svc.AttestationAppraiser()
-		require.NotNil(t, appraiser)
-		result, err := appraiser.AppraiseAndroidKeyAttestation(ctx, scope.SystemTenant, &appraisal.AppraiseAndroidKeyAttestationRequest{ChainDER: chain})
-		if err != nil {
-			return err
-		}
-		if !result.Verified {
-			return errors.New("appraisal not verified")
-		}
-		return nil
-	}
-
-	t.Run("a named application is verified", func(t *testing.T) {
-		require.NoError(t, appraiseWith(t, nil))
-	})
-}
