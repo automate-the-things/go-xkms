@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 )
 
@@ -51,6 +52,66 @@ func TestVerifier_AnchorSourceIsConsultedOnEachVerification(t *testing.T) {
 	current.Store(x509.NewCertPool())
 	verdict = h.verify(t, v)
 	assert.False(t, verdict.Passed, "a withdrawn root no longer anchors the peer")
+}
+
+// The anchor source holds device identity (IDevID) issuers. A CA trusted to
+// certify device identities is not thereby trusted to certify the key that
+// vouches for a TPM quote, so the source never fills the quote policy's
+// attestation key pool: that pool must be given explicitly.
+func TestVerifier_AnchorSourceNeverAnchorsTheAttestationKey(t *testing.T) {
+	h := newHarness(t, device{}, device{})
+	policy := h.policy()
+	policy.Anchors = nil
+
+	_, err := peergate.NewVerifier(peergate.VerifierConfig{
+		Store:          h.store,
+		Policy:         policy,
+		DeviceIdentity: &peer.DevIDPolicy{},
+		Anchors:        func(context.Context) (*x509.CertPool, error) { return h.pki.pool, nil },
+	}, peergate.WithClock(h.clock.Now))
+
+	var cfgErr *peergate.ConfigError
+	require.ErrorAs(t, err, &cfgErr, "an IDevID-issuer source must not stand in for the attestation key anchors")
+	assert.Equal(t, "Policy.Anchors", cfgErr.Field)
+}
+
+// An embedder's explicit device identity pool is a restriction on top of the
+// live store, never a replacement for it: a root withdrawn from the store
+// refuses the next peer even though the explicit pool still holds it.
+func TestVerifier_AnchorSourceWithdrawsFromExplicitDevicePool(t *testing.T) {
+	tpm := device{serial: "IFX:0a0b:0c0d", permID: "a1a1a1a1"}
+	h := newHarness(t, tpm, tpm)
+	h.submit(t, h.honest(t))
+
+	var current atomic.Pointer[x509.CertPool]
+	current.Store(h.pki.pool)
+	v := h.verifier(t, peergate.VerifierConfig{
+		DeviceIdentity: &peer.DevIDPolicy{Anchors: h.pki.pool},
+		Anchors:        func(context.Context) (*x509.CertPool, error) { return current.Load(), nil },
+	})
+
+	verdict := h.verify(t, v)
+	require.True(t, verdict.Passed, "reason: %s", verdict.Reason)
+
+	current.Store(x509.NewCertPool())
+	verdict = h.verify(t, v)
+	assert.False(t, verdict.Passed, "a root withdrawn from the store no longer anchors the peer")
+}
+
+// The narrower pool the embedder supplied still holds: a root the store
+// trusts but the explicit pool lacks does not admit the peer.
+func TestVerifier_ExplicitDevicePoolStillRestrictsTheStore(t *testing.T) {
+	tpm := device{serial: "IFX:0a0b:0c0d", permID: "a1a1a1a1"}
+	h := newHarness(t, tpm, tpm)
+	h.submit(t, h.honest(t))
+
+	v := h.verifier(t, peergate.VerifierConfig{
+		DeviceIdentity: &peer.DevIDPolicy{Anchors: x509.NewCertPool()},
+		Anchors:        func(context.Context) (*x509.CertPool, error) { return h.pki.pool, nil },
+	})
+
+	verdict := h.verify(t, v)
+	assert.False(t, verdict.Passed, "the embedder's narrower pool is kept")
 }
 
 // TestVerifier_AnchorSourceErrorIsUndecided: a source that cannot answer
