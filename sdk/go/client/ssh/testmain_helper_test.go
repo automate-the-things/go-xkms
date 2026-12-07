@@ -5,12 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/internal/testtmp"
 )
 
 // sunPathMax is the size of sun_path on Linux, including the trailing NUL.
 const sunPathMax = 108
 
-// TestShortTMPDIR_DeepTMPDIRAndGOTMPDIR shows that shortTMPDIR points both
+// TestShortTMPDIR_DeepTMPDIRAndGOTMPDIR shows that testtmp.Short points both
 // TMPDIR and GOTMPDIR (which t.TempDir() uses) at a short directory, and
 // restores both afterwards (#2248).
 func TestShortTMPDIR_DeepTMPDIRAndGOTMPDIR(t *testing.T) {
@@ -34,7 +36,7 @@ func TestShortTMPDIR_DeepTMPDIRAndGOTMPDIR(t *testing.T) {
 	t.Setenv("GOTMPDIR", longGO)
 
 	var inTMP, inGO string
-	code := shortTMPDIR(func() int {
+	code := testtmp.Short(func() int {
 		inTMP, inGO = os.Getenv("TMPDIR"), os.Getenv("GOTMPDIR")
 		d, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "TestStartAgent_SocketDirServesAnotherWorkingDirectory")
 		if err != nil {
@@ -76,7 +78,7 @@ func TestShortTMPDIR_UnsetsVariablesThatWereUnset(t *testing.T) {
 	}
 
 	var during string
-	shortTMPDIR(func() int {
+	testtmp.Short(func() int {
 		during = os.Getenv("GOTMPDIR")
 		return 0
 	})
@@ -85,7 +87,7 @@ func TestShortTMPDIR_UnsetsVariablesThatWereUnset(t *testing.T) {
 		t.Fatal("GOTMPDIR was not set during the run")
 	}
 	if _, had := os.LookupEnv("GOTMPDIR"); had {
-		t.Fatal("GOTMPDIR is set after shortTMPDIR, want it unset again")
+		t.Fatal("GOTMPDIR is set after testtmp.Short, want it unset again")
 	}
 }
 
