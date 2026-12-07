@@ -744,6 +744,19 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	return svc, nil
 }
 
+// Release clears the process-wide service when it is svc, so the next
+// Initialize builds a fresh one. Unlike Reset it closes nothing: the caller
+// that built svc's backends closes them. A different or nil svc is a no-op.
+func Release(svc *XKMSService) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != svc {
+		return
+	}
+	service = nil
+	initOnce = sync.Once{}
+}
+
 // Reset clears the service (useful for testing)
 func Reset() {
 	initMu.Lock()
