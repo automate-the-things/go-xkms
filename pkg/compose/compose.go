@@ -169,9 +169,8 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
-	// Attestation is the attestation appraiser behind the verifier and
-	// signing-key services.
-	Attestation *appraisal.Appraiser
+	// AttestationAppraiser is the attestation Verifier's appraiser.
+	AttestationAppraiser *appraisal.Appraiser
 
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off.
@@ -290,9 +289,8 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildTrustRootStore(d.DAOs)
 		})
 	}
-
-	if b.need(FeatureAttestation, d.DAOs != nil, "DAO factory") {
-		st.Attestation = built(b, FeatureAttestation, func() (*appraisal.Appraiser, error) {
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
 			return BuildAttestationAppraiser(d.DAOs, d.Service)
 		})
 	}
@@ -349,8 +347,8 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
 	}
-	if st.Attestation != nil {
-		svc.SetAttestationAppraiser(st.Attestation)
+	if st.AttestationAppraiser != nil {
+		svc.SetAttestationAppraiser(st.AttestationAppraiser)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)

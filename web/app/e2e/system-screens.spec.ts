@@ -60,7 +60,7 @@ test.describe('System screens — one action each against the mock API', () => {
     await expect(page.getByText('SO PIN changed.')).toBeVisible();
   });
 
-  test('PIV: delete certificate needs the slot id typed', async ({ page }) => {
+  test('PIV: the slot view lists slots and offers no certificate deletion', async ({ page }) => {
     await signIn(page);
     await mockOnce(page, 'GET', '/api/v1/backends', {
       backends: [{ id: 'yk-0', type: 'yubikey', hardware_backed: true, capabilities: {} }],
@@ -69,25 +69,12 @@ test.describe('System screens — one action each against the mock API', () => {
     await mockOnce(page, 'GET', '/api/v1/piv/slots?backend=yk-0', {
       slots: [{ slot: '9a', name: 'PIV Authentication', description: 'Authenticates the card holder', has_key: true, has_cert: true }],
     });
-    let deleted = false;
-    await page.route('**/api/v1/piv/slots/9a/certificate*', async (route) => {
-      if (route.request().method() !== 'DELETE') {
-        await route.fallback();
-        return;
-      }
-      deleted = new URL(route.request().url()).searchParams.get('backend') === 'yk-0';
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
-    });
 
     await page.goto('/#/piv');
-    await page.getByRole('button', { name: 'Delete certificate in slot 9a' }).click();
-    const confirm = page.getByRole('button', { name: 'Delete certificate', exact: true });
-    await expect(confirm).toBeDisabled();
-    await page.getByLabel('Type 9a to confirm').fill('9a');
-    await confirm.click();
-
-    await expect(page.getByText('Certificate deleted from slot 9a.')).toBeVisible();
-    expect(deleted).toBe(true);
+    const slots = page.getByRole('list', { name: 'PIV slots' });
+    await expect(slots.getByRole('heading', { name: '9a · PIV Authentication' })).toBeVisible();
+    await expect(slots).toContainText('cert');
+    await expect(page.getByRole('button', { name: /delete/i })).toHaveCount(0);
   });
 
   test('Settings: Light switches the theme and marks it pressed', async ({ page }) => {
