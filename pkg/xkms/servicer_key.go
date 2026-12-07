@@ -1429,7 +1429,7 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	// still wipes what the unwrap recovered.
 	var keyMaterial []byte
 	defer func() { secure.Wipe(keyMaterial) }()
-	err = s.admitKeyRun(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated()}, func() (string, error) {
+	err = s.admitKeyRun(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated(), single: !mech.authenticated()}, func() (string, error) {
 		versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
 		if err != nil {
 			return "", err
