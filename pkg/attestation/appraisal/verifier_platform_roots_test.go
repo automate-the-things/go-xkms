@@ -26,7 +26,15 @@ import (
 // platformRoots is a PurposeLister holding certificates by purpose.
 type platformRoots struct {
 	byPurpose map[truststore.CertPurpose][]*x509.Certificate
+	removed   []string
 	err       error
+}
+
+func (p *platformRoots) RemovedFingerprints() ([]string, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.removed, nil
 }
 
 func (p *platformRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
@@ -58,6 +66,16 @@ func TestVerifier_PlatformQuarantinedAKRootRefused(t *testing.T) {
 	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
 	if result.Verified || outcomeOf(result, AppraisalCheckAKCertificate) == AppraisalPass {
 		t.Fatalf("a quarantined ak-root still chained the attestation key: %+v", result)
+	}
+}
+
+func TestVerifier_PlatformRemovedAKRootRefused(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	w.withPlatformRoots(t, &platformRoots{removed: []string{truststore.Fingerprint(w.akCA.Certificate)}})
+	result := w.appraise(t, w.pcrs, []byte("n"), []byte("n"))
+	if result.Verified || outcomeOf(result, AppraisalCheckAKCertificate) == AppraisalPass {
+		t.Fatalf("an ak-root removed from the platform store still chained the attestation key: %+v", result)
 	}
 }
 
