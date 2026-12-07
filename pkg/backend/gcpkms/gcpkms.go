@@ -1505,6 +1505,37 @@ func (s *kmsSigner) checkHash(opts crypto.SignerOpts) error {
 	return nil
 }
 
+// SignatureAlgorithm reports the signature algorithm the key version fixes,
+// padding and digest included: KMS signs with the version's algorithm
+// whatever options a caller passes, so a caller labelling the signature (a
+// COSE header) must take the label from here. An algorithm without an x509
+// equivalent reports x509.UnknownSignatureAlgorithm.
+func (s *kmsSigner) SignatureAlgorithm() x509.SignatureAlgorithm {
+	name := s.algorithm.String()
+	var digest int
+	switch {
+	case strings.HasSuffix(name, "_SHA256"):
+		digest = 256
+	case strings.HasSuffix(name, "_SHA384"):
+		digest = 384
+	case strings.HasSuffix(name, "_SHA512"):
+		digest = 512
+	default:
+		return x509.UnknownSignatureAlgorithm
+	}
+	families := map[string][3]x509.SignatureAlgorithm{
+		"RSA_SIGN_PKCS1_": {x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA},
+		"RSA_SIGN_PSS_":   {x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS},
+		"EC_SIGN_P":       {x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512},
+	}
+	for prefix, algs := range families {
+		if strings.HasPrefix(name, prefix) {
+			return algs[(digest-256)/128]
+		}
+	}
+	return x509.UnknownSignatureAlgorithm
+}
+
 // Public returns the public key for this signer.
 func (s *kmsSigner) Public() crypto.PublicKey {
 	return s.publicKey
