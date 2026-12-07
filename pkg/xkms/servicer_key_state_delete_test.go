@@ -197,6 +197,23 @@ func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 	require.ErrorAs(t, err, &unavailable, "every caller of rotateKey is refused")
 }
 
+// A key pending deletion still holds its name until purge, so generating a
+// key under that name is a typed conflict, never an internal error.
+func TestPendingDeletionKey_GenerateSameNameIsConflict(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
+
+	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "signer", Algorithm: "ecdsa"})
+	var exists *KeyExistsError
+	require.ErrorAs(t, err, &exists)
+	assert.Equal(t, "signer", exists.KeyID)
+	assert.NotErrorIs(t, err, ErrOperationFailed, "a name conflict is not an operation failure")
+
+	_, err = svc.GetKey(ctx, "software", "signer")
+	require.NoError(t, err, "the refused generate leaves the pending key in place")
+}
+
 // TestKeyState_DeleteThenCancelRestoresState runs every key state through
 // DeleteKey and CancelKeyDeletion and checks the state after each step.
 func TestKeyState_DeleteThenCancelRestoresState(t *testing.T) {
