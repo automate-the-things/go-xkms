@@ -142,6 +142,42 @@ func TestKeyMetadata_SettingSafetyKeepsUsageHistory(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The usage stats report the safety operations the limit counts: after a
+// limit is reset they match UsagePercent and the safety report, while Uses
+// keeps the version total.
+func TestKeyMetadata_SafetyOperationsCountFromLimitReset(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	encrypt := &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")}
+	const before, after = 3, 2
+	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 10})
+	require.NoError(t, err)
+	for range before {
+		_, err = svc.Encrypt(ctx, encrypt)
+		require.NoError(t, err)
+	}
+	_, err = svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 10})
+	require.NoError(t, err)
+	for range after {
+		_, err = svc.Encrypt(ctx, encrypt)
+		require.NoError(t, err)
+	}
+
+	got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err)
+	stats := got.Metadata.UsageStats
+	require.NotNil(t, stats)
+	assert.Equal(t, uint64(before+after), stats.Uses, "the version total")
+	assert.Equal(t, uint64(after), stats.SafetyOperations, "counted since the limit was reset")
+	assert.InDelta(t, 20.0, stats.UsagePercent, 0.001)
+
+	report, err := svc.SafetyReport(ctx, &transport.SafetyReportRequest{Format: "json"})
+	require.NoError(t, err)
+	require.Len(t, report.AllItems, 1)
+	assert.Equal(t, stats.SafetyOperations, report.AllItems[0].OperationsUsed)
+	assert.InDelta(t, stats.UsagePercent, report.AllItems[0].UsagePercent, 0.001)
+}
+
 // Only AEAD encryptions count as safety operations: an RSA-OAEP or AES-CBC
 // encryption is a use of the key, not an AEAD invocation.
 func TestKeyMetadata_OnlyAEADEncryptionsAreSafetyOperations(t *testing.T) {
