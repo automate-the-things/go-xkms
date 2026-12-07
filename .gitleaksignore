@@ -1,7 +1,0 @@
-# Reviewed gitleaks false positives, one fingerprint per line
-# (<commit>:<path>:<rule>:<line>). Each entry names why it is not a secret.
-#
-# The tpm2DuplicateMetaKey constant is a metadata map key name
-# (pkg/backend/software/tpm2_duplicate.go), not a credential; the current
-# line carries `gitleaks:allow`, this entry covers the commit that added it.
-489e3e3c859bbfd443db9b5f0e4eac42b4cf96f6:pkg/backend/software/tpm2_duplicate.go:generic-api-key:35
