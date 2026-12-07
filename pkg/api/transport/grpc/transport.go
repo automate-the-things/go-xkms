@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -50,7 +51,13 @@ var (
 
 // Transport implements the transport.Client interface using gRPC.
 type Transport struct {
-	config    *transport.Config
+	config *transport.Config
+
+	// mu guards the published channel: conn, client, credsOpt and the
+	// security state below change together, under the write lock, so a
+	// reader never pairs one connection's client with another's state.
+	mu sync.RWMutex
+
 	conn      *grpc.ClientConn
 	client    pb.KeystoreServiceClient
 	connected bool
@@ -103,10 +110,47 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 // password and registry credential a request carries would cross the
 // network in the clear.
 func (t *Transport) requireSecureChannel() error {
-	if t.dialed {
-		return t.requireSecureTarget(t.dialedTarget)
+	_, err := t.secureClient()
+	return err
+}
+
+// channelSnapshot is one published state of the transport: the client and
+// the security facts of the channel that client runs over.
+type channelSnapshot struct {
+	client    pb.KeystoreServiceClient
+	dialed    bool
+	plaintext bool
+	target    string
+}
+
+// snapshot reads the published client and its security state together.
+func (t *Transport) snapshot() channelSnapshot {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return channelSnapshot{client: t.client, dialed: t.dialed, plaintext: t.plaintextChannel, target: t.dialedTarget}
+}
+
+// dialCredentials returns the transport credentials of the published channel.
+func (t *Transport) dialCredentials() grpc.DialOption {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.credsOpt
+}
+
+// secureClient returns the published client after checking the secure-channel
+// requirement against the state of that same client, so a concurrent
+// reconnect can never pair the guard's decision with another channel.
+func (t *Transport) secureClient() (pb.KeystoreServiceClient, error) {
+	s := t.snapshot()
+	target, tlsEnabled := t.config.Address, t.config.TLSEnabled
+	if s.dialed {
+		target, tlsEnabled = s.target, !s.plaintext
 	}
-	return t.requireSecureTarget(t.config.Address)
+	plaintext := !tlsEnabled && !transport.IsUnixEndpoint(target)
+	if err := t.config.RequireSecureChannel("grpc", plaintext); err != nil {
+		return nil, err
+	}
+	return s.client, nil
 }
 
 // requireSecureTarget applies the secure-channel guard to one dial target:
@@ -116,8 +160,8 @@ func (t *Transport) requireSecureChannel() error {
 // the opt-out is still read at call time.
 func (t *Transport) requireSecureTarget(target string) error {
 	tlsEnabled := t.config.TLSEnabled
-	if t.dialed {
-		tlsEnabled = !t.plaintextChannel
+	if s := t.snapshot(); s.dialed {
+		tlsEnabled = !s.plaintext
 	}
 	plaintext := !tlsEnabled && !transport.IsUnixEndpoint(target)
 	return t.config.RequireSecureChannel("grpc", plaintext)
@@ -211,31 +255,35 @@ func (t *Transport) Connect(ctx context.Context) error {
 		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	// The client and the security state the guard reads are published
-	// together, only once the new client exists: a failed reconnect leaves
-	// the established client classified by the channel it was dialed with.
-	t.credsOpt = credsOpt
-	t.dialed = true
-	t.plaintextChannel = plaintext
-	t.dialedTarget = cfg.Address
-	t.conn = conn
-	t.client = pb.NewKeystoreServiceClient(conn)
-
-	// Test connection with health check
-	_, err = t.Health(ctx)
-	if err != nil {
-		if closeErr := t.conn.Close(); closeErr != nil {
+	// Health-check the candidate before publishing anything: a failed
+	// reconnect leaves the established client, its connection and the
+	// security state that describes it untouched.
+	client := pb.NewKeystoreServiceClient(conn)
+	if _, err := client.Health(ctx, &pb.HealthRequest{}); err != nil {
+		if closeErr := conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
 		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
+	// The client and the security state the guard reads are published as
+	// one snapshot under the write lock.
+	t.mu.Lock()
+	t.credsOpt = credsOpt
+	t.dialed = true
+	t.plaintextChannel = plaintext
+	t.dialedTarget = cfg.Address
+	t.conn = conn
+	t.client = client
 	t.connected = true
+	t.mu.Unlock()
 	return nil
 }
 
 // Close closes the gRPC connection.
 func (t *Transport) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.conn != nil {
 		if err := t.conn.Close(); err != nil {
 			return err
@@ -247,12 +295,14 @@ func (t *Transport) Close() error {
 
 // Conn returns the underlying gRPC connection.
 func (t *Transport) Conn() *grpc.ClientConn {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.conn
 }
 
 // Client returns the gRPC client for direct access.
 func (t *Transport) Client() pb.KeystoreServiceClient {
-	return t.client
+	return t.snapshot().client
 }
 
 // Config returns the transport configuration.

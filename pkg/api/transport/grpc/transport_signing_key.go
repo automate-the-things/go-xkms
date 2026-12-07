@@ -27,10 +27,11 @@ import (
 // signingKeys returns the shared signing-key client over this transport's
 // connection, or ErrNotConnected before it holds one.
 func (t *Transport) signingKeys() (pbconv.SigningKeyClient, error) {
-	if t.client == nil {
+	client := t.snapshot().client
+	if client == nil {
 		return pbconv.SigningKeyClient{}, ErrNotConnected
 	}
-	return pbconv.SigningKeyClient{Client: t.client}, nil
+	return pbconv.SigningKeyClient{Client: client}, nil
 }
 
 // SetSigningKeyBinding names the key that signs a repository.
@@ -92,14 +93,17 @@ func (t *Transport) SignCoRIM(ctx context.Context, req *transport.SignCoRIMReque
 func (t *Transport) SignImage(ctx context.Context, req *transport.SignImageRequest) (*transport.SignedImage, error) {
 	// The configuration is the caller's pointer, so the constructor's check
 	// is repeated before a registry credential is sent (ruling 152).
+	// The guard and the RPC use one snapshot of the published client and
+	// its security state, so a concurrent reconnect cannot split them.
+	client := t.snapshot().client
 	if req != nil && req.Registry != nil {
-		if err := t.requireSecureChannel(); err != nil {
+		var err error
+		if client, err = t.secureClient(); err != nil {
 			return nil, err
 		}
 	}
-	c, err := t.signingKeys()
-	if err != nil {
-		return nil, err
+	if client == nil {
+		return nil, ErrNotConnected
 	}
-	return c.SignImage(ctx, req)
+	return pbconv.SigningKeyClient{Client: client}.SignImage(ctx, req)
 }

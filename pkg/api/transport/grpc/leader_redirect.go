@@ -108,7 +108,7 @@ func (t *Transport) notLeaderInterceptor(
 		return guardErr
 	}
 
-	leaderConn, dialErr := grpc.NewClient(leaderAddr, append([]grpc.DialOption{t.credsOpt}, t.authDialOptions()...)...)
+	leaderConn, dialErr := grpc.NewClient(leaderAddr, append([]grpc.DialOption{t.dialCredentials()}, t.authDialOptions()...)...)
 	if dialErr != nil {
 		// Dialing the leader is best-effort: if it fails, the caller still
 		// sees the original typed not-leader error rather than a dial error
