@@ -379,3 +379,36 @@ func TestTenantUserResolver_RoutesByTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, system.calls)
 }
+
+// TestTenantUserResolver_RefusesUnadmittedTenant pins that a refresh for
+// a tenant the admission check no longer admits (a soft-deleted tenant) is
+// refused before any user lookup, while an admitted tenant and the system
+// tenant still refresh.
+func TestTenantUserResolver_RefusesUnadmittedTenant(t *testing.T) {
+	ctx := context.Background()
+	system := &fakeRefreshResolver{}
+	var asked []string
+	r := NewTenantUserResolver("system", system, func(tenantID string) qrdbtransport.UserClient {
+		asked = append(asked, tenantID)
+		return nil
+	}).WithTenantAdmission(func(_ context.Context, tenantID string) (bool, error) {
+		return tenantID != "deleted-tenant", nil
+	})
+
+	_, err := r.ResolveUser(ctx, &Identity{TenantID: "deleted-tenant"})
+	require.ErrorIs(t, err, ErrRefreshSubjectNotFound)
+	assert.Empty(t, asked, "no user lookup for a tenant that is not admitted")
+	assert.Equal(t, 0, system.calls, "a refused tenant never falls through to the system resolver")
+
+	_, err = r.ResolveUser(ctx, &Identity{TenantID: ceremonyTenant})
+	require.NoError(t, err)
+	_, err = r.ResolveUser(ctx, &Identity{TenantID: "system"})
+	require.NoError(t, err)
+
+	lookupErr := errors.New("tenant directory unavailable")
+	failing := NewTenantUserResolver("system", system, nil).WithTenantAdmission(func(context.Context, string) (bool, error) {
+		return false, lookupErr
+	})
+	_, err = failing.ResolveUser(ctx, &Identity{TenantID: ceremonyTenant})
+	require.ErrorIs(t, err, lookupErr, "an admission lookup failure fails the refresh closed")
+}
