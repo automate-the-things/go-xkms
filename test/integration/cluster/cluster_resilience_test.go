@@ -17,6 +17,11 @@ package cluster
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"os"
@@ -227,4 +232,103 @@ func TestCluster_NodeRestartRejoin(t *testing.T) {
 
 	// And the recovered node can serve crypto with the caught-up key.
 	signAndVerifyRoundTrip(t, ctx, followerURLStr, followerURLStr, keyID)
+}
+
+// TestCluster_LeaderSIGKILLKeepsAckedKey is the clustered case of #2252: a
+// key the leader acknowledged must survive the leader being SIGKILLed right
+// after the ack (no wait for replication first). A survivor must serve it
+// once a new leader is elected, and the killed node must still hold it after
+// it restarts.
+func TestCluster_LeaderSIGKILLKeepsAckedKey(t *testing.T) {
+	requireDocker(t)
+	nodes := nodeURLs(t)
+	ctx := context.Background()
+	waitAllReady(t, ctx, nodes)
+
+	// Resolve one node -- its ID, URL and container -- before the write, so
+	// the node that acknowledges the key is the node killed, and nothing runs
+	// between the acknowledgement and the kill.
+	waitLeader(t, ctx, nodes)
+	leaderIdx := leaderNodeIndex(t, ctx, nodes)
+	leader := nodes[leaderIdx-1]
+	container := nodeContainer(t, leaderIdx)
+	t.Cleanup(func() { restoreCluster(t, ctx, nodes, leaderIdx) })
+
+	keyID := fmt.Sprintf("sigkill-acked-key-%d", time.Now().UnixNano())
+	code, body, err := genKey(ctx, leader, cryptoKeySpecs[0], keyID)
+	if err == nil && (code == http.StatusOK || code == http.StatusCreated) {
+		// Acked by node leaderIdx: SIGKILL it at once (docker kill sends
+		// SIGKILL).
+		dockerAction(t, "kill", container)
+	}
+	if err != nil || (code != http.StatusOK && code != http.StatusCreated) {
+		t.Fatalf("gen key on node%d: status=%d err=%v body=%s", leaderIdx, code, err, body)
+	}
+	// Keep the public key the node acknowledged: every node must sign with
+	// exactly this key material afterwards.
+	ackedPub := ackedECDSAPublicKey(t, body)
+
+	// While the leader is still down, every survivor serves the key and signs
+	// with the acknowledged material.
+	for i, u := range nodes {
+		if i+1 == leaderIdx {
+			continue
+		}
+		nodeIdx := i + 1
+		poll(t, 60*time.Second, 1*time.Second, func() (bool, string) {
+			return keyExists(ctx, u, keyID),
+				fmt.Sprintf("acked key %q missing on survivor node%d after leader node%d SIGKILL", keyID, nodeIdx, leaderIdx)
+		})
+		signsWithAckedKey(t, ctx, u, keyID, ackedPub)
+	}
+
+	startNode(t, ctx, nodes, leaderIdx)
+	restarted := nodes[leaderIdx-1]
+	poll(t, 60*time.Second, 1*time.Second, func() (bool, string) {
+		return keyExists(ctx, restarted, keyID),
+			fmt.Sprintf("acked key %q missing on node%d after SIGKILL and restart", keyID, leaderIdx)
+	})
+	signsWithAckedKey(t, ctx, restarted, keyID, ackedPub)
+}
+
+// ackedECDSAPublicKey decodes the public key of a key-generation response.
+func ackedECDSAPublicKey(t *testing.T, body []byte) *ecdsa.PublicKey {
+	t.Helper()
+	var resp struct {
+		PublicKeyPEM string `json:"public_key_pem"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode gen key response: %v body=%s", err, body)
+	}
+	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+	if block == nil {
+		t.Fatalf("gen key response carries no public key PEM: %s", body)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse acked public key: %v", err)
+	}
+	pub, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("acked public key is %T, want *ecdsa.PublicKey", parsed)
+	}
+	return pub
+}
+
+// signsWithAckedKey has baseURL sign a fresh payload with keyID and checks
+// the signature locally against the public key the leader acknowledged.
+func signsWithAckedKey(t *testing.T, ctx context.Context, baseURL, keyID string, want *ecdsa.PublicKey) {
+	t.Helper()
+	data := []byte(fmt.Sprintf("sigkill-acked-payload-%s-%d", keyID, time.Now().UnixNano()))
+	var sig []byte
+	poll(t, 60*time.Second, 1*time.Second, func() (bool, string) {
+		s, code, err := signData(ctx, baseURL, keyID, data)
+		sig = s
+		return err == nil && code == http.StatusOK && len(sig) > 0,
+			fmt.Sprintf("sign %q on %s: status=%d err=%v", keyID, baseURL, code, err)
+	})
+	digest := sha256.Sum256(data)
+	if !ecdsa.VerifyASN1(want, digest[:], sig) {
+		t.Fatalf("signature from %s for %q does not verify against the key the leader acknowledged", baseURL, keyID)
+	}
 }
