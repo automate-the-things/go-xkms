@@ -44,8 +44,8 @@ func TestSSHConsole_StalledRemoteKeyIsBounded(t *testing.T) {
 	sshConsoleRemoteTimeout = 200 * time.Millisecond
 
 	released := make(chan struct{})
-	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, func(), error) {
-		return pinOwnerClient{keys: stalledKeys{}}, nil, func() { close(released) }, nil
+	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
+		return pinOwnerClient{keys: stalledKeys{}}, nil, sshConnectRelease{hostKeys: func() { close(released) }}, nil
 	}
 
 	done := make(chan error, 1)

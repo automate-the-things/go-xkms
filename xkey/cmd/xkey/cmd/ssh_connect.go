@@ -303,7 +303,7 @@ func runSSHConnect(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer closer()
+	defer closer.all()
 
 	signer, err := client.Keys().Signer(context.Background(), sshsdk.GetKeyRequest{Scope: r.KeyScope, Owner: r.KeyOwner, Name: r.Name})
 	if err != nil {

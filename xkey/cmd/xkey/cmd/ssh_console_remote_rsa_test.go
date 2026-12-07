@@ -56,13 +56,13 @@ func TestOpenSSHConsole_RemoteRSAKeyRefusedBeforeSHA1(t *testing.T) {
 	signer := sha1OnlyRemoteSigner{inner: inner, signs: &signs}
 
 	savedClient := sshConnectClient
-	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, func(), error) {
+	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
 		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, sshConnectRelease{}, err
 		}
 		owners := []string{}
-		return pinOwnerClient{keys: pinOwnerKeys{signer: signer, owners: &owners}}, hostKeys, closeHostKeys, nil
+		return pinOwnerClient{keys: pinOwnerKeys{signer: signer, owners: &owners}}, hostKeys, sshConnectRelease{hostKeys: closeHostKeys}, nil
 	}
 	t.Cleanup(func() { sshConnectClient = savedClient })
 

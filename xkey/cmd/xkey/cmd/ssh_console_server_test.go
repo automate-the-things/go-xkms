@@ -113,7 +113,7 @@ func standInSignerKey(t *testing.T, owners *[]string) gossh.PublicKey {
 	t.Helper()
 	client, _, closer, err := sshConnectClient(sshConsoleTestCmd())
 	require.NoError(t, err)
-	defer closer()
+	defer closer.all()
 	signer, err := client.Keys().Signer(context.Background(), sshsdk.GetKeyRequest{Name: "bob-key"})
 	require.NoError(t, err)
 	*owners = (*owners)[:0]

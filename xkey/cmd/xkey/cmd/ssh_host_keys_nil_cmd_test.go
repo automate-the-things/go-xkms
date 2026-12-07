@@ -26,7 +26,7 @@ func TestSSHClientWithHostKeys_NilCommandWithConfiguredServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sshClientWithHostKeys(nil): %v", err)
 	}
-	defer closer()
+	defer closer.all()
 	if client == nil || hostKeys == nil {
 		t.Fatalf("client = %v, host keys = %v; want both", client, hostKeys)
 	}
