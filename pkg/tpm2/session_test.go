@@ -406,6 +406,79 @@ func TestSaveKeyPair_ConcurrentRecoveriesLeaveOneMatchingPair(t *testing.T) {
 	require.Error(t, aErr)
 }
 
+// privatePausingKeyBackend pauses once after its first private-blob write,
+// whether a plain Save or a conditional swap, and forwards CompareAndSwap.
+type privatePausingKeyBackend struct {
+	store.KeyBackend
+	once         sync.Once
+	afterPrivate func()
+}
+
+func (p *privatePausingKeyBackend) Save(attrs *types.KeyAttributes, data []byte, ext types.FSExtension, overwrite bool) error {
+	err := p.KeyBackend.Save(attrs, data, ext, overwrite)
+	if err == nil && ext == store.FSEXT_PRIVATE_BLOB && !isKeyPairRecoveryFence(data) {
+		p.once.Do(p.afterPrivate)
+	}
+	return err
+}
+
+func (p *privatePausingKeyBackend) CompareAndSwap(attrs *types.KeyAttributes, ext types.FSExtension, expected, next []byte) (bool, error) {
+	swapped, err := p.KeyBackend.(store.ConditionalKeyBackend).CompareAndSwap(attrs, ext, expected, next)
+	if err == nil && swapped && ext == store.FSEXT_PRIVATE_BLOB && !isKeyPairRecoveryFence(next) {
+		p.once.Do(p.afterPrivate)
+	}
+	return swapped, err
+}
+
+// An overwrite that stalls between its private and public writes while a
+// create-only save recovers the apparently incomplete pair never leaves the
+// public blob of one beside the private blob of the other, and a writer
+// whose pair is not the stored one reports failure.
+func TestSaveKeyPair_OverwriteRacingCreateOnlyRecoveryNeverMismatch(t *testing.T) {
+	_, sim := createSim(t, false)
+	defer func() { _ = sim.Close() }()
+	tpmImpl := sim.(*TPM2)
+
+	factory, err := store.NewMemoryStorageFactory(slog.Default())
+	require.NoError(t, err)
+	defer func() { _ = factory.Close() }()
+	shared := factory.KeyBackend()
+
+	attrs := &types.KeyAttributes{CN: "overwrite-vs-recovery-key", KeyType: types.KeyTypeTPM}
+	privA := tpm2.TPM2BPrivate{Buffer: []byte("private-A")}
+	pubA := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-A"))
+	privB := tpm2.TPM2BPrivate{Buffer: []byte("private-B")}
+	pubB := tpm2.BytesAs2B[tpm2.TPMTPublic]([]byte("public-B"))
+
+	resumeA := make(chan struct{})
+	aPaused := make(chan struct{})
+	aDone := make(chan error, 1)
+	overwriter := &privatePausingKeyBackend{KeyBackend: shared, afterPrivate: func() {
+		close(aPaused)
+		<-resumeA
+	}}
+	go func() { aDone <- tpmImpl.SaveKeyPair(attrs, privA, pubA, overwriter, true) }()
+	<-aPaused
+
+	bDone := make(chan error, 1)
+	go func() { bDone <- tpmImpl.SaveKeyPair(attrs, privB, pubB, shared, false) }()
+	bErr, bFinished := waitPairWriter(bDone)
+	close(resumeA)
+	aErr := <-aDone
+	if !bFinished {
+		bErr = <-bDone
+	}
+
+	pair := storedPair(t, shared, attrs)
+	require.Contains(t, []string{"public-A/private-A", "public-B/private-B"}, pair,
+		"mismatched key pair (overwrite err=%v, create-only err=%v)", aErr, bErr)
+	if pair == "public-A/private-A" {
+		require.Error(t, bErr, "the create-only save reported success for a pair it does not hold")
+	} else {
+		require.Error(t, aErr, "the overwrite reported success for a pair it does not hold")
+	}
+}
+
 func TestSaveKeyPairWithNilBackend(t *testing.T) {
 	logger, tpm := createSim(t, false)
 	defer func() { _ = tpm.Close() }()
