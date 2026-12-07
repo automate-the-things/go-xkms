@@ -190,7 +190,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			for i := 1; i < len(denials); i++ {
 				outcome, reason, _ := keyUseDecision(denials[i])
 				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
-					return "", err
+					return "", &keyUseAuditFailure{err}
 				}
 			}
 			firstDenial = denials[0]
@@ -206,7 +206,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 				}
 				outcome, reason, _ := keyUseDecision(denials[i])
 				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
-					return "", err
+					return "", &keyUseAuditFailure{err}
 				}
 				continue
 			}

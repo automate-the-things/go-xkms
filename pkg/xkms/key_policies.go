@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -261,6 +262,13 @@ func (s *XKMSService) gateKeyUse(ctx context.Context, k *versionedKey, op keypol
 // of which the run itself may refuse: admitted, called once the run is
 // done, reports which uses ran (nil: every use did). A refused use is
 // audited by the run as a denial of its own and is not charged.
+// keyUseAuditFailure is a run's failure to write the event of a use it
+// decided itself: the gate returns err and writes no event of its own.
+type keyUseAuditFailure struct{ err error }
+
+func (f *keyUseAuditFailure) Error() string { return f.err.Error() }
+func (f *keyUseAuditFailure) Unwrap() error { return f.err }
+
 func (s *XKMSService) gateKeyUses(ctx context.Context, k *versionedKey, op keypolicy.Operation, selected func() string, known *keyUse, run keyUseRun, admitted func() []bool, sizes ...uint64) error {
 	// No backend operation, not even a trial one, runs while no audit sink
 	// is configured: its use could never be recorded.
@@ -294,6 +302,12 @@ func (s *XKMSService) gateKeyUses(ctx context.Context, k *versionedKey, op keypo
 				var used string
 				if used, opErr = run(); used != "" {
 					version = used
+				}
+				// A run that could not record a use of its own fails
+				// with that error, before the use's event.
+				var failed *keyUseAuditFailure
+				if errors.As(opErr, &failed) {
+					return false, failed.err
 				}
 				// The use's version is part of the decision: a run refused
 				// because its selected version is unavailable is a denial.
