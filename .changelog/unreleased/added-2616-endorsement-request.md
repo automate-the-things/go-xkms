@@ -1,1 +1,2 @@
 - **Device endorsement request and approval record.** `pkg/acme/endorsement` encodes a device's endorsement request (EK, MAC, nonce) as a versioned base64url CBOR payload that fits one QR code, and `Approve` records the admin's endorsement of it, naming the admin's principal and tenant (#2616).
+- **Endorser certificate extension.** `Approval.Extension` builds a non-critical X.509 extension naming the endorsing admin's principal and tenant, `ParseEndorser` reads it back, and `IssueEKCertificate` carries a request's extra extensions on the EK certificate (#2616).
