@@ -64,7 +64,8 @@ func (t *Transport) ScheduleKeyDeletion(ctx context.Context, req *transport.Sche
 	return s.ScheduleKeyDeletion(ctx, req)
 }
 
-// CancelKeyDeletion takes a key out of pending deletion; it is left disabled.
+// CancelKeyDeletion takes a key out of pending deletion; it returns to the
+// state it had before the deletion was scheduled.
 func (t *Transport) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	s, err := t.keyManagement()
 	if err != nil {
