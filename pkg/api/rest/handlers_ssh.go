@@ -255,11 +255,6 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 	}, http.StatusOK)
 }
 
-// openPersistentSigner loads the key from the SDK client and returns
-// a long-lived signer + closer. Uses the embedded SDK's Keys().Signer
-// for the first Signer (re-open-per-sign path); upgrading to the
-// persistent variant happens when the SDK surfaces it (tracked by a
-// follow-up item).
 // keyLookupOwner returns the owner of a key lookup, export or sign route.
 // The caller routes (/caller/keys/...) carry no owner segment: the owner
 // is omitted and the client below resolves it to the caller. Every owner
@@ -268,6 +263,11 @@ func keyLookupOwner(r *http.Request) string {
 	return chi.URLParam(r, "owner")
 }
 
+// openPersistentSigner loads the key from the SDK client and returns
+// a long-lived signer + closer. Uses the embedded SDK's Keys().Signer
+// for the first Signer (re-open-per-sign path); upgrading to the
+// persistent variant happens when the SDK surfaces it (tracked by a
+// follow-up item).
 func (h *SSHHandlers) openPersistentSigner(ctx context.Context, scope, owner, name string) (gossh.Signer, func(), error) {
 	signer, err := h.client.Keys().Signer(ctx, sdkssh.GetKeyRequest{
 		Scope: scope,
