@@ -69,7 +69,7 @@ RUN . /tmp/tool-pins.sh && \
 # every module cmd/gosec imports.
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/gosec && cd /tmp/gosec && go mod init gosec-build && \
-    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
+    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@${XNET_VERSION} && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
 # grpcurl is built from source the same way, against a current grpc: its
@@ -78,7 +78,7 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
     for attempt in 1 2 3; do \
-        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@v0.62.0 && break; \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@${XNET_VERSION} && break; \
         [ "$attempt" -lt 3 ] || exit 1; \
         echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
     done && \
@@ -112,7 +112,10 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
-    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
+    echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
+    rm -f "npm-${NPM_VERSION}.tgz" && \
     PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \

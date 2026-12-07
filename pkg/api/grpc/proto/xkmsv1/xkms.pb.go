@@ -25008,6 +25008,1004 @@ func (x *SigningKeyResolution) GetDefault() bool {
 	return false
 }
 
+// AttestationEndorsement is a Verifier trust anchor: an attestation-key root
+// or a reference-value signer, as a PEM certificate or a pinned PEM public key.
+type AttestationEndorsement struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// kind is "reference-signer" or "ak-root".
+	Kind           string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	CertificatePem []byte                 `protobuf:"bytes,3,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
+	PublicKeyPem   []byte                 `protobuf:"bytes,4,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AttestationEndorsement) Reset() {
+	*x = AttestationEndorsement{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttestationEndorsement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttestationEndorsement) ProtoMessage() {}
+
+func (x *AttestationEndorsement) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttestationEndorsement.ProtoReflect.Descriptor instead.
+func (*AttestationEndorsement) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
+}
+
+func (x *AttestationEndorsement) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AttestationEndorsement) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *AttestationEndorsement) GetCertificatePem() []byte {
+	if x != nil {
+		return x.CertificatePem
+	}
+	return nil
+}
+
+func (x *AttestationEndorsement) GetPublicKeyPem() []byte {
+	if x != nil {
+		return x.PublicKeyPem
+	}
+	return nil
+}
+
+func (x *AttestationEndorsement) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+// PutAttestationEndorsementRequest stores a trust anchor.
+type PutAttestationEndorsementRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Name           string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind           string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	CertificatePem []byte                 `protobuf:"bytes,3,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
+	PublicKeyPem   []byte                 `protobuf:"bytes,4,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PutAttestationEndorsementRequest) Reset() {
+	*x = PutAttestationEndorsementRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutAttestationEndorsementRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutAttestationEndorsementRequest) ProtoMessage() {}
+
+func (x *PutAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
+func (*PutAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
+}
+
+func (x *PutAttestationEndorsementRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PutAttestationEndorsementRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *PutAttestationEndorsementRequest) GetCertificatePem() []byte {
+	if x != nil {
+		return x.CertificatePem
+	}
+	return nil
+}
+
+func (x *PutAttestationEndorsementRequest) GetPublicKeyPem() []byte {
+	if x != nil {
+		return x.PublicKeyPem
+	}
+	return nil
+}
+
+// ListAttestationEndorsementsRequest lists the trust anchors; an empty kind
+// lists every kind.
+type ListAttestationEndorsementsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAttestationEndorsementsRequest) Reset() {
+	*x = ListAttestationEndorsementsRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAttestationEndorsementsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAttestationEndorsementsRequest) ProtoMessage() {}
+
+func (x *ListAttestationEndorsementsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAttestationEndorsementsRequest.ProtoReflect.Descriptor instead.
+func (*ListAttestationEndorsementsRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
+}
+
+func (x *ListAttestationEndorsementsRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+// ListAttestationEndorsementsResponse holds the trust anchors.
+type ListAttestationEndorsementsResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Endorsements  []*AttestationEndorsement `protobuf:"bytes,1,rep,name=endorsements,proto3" json:"endorsements,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAttestationEndorsementsResponse) Reset() {
+	*x = ListAttestationEndorsementsResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAttestationEndorsementsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAttestationEndorsementsResponse) ProtoMessage() {}
+
+func (x *ListAttestationEndorsementsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAttestationEndorsementsResponse.ProtoReflect.Descriptor instead.
+func (*ListAttestationEndorsementsResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
+}
+
+func (x *ListAttestationEndorsementsResponse) GetEndorsements() []*AttestationEndorsement {
+	if x != nil {
+		return x.Endorsements
+	}
+	return nil
+}
+
+// DeleteAttestationEndorsementRequest names the trust anchor to remove.
+type DeleteAttestationEndorsementRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAttestationEndorsementRequest) Reset() {
+	*x = DeleteAttestationEndorsementRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAttestationEndorsementRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAttestationEndorsementRequest) ProtoMessage() {}
+
+func (x *DeleteAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
+func (*DeleteAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
+}
+
+func (x *DeleteAttestationEndorsementRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// DeleteAttestationEndorsementResponse confirms a trust anchor was removed.
+type DeleteAttestationEndorsementResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAttestationEndorsementResponse) Reset() {
+	*x = DeleteAttestationEndorsementResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAttestationEndorsementResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAttestationEndorsementResponse) ProtoMessage() {}
+
+func (x *DeleteAttestationEndorsementResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAttestationEndorsementResponse.ProtoReflect.Descriptor instead.
+func (*DeleteAttestationEndorsementResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
+}
+
+// AttestationReferenceValues are stored reference values from a signed CoRIM.
+type AttestationReferenceValues struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Name       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	ManifestId string                 `protobuf:"bytes,2,opt,name=manifest_id,json=manifestId,proto3" json:"manifest_id,omitempty"`
+	Profile    string                 `protobuf:"bytes,3,opt,name=profile,proto3" json:"profile,omitempty"`
+	Signer     string                 `protobuf:"bytes,4,opt,name=signer,proto3" json:"signer,omitempty"`
+	// repository, when set, is the repository the reference values belong to.
+	Repository string                 `protobuf:"bytes,5,opt,name=repository,proto3" json:"repository,omitempty"`
+	NotBefore  *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	// pcr_indices are the PCR indices the reference values cover, ascending.
+	PcrIndices []uint32               `protobuf:"varint,8,rep,packed,name=pcr_indices,json=pcrIndices,proto3" json:"pcr_indices,omitempty"`
+	StoredAt   *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=stored_at,json=storedAt,proto3" json:"stored_at,omitempty"`
+	// signed_corim is the COSE_Sign1 signed CoRIM as stored.
+	SignedCorim   []byte `protobuf:"bytes,10,opt,name=signed_corim,json=signedCorim,proto3" json:"signed_corim,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttestationReferenceValues) Reset() {
+	*x = AttestationReferenceValues{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttestationReferenceValues) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttestationReferenceValues) ProtoMessage() {}
+
+func (x *AttestationReferenceValues) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttestationReferenceValues.ProtoReflect.Descriptor instead.
+func (*AttestationReferenceValues) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
+}
+
+func (x *AttestationReferenceValues) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AttestationReferenceValues) GetManifestId() string {
+	if x != nil {
+		return x.ManifestId
+	}
+	return ""
+}
+
+func (x *AttestationReferenceValues) GetProfile() string {
+	if x != nil {
+		return x.Profile
+	}
+	return ""
+}
+
+func (x *AttestationReferenceValues) GetSigner() string {
+	if x != nil {
+		return x.Signer
+	}
+	return ""
+}
+
+func (x *AttestationReferenceValues) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *AttestationReferenceValues) GetNotBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotBefore
+	}
+	return nil
+}
+
+func (x *AttestationReferenceValues) GetNotAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotAfter
+	}
+	return nil
+}
+
+func (x *AttestationReferenceValues) GetPcrIndices() []uint32 {
+	if x != nil {
+		return x.PcrIndices
+	}
+	return nil
+}
+
+func (x *AttestationReferenceValues) GetStoredAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StoredAt
+	}
+	return nil
+}
+
+func (x *AttestationReferenceValues) GetSignedCorim() []byte {
+	if x != nil {
+		return x.SignedCorim
+	}
+	return nil
+}
+
+// PutAttestationReferenceValuesRequest stores a signed CoRIM.
+type PutAttestationReferenceValuesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	SignedCorim   []byte                 `protobuf:"bytes,2,opt,name=signed_corim,json=signedCorim,proto3" json:"signed_corim,omitempty"`
+	Repository    string                 `protobuf:"bytes,3,opt,name=repository,proto3" json:"repository,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutAttestationReferenceValuesRequest) Reset() {
+	*x = PutAttestationReferenceValuesRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutAttestationReferenceValuesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutAttestationReferenceValuesRequest) ProtoMessage() {}
+
+func (x *PutAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
+func (*PutAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
+}
+
+func (x *PutAttestationReferenceValuesRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PutAttestationReferenceValuesRequest) GetSignedCorim() []byte {
+	if x != nil {
+		return x.SignedCorim
+	}
+	return nil
+}
+
+func (x *PutAttestationReferenceValuesRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+// GetAttestationReferenceValuesRequest names stored reference values.
+type GetAttestationReferenceValuesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAttestationReferenceValuesRequest) Reset() {
+	*x = GetAttestationReferenceValuesRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAttestationReferenceValuesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAttestationReferenceValuesRequest) ProtoMessage() {}
+
+func (x *GetAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
+func (*GetAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
+}
+
+func (x *GetAttestationReferenceValuesRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// ListAttestationReferenceValuesRequest lists the stored reference values.
+type ListAttestationReferenceValuesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAttestationReferenceValuesRequest) Reset() {
+	*x = ListAttestationReferenceValuesRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAttestationReferenceValuesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAttestationReferenceValuesRequest) ProtoMessage() {}
+
+func (x *ListAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
+func (*ListAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
+}
+
+// ListAttestationReferenceValuesResponse holds the stored reference values.
+type ListAttestationReferenceValuesResponse struct {
+	state           protoimpl.MessageState        `protogen:"open.v1"`
+	ReferenceValues []*AttestationReferenceValues `protobuf:"bytes,1,rep,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ListAttestationReferenceValuesResponse) Reset() {
+	*x = ListAttestationReferenceValuesResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAttestationReferenceValuesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAttestationReferenceValuesResponse) ProtoMessage() {}
+
+func (x *ListAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
+func (*ListAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
+}
+
+func (x *ListAttestationReferenceValuesResponse) GetReferenceValues() []*AttestationReferenceValues {
+	if x != nil {
+		return x.ReferenceValues
+	}
+	return nil
+}
+
+// DeleteAttestationReferenceValuesRequest names the reference values to remove.
+type DeleteAttestationReferenceValuesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAttestationReferenceValuesRequest) Reset() {
+	*x = DeleteAttestationReferenceValuesRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAttestationReferenceValuesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAttestationReferenceValuesRequest) ProtoMessage() {}
+
+func (x *DeleteAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
+func (*DeleteAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
+}
+
+func (x *DeleteAttestationReferenceValuesRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// DeleteAttestationReferenceValuesResponse confirms reference values were removed.
+type DeleteAttestationReferenceValuesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAttestationReferenceValuesResponse) Reset() {
+	*x = DeleteAttestationReferenceValuesResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAttestationReferenceValuesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAttestationReferenceValuesResponse) ProtoMessage() {}
+
+func (x *DeleteAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
+func (*DeleteAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
+}
+
+// AppraiseAttestationQuoteRequest carries a TPM quote to appraise.
+type AppraiseAttestationQuoteRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ak_certificate_pem is the attestation-key certificate, leaf first.
+	AkCertificatePem []byte `protobuf:"bytes,1,opt,name=ak_certificate_pem,json=akCertificatePem,proto3" json:"ak_certificate_pem,omitempty"`
+	// quote is the marshaled TPMS_ATTEST.
+	Quote     []byte            `protobuf:"bytes,2,opt,name=quote,proto3" json:"quote,omitempty"`
+	Signature []byte            `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	Nonce     []byte            `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	Pcrs      map[uint32][]byte `protobuf:"bytes,5,rep,name=pcrs,proto3" json:"pcrs,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// event_log is the TCG crypto-agile event log. Optional.
+	EventLog []byte `protobuf:"bytes,6,opt,name=event_log,json=eventLog,proto3" json:"event_log,omitempty"`
+	// reference_values names the stored reference values to compare against.
+	ReferenceValues string `protobuf:"bytes,7,opt,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AppraiseAttestationQuoteRequest) Reset() {
+	*x = AppraiseAttestationQuoteRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppraiseAttestationQuoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppraiseAttestationQuoteRequest) ProtoMessage() {}
+
+func (x *AppraiseAttestationQuoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppraiseAttestationQuoteRequest.ProtoReflect.Descriptor instead.
+func (*AppraiseAttestationQuoteRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetAkCertificatePem() []byte {
+	if x != nil {
+		return x.AkCertificatePem
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetQuote() []byte {
+	if x != nil {
+		return x.Quote
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetPcrs() map[uint32][]byte {
+	if x != nil {
+		return x.Pcrs
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetEventLog() []byte {
+	if x != nil {
+		return x.EventLog
+	}
+	return nil
+}
+
+func (x *AppraiseAttestationQuoteRequest) GetReferenceValues() string {
+	if x != nil {
+		return x.ReferenceValues
+	}
+	return ""
+}
+
+// AttestationAppraisalCheck is one check of an appraisal.
+type AttestationAppraisalCheck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// outcome is "pass", "forged", "absent" or "skipped".
+	Outcome       string `protobuf:"bytes,2,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttestationAppraisalCheck) Reset() {
+	*x = AttestationAppraisalCheck{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttestationAppraisalCheck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttestationAppraisalCheck) ProtoMessage() {}
+
+func (x *AttestationAppraisalCheck) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttestationAppraisalCheck.ProtoReflect.Descriptor instead.
+func (*AttestationAppraisalCheck) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
+}
+
+func (x *AttestationAppraisalCheck) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AttestationAppraisalCheck) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *AttestationAppraisalCheck) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// AttestationResult is the Verifier's attestation result for one appraisal.
+type AttestationResult struct {
+	state                protoimpl.MessageState       `protogen:"open.v1"`
+	Verified             bool                         `protobuf:"varint,1,opt,name=verified,proto3" json:"verified,omitempty"`
+	CryptographicFailure bool                         `protobuf:"varint,2,opt,name=cryptographic_failure,json=cryptographicFailure,proto3" json:"cryptographic_failure,omitempty"`
+	Checks               []*AttestationAppraisalCheck `protobuf:"bytes,3,rep,name=checks,proto3" json:"checks,omitempty"`
+	ReferenceValues      string                       `protobuf:"bytes,4,opt,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
+	ManifestId           string                       `protobuf:"bytes,5,opt,name=manifest_id,json=manifestId,proto3" json:"manifest_id,omitempty"`
+	Signer               string                       `protobuf:"bytes,6,opt,name=signer,proto3" json:"signer,omitempty"`
+	BaselineSource       string                       `protobuf:"bytes,7,opt,name=baseline_source,json=baselineSource,proto3" json:"baseline_source,omitempty"`
+	AppraisedAt          *timestamppb.Timestamp       `protobuf:"bytes,8,opt,name=appraised_at,json=appraisedAt,proto3" json:"appraised_at,omitempty"`
+	// trust_anchor names the stored endorsement a device chain anchored in.
+	TrustAnchor string `protobuf:"bytes,9,opt,name=trust_anchor,json=trustAnchor,proto3" json:"trust_anchor,omitempty"`
+	// boot_state is the verified boot state an Android key attestation claims.
+	BootState string `protobuf:"bytes,10,opt,name=boot_state,json=bootState,proto3" json:"boot_state,omitempty"`
+	// key_origin is where an Android attested key was created.
+	KeyOrigin     string `protobuf:"bytes,11,opt,name=key_origin,json=keyOrigin,proto3" json:"key_origin,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttestationResult) Reset() {
+	*x = AttestationResult{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttestationResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttestationResult) ProtoMessage() {}
+
+func (x *AttestationResult) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttestationResult.ProtoReflect.Descriptor instead.
+func (*AttestationResult) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
+}
+
+func (x *AttestationResult) GetVerified() bool {
+	if x != nil {
+		return x.Verified
+	}
+	return false
+}
+
+func (x *AttestationResult) GetCryptographicFailure() bool {
+	if x != nil {
+		return x.CryptographicFailure
+	}
+	return false
+}
+
+func (x *AttestationResult) GetChecks() []*AttestationAppraisalCheck {
+	if x != nil {
+		return x.Checks
+	}
+	return nil
+}
+
+func (x *AttestationResult) GetReferenceValues() string {
+	if x != nil {
+		return x.ReferenceValues
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetManifestId() string {
+	if x != nil {
+		return x.ManifestId
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetSigner() string {
+	if x != nil {
+		return x.Signer
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetBaselineSource() string {
+	if x != nil {
+		return x.BaselineSource
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetAppraisedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.AppraisedAt
+	}
+	return nil
+}
+
+func (x *AttestationResult) GetTrustAnchor() string {
+	if x != nil {
+		return x.TrustAnchor
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetBootState() string {
+	if x != nil {
+		return x.BootState
+	}
+	return ""
+}
+
+func (x *AttestationResult) GetKeyOrigin() string {
+	if x != nil {
+		return x.KeyOrigin
+	}
+	return ""
+}
+
 // BeginRegistrationRequest begins a WebAuthn registration ceremony.
 type BeginRegistrationRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -25021,7 +26019,7 @@ type BeginRegistrationRequest struct {
 
 func (x *BeginRegistrationRequest) Reset() {
 	*x = BeginRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25033,7 +26031,7 @@ func (x *BeginRegistrationRequest) String() string {
 func (*BeginRegistrationRequest) ProtoMessage() {}
 
 func (x *BeginRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25046,7 +26044,7 @@ func (x *BeginRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*BeginRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
 }
 
 func (x *BeginRegistrationRequest) GetEmail() string {
@@ -25075,7 +26073,7 @@ type BeginRegistrationResponse struct {
 
 func (x *BeginRegistrationResponse) Reset() {
 	*x = BeginRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25087,7 +26085,7 @@ func (x *BeginRegistrationResponse) String() string {
 func (*BeginRegistrationResponse) ProtoMessage() {}
 
 func (x *BeginRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25100,7 +26098,7 @@ func (x *BeginRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*BeginRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
 }
 
 func (x *BeginRegistrationResponse) GetSessionId() string {
@@ -25128,7 +26126,7 @@ type FinishRegistrationRequest struct {
 
 func (x *FinishRegistrationRequest) Reset() {
 	*x = FinishRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25140,7 +26138,7 @@ func (x *FinishRegistrationRequest) String() string {
 func (*FinishRegistrationRequest) ProtoMessage() {}
 
 func (x *FinishRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25153,7 +26151,7 @@ func (x *FinishRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*FinishRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
 }
 
 func (x *FinishRegistrationRequest) GetSessionId() string {
@@ -25183,7 +26181,7 @@ type FinishRegistrationResponse struct {
 
 func (x *FinishRegistrationResponse) Reset() {
 	*x = FinishRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25195,7 +26193,7 @@ func (x *FinishRegistrationResponse) String() string {
 func (*FinishRegistrationResponse) ProtoMessage() {}
 
 func (x *FinishRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25208,7 +26206,7 @@ func (x *FinishRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*FinishRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
 }
 
 func (x *FinishRegistrationResponse) GetSuccess() bool {
@@ -25251,7 +26249,7 @@ type BeginAuthenticationRequest struct {
 
 func (x *BeginAuthenticationRequest) Reset() {
 	*x = BeginAuthenticationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25263,7 +26261,7 @@ func (x *BeginAuthenticationRequest) String() string {
 func (*BeginAuthenticationRequest) ProtoMessage() {}
 
 func (x *BeginAuthenticationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25276,7 +26274,7 @@ func (x *BeginAuthenticationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginAuthenticationRequest.ProtoReflect.Descriptor instead.
 func (*BeginAuthenticationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
 }
 
 func (x *BeginAuthenticationRequest) GetEmail() string {
@@ -25298,7 +26296,7 @@ type BeginAuthenticationResponse struct {
 
 func (x *BeginAuthenticationResponse) Reset() {
 	*x = BeginAuthenticationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25310,7 +26308,7 @@ func (x *BeginAuthenticationResponse) String() string {
 func (*BeginAuthenticationResponse) ProtoMessage() {}
 
 func (x *BeginAuthenticationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25323,7 +26321,7 @@ func (x *BeginAuthenticationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginAuthenticationResponse.ProtoReflect.Descriptor instead.
 func (*BeginAuthenticationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
 }
 
 func (x *BeginAuthenticationResponse) GetSessionId() string {
@@ -25353,7 +26351,7 @@ type FinishAuthenticationRequest struct {
 
 func (x *FinishAuthenticationRequest) Reset() {
 	*x = FinishAuthenticationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25365,7 +26363,7 @@ func (x *FinishAuthenticationRequest) String() string {
 func (*FinishAuthenticationRequest) ProtoMessage() {}
 
 func (x *FinishAuthenticationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25378,7 +26376,7 @@ func (x *FinishAuthenticationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishAuthenticationRequest.ProtoReflect.Descriptor instead.
 func (*FinishAuthenticationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
 }
 
 func (x *FinishAuthenticationRequest) GetSessionId() string {
@@ -25415,7 +26413,7 @@ type FinishAuthenticationResponse struct {
 
 func (x *FinishAuthenticationResponse) Reset() {
 	*x = FinishAuthenticationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25427,7 +26425,7 @@ func (x *FinishAuthenticationResponse) String() string {
 func (*FinishAuthenticationResponse) ProtoMessage() {}
 
 func (x *FinishAuthenticationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25440,7 +26438,7 @@ func (x *FinishAuthenticationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishAuthenticationResponse.ProtoReflect.Descriptor instead.
 func (*FinishAuthenticationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
 }
 
 func (x *FinishAuthenticationResponse) GetSuccess() bool {
@@ -25483,7 +26481,7 @@ type GetInviteRequest struct {
 
 func (x *GetInviteRequest) Reset() {
 	*x = GetInviteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25495,7 +26493,7 @@ func (x *GetInviteRequest) String() string {
 func (*GetInviteRequest) ProtoMessage() {}
 
 func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25508,7 +26506,7 @@ func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteRequest.ProtoReflect.Descriptor instead.
 func (*GetInviteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
 }
 
 func (x *GetInviteRequest) GetTenantId() string {
@@ -25541,7 +26539,7 @@ type GetInviteResponse struct {
 
 func (x *GetInviteResponse) Reset() {
 	*x = GetInviteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25553,7 +26551,7 @@ func (x *GetInviteResponse) String() string {
 func (*GetInviteResponse) ProtoMessage() {}
 
 func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25566,7 +26564,7 @@ func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteResponse.ProtoReflect.Descriptor instead.
 func (*GetInviteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
 }
 
 func (x *GetInviteResponse) GetEmail() string {
@@ -25609,7 +26607,7 @@ type BeginInviteRegistrationRequest struct {
 
 func (x *BeginInviteRegistrationRequest) Reset() {
 	*x = BeginInviteRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25621,7 +26619,7 @@ func (x *BeginInviteRegistrationRequest) String() string {
 func (*BeginInviteRegistrationRequest) ProtoMessage() {}
 
 func (x *BeginInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25634,7 +26632,7 @@ func (x *BeginInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginInviteRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*BeginInviteRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
 }
 
 func (x *BeginInviteRegistrationRequest) GetTenantId() string {
@@ -25664,7 +26662,7 @@ type BeginInviteRegistrationResponse struct {
 
 func (x *BeginInviteRegistrationResponse) Reset() {
 	*x = BeginInviteRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25676,7 +26674,7 @@ func (x *BeginInviteRegistrationResponse) String() string {
 func (*BeginInviteRegistrationResponse) ProtoMessage() {}
 
 func (x *BeginInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25689,7 +26687,7 @@ func (x *BeginInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginInviteRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*BeginInviteRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
 }
 
 func (x *BeginInviteRegistrationResponse) GetSessionId() string {
@@ -25721,7 +26719,7 @@ type FinishInviteRegistrationRequest struct {
 
 func (x *FinishInviteRegistrationRequest) Reset() {
 	*x = FinishInviteRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25733,7 +26731,7 @@ func (x *FinishInviteRegistrationRequest) String() string {
 func (*FinishInviteRegistrationRequest) ProtoMessage() {}
 
 func (x *FinishInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25746,7 +26744,7 @@ func (x *FinishInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishInviteRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*FinishInviteRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
 }
 
 func (x *FinishInviteRegistrationRequest) GetTenantId() string {
@@ -25788,7 +26786,7 @@ type FinishInviteRegistrationResponse struct {
 
 func (x *FinishInviteRegistrationResponse) Reset() {
 	*x = FinishInviteRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25800,7 +26798,7 @@ func (x *FinishInviteRegistrationResponse) String() string {
 func (*FinishInviteRegistrationResponse) ProtoMessage() {}
 
 func (x *FinishInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25813,7 +26811,7 @@ func (x *FinishInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishInviteRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*FinishInviteRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
 }
 
 func (x *FinishInviteRegistrationResponse) GetUserId() uint64 {
@@ -25838,7 +26836,7 @@ type ActivateInvitePIVRequest struct {
 
 func (x *ActivateInvitePIVRequest) Reset() {
 	*x = ActivateInvitePIVRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25850,7 +26848,7 @@ func (x *ActivateInvitePIVRequest) String() string {
 func (*ActivateInvitePIVRequest) ProtoMessage() {}
 
 func (x *ActivateInvitePIVRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25863,7 +26861,7 @@ func (x *ActivateInvitePIVRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInvitePIVRequest.ProtoReflect.Descriptor instead.
 func (*ActivateInvitePIVRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{407}
 }
 
 func (x *ActivateInvitePIVRequest) GetTenantId() string {
@@ -25897,7 +26895,7 @@ type ActivateInvitePIVResponse struct {
 
 func (x *ActivateInvitePIVResponse) Reset() {
 	*x = ActivateInvitePIVResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25909,7 +26907,7 @@ func (x *ActivateInvitePIVResponse) String() string {
 func (*ActivateInvitePIVResponse) ProtoMessage() {}
 
 func (x *ActivateInvitePIVResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25922,7 +26920,7 @@ func (x *ActivateInvitePIVResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInvitePIVResponse.ProtoReflect.Descriptor instead.
 func (*ActivateInvitePIVResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{408}
 }
 
 func (x *ActivateInvitePIVResponse) GetUserId() uint64 {
@@ -25944,7 +26942,7 @@ type SSHKeyRef struct {
 
 func (x *SSHKeyRef) Reset() {
 	*x = SSHKeyRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25956,7 +26954,7 @@ func (x *SSHKeyRef) String() string {
 func (*SSHKeyRef) ProtoMessage() {}
 
 func (x *SSHKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25969,7 +26967,7 @@ func (x *SSHKeyRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyRef.ProtoReflect.Descriptor instead.
 func (*SSHKeyRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{409}
 }
 
 func (x *SSHKeyRef) GetScope() string {
@@ -26013,7 +27011,7 @@ type SSHKeyInfo struct {
 
 func (x *SSHKeyInfo) Reset() {
 	*x = SSHKeyInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26025,7 +27023,7 @@ func (x *SSHKeyInfo) String() string {
 func (*SSHKeyInfo) ProtoMessage() {}
 
 func (x *SSHKeyInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26038,7 +27036,7 @@ func (x *SSHKeyInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyInfo.ProtoReflect.Descriptor instead.
 func (*SSHKeyInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{410}
 }
 
 func (x *SSHKeyInfo) GetScope() string {
@@ -26126,7 +27124,7 @@ type SSHGenerateKeyRequest struct {
 
 func (x *SSHGenerateKeyRequest) Reset() {
 	*x = SSHGenerateKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26138,7 +27136,7 @@ func (x *SSHGenerateKeyRequest) String() string {
 func (*SSHGenerateKeyRequest) ProtoMessage() {}
 
 func (x *SSHGenerateKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26151,7 +27149,7 @@ func (x *SSHGenerateKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHGenerateKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHGenerateKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{411}
 }
 
 func (x *SSHGenerateKeyRequest) GetScope() string {
@@ -26216,7 +27214,7 @@ type SSHImportKeyRequest struct {
 
 func (x *SSHImportKeyRequest) Reset() {
 	*x = SSHImportKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26228,7 +27226,7 @@ func (x *SSHImportKeyRequest) String() string {
 func (*SSHImportKeyRequest) ProtoMessage() {}
 
 func (x *SSHImportKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26241,7 +27239,7 @@ func (x *SSHImportKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHImportKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHImportKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{412}
 }
 
 func (x *SSHImportKeyRequest) GetScope() string {
@@ -26288,7 +27286,7 @@ type SSHKeyResponse struct {
 
 func (x *SSHKeyResponse) Reset() {
 	*x = SSHKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26300,7 +27298,7 @@ func (x *SSHKeyResponse) String() string {
 func (*SSHKeyResponse) ProtoMessage() {}
 
 func (x *SSHKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26313,7 +27311,7 @@ func (x *SSHKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyResponse.ProtoReflect.Descriptor instead.
 func (*SSHKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{413}
 }
 
 func (x *SSHKeyResponse) GetKey() *SSHKeyInfo {
@@ -26333,7 +27331,7 @@ type SSHListKeysRequest struct {
 
 func (x *SSHListKeysRequest) Reset() {
 	*x = SSHListKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26345,7 +27343,7 @@ func (x *SSHListKeysRequest) String() string {
 func (*SSHListKeysRequest) ProtoMessage() {}
 
 func (x *SSHListKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26358,7 +27356,7 @@ func (x *SSHListKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKeysRequest.ProtoReflect.Descriptor instead.
 func (*SSHListKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{414}
 }
 
 func (x *SSHListKeysRequest) GetScope() string {
@@ -26384,7 +27382,7 @@ type SSHListKeysResponse struct {
 
 func (x *SSHListKeysResponse) Reset() {
 	*x = SSHListKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26396,7 +27394,7 @@ func (x *SSHListKeysResponse) String() string {
 func (*SSHListKeysResponse) ProtoMessage() {}
 
 func (x *SSHListKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26409,7 +27407,7 @@ func (x *SSHListKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKeysResponse.ProtoReflect.Descriptor instead.
 func (*SSHListKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{415}
 }
 
 func (x *SSHListKeysResponse) GetKeys() []*SSHKeyInfo {
@@ -26430,7 +27428,7 @@ type SSHPublicKeyResponse struct {
 
 func (x *SSHPublicKeyResponse) Reset() {
 	*x = SSHPublicKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26442,7 +27440,7 @@ func (x *SSHPublicKeyResponse) String() string {
 func (*SSHPublicKeyResponse) ProtoMessage() {}
 
 func (x *SSHPublicKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26455,7 +27453,7 @@ func (x *SSHPublicKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHPublicKeyResponse.ProtoReflect.Descriptor instead.
 func (*SSHPublicKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{416}
 }
 
 func (x *SSHPublicKeyResponse) GetAlgorithm() string {
@@ -26490,7 +27488,7 @@ type SSHSignRequest struct {
 
 func (x *SSHSignRequest) Reset() {
 	*x = SSHSignRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26502,7 +27500,7 @@ func (x *SSHSignRequest) String() string {
 func (*SSHSignRequest) ProtoMessage() {}
 
 func (x *SSHSignRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26515,7 +27513,7 @@ func (x *SSHSignRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHSignRequest.ProtoReflect.Descriptor instead.
 func (*SSHSignRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{417}
 }
 
 func (x *SSHSignRequest) GetKey() *SSHKeyRef {
@@ -26549,7 +27547,7 @@ type SSHSignResponse struct {
 
 func (x *SSHSignResponse) Reset() {
 	*x = SSHSignResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26561,7 +27559,7 @@ func (x *SSHSignResponse) String() string {
 func (*SSHSignResponse) ProtoMessage() {}
 
 func (x *SSHSignResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26574,7 +27572,7 @@ func (x *SSHSignResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHSignResponse.ProtoReflect.Descriptor instead.
 func (*SSHSignResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{418}
 }
 
 func (x *SSHSignResponse) GetFormat() string {
@@ -26610,7 +27608,7 @@ type SSHPin struct {
 
 func (x *SSHPin) Reset() {
 	*x = SSHPin{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26622,7 +27620,7 @@ func (x *SSHPin) String() string {
 func (*SSHPin) ProtoMessage() {}
 
 func (x *SSHPin) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26635,7 +27633,7 @@ func (x *SSHPin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHPin.ProtoReflect.Descriptor instead.
 func (*SSHPin) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{419}
 }
 
 func (x *SSHPin) GetScope() string {
@@ -26712,7 +27710,7 @@ type SSHAddKnownHostRequest struct {
 
 func (x *SSHAddKnownHostRequest) Reset() {
 	*x = SSHAddKnownHostRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26724,7 +27722,7 @@ func (x *SSHAddKnownHostRequest) String() string {
 func (*SSHAddKnownHostRequest) ProtoMessage() {}
 
 func (x *SSHAddKnownHostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26737,7 +27735,7 @@ func (x *SSHAddKnownHostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAddKnownHostRequest.ProtoReflect.Descriptor instead.
 func (*SSHAddKnownHostRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{420}
 }
 
 func (x *SSHAddKnownHostRequest) GetScope() string {
@@ -26799,7 +27797,7 @@ type SSHListKnownHostsRequest struct {
 
 func (x *SSHListKnownHostsRequest) Reset() {
 	*x = SSHListKnownHostsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26811,7 +27809,7 @@ func (x *SSHListKnownHostsRequest) String() string {
 func (*SSHListKnownHostsRequest) ProtoMessage() {}
 
 func (x *SSHListKnownHostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26824,7 +27822,7 @@ func (x *SSHListKnownHostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKnownHostsRequest.ProtoReflect.Descriptor instead.
 func (*SSHListKnownHostsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{421}
 }
 
 func (x *SSHListKnownHostsRequest) GetScope() string {
@@ -26850,7 +27848,7 @@ type SSHListKnownHostsResponse struct {
 
 func (x *SSHListKnownHostsResponse) Reset() {
 	*x = SSHListKnownHostsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26862,7 +27860,7 @@ func (x *SSHListKnownHostsResponse) String() string {
 func (*SSHListKnownHostsResponse) ProtoMessage() {}
 
 func (x *SSHListKnownHostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26875,7 +27873,7 @@ func (x *SSHListKnownHostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKnownHostsResponse.ProtoReflect.Descriptor instead.
 func (*SSHListKnownHostsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{422}
 }
 
 func (x *SSHListKnownHostsResponse) GetPins() []*SSHPin {
@@ -26896,7 +27894,7 @@ type SSHRemoveKnownHostRequest struct {
 
 func (x *SSHRemoveKnownHostRequest) Reset() {
 	*x = SSHRemoveKnownHostRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26908,7 +27906,7 @@ func (x *SSHRemoveKnownHostRequest) String() string {
 func (*SSHRemoveKnownHostRequest) ProtoMessage() {}
 
 func (x *SSHRemoveKnownHostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26921,7 +27919,7 @@ func (x *SSHRemoveKnownHostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHRemoveKnownHostRequest.ProtoReflect.Descriptor instead.
 func (*SSHRemoveKnownHostRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{407}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{423}
 }
 
 func (x *SSHRemoveKnownHostRequest) GetScope() string {
@@ -26960,7 +27958,7 @@ type SSHAuthorizedEntry struct {
 
 func (x *SSHAuthorizedEntry) Reset() {
 	*x = SSHAuthorizedEntry{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26972,7 +27970,7 @@ func (x *SSHAuthorizedEntry) String() string {
 func (*SSHAuthorizedEntry) ProtoMessage() {}
 
 func (x *SSHAuthorizedEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26985,7 +27983,7 @@ func (x *SSHAuthorizedEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAuthorizedEntry.ProtoReflect.Descriptor instead.
 func (*SSHAuthorizedEntry) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{408}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{424}
 }
 
 func (x *SSHAuthorizedEntry) GetScope() string {
@@ -27044,7 +28042,7 @@ type SSHAddAuthorizedKeyRequest struct {
 
 func (x *SSHAddAuthorizedKeyRequest) Reset() {
 	*x = SSHAddAuthorizedKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27056,7 +28054,7 @@ func (x *SSHAddAuthorizedKeyRequest) String() string {
 func (*SSHAddAuthorizedKeyRequest) ProtoMessage() {}
 
 func (x *SSHAddAuthorizedKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27069,7 +28067,7 @@ func (x *SSHAddAuthorizedKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAddAuthorizedKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHAddAuthorizedKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{409}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{425}
 }
 
 func (x *SSHAddAuthorizedKeyRequest) GetScope() string {
@@ -27124,7 +28122,7 @@ type SSHListAuthorizedKeysRequest struct {
 
 func (x *SSHListAuthorizedKeysRequest) Reset() {
 	*x = SSHListAuthorizedKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27136,7 +28134,7 @@ func (x *SSHListAuthorizedKeysRequest) String() string {
 func (*SSHListAuthorizedKeysRequest) ProtoMessage() {}
 
 func (x *SSHListAuthorizedKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27149,7 +28147,7 @@ func (x *SSHListAuthorizedKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListAuthorizedKeysRequest.ProtoReflect.Descriptor instead.
 func (*SSHListAuthorizedKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{410}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{426}
 }
 
 func (x *SSHListAuthorizedKeysRequest) GetScope() string {
@@ -27175,7 +28173,7 @@ type SSHListAuthorizedKeysResponse struct {
 
 func (x *SSHListAuthorizedKeysResponse) Reset() {
 	*x = SSHListAuthorizedKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27187,7 +28185,7 @@ func (x *SSHListAuthorizedKeysResponse) String() string {
 func (*SSHListAuthorizedKeysResponse) ProtoMessage() {}
 
 func (x *SSHListAuthorizedKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27200,7 +28198,7 @@ func (x *SSHListAuthorizedKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListAuthorizedKeysResponse.ProtoReflect.Descriptor instead.
 func (*SSHListAuthorizedKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{411}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{427}
 }
 
 func (x *SSHListAuthorizedKeysResponse) GetEntries() []*SSHAuthorizedEntry {
@@ -27221,7 +28219,7 @@ type SSHAuthorizedKeyRef struct {
 
 func (x *SSHAuthorizedKeyRef) Reset() {
 	*x = SSHAuthorizedKeyRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27233,7 +28231,7 @@ func (x *SSHAuthorizedKeyRef) String() string {
 func (*SSHAuthorizedKeyRef) ProtoMessage() {}
 
 func (x *SSHAuthorizedKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27246,7 +28244,7 @@ func (x *SSHAuthorizedKeyRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAuthorizedKeyRef.ProtoReflect.Descriptor instead.
 func (*SSHAuthorizedKeyRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{412}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{428}
 }
 
 func (x *SSHAuthorizedKeyRef) GetScope() string {
@@ -29200,7 +30198,88 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"repository\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x03 \x01(\tR\abackend\x12\x18\n" +
-	"\adefault\x18\x04 \x01(\bR\adefault\"S\n" +
+	"\adefault\x18\x04 \x01(\bR\adefault\"\xca\x01\n" +
+	"\x16AttestationEndorsement\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
+	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
+	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x99\x01\n" +
+	" PutAttestationEndorsementRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
+	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
+	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\"8\n" +
+	"\"ListAttestationEndorsementsRequest\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\"j\n" +
+	"#ListAttestationEndorsementsResponse\x12C\n" +
+	"\fendorsements\x18\x01 \x03(\v2\x1f.xkms.v1.AttestationEndorsementR\fendorsements\"9\n" +
+	"#DeleteAttestationEndorsementRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"&\n" +
+	"$DeleteAttestationEndorsementResponse\"\x94\x03\n" +
+	"\x1aAttestationReferenceValues\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
+	"\vmanifest_id\x18\x02 \x01(\tR\n" +
+	"manifestId\x12\x18\n" +
+	"\aprofile\x18\x03 \x01(\tR\aprofile\x12\x16\n" +
+	"\x06signer\x18\x04 \x01(\tR\x06signer\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x05 \x01(\tR\n" +
+	"repository\x129\n" +
+	"\n" +
+	"not_before\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x127\n" +
+	"\tnot_after\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12\x1f\n" +
+	"\vpcr_indices\x18\b \x03(\rR\n" +
+	"pcrIndices\x127\n" +
+	"\tstored_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bstoredAt\x12!\n" +
+	"\fsigned_corim\x18\n" +
+	" \x01(\fR\vsignedCorim\"}\n" +
+	"$PutAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
+	"\fsigned_corim\x18\x02 \x01(\fR\vsignedCorim\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x03 \x01(\tR\n" +
+	"repository\":\n" +
+	"$GetAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"'\n" +
+	"%ListAttestationReferenceValuesRequest\"x\n" +
+	"&ListAttestationReferenceValuesResponse\x12N\n" +
+	"\x10reference_values\x18\x01 \x03(\v2#.xkms.v1.AttestationReferenceValuesR\x0freferenceValues\"=\n" +
+	"'DeleteAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"*\n" +
+	"(DeleteAttestationReferenceValuesResponse\"\xe2\x02\n" +
+	"\x1fAppraiseAttestationQuoteRequest\x12,\n" +
+	"\x12ak_certificate_pem\x18\x01 \x01(\fR\x10akCertificatePem\x12\x14\n" +
+	"\x05quote\x18\x02 \x01(\fR\x05quote\x12\x1c\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature\x12\x14\n" +
+	"\x05nonce\x18\x04 \x01(\fR\x05nonce\x12F\n" +
+	"\x04pcrs\x18\x05 \x03(\v22.xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntryR\x04pcrs\x12\x1b\n" +
+	"\tevent_log\x18\x06 \x01(\fR\beventLog\x12)\n" +
+	"\x10reference_values\x18\a \x01(\tR\x0freferenceValues\x1a7\n" +
+	"\tPcrsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"a\n" +
+	"\x19AttestationAppraisalCheck\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xcd\x03\n" +
+	"\x11AttestationResult\x12\x1a\n" +
+	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
+	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
+	"\x06checks\x18\x03 \x03(\v2\".xkms.v1.AttestationAppraisalCheckR\x06checks\x12)\n" +
+	"\x10reference_values\x18\x04 \x01(\tR\x0freferenceValues\x12\x1f\n" +
+	"\vmanifest_id\x18\x05 \x01(\tR\n" +
+	"manifestId\x12\x16\n" +
+	"\x06signer\x18\x06 \x01(\tR\x06signer\x12'\n" +
+	"\x0fbaseline_source\x18\a \x01(\tR\x0ebaselineSource\x12=\n" +
+	"\fappraised_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vappraisedAt\x12!\n" +
+	"\ftrust_anchor\x18\t \x01(\tR\vtrustAnchor\x12\x1d\n" +
+	"\n" +
+	"boot_state\x18\n" +
+	" \x01(\tR\tbootState\x12\x1d\n" +
+	"\n" +
+	"key_origin\x18\v \x01(\tR\tkeyOrigin\"S\n" +
 	"\x18BeginRegistrationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"]\n" +
@@ -29415,7 +30494,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x13RESIDENT_KEY_OP_MAC\x10\x02\x12\x1e\n" +
 	"\x1aRESIDENT_KEY_OP_VERIFY_MAC\x10\x03\x12\x18\n" +
 	"\x14RESIDENT_KEY_OP_WRAP\x10\x04\x12\x1a\n" +
-	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\xa3\xa8\x01\n" +
+	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\x90\xb2\x01\n" +
 	"\x0fKeystoreService\x129\n" +
 	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\x12^\n" +
 	"\fListBackends\x12\x1c.xkms.v1.ListBackendsRequest\x1a\x1d.xkms.v1.ListBackendsResponse\"\x11\xc2\xf3\x18\rbackends:list\x12d\n" +
@@ -29608,7 +30687,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x14GetSigningKeyBinding\x12$.xkms.v1.GetSigningKeyBindingRequest\x1a\x1a.xkms.v1.SigningKeyBinding\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12\x8c\x01\n" +
 	"\x16ListSigningKeyBindings\x12&.xkms.v1.ListSigningKeyBindingsRequest\x1a'.xkms.v1.ListSigningKeyBindingsResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:list\x12\x8f\x01\n" +
 	"\x17DeleteSigningKeyBinding\x12'.xkms.v1.DeleteSigningKeyBindingRequest\x1a(.xkms.v1.DeleteSigningKeyBindingResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:bind\x12w\n" +
-	"\x11ResolveSigningKey\x12!.xkms.v1.ResolveSigningKeyRequest\x1a\x1d.xkms.v1.SigningKeyResolution\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12b\n" +
+	"\x11ResolveSigningKey\x12!.xkms.v1.ResolveSigningKeyRequest\x1a\x1d.xkms.v1.SigningKeyResolution\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12\x8c\x01\n" +
+	"\x19PutAttestationEndorsement\x12).xkms.v1.PutAttestationEndorsementRequest\x1a\x1f.xkms.v1.AttestationEndorsement\"#\xc2\xf3\x18\x1fattestation_endorsements:create\x12\x9b\x01\n" +
+	"\x1bListAttestationEndorsements\x12+.xkms.v1.ListAttestationEndorsementsRequest\x1a,.xkms.v1.ListAttestationEndorsementsResponse\"!\xc2\xf3\x18\x1dattestation_endorsements:list\x12\xa0\x01\n" +
+	"\x1cDeleteAttestationEndorsement\x12,.xkms.v1.DeleteAttestationEndorsementRequest\x1a-.xkms.v1.DeleteAttestationEndorsementResponse\"#\xc2\xf3\x18\x1fattestation_endorsements:delete\x12\x9c\x01\n" +
+	"\x1dPutAttestationReferenceValues\x12-.xkms.v1.PutAttestationReferenceValuesRequest\x1a#.xkms.v1.AttestationReferenceValues\"'\xc2\xf3\x18#attestation_reference_values:create\x12\x99\x01\n" +
+	"\x1dGetAttestationReferenceValues\x12-.xkms.v1.GetAttestationReferenceValuesRequest\x1a#.xkms.v1.AttestationReferenceValues\"$\xc2\xf3\x18 attestation_reference_values:get\x12\xa8\x01\n" +
+	"\x1eListAttestationReferenceValues\x12..xkms.v1.ListAttestationReferenceValuesRequest\x1a/.xkms.v1.ListAttestationReferenceValuesResponse\"%\xc2\xf3\x18!attestation_reference_values:list\x12\xb0\x01\n" +
+	" DeleteAttestationReferenceValues\x120.xkms.v1.DeleteAttestationReferenceValuesRequest\x1a1.xkms.v1.DeleteAttestationReferenceValuesResponse\"'\xc2\xf3\x18#attestation_reference_values:delete\x12\x81\x01\n" +
+	"\x18AppraiseAttestationQuote\x12(.xkms.v1.AppraiseAttestationQuoteRequest\x1a\x1a.xkms.v1.AttestationResult\"\x1f\xc2\xf3\x18\x1battestation_verifier:verify\x12b\n" +
 	"\x0ePKCS11StatePut\x12\x1e.xkms.v1.PKCS11StatePutRequest\x1a\x1f.xkms.v1.PKCS11StatePutResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12z\n" +
 	"\x16PKCS11StatePutIfAbsent\x12&.xkms.v1.PKCS11StatePutIfAbsentRequest\x1a'.xkms.v1.PKCS11StatePutIfAbsentResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12b\n" +
 	"\x0ePKCS11StateCAS\x12\x1e.xkms.v1.PKCS11StateCASRequest\x1a\x1f.xkms.v1.PKCS11StateCASResponse\"\x0f\xc2\xf3\x18\vkeys:update\x12b\n" +
@@ -29674,455 +30761,472 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes = make([]protoimpl.MessageInfo, 426)
+var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes = make([]protoimpl.MessageInfo, 443)
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_goTypes = []any{
-	(KeyAlgorithm)(0),                          // 0: xkms.v1.KeyAlgorithm
-	(KeyStatus)(0),                             // 1: xkms.v1.KeyStatus
-	(KeyUsage)(0),                              // 2: xkms.v1.KeyUsage
-	(KeyDerivationMode)(0),                     // 3: xkms.v1.KeyDerivationMode
-	(ResidentKeyOperation)(0),                  // 4: xkms.v1.ResidentKeyOperation
-	(*UserInfo)(nil),                           // 5: xkms.v1.UserInfo
-	(*CreateUserRequest)(nil),                  // 6: xkms.v1.CreateUserRequest
-	(*InviteInfo)(nil),                         // 7: xkms.v1.InviteInfo
-	(*UserResponse)(nil),                       // 8: xkms.v1.UserResponse
-	(*ListUsersRequest)(nil),                   // 9: xkms.v1.ListUsersRequest
-	(*ListUsersResponse)(nil),                  // 10: xkms.v1.ListUsersResponse
-	(*GetUserRequest)(nil),                     // 11: xkms.v1.GetUserRequest
-	(*DeleteUserRequest)(nil),                  // 12: xkms.v1.DeleteUserRequest
-	(*DeleteUserResponse)(nil),                 // 13: xkms.v1.DeleteUserResponse
-	(*EnableUserRequest)(nil),                  // 14: xkms.v1.EnableUserRequest
-	(*DisableUserRequest)(nil),                 // 15: xkms.v1.DisableUserRequest
-	(*BindUserCertRequest)(nil),                // 16: xkms.v1.BindUserCertRequest
-	(*ListUserCredentialsRequest)(nil),         // 17: xkms.v1.ListUserCredentialsRequest
-	(*UserCredential)(nil),                     // 18: xkms.v1.UserCredential
-	(*ListUserCredentialsResponse)(nil),        // 19: xkms.v1.ListUserCredentialsResponse
-	(*HealthRequest)(nil),                      // 20: xkms.v1.HealthRequest
-	(*HealthResponse)(nil),                     // 21: xkms.v1.HealthResponse
-	(*BackendInfo)(nil),                        // 22: xkms.v1.BackendInfo
-	(*ListBackendsRequest)(nil),                // 23: xkms.v1.ListBackendsRequest
-	(*ListBackendsResponse)(nil),               // 24: xkms.v1.ListBackendsResponse
-	(*GetBackendInfoRequest)(nil),              // 25: xkms.v1.GetBackendInfoRequest
-	(*GetBackendInfoResponse)(nil),             // 26: xkms.v1.GetBackendInfoResponse
-	(*GenerateKeyRequest)(nil),                 // 27: xkms.v1.GenerateKeyRequest
-	(*GenerateKeyResponse)(nil),                // 28: xkms.v1.GenerateKeyResponse
-	(*KeyInfo)(nil),                            // 29: xkms.v1.KeyInfo
-	(*ListKeysRequest)(nil),                    // 30: xkms.v1.ListKeysRequest
-	(*ListKeysResponse)(nil),                   // 31: xkms.v1.ListKeysResponse
-	(*GetKeyRequest)(nil),                      // 32: xkms.v1.GetKeyRequest
-	(*GetKeyResponse)(nil),                     // 33: xkms.v1.GetKeyResponse
-	(*SignRequest)(nil),                        // 34: xkms.v1.SignRequest
-	(*SignResponse)(nil),                       // 35: xkms.v1.SignResponse
-	(*VerifyRequest)(nil),                      // 36: xkms.v1.VerifyRequest
-	(*VerifyResponse)(nil),                     // 37: xkms.v1.VerifyResponse
-	(*DeleteKeyRequest)(nil),                   // 38: xkms.v1.DeleteKeyRequest
-	(*DeleteKeyResponse)(nil),                  // 39: xkms.v1.DeleteKeyResponse
-	(*RotateKeyRequest)(nil),                   // 40: xkms.v1.RotateKeyRequest
-	(*RotateKeyResponse)(nil),                  // 41: xkms.v1.RotateKeyResponse
-	(*OTAImageKeyRequest)(nil),                 // 42: xkms.v1.OTAImageKeyRequest
-	(*OTAImagePublicKeyResponse)(nil),          // 43: xkms.v1.OTAImagePublicKeyResponse
-	(*SignOTAImageRequest)(nil),                // 44: xkms.v1.SignOTAImageRequest
-	(*KeyVersionInfo)(nil),                     // 45: xkms.v1.KeyVersionInfo
-	(*ListKeyVersionsRequest)(nil),             // 46: xkms.v1.ListKeyVersionsRequest
-	(*ListKeyVersionsResponse)(nil),            // 47: xkms.v1.ListKeyVersionsResponse
-	(*EnableKeyVersionRequest)(nil),            // 48: xkms.v1.EnableKeyVersionRequest
-	(*EnableKeyVersionResponse)(nil),           // 49: xkms.v1.EnableKeyVersionResponse
-	(*DisableKeyVersionRequest)(nil),           // 50: xkms.v1.DisableKeyVersionRequest
-	(*DisableKeyVersionResponse)(nil),          // 51: xkms.v1.DisableKeyVersionResponse
-	(*EnableAllKeyVersionsRequest)(nil),        // 52: xkms.v1.EnableAllKeyVersionsRequest
-	(*EnableAllKeyVersionsResponse)(nil),       // 53: xkms.v1.EnableAllKeyVersionsResponse
-	(*DisableAllKeyVersionsRequest)(nil),       // 54: xkms.v1.DisableAllKeyVersionsRequest
-	(*DisableAllKeyVersionsResponse)(nil),      // 55: xkms.v1.DisableAllKeyVersionsResponse
-	(*RetireKeyVersionRequest)(nil),            // 56: xkms.v1.RetireKeyVersionRequest
-	(*RetireKeyVersionResponse)(nil),           // 57: xkms.v1.RetireKeyVersionResponse
-	(*RotateScopeKeysRequest)(nil),             // 58: xkms.v1.RotateScopeKeysRequest
-	(*KeyRotationResult)(nil),                  // 59: xkms.v1.KeyRotationResult
-	(*RotateScopeKeysResponse)(nil),            // 60: xkms.v1.RotateScopeKeysResponse
-	(*EncryptRequest)(nil),                     // 61: xkms.v1.EncryptRequest
-	(*EncryptResponse)(nil),                    // 62: xkms.v1.EncryptResponse
-	(*DecryptRequest)(nil),                     // 63: xkms.v1.DecryptRequest
-	(*DecryptResponse)(nil),                    // 64: xkms.v1.DecryptResponse
-	(*RewrapRequest)(nil),                      // 65: xkms.v1.RewrapRequest
-	(*RewrapResponse)(nil),                     // 66: xkms.v1.RewrapResponse
-	(*EncryptBatchItem)(nil),                   // 67: xkms.v1.EncryptBatchItem
-	(*EncryptBatchRequest)(nil),                // 68: xkms.v1.EncryptBatchRequest
-	(*EncryptBatchResult)(nil),                 // 69: xkms.v1.EncryptBatchResult
-	(*EncryptBatchResponse)(nil),               // 70: xkms.v1.EncryptBatchResponse
-	(*DecryptBatchItem)(nil),                   // 71: xkms.v1.DecryptBatchItem
-	(*DecryptBatchRequest)(nil),                // 72: xkms.v1.DecryptBatchRequest
-	(*DecryptBatchResult)(nil),                 // 73: xkms.v1.DecryptBatchResult
-	(*DecryptBatchResponse)(nil),               // 74: xkms.v1.DecryptBatchResponse
-	(*GenerateDataKeyRequest)(nil),             // 75: xkms.v1.GenerateDataKeyRequest
-	(*GenerateDataKeyResponse)(nil),            // 76: xkms.v1.GenerateDataKeyResponse
-	(*GenerateWrappedDataKeyResponse)(nil),     // 77: xkms.v1.GenerateWrappedDataKeyResponse
-	(*GenerateHMACRequest)(nil),                // 78: xkms.v1.GenerateHMACRequest
-	(*GenerateHMACResponse)(nil),               // 79: xkms.v1.GenerateHMACResponse
-	(*VerifyHMACRequest)(nil),                  // 80: xkms.v1.VerifyHMACRequest
-	(*VerifyHMACResponse)(nil),                 // 81: xkms.v1.VerifyHMACResponse
-	(*GenerateRandomRequest)(nil),              // 82: xkms.v1.GenerateRandomRequest
-	(*GenerateRandomResponse)(nil),             // 83: xkms.v1.GenerateRandomResponse
-	(*HashRequest)(nil),                        // 84: xkms.v1.HashRequest
-	(*HashResponse)(nil),                       // 85: xkms.v1.HashResponse
-	(*GetPublicKeyRequest)(nil),                // 86: xkms.v1.GetPublicKeyRequest
-	(*GetPublicKeyResponse)(nil),               // 87: xkms.v1.GetPublicKeyResponse
-	(*RevokeKeyRequest)(nil),                   // 88: xkms.v1.RevokeKeyRequest
-	(*RevokeKeyResponse)(nil),                  // 89: xkms.v1.RevokeKeyResponse
-	(*UpdateKeyStatusRequest)(nil),             // 90: xkms.v1.UpdateKeyStatusRequest
-	(*UpdateKeyStatusResponse)(nil),            // 91: xkms.v1.UpdateKeyStatusResponse
-	(*GetKeyMetadataRequest)(nil),              // 92: xkms.v1.GetKeyMetadataRequest
-	(*GetKeyMetadataResponse)(nil),             // 93: xkms.v1.GetKeyMetadataResponse
-	(*UpdateKeyMetadataRequest)(nil),           // 94: xkms.v1.UpdateKeyMetadataRequest
-	(*UpdateKeyMetadataResponse)(nil),          // 95: xkms.v1.UpdateKeyMetadataResponse
-	(*SetKeyPolicyRequest)(nil),                // 96: xkms.v1.SetKeyPolicyRequest
-	(*SetKeyPolicyResponse)(nil),               // 97: xkms.v1.SetKeyPolicyResponse
-	(*GetKeyPolicyRequest)(nil),                // 98: xkms.v1.GetKeyPolicyRequest
-	(*GetKeyPolicyResponse)(nil),               // 99: xkms.v1.GetKeyPolicyResponse
-	(*DeleteKeyPolicyRequest)(nil),             // 100: xkms.v1.DeleteKeyPolicyRequest
-	(*DeleteKeyPolicyResponse)(nil),            // 101: xkms.v1.DeleteKeyPolicyResponse
-	(*SetKeyRotationPolicyRequest)(nil),        // 102: xkms.v1.SetKeyRotationPolicyRequest
-	(*SetKeyRotationPolicyResponse)(nil),       // 103: xkms.v1.SetKeyRotationPolicyResponse
-	(*GetKeyRotationPolicyRequest)(nil),        // 104: xkms.v1.GetKeyRotationPolicyRequest
-	(*GetKeyRotationPolicyResponse)(nil),       // 105: xkms.v1.GetKeyRotationPolicyResponse
-	(*DeleteKeyRotationPolicyRequest)(nil),     // 106: xkms.v1.DeleteKeyRotationPolicyRequest
-	(*DeleteKeyRotationPolicyResponse)(nil),    // 107: xkms.v1.DeleteKeyRotationPolicyResponse
-	(*GetSupportedAlgorithmsRequest)(nil),      // 108: xkms.v1.GetSupportedAlgorithmsRequest
-	(*GetSupportedAlgorithmsResponse)(nil),     // 109: xkms.v1.GetSupportedAlgorithmsResponse
-	(*BackendStatusRequest)(nil),               // 110: xkms.v1.BackendStatusRequest
-	(*BackendStatusResponse)(nil),              // 111: xkms.v1.BackendStatusResponse
-	(*BackendTestRequest)(nil),                 // 112: xkms.v1.BackendTestRequest
-	(*BackendTestResponse)(nil),                // 113: xkms.v1.BackendTestResponse
-	(*SetKeySafetyRequest)(nil),                // 114: xkms.v1.SetKeySafetyRequest
-	(*SetKeySafetyResponse)(nil),               // 115: xkms.v1.SetKeySafetyResponse
-	(*ClearKeySafetyRequest)(nil),              // 116: xkms.v1.ClearKeySafetyRequest
-	(*ClearKeySafetyResponse)(nil),             // 117: xkms.v1.ClearKeySafetyResponse
-	(*SafetyCheckRequest)(nil),                 // 118: xkms.v1.SafetyCheckRequest
-	(*SafetyCheckResponse)(nil),                // 119: xkms.v1.SafetyCheckResponse
-	(*SafetyReportRequest)(nil),                // 120: xkms.v1.SafetyReportRequest
-	(*SafetyReportResponse)(nil),               // 121: xkms.v1.SafetyReportResponse
-	(*KeyMetadata)(nil),                        // 122: xkms.v1.KeyMetadata
-	(*KeyUsageStats)(nil),                      // 123: xkms.v1.KeyUsageStats
-	(*KeyPolicy)(nil),                          // 124: xkms.v1.KeyPolicy
-	(*RotationPolicy)(nil),                     // 125: xkms.v1.RotationPolicy
-	(*SafetyWarning)(nil),                      // 126: xkms.v1.SafetyWarning
-	(*EncryptAsymRequest)(nil),                 // 127: xkms.v1.EncryptAsymRequest
-	(*EncryptAsymResponse)(nil),                // 128: xkms.v1.EncryptAsymResponse
-	(*DeriveKeyRequest)(nil),                   // 129: xkms.v1.DeriveKeyRequest
-	(*DeriveKeyResponse)(nil),                  // 130: xkms.v1.DeriveKeyResponse
-	(*DeriveKeyECDHRequest)(nil),               // 131: xkms.v1.DeriveKeyECDHRequest
-	(*DeriveKeyECDHResponse)(nil),              // 132: xkms.v1.DeriveKeyECDHResponse
-	(*DerivedKeyHandle)(nil),                   // 133: xkms.v1.DerivedKeyHandle
-	(*TPMDerivedKeyHandle)(nil),                // 134: xkms.v1.TPMDerivedKeyHandle
-	(*DerivedKeyTemplate)(nil),                 // 135: xkms.v1.DerivedKeyTemplate
-	(*OperationParams)(nil),                    // 136: xkms.v1.OperationParams
-	(*DeriveKeyECDHSecureRequest)(nil),         // 137: xkms.v1.DeriveKeyECDHSecureRequest
-	(*DeriveKeyECDHSecureResponse)(nil),        // 138: xkms.v1.DeriveKeyECDHSecureResponse
-	(*UseResidentKeyRequest)(nil),              // 139: xkms.v1.UseResidentKeyRequest
-	(*UseResidentKeyResponse)(nil),             // 140: xkms.v1.UseResidentKeyResponse
-	(*DestroyResidentKeyRequest)(nil),          // 141: xkms.v1.DestroyResidentKeyRequest
-	(*DestroyResidentKeyResponse)(nil),         // 142: xkms.v1.DestroyResidentKeyResponse
-	(*GenerateEphemeralECDHRequest)(nil),       // 143: xkms.v1.GenerateEphemeralECDHRequest
-	(*GenerateEphemeralECDHResponse)(nil),      // 144: xkms.v1.GenerateEphemeralECDHResponse
-	(*SaveCertRequest)(nil),                    // 145: xkms.v1.SaveCertRequest
-	(*SaveCertResponse)(nil),                   // 146: xkms.v1.SaveCertResponse
-	(*GetCertRequest)(nil),                     // 147: xkms.v1.GetCertRequest
-	(*GetCertResponse)(nil),                    // 148: xkms.v1.GetCertResponse
-	(*DeleteCertRequest)(nil),                  // 149: xkms.v1.DeleteCertRequest
-	(*DeleteCertResponse)(nil),                 // 150: xkms.v1.DeleteCertResponse
-	(*ListCertsRequest)(nil),                   // 151: xkms.v1.ListCertsRequest
-	(*ListCertsResponse)(nil),                  // 152: xkms.v1.ListCertsResponse
-	(*CertExistsRequest)(nil),                  // 153: xkms.v1.CertExistsRequest
-	(*CertExistsResponse)(nil),                 // 154: xkms.v1.CertExistsResponse
-	(*SaveCertChainRequest)(nil),               // 155: xkms.v1.SaveCertChainRequest
-	(*SaveCertChainResponse)(nil),              // 156: xkms.v1.SaveCertChainResponse
-	(*GetCertChainRequest)(nil),                // 157: xkms.v1.GetCertChainRequest
-	(*GetCertChainResponse)(nil),               // 158: xkms.v1.GetCertChainResponse
-	(*GetTLSCertificateRequest)(nil),           // 159: xkms.v1.GetTLSCertificateRequest
-	(*GetTLSCertificateResponse)(nil),          // 160: xkms.v1.GetTLSCertificateResponse
-	(*GetImportParametersRequest)(nil),         // 161: xkms.v1.GetImportParametersRequest
-	(*GetImportParametersResponse)(nil),        // 162: xkms.v1.GetImportParametersResponse
-	(*WrapKeyRequest)(nil),                     // 163: xkms.v1.WrapKeyRequest
-	(*WrapKeyResponse)(nil),                    // 164: xkms.v1.WrapKeyResponse
-	(*UnwrapKeyRequest)(nil),                   // 165: xkms.v1.UnwrapKeyRequest
-	(*UnwrapKeyResponse)(nil),                  // 166: xkms.v1.UnwrapKeyResponse
-	(*WrapKeyByIDRequest)(nil),                 // 167: xkms.v1.WrapKeyByIDRequest
-	(*WrapKeyByIDResponse)(nil),                // 168: xkms.v1.WrapKeyByIDResponse
-	(*UnwrapKeyByIDRequest)(nil),               // 169: xkms.v1.UnwrapKeyByIDRequest
-	(*UnwrapKeyByIDResponse)(nil),              // 170: xkms.v1.UnwrapKeyByIDResponse
-	(*ImportKeyRequest)(nil),                   // 171: xkms.v1.ImportKeyRequest
-	(*ImportKeyResponse)(nil),                  // 172: xkms.v1.ImportKeyResponse
-	(*ExportKeyRequest)(nil),                   // 173: xkms.v1.ExportKeyRequest
-	(*ExportKeyResponse)(nil),                  // 174: xkms.v1.ExportKeyResponse
-	(*ExportKeyMaterialRequest)(nil),           // 175: xkms.v1.ExportKeyMaterialRequest
-	(*ExportKeyMaterialResponse)(nil),          // 176: xkms.v1.ExportKeyMaterialResponse
-	(*CopyKeyRequest)(nil),                     // 177: xkms.v1.CopyKeyRequest
-	(*CopyKeyResponse)(nil),                    // 178: xkms.v1.CopyKeyResponse
-	(*SealRequest)(nil),                        // 179: xkms.v1.SealRequest
-	(*SealResponse)(nil),                       // 180: xkms.v1.SealResponse
-	(*UnsealRequest)(nil),                      // 181: xkms.v1.UnsealRequest
-	(*UnsealResponse)(nil),                     // 182: xkms.v1.UnsealResponse
-	(*CanSealRequest)(nil),                     // 183: xkms.v1.CanSealRequest
-	(*CanSealResponse)(nil),                    // 184: xkms.v1.CanSealResponse
-	(*AttestKeyRequest)(nil),                   // 185: xkms.v1.AttestKeyRequest
-	(*AttestKeyResponse)(nil),                  // 186: xkms.v1.AttestKeyResponse
-	(*FrostKeyInfo)(nil),                       // 187: xkms.v1.FrostKeyInfo
-	(*FrostKeyPackage)(nil),                    // 188: xkms.v1.FrostKeyPackage
-	(*FrostCommitment)(nil),                    // 189: xkms.v1.FrostCommitment
-	(*FrostSignatureShare)(nil),                // 190: xkms.v1.FrostSignatureShare
-	(*FrostGenerateKeyRequest)(nil),            // 191: xkms.v1.FrostGenerateKeyRequest
-	(*FrostGenerateKeyResponse)(nil),           // 192: xkms.v1.FrostGenerateKeyResponse
-	(*FrostImportKeyRequest)(nil),              // 193: xkms.v1.FrostImportKeyRequest
-	(*FrostImportKeyResponse)(nil),             // 194: xkms.v1.FrostImportKeyResponse
-	(*FrostListKeysRequest)(nil),               // 195: xkms.v1.FrostListKeysRequest
-	(*FrostListKeysResponse)(nil),              // 196: xkms.v1.FrostListKeysResponse
-	(*FrostGetKeyRequest)(nil),                 // 197: xkms.v1.FrostGetKeyRequest
-	(*FrostGetKeyResponse)(nil),                // 198: xkms.v1.FrostGetKeyResponse
-	(*FrostDeleteKeyRequest)(nil),              // 199: xkms.v1.FrostDeleteKeyRequest
-	(*FrostDeleteKeyResponse)(nil),             // 200: xkms.v1.FrostDeleteKeyResponse
-	(*FrostGenerateNoncesRequest)(nil),         // 201: xkms.v1.FrostGenerateNoncesRequest
-	(*FrostGenerateNoncesResponse)(nil),        // 202: xkms.v1.FrostGenerateNoncesResponse
-	(*FrostSignRoundRequest)(nil),              // 203: xkms.v1.FrostSignRoundRequest
-	(*FrostSignRoundResponse)(nil),             // 204: xkms.v1.FrostSignRoundResponse
-	(*FrostAggregateRequest)(nil),              // 205: xkms.v1.FrostAggregateRequest
-	(*FrostAggregateResponse)(nil),             // 206: xkms.v1.FrostAggregateResponse
-	(*FrostVerifyRequest)(nil),                 // 207: xkms.v1.FrostVerifyRequest
-	(*FrostVerifyResponse)(nil),                // 208: xkms.v1.FrostVerifyResponse
-	(*GetCABundleRequest)(nil),                 // 209: xkms.v1.GetCABundleRequest
-	(*GetCABundleResponse)(nil),                // 210: xkms.v1.GetCABundleResponse
-	(*GetCACertificateRequest)(nil),            // 211: xkms.v1.GetCACertificateRequest
-	(*GetCACertificateResponse)(nil),           // 212: xkms.v1.GetCACertificateResponse
-	(*SignCSRRequest)(nil),                     // 213: xkms.v1.SignCSRRequest
-	(*SignCSRResponse)(nil),                    // 214: xkms.v1.SignCSRResponse
-	(*IssueCertificateRequest)(nil),            // 215: xkms.v1.IssueCertificateRequest
-	(*IssueCertificateResponse)(nil),           // 216: xkms.v1.IssueCertificateResponse
-	(*RevokeCertificateRequest)(nil),           // 217: xkms.v1.RevokeCertificateRequest
-	(*RevokeCertificateResponse)(nil),          // 218: xkms.v1.RevokeCertificateResponse
-	(*GenerateCRLRequest)(nil),                 // 219: xkms.v1.GenerateCRLRequest
-	(*GenerateCRLResponse)(nil),                // 220: xkms.v1.GenerateCRLResponse
-	(*IsRevokedRequest)(nil),                   // 221: xkms.v1.IsRevokedRequest
-	(*IsRevokedResponse)(nil),                  // 222: xkms.v1.IsRevokedResponse
-	(*IssueEKCertificateRequest)(nil),          // 223: xkms.v1.IssueEKCertificateRequest
-	(*IssueEKCertificateResponse)(nil),         // 224: xkms.v1.IssueEKCertificateResponse
-	(*IssueAKCertificateRequest)(nil),          // 225: xkms.v1.IssueAKCertificateRequest
-	(*IssueAKCertificateResponse)(nil),         // 226: xkms.v1.IssueAKCertificateResponse
-	(*SignTCGCSRRequest)(nil),                  // 227: xkms.v1.SignTCGCSRRequest
-	(*SignTCGCSRResponse)(nil),                 // 228: xkms.v1.SignTCGCSRResponse
-	(*EnrollDeviceRequest)(nil),                // 229: xkms.v1.EnrollDeviceRequest
-	(*EnrollDeviceResponse)(nil),               // 230: xkms.v1.EnrollDeviceResponse
-	(*IssueLAKCertificateRequest)(nil),         // 231: xkms.v1.IssueLAKCertificateRequest
-	(*IssueLAKCertificateResponse)(nil),        // 232: xkms.v1.IssueLAKCertificateResponse
-	(*BootstrapListenerKeysResponse)(nil),      // 233: xkms.v1.BootstrapListenerKeysResponse
-	(*SetSOPINRequest)(nil),                    // 234: xkms.v1.SetSOPINRequest
-	(*SetUserPINRequest)(nil),                  // 235: xkms.v1.SetUserPINRequest
-	(*ChangeSOPINRequest)(nil),                 // 236: xkms.v1.ChangeSOPINRequest
-	(*ChangeUserPINRequest)(nil),               // 237: xkms.v1.ChangeUserPINRequest
-	(*VerifySOPINRequest)(nil),                 // 238: xkms.v1.VerifySOPINRequest
-	(*VerifyUserPINRequest)(nil),               // 239: xkms.v1.VerifyUserPINRequest
-	(*LockoutStatusResponse)(nil),              // 240: xkms.v1.LockoutStatusResponse
-	(*ResetLockoutRequest)(nil),                // 241: xkms.v1.ResetLockoutRequest
-	(*PIVSlotStatus)(nil),                      // 242: xkms.v1.PIVSlotStatus
-	(*ListPIVSlotsRequest)(nil),                // 243: xkms.v1.ListPIVSlotsRequest
-	(*ListPIVSlotsResponse)(nil),               // 244: xkms.v1.ListPIVSlotsResponse
-	(*GetPIVCertificateRequest)(nil),           // 245: xkms.v1.GetPIVCertificateRequest
-	(*GetPIVCertificateResponse)(nil),          // 246: xkms.v1.GetPIVCertificateResponse
-	(*StorePIVCertificateRequest)(nil),         // 247: xkms.v1.StorePIVCertificateRequest
-	(*DeletePIVCertificateRequest)(nil),        // 248: xkms.v1.DeletePIVCertificateRequest
-	(*GeneratePIVKeyRequest)(nil),              // 249: xkms.v1.GeneratePIVKeyRequest
-	(*GeneratePIVKeyResponse)(nil),             // 250: xkms.v1.GeneratePIVKeyResponse
-	(*GeneratePIVCSRRequest)(nil),              // 251: xkms.v1.GeneratePIVCSRRequest
-	(*GeneratePIVCSRResponse)(nil),             // 252: xkms.v1.GeneratePIVCSRResponse
-	(*AlgorithmsRequest)(nil),                  // 253: xkms.v1.AlgorithmsRequest
-	(*AlgorithmInfo)(nil),                      // 254: xkms.v1.AlgorithmInfo
-	(*AlgorithmsResponse)(nil),                 // 255: xkms.v1.AlgorithmsResponse
-	(*TenantInfo)(nil),                         // 256: xkms.v1.TenantInfo
-	(*TenantQuotas)(nil),                       // 257: xkms.v1.TenantQuotas
-	(*TenantEntitlements)(nil),                 // 258: xkms.v1.TenantEntitlements
-	(*UpdateTenantEntitlementsRequest)(nil),    // 259: xkms.v1.UpdateTenantEntitlementsRequest
-	(*UpdateTenantEntitlementsResponse)(nil),   // 260: xkms.v1.UpdateTenantEntitlementsResponse
-	(*UpdateTenantQuotasRequest)(nil),          // 261: xkms.v1.UpdateTenantQuotasRequest
-	(*UpdateTenantQuotasResponse)(nil),         // 262: xkms.v1.UpdateTenantQuotasResponse
-	(*CreateTenantRequest)(nil),                // 263: xkms.v1.CreateTenantRequest
-	(*CreateTenantResponse)(nil),               // 264: xkms.v1.CreateTenantResponse
-	(*GetTenantRequest)(nil),                   // 265: xkms.v1.GetTenantRequest
-	(*GetTenantResponse)(nil),                  // 266: xkms.v1.GetTenantResponse
-	(*ListTenantsRequest)(nil),                 // 267: xkms.v1.ListTenantsRequest
-	(*ListTenantsResponse)(nil),                // 268: xkms.v1.ListTenantsResponse
-	(*DeleteTenantRequest)(nil),                // 269: xkms.v1.DeleteTenantRequest
-	(*PasswordEntry)(nil),                      // 270: xkms.v1.PasswordEntry
-	(*PasswordAddRequest)(nil),                 // 271: xkms.v1.PasswordAddRequest
-	(*PasswordAddResponse)(nil),                // 272: xkms.v1.PasswordAddResponse
-	(*PasswordGetRequest)(nil),                 // 273: xkms.v1.PasswordGetRequest
-	(*PasswordGetResponse)(nil),                // 274: xkms.v1.PasswordGetResponse
-	(*PasswordListRequest)(nil),                // 275: xkms.v1.PasswordListRequest
-	(*PasswordListResponse)(nil),               // 276: xkms.v1.PasswordListResponse
-	(*PasswordUpdateRequest)(nil),              // 277: xkms.v1.PasswordUpdateRequest
-	(*PasswordUpdateResponse)(nil),             // 278: xkms.v1.PasswordUpdateResponse
-	(*PasswordDeleteRequest)(nil),              // 279: xkms.v1.PasswordDeleteRequest
-	(*PasswordDeleteResponse)(nil),             // 280: xkms.v1.PasswordDeleteResponse
-	(*PKCS11StatePutRequest)(nil),              // 281: xkms.v1.PKCS11StatePutRequest
-	(*PKCS11StatePutResponse)(nil),             // 282: xkms.v1.PKCS11StatePutResponse
-	(*PKCS11StatePutIfAbsentRequest)(nil),      // 283: xkms.v1.PKCS11StatePutIfAbsentRequest
-	(*PKCS11StatePutIfAbsentResponse)(nil),     // 284: xkms.v1.PKCS11StatePutIfAbsentResponse
-	(*PKCS11StateCASRequest)(nil),              // 285: xkms.v1.PKCS11StateCASRequest
-	(*PKCS11StateCASResponse)(nil),             // 286: xkms.v1.PKCS11StateCASResponse
-	(*PKCS11StateCADRequest)(nil),              // 287: xkms.v1.PKCS11StateCADRequest
-	(*PKCS11StateCADResponse)(nil),             // 288: xkms.v1.PKCS11StateCADResponse
-	(*PKCS11StateGetRequest)(nil),              // 289: xkms.v1.PKCS11StateGetRequest
-	(*PKCS11StateGetResponse)(nil),             // 290: xkms.v1.PKCS11StateGetResponse
-	(*PKCS11StateDeleteRequest)(nil),           // 291: xkms.v1.PKCS11StateDeleteRequest
-	(*PKCS11StateDeleteResponse)(nil),          // 292: xkms.v1.PKCS11StateDeleteResponse
-	(*PKCS11StateListRequest)(nil),             // 293: xkms.v1.PKCS11StateListRequest
-	(*PKCS11StateListResponse)(nil),            // 294: xkms.v1.PKCS11StateListResponse
-	(*SealStorePutRequest)(nil),                // 295: xkms.v1.SealStorePutRequest
-	(*SealStorePutResponse)(nil),               // 296: xkms.v1.SealStorePutResponse
-	(*SealStoreGetRequest)(nil),                // 297: xkms.v1.SealStoreGetRequest
-	(*SealStoreGetResponse)(nil),               // 298: xkms.v1.SealStoreGetResponse
-	(*SealStoreDeleteRequest)(nil),             // 299: xkms.v1.SealStoreDeleteRequest
-	(*SealStoreDeleteResponse)(nil),            // 300: xkms.v1.SealStoreDeleteResponse
-	(*SealStoreListRequest)(nil),               // 301: xkms.v1.SealStoreListRequest
-	(*SealStoreListResponse)(nil),              // 302: xkms.v1.SealStoreListResponse
-	(*SealStoreResealRequest)(nil),             // 303: xkms.v1.SealStoreResealRequest
-	(*SealStoreResealResponse)(nil),            // 304: xkms.v1.SealStoreResealResponse
-	(*SealStoreStatusRequest)(nil),             // 305: xkms.v1.SealStoreStatusRequest
-	(*SealStoreStatusResponse)(nil),            // 306: xkms.v1.SealStoreStatusResponse
-	(*PasswordVaultCredential)(nil),            // 307: xkms.v1.PasswordVaultCredential
-	(*PasswordVaultKeyRef)(nil),                // 308: xkms.v1.PasswordVaultKeyRef
-	(*PasswordStoreUnlockRequest)(nil),         // 309: xkms.v1.PasswordStoreUnlockRequest
-	(*PasswordVaultFactor)(nil),                // 310: xkms.v1.PasswordVaultFactor
-	(*PasswordVaultStatusRequest)(nil),         // 311: xkms.v1.PasswordVaultStatusRequest
-	(*PasswordVaultStatusResponse)(nil),        // 312: xkms.v1.PasswordVaultStatusResponse
-	(*PasswordVaultEnrollRequest)(nil),         // 313: xkms.v1.PasswordVaultEnrollRequest
-	(*PasswordVaultEnrollResponse)(nil),        // 314: xkms.v1.PasswordVaultEnrollResponse
-	(*PasswordVaultRotateRequest)(nil),         // 315: xkms.v1.PasswordVaultRotateRequest
-	(*PasswordVaultRemoveFactorRequest)(nil),   // 316: xkms.v1.PasswordVaultRemoveFactorRequest
-	(*PasswordVaultRemoveFactorResponse)(nil),  // 317: xkms.v1.PasswordVaultRemoveFactorResponse
-	(*PasswordVaultRecoverRequest)(nil),        // 318: xkms.v1.PasswordVaultRecoverRequest
-	(*PasswordStoreLockRequest)(nil),           // 319: xkms.v1.PasswordStoreLockRequest
-	(*PasswordStoreStatusRequest)(nil),         // 320: xkms.v1.PasswordStoreStatusRequest
-	(*PasswordStoreStatusResponse)(nil),        // 321: xkms.v1.PasswordStoreStatusResponse
-	(*PasswordGenerateRequest)(nil),            // 322: xkms.v1.PasswordGenerateRequest
-	(*PasswordGenerateResponse)(nil),           // 323: xkms.v1.PasswordGenerateResponse
-	(*PasswordStoreSetAccessModeRequest)(nil),  // 324: xkms.v1.PasswordStoreSetAccessModeRequest
-	(*PasswordStoreSetAccessModeResponse)(nil), // 325: xkms.v1.PasswordStoreSetAccessModeResponse
-	(*TPMPolicyCondition)(nil),                 // 326: xkms.v1.TPMPolicyCondition
-	(*TPMPolicyBranch)(nil),                    // 327: xkms.v1.TPMPolicyBranch
-	(*TPMPolicyReference)(nil),                 // 328: xkms.v1.TPMPolicyReference
-	(*TPMPolicy)(nil),                          // 329: xkms.v1.TPMPolicy
-	(*TPMPolicyCreateRequest)(nil),             // 330: xkms.v1.TPMPolicyCreateRequest
-	(*TPMPolicyDescriptionRequest)(nil),        // 331: xkms.v1.TPMPolicyDescriptionRequest
-	(*TPMPolicyRequest)(nil),                   // 332: xkms.v1.TPMPolicyRequest
-	(*TPMPolicyUpdateRequest)(nil),             // 333: xkms.v1.TPMPolicyUpdateRequest
-	(*TPMPolicyListRequest)(nil),               // 334: xkms.v1.TPMPolicyListRequest
-	(*TPMPolicyListResponse)(nil),              // 335: xkms.v1.TPMPolicyListResponse
-	(*TPMPolicyDeleteRequest)(nil),             // 336: xkms.v1.TPMPolicyDeleteRequest
-	(*TPMPolicyDeleteResponse)(nil),            // 337: xkms.v1.TPMPolicyDeleteResponse
-	(*TrustRoot)(nil),                          // 338: xkms.v1.TrustRoot
-	(*TrustRootListRequest)(nil),               // 339: xkms.v1.TrustRootListRequest
-	(*TrustRootListResponse)(nil),              // 340: xkms.v1.TrustRootListResponse
-	(*TrustRootRequest)(nil),                   // 341: xkms.v1.TrustRootRequest
-	(*TrustRootImportRequest)(nil),             // 342: xkms.v1.TrustRootImportRequest
-	(*TrustRootImportResponse)(nil),            // 343: xkms.v1.TrustRootImportResponse
-	(*TrustRootRemoveResponse)(nil),            // 344: xkms.v1.TrustRootRemoveResponse
-	(*TPMPolicyBranchVerification)(nil),        // 345: xkms.v1.TPMPolicyBranchVerification
-	(*TPMPolicyVerifyResponse)(nil),            // 346: xkms.v1.TPMPolicyVerifyResponse
-	(*TPMPolicyObjectsResponse)(nil),           // 347: xkms.v1.TPMPolicyObjectsResponse
-	(*TPMPolicyAutoUnsealRequest)(nil),         // 348: xkms.v1.TPMPolicyAutoUnsealRequest
-	(*TPMObjectPolicyRequest)(nil),             // 349: xkms.v1.TPMObjectPolicyRequest
-	(*TPMObjectPolicyResponse)(nil),            // 350: xkms.v1.TPMObjectPolicyResponse
-	(*TPMAuthorityRotateRequest)(nil),          // 351: xkms.v1.TPMAuthorityRotateRequest
-	(*TPMAuthorityRotateResponse)(nil),         // 352: xkms.v1.TPMAuthorityRotateResponse
-	(*TenantTPMModeRequest)(nil),               // 353: xkms.v1.TenantTPMModeRequest
-	(*TenantTPMModeResponse)(nil),              // 354: xkms.v1.TenantTPMModeResponse
-	(*SetTenantTPMModeRequest)(nil),            // 355: xkms.v1.SetTenantTPMModeRequest
-	(*TenantVTPMRequest)(nil),                  // 356: xkms.v1.TenantVTPMRequest
-	(*TenantVTPMStatusResponse)(nil),           // 357: xkms.v1.TenantVTPMStatusResponse
-	(*OIDCCredentialRef)(nil),                  // 358: xkms.v1.OIDCCredentialRef
-	(*OIDCCredentialConfig)(nil),               // 359: xkms.v1.OIDCCredentialConfig
-	(*OIDCCredentialTokens)(nil),               // 360: xkms.v1.OIDCCredentialTokens
-	(*OIDCCredentialCreateRequest)(nil),        // 361: xkms.v1.OIDCCredentialCreateRequest
-	(*OIDCCredentialImportRequest)(nil),        // 362: xkms.v1.OIDCCredentialImportRequest
-	(*OIDCCredentialListRequest)(nil),          // 363: xkms.v1.OIDCCredentialListRequest
-	(*OIDCCredentialListResponse)(nil),         // 364: xkms.v1.OIDCCredentialListResponse
-	(*OIDCCredentialDeleteResponse)(nil),       // 365: xkms.v1.OIDCCredentialDeleteResponse
-	(*OIDCDeviceLogin)(nil),                    // 366: xkms.v1.OIDCDeviceLogin
-	(*OIDCCredential)(nil),                     // 367: xkms.v1.OIDCCredential
-	(*OIDCAccessToken)(nil),                    // 368: xkms.v1.OIDCAccessToken
-	(*PeerAttestationChallengeRequest)(nil),    // 369: xkms.v1.PeerAttestationChallengeRequest
-	(*PeerAttestationChallengeResponse)(nil),   // 370: xkms.v1.PeerAttestationChallengeResponse
-	(*SubmitPeerAttestationRequest)(nil),       // 371: xkms.v1.SubmitPeerAttestationRequest
-	(*SubmitPeerAttestationResponse)(nil),      // 372: xkms.v1.SubmitPeerAttestationResponse
-	(*SigningKeyBinding)(nil),                  // 373: xkms.v1.SigningKeyBinding
-	(*SetSigningKeyBindingRequest)(nil),        // 374: xkms.v1.SetSigningKeyBindingRequest
-	(*GetSigningKeyBindingRequest)(nil),        // 375: xkms.v1.GetSigningKeyBindingRequest
-	(*ListSigningKeyBindingsRequest)(nil),      // 376: xkms.v1.ListSigningKeyBindingsRequest
-	(*ListSigningKeyBindingsResponse)(nil),     // 377: xkms.v1.ListSigningKeyBindingsResponse
-	(*DeleteSigningKeyBindingRequest)(nil),     // 378: xkms.v1.DeleteSigningKeyBindingRequest
-	(*DeleteSigningKeyBindingResponse)(nil),    // 379: xkms.v1.DeleteSigningKeyBindingResponse
-	(*ResolveSigningKeyRequest)(nil),           // 380: xkms.v1.ResolveSigningKeyRequest
-	(*SigningKeyResolution)(nil),               // 381: xkms.v1.SigningKeyResolution
-	(*BeginRegistrationRequest)(nil),           // 382: xkms.v1.BeginRegistrationRequest
-	(*BeginRegistrationResponse)(nil),          // 383: xkms.v1.BeginRegistrationResponse
-	(*FinishRegistrationRequest)(nil),          // 384: xkms.v1.FinishRegistrationRequest
-	(*FinishRegistrationResponse)(nil),         // 385: xkms.v1.FinishRegistrationResponse
-	(*BeginAuthenticationRequest)(nil),         // 386: xkms.v1.BeginAuthenticationRequest
-	(*BeginAuthenticationResponse)(nil),        // 387: xkms.v1.BeginAuthenticationResponse
-	(*FinishAuthenticationRequest)(nil),        // 388: xkms.v1.FinishAuthenticationRequest
-	(*FinishAuthenticationResponse)(nil),       // 389: xkms.v1.FinishAuthenticationResponse
-	(*GetInviteRequest)(nil),                   // 390: xkms.v1.GetInviteRequest
-	(*GetInviteResponse)(nil),                  // 391: xkms.v1.GetInviteResponse
-	(*BeginInviteRegistrationRequest)(nil),     // 392: xkms.v1.BeginInviteRegistrationRequest
-	(*BeginInviteRegistrationResponse)(nil),    // 393: xkms.v1.BeginInviteRegistrationResponse
-	(*FinishInviteRegistrationRequest)(nil),    // 394: xkms.v1.FinishInviteRegistrationRequest
-	(*FinishInviteRegistrationResponse)(nil),   // 395: xkms.v1.FinishInviteRegistrationResponse
-	(*ActivateInvitePIVRequest)(nil),           // 396: xkms.v1.ActivateInvitePIVRequest
-	(*ActivateInvitePIVResponse)(nil),          // 397: xkms.v1.ActivateInvitePIVResponse
-	(*SSHKeyRef)(nil),                          // 398: xkms.v1.SSHKeyRef
-	(*SSHKeyInfo)(nil),                         // 399: xkms.v1.SSHKeyInfo
-	(*SSHGenerateKeyRequest)(nil),              // 400: xkms.v1.SSHGenerateKeyRequest
-	(*SSHImportKeyRequest)(nil),                // 401: xkms.v1.SSHImportKeyRequest
-	(*SSHKeyResponse)(nil),                     // 402: xkms.v1.SSHKeyResponse
-	(*SSHListKeysRequest)(nil),                 // 403: xkms.v1.SSHListKeysRequest
-	(*SSHListKeysResponse)(nil),                // 404: xkms.v1.SSHListKeysResponse
-	(*SSHPublicKeyResponse)(nil),               // 405: xkms.v1.SSHPublicKeyResponse
-	(*SSHSignRequest)(nil),                     // 406: xkms.v1.SSHSignRequest
-	(*SSHSignResponse)(nil),                    // 407: xkms.v1.SSHSignResponse
-	(*SSHPin)(nil),                             // 408: xkms.v1.SSHPin
-	(*SSHAddKnownHostRequest)(nil),             // 409: xkms.v1.SSHAddKnownHostRequest
-	(*SSHListKnownHostsRequest)(nil),           // 410: xkms.v1.SSHListKnownHostsRequest
-	(*SSHListKnownHostsResponse)(nil),          // 411: xkms.v1.SSHListKnownHostsResponse
-	(*SSHRemoveKnownHostRequest)(nil),          // 412: xkms.v1.SSHRemoveKnownHostRequest
-	(*SSHAuthorizedEntry)(nil),                 // 413: xkms.v1.SSHAuthorizedEntry
-	(*SSHAddAuthorizedKeyRequest)(nil),         // 414: xkms.v1.SSHAddAuthorizedKeyRequest
-	(*SSHListAuthorizedKeysRequest)(nil),       // 415: xkms.v1.SSHListAuthorizedKeysRequest
-	(*SSHListAuthorizedKeysResponse)(nil),      // 416: xkms.v1.SSHListAuthorizedKeysResponse
-	(*SSHAuthorizedKeyRef)(nil),                // 417: xkms.v1.SSHAuthorizedKeyRef
-	nil,                                        // 418: xkms.v1.UpdateKeyMetadataRequest.TagsEntry
-	nil,                                        // 419: xkms.v1.BackendStatusResponse.CapabilitiesEntry
-	nil,                                        // 420: xkms.v1.KeyMetadata.TagsEntry
-	nil,                                        // 421: xkms.v1.KeyUsageStats.OperationsEntry
-	nil,                                        // 422: xkms.v1.WrapKeyResponse.MetadataEntry
-	nil,                                        // 423: xkms.v1.UnwrapKeyRequest.MetadataEntry
-	nil,                                        // 424: xkms.v1.ImportKeyRequest.MetadataEntry
-	nil,                                        // 425: xkms.v1.ExportKeyResponse.MetadataEntry
-	nil,                                        // 426: xkms.v1.SealResponse.MetadataEntry
-	nil,                                        // 427: xkms.v1.UnsealRequest.MetadataEntry
-	nil,                                        // 428: xkms.v1.FrostKeyPackage.VerificationSharesEntry
-	nil,                                        // 429: xkms.v1.TPMPolicyCondition.PcrValuesEntry
-	nil,                                        // 430: xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
-	(*timestamppb.Timestamp)(nil),              // 431: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),                      // 432: google.protobuf.Empty
+	(KeyAlgorithm)(0),                                // 0: xkms.v1.KeyAlgorithm
+	(KeyStatus)(0),                                   // 1: xkms.v1.KeyStatus
+	(KeyUsage)(0),                                    // 2: xkms.v1.KeyUsage
+	(KeyDerivationMode)(0),                           // 3: xkms.v1.KeyDerivationMode
+	(ResidentKeyOperation)(0),                        // 4: xkms.v1.ResidentKeyOperation
+	(*UserInfo)(nil),                                 // 5: xkms.v1.UserInfo
+	(*CreateUserRequest)(nil),                        // 6: xkms.v1.CreateUserRequest
+	(*InviteInfo)(nil),                               // 7: xkms.v1.InviteInfo
+	(*UserResponse)(nil),                             // 8: xkms.v1.UserResponse
+	(*ListUsersRequest)(nil),                         // 9: xkms.v1.ListUsersRequest
+	(*ListUsersResponse)(nil),                        // 10: xkms.v1.ListUsersResponse
+	(*GetUserRequest)(nil),                           // 11: xkms.v1.GetUserRequest
+	(*DeleteUserRequest)(nil),                        // 12: xkms.v1.DeleteUserRequest
+	(*DeleteUserResponse)(nil),                       // 13: xkms.v1.DeleteUserResponse
+	(*EnableUserRequest)(nil),                        // 14: xkms.v1.EnableUserRequest
+	(*DisableUserRequest)(nil),                       // 15: xkms.v1.DisableUserRequest
+	(*BindUserCertRequest)(nil),                      // 16: xkms.v1.BindUserCertRequest
+	(*ListUserCredentialsRequest)(nil),               // 17: xkms.v1.ListUserCredentialsRequest
+	(*UserCredential)(nil),                           // 18: xkms.v1.UserCredential
+	(*ListUserCredentialsResponse)(nil),              // 19: xkms.v1.ListUserCredentialsResponse
+	(*HealthRequest)(nil),                            // 20: xkms.v1.HealthRequest
+	(*HealthResponse)(nil),                           // 21: xkms.v1.HealthResponse
+	(*BackendInfo)(nil),                              // 22: xkms.v1.BackendInfo
+	(*ListBackendsRequest)(nil),                      // 23: xkms.v1.ListBackendsRequest
+	(*ListBackendsResponse)(nil),                     // 24: xkms.v1.ListBackendsResponse
+	(*GetBackendInfoRequest)(nil),                    // 25: xkms.v1.GetBackendInfoRequest
+	(*GetBackendInfoResponse)(nil),                   // 26: xkms.v1.GetBackendInfoResponse
+	(*GenerateKeyRequest)(nil),                       // 27: xkms.v1.GenerateKeyRequest
+	(*GenerateKeyResponse)(nil),                      // 28: xkms.v1.GenerateKeyResponse
+	(*KeyInfo)(nil),                                  // 29: xkms.v1.KeyInfo
+	(*ListKeysRequest)(nil),                          // 30: xkms.v1.ListKeysRequest
+	(*ListKeysResponse)(nil),                         // 31: xkms.v1.ListKeysResponse
+	(*GetKeyRequest)(nil),                            // 32: xkms.v1.GetKeyRequest
+	(*GetKeyResponse)(nil),                           // 33: xkms.v1.GetKeyResponse
+	(*SignRequest)(nil),                              // 34: xkms.v1.SignRequest
+	(*SignResponse)(nil),                             // 35: xkms.v1.SignResponse
+	(*VerifyRequest)(nil),                            // 36: xkms.v1.VerifyRequest
+	(*VerifyResponse)(nil),                           // 37: xkms.v1.VerifyResponse
+	(*DeleteKeyRequest)(nil),                         // 38: xkms.v1.DeleteKeyRequest
+	(*DeleteKeyResponse)(nil),                        // 39: xkms.v1.DeleteKeyResponse
+	(*RotateKeyRequest)(nil),                         // 40: xkms.v1.RotateKeyRequest
+	(*RotateKeyResponse)(nil),                        // 41: xkms.v1.RotateKeyResponse
+	(*OTAImageKeyRequest)(nil),                       // 42: xkms.v1.OTAImageKeyRequest
+	(*OTAImagePublicKeyResponse)(nil),                // 43: xkms.v1.OTAImagePublicKeyResponse
+	(*SignOTAImageRequest)(nil),                      // 44: xkms.v1.SignOTAImageRequest
+	(*KeyVersionInfo)(nil),                           // 45: xkms.v1.KeyVersionInfo
+	(*ListKeyVersionsRequest)(nil),                   // 46: xkms.v1.ListKeyVersionsRequest
+	(*ListKeyVersionsResponse)(nil),                  // 47: xkms.v1.ListKeyVersionsResponse
+	(*EnableKeyVersionRequest)(nil),                  // 48: xkms.v1.EnableKeyVersionRequest
+	(*EnableKeyVersionResponse)(nil),                 // 49: xkms.v1.EnableKeyVersionResponse
+	(*DisableKeyVersionRequest)(nil),                 // 50: xkms.v1.DisableKeyVersionRequest
+	(*DisableKeyVersionResponse)(nil),                // 51: xkms.v1.DisableKeyVersionResponse
+	(*EnableAllKeyVersionsRequest)(nil),              // 52: xkms.v1.EnableAllKeyVersionsRequest
+	(*EnableAllKeyVersionsResponse)(nil),             // 53: xkms.v1.EnableAllKeyVersionsResponse
+	(*DisableAllKeyVersionsRequest)(nil),             // 54: xkms.v1.DisableAllKeyVersionsRequest
+	(*DisableAllKeyVersionsResponse)(nil),            // 55: xkms.v1.DisableAllKeyVersionsResponse
+	(*RetireKeyVersionRequest)(nil),                  // 56: xkms.v1.RetireKeyVersionRequest
+	(*RetireKeyVersionResponse)(nil),                 // 57: xkms.v1.RetireKeyVersionResponse
+	(*RotateScopeKeysRequest)(nil),                   // 58: xkms.v1.RotateScopeKeysRequest
+	(*KeyRotationResult)(nil),                        // 59: xkms.v1.KeyRotationResult
+	(*RotateScopeKeysResponse)(nil),                  // 60: xkms.v1.RotateScopeKeysResponse
+	(*EncryptRequest)(nil),                           // 61: xkms.v1.EncryptRequest
+	(*EncryptResponse)(nil),                          // 62: xkms.v1.EncryptResponse
+	(*DecryptRequest)(nil),                           // 63: xkms.v1.DecryptRequest
+	(*DecryptResponse)(nil),                          // 64: xkms.v1.DecryptResponse
+	(*RewrapRequest)(nil),                            // 65: xkms.v1.RewrapRequest
+	(*RewrapResponse)(nil),                           // 66: xkms.v1.RewrapResponse
+	(*EncryptBatchItem)(nil),                         // 67: xkms.v1.EncryptBatchItem
+	(*EncryptBatchRequest)(nil),                      // 68: xkms.v1.EncryptBatchRequest
+	(*EncryptBatchResult)(nil),                       // 69: xkms.v1.EncryptBatchResult
+	(*EncryptBatchResponse)(nil),                     // 70: xkms.v1.EncryptBatchResponse
+	(*DecryptBatchItem)(nil),                         // 71: xkms.v1.DecryptBatchItem
+	(*DecryptBatchRequest)(nil),                      // 72: xkms.v1.DecryptBatchRequest
+	(*DecryptBatchResult)(nil),                       // 73: xkms.v1.DecryptBatchResult
+	(*DecryptBatchResponse)(nil),                     // 74: xkms.v1.DecryptBatchResponse
+	(*GenerateDataKeyRequest)(nil),                   // 75: xkms.v1.GenerateDataKeyRequest
+	(*GenerateDataKeyResponse)(nil),                  // 76: xkms.v1.GenerateDataKeyResponse
+	(*GenerateWrappedDataKeyResponse)(nil),           // 77: xkms.v1.GenerateWrappedDataKeyResponse
+	(*GenerateHMACRequest)(nil),                      // 78: xkms.v1.GenerateHMACRequest
+	(*GenerateHMACResponse)(nil),                     // 79: xkms.v1.GenerateHMACResponse
+	(*VerifyHMACRequest)(nil),                        // 80: xkms.v1.VerifyHMACRequest
+	(*VerifyHMACResponse)(nil),                       // 81: xkms.v1.VerifyHMACResponse
+	(*GenerateRandomRequest)(nil),                    // 82: xkms.v1.GenerateRandomRequest
+	(*GenerateRandomResponse)(nil),                   // 83: xkms.v1.GenerateRandomResponse
+	(*HashRequest)(nil),                              // 84: xkms.v1.HashRequest
+	(*HashResponse)(nil),                             // 85: xkms.v1.HashResponse
+	(*GetPublicKeyRequest)(nil),                      // 86: xkms.v1.GetPublicKeyRequest
+	(*GetPublicKeyResponse)(nil),                     // 87: xkms.v1.GetPublicKeyResponse
+	(*RevokeKeyRequest)(nil),                         // 88: xkms.v1.RevokeKeyRequest
+	(*RevokeKeyResponse)(nil),                        // 89: xkms.v1.RevokeKeyResponse
+	(*UpdateKeyStatusRequest)(nil),                   // 90: xkms.v1.UpdateKeyStatusRequest
+	(*UpdateKeyStatusResponse)(nil),                  // 91: xkms.v1.UpdateKeyStatusResponse
+	(*GetKeyMetadataRequest)(nil),                    // 92: xkms.v1.GetKeyMetadataRequest
+	(*GetKeyMetadataResponse)(nil),                   // 93: xkms.v1.GetKeyMetadataResponse
+	(*UpdateKeyMetadataRequest)(nil),                 // 94: xkms.v1.UpdateKeyMetadataRequest
+	(*UpdateKeyMetadataResponse)(nil),                // 95: xkms.v1.UpdateKeyMetadataResponse
+	(*SetKeyPolicyRequest)(nil),                      // 96: xkms.v1.SetKeyPolicyRequest
+	(*SetKeyPolicyResponse)(nil),                     // 97: xkms.v1.SetKeyPolicyResponse
+	(*GetKeyPolicyRequest)(nil),                      // 98: xkms.v1.GetKeyPolicyRequest
+	(*GetKeyPolicyResponse)(nil),                     // 99: xkms.v1.GetKeyPolicyResponse
+	(*DeleteKeyPolicyRequest)(nil),                   // 100: xkms.v1.DeleteKeyPolicyRequest
+	(*DeleteKeyPolicyResponse)(nil),                  // 101: xkms.v1.DeleteKeyPolicyResponse
+	(*SetKeyRotationPolicyRequest)(nil),              // 102: xkms.v1.SetKeyRotationPolicyRequest
+	(*SetKeyRotationPolicyResponse)(nil),             // 103: xkms.v1.SetKeyRotationPolicyResponse
+	(*GetKeyRotationPolicyRequest)(nil),              // 104: xkms.v1.GetKeyRotationPolicyRequest
+	(*GetKeyRotationPolicyResponse)(nil),             // 105: xkms.v1.GetKeyRotationPolicyResponse
+	(*DeleteKeyRotationPolicyRequest)(nil),           // 106: xkms.v1.DeleteKeyRotationPolicyRequest
+	(*DeleteKeyRotationPolicyResponse)(nil),          // 107: xkms.v1.DeleteKeyRotationPolicyResponse
+	(*GetSupportedAlgorithmsRequest)(nil),            // 108: xkms.v1.GetSupportedAlgorithmsRequest
+	(*GetSupportedAlgorithmsResponse)(nil),           // 109: xkms.v1.GetSupportedAlgorithmsResponse
+	(*BackendStatusRequest)(nil),                     // 110: xkms.v1.BackendStatusRequest
+	(*BackendStatusResponse)(nil),                    // 111: xkms.v1.BackendStatusResponse
+	(*BackendTestRequest)(nil),                       // 112: xkms.v1.BackendTestRequest
+	(*BackendTestResponse)(nil),                      // 113: xkms.v1.BackendTestResponse
+	(*SetKeySafetyRequest)(nil),                      // 114: xkms.v1.SetKeySafetyRequest
+	(*SetKeySafetyResponse)(nil),                     // 115: xkms.v1.SetKeySafetyResponse
+	(*ClearKeySafetyRequest)(nil),                    // 116: xkms.v1.ClearKeySafetyRequest
+	(*ClearKeySafetyResponse)(nil),                   // 117: xkms.v1.ClearKeySafetyResponse
+	(*SafetyCheckRequest)(nil),                       // 118: xkms.v1.SafetyCheckRequest
+	(*SafetyCheckResponse)(nil),                      // 119: xkms.v1.SafetyCheckResponse
+	(*SafetyReportRequest)(nil),                      // 120: xkms.v1.SafetyReportRequest
+	(*SafetyReportResponse)(nil),                     // 121: xkms.v1.SafetyReportResponse
+	(*KeyMetadata)(nil),                              // 122: xkms.v1.KeyMetadata
+	(*KeyUsageStats)(nil),                            // 123: xkms.v1.KeyUsageStats
+	(*KeyPolicy)(nil),                                // 124: xkms.v1.KeyPolicy
+	(*RotationPolicy)(nil),                           // 125: xkms.v1.RotationPolicy
+	(*SafetyWarning)(nil),                            // 126: xkms.v1.SafetyWarning
+	(*EncryptAsymRequest)(nil),                       // 127: xkms.v1.EncryptAsymRequest
+	(*EncryptAsymResponse)(nil),                      // 128: xkms.v1.EncryptAsymResponse
+	(*DeriveKeyRequest)(nil),                         // 129: xkms.v1.DeriveKeyRequest
+	(*DeriveKeyResponse)(nil),                        // 130: xkms.v1.DeriveKeyResponse
+	(*DeriveKeyECDHRequest)(nil),                     // 131: xkms.v1.DeriveKeyECDHRequest
+	(*DeriveKeyECDHResponse)(nil),                    // 132: xkms.v1.DeriveKeyECDHResponse
+	(*DerivedKeyHandle)(nil),                         // 133: xkms.v1.DerivedKeyHandle
+	(*TPMDerivedKeyHandle)(nil),                      // 134: xkms.v1.TPMDerivedKeyHandle
+	(*DerivedKeyTemplate)(nil),                       // 135: xkms.v1.DerivedKeyTemplate
+	(*OperationParams)(nil),                          // 136: xkms.v1.OperationParams
+	(*DeriveKeyECDHSecureRequest)(nil),               // 137: xkms.v1.DeriveKeyECDHSecureRequest
+	(*DeriveKeyECDHSecureResponse)(nil),              // 138: xkms.v1.DeriveKeyECDHSecureResponse
+	(*UseResidentKeyRequest)(nil),                    // 139: xkms.v1.UseResidentKeyRequest
+	(*UseResidentKeyResponse)(nil),                   // 140: xkms.v1.UseResidentKeyResponse
+	(*DestroyResidentKeyRequest)(nil),                // 141: xkms.v1.DestroyResidentKeyRequest
+	(*DestroyResidentKeyResponse)(nil),               // 142: xkms.v1.DestroyResidentKeyResponse
+	(*GenerateEphemeralECDHRequest)(nil),             // 143: xkms.v1.GenerateEphemeralECDHRequest
+	(*GenerateEphemeralECDHResponse)(nil),            // 144: xkms.v1.GenerateEphemeralECDHResponse
+	(*SaveCertRequest)(nil),                          // 145: xkms.v1.SaveCertRequest
+	(*SaveCertResponse)(nil),                         // 146: xkms.v1.SaveCertResponse
+	(*GetCertRequest)(nil),                           // 147: xkms.v1.GetCertRequest
+	(*GetCertResponse)(nil),                          // 148: xkms.v1.GetCertResponse
+	(*DeleteCertRequest)(nil),                        // 149: xkms.v1.DeleteCertRequest
+	(*DeleteCertResponse)(nil),                       // 150: xkms.v1.DeleteCertResponse
+	(*ListCertsRequest)(nil),                         // 151: xkms.v1.ListCertsRequest
+	(*ListCertsResponse)(nil),                        // 152: xkms.v1.ListCertsResponse
+	(*CertExistsRequest)(nil),                        // 153: xkms.v1.CertExistsRequest
+	(*CertExistsResponse)(nil),                       // 154: xkms.v1.CertExistsResponse
+	(*SaveCertChainRequest)(nil),                     // 155: xkms.v1.SaveCertChainRequest
+	(*SaveCertChainResponse)(nil),                    // 156: xkms.v1.SaveCertChainResponse
+	(*GetCertChainRequest)(nil),                      // 157: xkms.v1.GetCertChainRequest
+	(*GetCertChainResponse)(nil),                     // 158: xkms.v1.GetCertChainResponse
+	(*GetTLSCertificateRequest)(nil),                 // 159: xkms.v1.GetTLSCertificateRequest
+	(*GetTLSCertificateResponse)(nil),                // 160: xkms.v1.GetTLSCertificateResponse
+	(*GetImportParametersRequest)(nil),               // 161: xkms.v1.GetImportParametersRequest
+	(*GetImportParametersResponse)(nil),              // 162: xkms.v1.GetImportParametersResponse
+	(*WrapKeyRequest)(nil),                           // 163: xkms.v1.WrapKeyRequest
+	(*WrapKeyResponse)(nil),                          // 164: xkms.v1.WrapKeyResponse
+	(*UnwrapKeyRequest)(nil),                         // 165: xkms.v1.UnwrapKeyRequest
+	(*UnwrapKeyResponse)(nil),                        // 166: xkms.v1.UnwrapKeyResponse
+	(*WrapKeyByIDRequest)(nil),                       // 167: xkms.v1.WrapKeyByIDRequest
+	(*WrapKeyByIDResponse)(nil),                      // 168: xkms.v1.WrapKeyByIDResponse
+	(*UnwrapKeyByIDRequest)(nil),                     // 169: xkms.v1.UnwrapKeyByIDRequest
+	(*UnwrapKeyByIDResponse)(nil),                    // 170: xkms.v1.UnwrapKeyByIDResponse
+	(*ImportKeyRequest)(nil),                         // 171: xkms.v1.ImportKeyRequest
+	(*ImportKeyResponse)(nil),                        // 172: xkms.v1.ImportKeyResponse
+	(*ExportKeyRequest)(nil),                         // 173: xkms.v1.ExportKeyRequest
+	(*ExportKeyResponse)(nil),                        // 174: xkms.v1.ExportKeyResponse
+	(*ExportKeyMaterialRequest)(nil),                 // 175: xkms.v1.ExportKeyMaterialRequest
+	(*ExportKeyMaterialResponse)(nil),                // 176: xkms.v1.ExportKeyMaterialResponse
+	(*CopyKeyRequest)(nil),                           // 177: xkms.v1.CopyKeyRequest
+	(*CopyKeyResponse)(nil),                          // 178: xkms.v1.CopyKeyResponse
+	(*SealRequest)(nil),                              // 179: xkms.v1.SealRequest
+	(*SealResponse)(nil),                             // 180: xkms.v1.SealResponse
+	(*UnsealRequest)(nil),                            // 181: xkms.v1.UnsealRequest
+	(*UnsealResponse)(nil),                           // 182: xkms.v1.UnsealResponse
+	(*CanSealRequest)(nil),                           // 183: xkms.v1.CanSealRequest
+	(*CanSealResponse)(nil),                          // 184: xkms.v1.CanSealResponse
+	(*AttestKeyRequest)(nil),                         // 185: xkms.v1.AttestKeyRequest
+	(*AttestKeyResponse)(nil),                        // 186: xkms.v1.AttestKeyResponse
+	(*FrostKeyInfo)(nil),                             // 187: xkms.v1.FrostKeyInfo
+	(*FrostKeyPackage)(nil),                          // 188: xkms.v1.FrostKeyPackage
+	(*FrostCommitment)(nil),                          // 189: xkms.v1.FrostCommitment
+	(*FrostSignatureShare)(nil),                      // 190: xkms.v1.FrostSignatureShare
+	(*FrostGenerateKeyRequest)(nil),                  // 191: xkms.v1.FrostGenerateKeyRequest
+	(*FrostGenerateKeyResponse)(nil),                 // 192: xkms.v1.FrostGenerateKeyResponse
+	(*FrostImportKeyRequest)(nil),                    // 193: xkms.v1.FrostImportKeyRequest
+	(*FrostImportKeyResponse)(nil),                   // 194: xkms.v1.FrostImportKeyResponse
+	(*FrostListKeysRequest)(nil),                     // 195: xkms.v1.FrostListKeysRequest
+	(*FrostListKeysResponse)(nil),                    // 196: xkms.v1.FrostListKeysResponse
+	(*FrostGetKeyRequest)(nil),                       // 197: xkms.v1.FrostGetKeyRequest
+	(*FrostGetKeyResponse)(nil),                      // 198: xkms.v1.FrostGetKeyResponse
+	(*FrostDeleteKeyRequest)(nil),                    // 199: xkms.v1.FrostDeleteKeyRequest
+	(*FrostDeleteKeyResponse)(nil),                   // 200: xkms.v1.FrostDeleteKeyResponse
+	(*FrostGenerateNoncesRequest)(nil),               // 201: xkms.v1.FrostGenerateNoncesRequest
+	(*FrostGenerateNoncesResponse)(nil),              // 202: xkms.v1.FrostGenerateNoncesResponse
+	(*FrostSignRoundRequest)(nil),                    // 203: xkms.v1.FrostSignRoundRequest
+	(*FrostSignRoundResponse)(nil),                   // 204: xkms.v1.FrostSignRoundResponse
+	(*FrostAggregateRequest)(nil),                    // 205: xkms.v1.FrostAggregateRequest
+	(*FrostAggregateResponse)(nil),                   // 206: xkms.v1.FrostAggregateResponse
+	(*FrostVerifyRequest)(nil),                       // 207: xkms.v1.FrostVerifyRequest
+	(*FrostVerifyResponse)(nil),                      // 208: xkms.v1.FrostVerifyResponse
+	(*GetCABundleRequest)(nil),                       // 209: xkms.v1.GetCABundleRequest
+	(*GetCABundleResponse)(nil),                      // 210: xkms.v1.GetCABundleResponse
+	(*GetCACertificateRequest)(nil),                  // 211: xkms.v1.GetCACertificateRequest
+	(*GetCACertificateResponse)(nil),                 // 212: xkms.v1.GetCACertificateResponse
+	(*SignCSRRequest)(nil),                           // 213: xkms.v1.SignCSRRequest
+	(*SignCSRResponse)(nil),                          // 214: xkms.v1.SignCSRResponse
+	(*IssueCertificateRequest)(nil),                  // 215: xkms.v1.IssueCertificateRequest
+	(*IssueCertificateResponse)(nil),                 // 216: xkms.v1.IssueCertificateResponse
+	(*RevokeCertificateRequest)(nil),                 // 217: xkms.v1.RevokeCertificateRequest
+	(*RevokeCertificateResponse)(nil),                // 218: xkms.v1.RevokeCertificateResponse
+	(*GenerateCRLRequest)(nil),                       // 219: xkms.v1.GenerateCRLRequest
+	(*GenerateCRLResponse)(nil),                      // 220: xkms.v1.GenerateCRLResponse
+	(*IsRevokedRequest)(nil),                         // 221: xkms.v1.IsRevokedRequest
+	(*IsRevokedResponse)(nil),                        // 222: xkms.v1.IsRevokedResponse
+	(*IssueEKCertificateRequest)(nil),                // 223: xkms.v1.IssueEKCertificateRequest
+	(*IssueEKCertificateResponse)(nil),               // 224: xkms.v1.IssueEKCertificateResponse
+	(*IssueAKCertificateRequest)(nil),                // 225: xkms.v1.IssueAKCertificateRequest
+	(*IssueAKCertificateResponse)(nil),               // 226: xkms.v1.IssueAKCertificateResponse
+	(*SignTCGCSRRequest)(nil),                        // 227: xkms.v1.SignTCGCSRRequest
+	(*SignTCGCSRResponse)(nil),                       // 228: xkms.v1.SignTCGCSRResponse
+	(*EnrollDeviceRequest)(nil),                      // 229: xkms.v1.EnrollDeviceRequest
+	(*EnrollDeviceResponse)(nil),                     // 230: xkms.v1.EnrollDeviceResponse
+	(*IssueLAKCertificateRequest)(nil),               // 231: xkms.v1.IssueLAKCertificateRequest
+	(*IssueLAKCertificateResponse)(nil),              // 232: xkms.v1.IssueLAKCertificateResponse
+	(*BootstrapListenerKeysResponse)(nil),            // 233: xkms.v1.BootstrapListenerKeysResponse
+	(*SetSOPINRequest)(nil),                          // 234: xkms.v1.SetSOPINRequest
+	(*SetUserPINRequest)(nil),                        // 235: xkms.v1.SetUserPINRequest
+	(*ChangeSOPINRequest)(nil),                       // 236: xkms.v1.ChangeSOPINRequest
+	(*ChangeUserPINRequest)(nil),                     // 237: xkms.v1.ChangeUserPINRequest
+	(*VerifySOPINRequest)(nil),                       // 238: xkms.v1.VerifySOPINRequest
+	(*VerifyUserPINRequest)(nil),                     // 239: xkms.v1.VerifyUserPINRequest
+	(*LockoutStatusResponse)(nil),                    // 240: xkms.v1.LockoutStatusResponse
+	(*ResetLockoutRequest)(nil),                      // 241: xkms.v1.ResetLockoutRequest
+	(*PIVSlotStatus)(nil),                            // 242: xkms.v1.PIVSlotStatus
+	(*ListPIVSlotsRequest)(nil),                      // 243: xkms.v1.ListPIVSlotsRequest
+	(*ListPIVSlotsResponse)(nil),                     // 244: xkms.v1.ListPIVSlotsResponse
+	(*GetPIVCertificateRequest)(nil),                 // 245: xkms.v1.GetPIVCertificateRequest
+	(*GetPIVCertificateResponse)(nil),                // 246: xkms.v1.GetPIVCertificateResponse
+	(*StorePIVCertificateRequest)(nil),               // 247: xkms.v1.StorePIVCertificateRequest
+	(*DeletePIVCertificateRequest)(nil),              // 248: xkms.v1.DeletePIVCertificateRequest
+	(*GeneratePIVKeyRequest)(nil),                    // 249: xkms.v1.GeneratePIVKeyRequest
+	(*GeneratePIVKeyResponse)(nil),                   // 250: xkms.v1.GeneratePIVKeyResponse
+	(*GeneratePIVCSRRequest)(nil),                    // 251: xkms.v1.GeneratePIVCSRRequest
+	(*GeneratePIVCSRResponse)(nil),                   // 252: xkms.v1.GeneratePIVCSRResponse
+	(*AlgorithmsRequest)(nil),                        // 253: xkms.v1.AlgorithmsRequest
+	(*AlgorithmInfo)(nil),                            // 254: xkms.v1.AlgorithmInfo
+	(*AlgorithmsResponse)(nil),                       // 255: xkms.v1.AlgorithmsResponse
+	(*TenantInfo)(nil),                               // 256: xkms.v1.TenantInfo
+	(*TenantQuotas)(nil),                             // 257: xkms.v1.TenantQuotas
+	(*TenantEntitlements)(nil),                       // 258: xkms.v1.TenantEntitlements
+	(*UpdateTenantEntitlementsRequest)(nil),          // 259: xkms.v1.UpdateTenantEntitlementsRequest
+	(*UpdateTenantEntitlementsResponse)(nil),         // 260: xkms.v1.UpdateTenantEntitlementsResponse
+	(*UpdateTenantQuotasRequest)(nil),                // 261: xkms.v1.UpdateTenantQuotasRequest
+	(*UpdateTenantQuotasResponse)(nil),               // 262: xkms.v1.UpdateTenantQuotasResponse
+	(*CreateTenantRequest)(nil),                      // 263: xkms.v1.CreateTenantRequest
+	(*CreateTenantResponse)(nil),                     // 264: xkms.v1.CreateTenantResponse
+	(*GetTenantRequest)(nil),                         // 265: xkms.v1.GetTenantRequest
+	(*GetTenantResponse)(nil),                        // 266: xkms.v1.GetTenantResponse
+	(*ListTenantsRequest)(nil),                       // 267: xkms.v1.ListTenantsRequest
+	(*ListTenantsResponse)(nil),                      // 268: xkms.v1.ListTenantsResponse
+	(*DeleteTenantRequest)(nil),                      // 269: xkms.v1.DeleteTenantRequest
+	(*PasswordEntry)(nil),                            // 270: xkms.v1.PasswordEntry
+	(*PasswordAddRequest)(nil),                       // 271: xkms.v1.PasswordAddRequest
+	(*PasswordAddResponse)(nil),                      // 272: xkms.v1.PasswordAddResponse
+	(*PasswordGetRequest)(nil),                       // 273: xkms.v1.PasswordGetRequest
+	(*PasswordGetResponse)(nil),                      // 274: xkms.v1.PasswordGetResponse
+	(*PasswordListRequest)(nil),                      // 275: xkms.v1.PasswordListRequest
+	(*PasswordListResponse)(nil),                     // 276: xkms.v1.PasswordListResponse
+	(*PasswordUpdateRequest)(nil),                    // 277: xkms.v1.PasswordUpdateRequest
+	(*PasswordUpdateResponse)(nil),                   // 278: xkms.v1.PasswordUpdateResponse
+	(*PasswordDeleteRequest)(nil),                    // 279: xkms.v1.PasswordDeleteRequest
+	(*PasswordDeleteResponse)(nil),                   // 280: xkms.v1.PasswordDeleteResponse
+	(*PKCS11StatePutRequest)(nil),                    // 281: xkms.v1.PKCS11StatePutRequest
+	(*PKCS11StatePutResponse)(nil),                   // 282: xkms.v1.PKCS11StatePutResponse
+	(*PKCS11StatePutIfAbsentRequest)(nil),            // 283: xkms.v1.PKCS11StatePutIfAbsentRequest
+	(*PKCS11StatePutIfAbsentResponse)(nil),           // 284: xkms.v1.PKCS11StatePutIfAbsentResponse
+	(*PKCS11StateCASRequest)(nil),                    // 285: xkms.v1.PKCS11StateCASRequest
+	(*PKCS11StateCASResponse)(nil),                   // 286: xkms.v1.PKCS11StateCASResponse
+	(*PKCS11StateCADRequest)(nil),                    // 287: xkms.v1.PKCS11StateCADRequest
+	(*PKCS11StateCADResponse)(nil),                   // 288: xkms.v1.PKCS11StateCADResponse
+	(*PKCS11StateGetRequest)(nil),                    // 289: xkms.v1.PKCS11StateGetRequest
+	(*PKCS11StateGetResponse)(nil),                   // 290: xkms.v1.PKCS11StateGetResponse
+	(*PKCS11StateDeleteRequest)(nil),                 // 291: xkms.v1.PKCS11StateDeleteRequest
+	(*PKCS11StateDeleteResponse)(nil),                // 292: xkms.v1.PKCS11StateDeleteResponse
+	(*PKCS11StateListRequest)(nil),                   // 293: xkms.v1.PKCS11StateListRequest
+	(*PKCS11StateListResponse)(nil),                  // 294: xkms.v1.PKCS11StateListResponse
+	(*SealStorePutRequest)(nil),                      // 295: xkms.v1.SealStorePutRequest
+	(*SealStorePutResponse)(nil),                     // 296: xkms.v1.SealStorePutResponse
+	(*SealStoreGetRequest)(nil),                      // 297: xkms.v1.SealStoreGetRequest
+	(*SealStoreGetResponse)(nil),                     // 298: xkms.v1.SealStoreGetResponse
+	(*SealStoreDeleteRequest)(nil),                   // 299: xkms.v1.SealStoreDeleteRequest
+	(*SealStoreDeleteResponse)(nil),                  // 300: xkms.v1.SealStoreDeleteResponse
+	(*SealStoreListRequest)(nil),                     // 301: xkms.v1.SealStoreListRequest
+	(*SealStoreListResponse)(nil),                    // 302: xkms.v1.SealStoreListResponse
+	(*SealStoreResealRequest)(nil),                   // 303: xkms.v1.SealStoreResealRequest
+	(*SealStoreResealResponse)(nil),                  // 304: xkms.v1.SealStoreResealResponse
+	(*SealStoreStatusRequest)(nil),                   // 305: xkms.v1.SealStoreStatusRequest
+	(*SealStoreStatusResponse)(nil),                  // 306: xkms.v1.SealStoreStatusResponse
+	(*PasswordVaultCredential)(nil),                  // 307: xkms.v1.PasswordVaultCredential
+	(*PasswordVaultKeyRef)(nil),                      // 308: xkms.v1.PasswordVaultKeyRef
+	(*PasswordStoreUnlockRequest)(nil),               // 309: xkms.v1.PasswordStoreUnlockRequest
+	(*PasswordVaultFactor)(nil),                      // 310: xkms.v1.PasswordVaultFactor
+	(*PasswordVaultStatusRequest)(nil),               // 311: xkms.v1.PasswordVaultStatusRequest
+	(*PasswordVaultStatusResponse)(nil),              // 312: xkms.v1.PasswordVaultStatusResponse
+	(*PasswordVaultEnrollRequest)(nil),               // 313: xkms.v1.PasswordVaultEnrollRequest
+	(*PasswordVaultEnrollResponse)(nil),              // 314: xkms.v1.PasswordVaultEnrollResponse
+	(*PasswordVaultRotateRequest)(nil),               // 315: xkms.v1.PasswordVaultRotateRequest
+	(*PasswordVaultRemoveFactorRequest)(nil),         // 316: xkms.v1.PasswordVaultRemoveFactorRequest
+	(*PasswordVaultRemoveFactorResponse)(nil),        // 317: xkms.v1.PasswordVaultRemoveFactorResponse
+	(*PasswordVaultRecoverRequest)(nil),              // 318: xkms.v1.PasswordVaultRecoverRequest
+	(*PasswordStoreLockRequest)(nil),                 // 319: xkms.v1.PasswordStoreLockRequest
+	(*PasswordStoreStatusRequest)(nil),               // 320: xkms.v1.PasswordStoreStatusRequest
+	(*PasswordStoreStatusResponse)(nil),              // 321: xkms.v1.PasswordStoreStatusResponse
+	(*PasswordGenerateRequest)(nil),                  // 322: xkms.v1.PasswordGenerateRequest
+	(*PasswordGenerateResponse)(nil),                 // 323: xkms.v1.PasswordGenerateResponse
+	(*PasswordStoreSetAccessModeRequest)(nil),        // 324: xkms.v1.PasswordStoreSetAccessModeRequest
+	(*PasswordStoreSetAccessModeResponse)(nil),       // 325: xkms.v1.PasswordStoreSetAccessModeResponse
+	(*TPMPolicyCondition)(nil),                       // 326: xkms.v1.TPMPolicyCondition
+	(*TPMPolicyBranch)(nil),                          // 327: xkms.v1.TPMPolicyBranch
+	(*TPMPolicyReference)(nil),                       // 328: xkms.v1.TPMPolicyReference
+	(*TPMPolicy)(nil),                                // 329: xkms.v1.TPMPolicy
+	(*TPMPolicyCreateRequest)(nil),                   // 330: xkms.v1.TPMPolicyCreateRequest
+	(*TPMPolicyDescriptionRequest)(nil),              // 331: xkms.v1.TPMPolicyDescriptionRequest
+	(*TPMPolicyRequest)(nil),                         // 332: xkms.v1.TPMPolicyRequest
+	(*TPMPolicyUpdateRequest)(nil),                   // 333: xkms.v1.TPMPolicyUpdateRequest
+	(*TPMPolicyListRequest)(nil),                     // 334: xkms.v1.TPMPolicyListRequest
+	(*TPMPolicyListResponse)(nil),                    // 335: xkms.v1.TPMPolicyListResponse
+	(*TPMPolicyDeleteRequest)(nil),                   // 336: xkms.v1.TPMPolicyDeleteRequest
+	(*TPMPolicyDeleteResponse)(nil),                  // 337: xkms.v1.TPMPolicyDeleteResponse
+	(*TrustRoot)(nil),                                // 338: xkms.v1.TrustRoot
+	(*TrustRootListRequest)(nil),                     // 339: xkms.v1.TrustRootListRequest
+	(*TrustRootListResponse)(nil),                    // 340: xkms.v1.TrustRootListResponse
+	(*TrustRootRequest)(nil),                         // 341: xkms.v1.TrustRootRequest
+	(*TrustRootImportRequest)(nil),                   // 342: xkms.v1.TrustRootImportRequest
+	(*TrustRootImportResponse)(nil),                  // 343: xkms.v1.TrustRootImportResponse
+	(*TrustRootRemoveResponse)(nil),                  // 344: xkms.v1.TrustRootRemoveResponse
+	(*TPMPolicyBranchVerification)(nil),              // 345: xkms.v1.TPMPolicyBranchVerification
+	(*TPMPolicyVerifyResponse)(nil),                  // 346: xkms.v1.TPMPolicyVerifyResponse
+	(*TPMPolicyObjectsResponse)(nil),                 // 347: xkms.v1.TPMPolicyObjectsResponse
+	(*TPMPolicyAutoUnsealRequest)(nil),               // 348: xkms.v1.TPMPolicyAutoUnsealRequest
+	(*TPMObjectPolicyRequest)(nil),                   // 349: xkms.v1.TPMObjectPolicyRequest
+	(*TPMObjectPolicyResponse)(nil),                  // 350: xkms.v1.TPMObjectPolicyResponse
+	(*TPMAuthorityRotateRequest)(nil),                // 351: xkms.v1.TPMAuthorityRotateRequest
+	(*TPMAuthorityRotateResponse)(nil),               // 352: xkms.v1.TPMAuthorityRotateResponse
+	(*TenantTPMModeRequest)(nil),                     // 353: xkms.v1.TenantTPMModeRequest
+	(*TenantTPMModeResponse)(nil),                    // 354: xkms.v1.TenantTPMModeResponse
+	(*SetTenantTPMModeRequest)(nil),                  // 355: xkms.v1.SetTenantTPMModeRequest
+	(*TenantVTPMRequest)(nil),                        // 356: xkms.v1.TenantVTPMRequest
+	(*TenantVTPMStatusResponse)(nil),                 // 357: xkms.v1.TenantVTPMStatusResponse
+	(*OIDCCredentialRef)(nil),                        // 358: xkms.v1.OIDCCredentialRef
+	(*OIDCCredentialConfig)(nil),                     // 359: xkms.v1.OIDCCredentialConfig
+	(*OIDCCredentialTokens)(nil),                     // 360: xkms.v1.OIDCCredentialTokens
+	(*OIDCCredentialCreateRequest)(nil),              // 361: xkms.v1.OIDCCredentialCreateRequest
+	(*OIDCCredentialImportRequest)(nil),              // 362: xkms.v1.OIDCCredentialImportRequest
+	(*OIDCCredentialListRequest)(nil),                // 363: xkms.v1.OIDCCredentialListRequest
+	(*OIDCCredentialListResponse)(nil),               // 364: xkms.v1.OIDCCredentialListResponse
+	(*OIDCCredentialDeleteResponse)(nil),             // 365: xkms.v1.OIDCCredentialDeleteResponse
+	(*OIDCDeviceLogin)(nil),                          // 366: xkms.v1.OIDCDeviceLogin
+	(*OIDCCredential)(nil),                           // 367: xkms.v1.OIDCCredential
+	(*OIDCAccessToken)(nil),                          // 368: xkms.v1.OIDCAccessToken
+	(*PeerAttestationChallengeRequest)(nil),          // 369: xkms.v1.PeerAttestationChallengeRequest
+	(*PeerAttestationChallengeResponse)(nil),         // 370: xkms.v1.PeerAttestationChallengeResponse
+	(*SubmitPeerAttestationRequest)(nil),             // 371: xkms.v1.SubmitPeerAttestationRequest
+	(*SubmitPeerAttestationResponse)(nil),            // 372: xkms.v1.SubmitPeerAttestationResponse
+	(*SigningKeyBinding)(nil),                        // 373: xkms.v1.SigningKeyBinding
+	(*SetSigningKeyBindingRequest)(nil),              // 374: xkms.v1.SetSigningKeyBindingRequest
+	(*GetSigningKeyBindingRequest)(nil),              // 375: xkms.v1.GetSigningKeyBindingRequest
+	(*ListSigningKeyBindingsRequest)(nil),            // 376: xkms.v1.ListSigningKeyBindingsRequest
+	(*ListSigningKeyBindingsResponse)(nil),           // 377: xkms.v1.ListSigningKeyBindingsResponse
+	(*DeleteSigningKeyBindingRequest)(nil),           // 378: xkms.v1.DeleteSigningKeyBindingRequest
+	(*DeleteSigningKeyBindingResponse)(nil),          // 379: xkms.v1.DeleteSigningKeyBindingResponse
+	(*ResolveSigningKeyRequest)(nil),                 // 380: xkms.v1.ResolveSigningKeyRequest
+	(*SigningKeyResolution)(nil),                     // 381: xkms.v1.SigningKeyResolution
+	(*AttestationEndorsement)(nil),                   // 382: xkms.v1.AttestationEndorsement
+	(*PutAttestationEndorsementRequest)(nil),         // 383: xkms.v1.PutAttestationEndorsementRequest
+	(*ListAttestationEndorsementsRequest)(nil),       // 384: xkms.v1.ListAttestationEndorsementsRequest
+	(*ListAttestationEndorsementsResponse)(nil),      // 385: xkms.v1.ListAttestationEndorsementsResponse
+	(*DeleteAttestationEndorsementRequest)(nil),      // 386: xkms.v1.DeleteAttestationEndorsementRequest
+	(*DeleteAttestationEndorsementResponse)(nil),     // 387: xkms.v1.DeleteAttestationEndorsementResponse
+	(*AttestationReferenceValues)(nil),               // 388: xkms.v1.AttestationReferenceValues
+	(*PutAttestationReferenceValuesRequest)(nil),     // 389: xkms.v1.PutAttestationReferenceValuesRequest
+	(*GetAttestationReferenceValuesRequest)(nil),     // 390: xkms.v1.GetAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesRequest)(nil),    // 391: xkms.v1.ListAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesResponse)(nil),   // 392: xkms.v1.ListAttestationReferenceValuesResponse
+	(*DeleteAttestationReferenceValuesRequest)(nil),  // 393: xkms.v1.DeleteAttestationReferenceValuesRequest
+	(*DeleteAttestationReferenceValuesResponse)(nil), // 394: xkms.v1.DeleteAttestationReferenceValuesResponse
+	(*AppraiseAttestationQuoteRequest)(nil),          // 395: xkms.v1.AppraiseAttestationQuoteRequest
+	(*AttestationAppraisalCheck)(nil),                // 396: xkms.v1.AttestationAppraisalCheck
+	(*AttestationResult)(nil),                        // 397: xkms.v1.AttestationResult
+	(*BeginRegistrationRequest)(nil),                 // 398: xkms.v1.BeginRegistrationRequest
+	(*BeginRegistrationResponse)(nil),                // 399: xkms.v1.BeginRegistrationResponse
+	(*FinishRegistrationRequest)(nil),                // 400: xkms.v1.FinishRegistrationRequest
+	(*FinishRegistrationResponse)(nil),               // 401: xkms.v1.FinishRegistrationResponse
+	(*BeginAuthenticationRequest)(nil),               // 402: xkms.v1.BeginAuthenticationRequest
+	(*BeginAuthenticationResponse)(nil),              // 403: xkms.v1.BeginAuthenticationResponse
+	(*FinishAuthenticationRequest)(nil),              // 404: xkms.v1.FinishAuthenticationRequest
+	(*FinishAuthenticationResponse)(nil),             // 405: xkms.v1.FinishAuthenticationResponse
+	(*GetInviteRequest)(nil),                         // 406: xkms.v1.GetInviteRequest
+	(*GetInviteResponse)(nil),                        // 407: xkms.v1.GetInviteResponse
+	(*BeginInviteRegistrationRequest)(nil),           // 408: xkms.v1.BeginInviteRegistrationRequest
+	(*BeginInviteRegistrationResponse)(nil),          // 409: xkms.v1.BeginInviteRegistrationResponse
+	(*FinishInviteRegistrationRequest)(nil),          // 410: xkms.v1.FinishInviteRegistrationRequest
+	(*FinishInviteRegistrationResponse)(nil),         // 411: xkms.v1.FinishInviteRegistrationResponse
+	(*ActivateInvitePIVRequest)(nil),                 // 412: xkms.v1.ActivateInvitePIVRequest
+	(*ActivateInvitePIVResponse)(nil),                // 413: xkms.v1.ActivateInvitePIVResponse
+	(*SSHKeyRef)(nil),                                // 414: xkms.v1.SSHKeyRef
+	(*SSHKeyInfo)(nil),                               // 415: xkms.v1.SSHKeyInfo
+	(*SSHGenerateKeyRequest)(nil),                    // 416: xkms.v1.SSHGenerateKeyRequest
+	(*SSHImportKeyRequest)(nil),                      // 417: xkms.v1.SSHImportKeyRequest
+	(*SSHKeyResponse)(nil),                           // 418: xkms.v1.SSHKeyResponse
+	(*SSHListKeysRequest)(nil),                       // 419: xkms.v1.SSHListKeysRequest
+	(*SSHListKeysResponse)(nil),                      // 420: xkms.v1.SSHListKeysResponse
+	(*SSHPublicKeyResponse)(nil),                     // 421: xkms.v1.SSHPublicKeyResponse
+	(*SSHSignRequest)(nil),                           // 422: xkms.v1.SSHSignRequest
+	(*SSHSignResponse)(nil),                          // 423: xkms.v1.SSHSignResponse
+	(*SSHPin)(nil),                                   // 424: xkms.v1.SSHPin
+	(*SSHAddKnownHostRequest)(nil),                   // 425: xkms.v1.SSHAddKnownHostRequest
+	(*SSHListKnownHostsRequest)(nil),                 // 426: xkms.v1.SSHListKnownHostsRequest
+	(*SSHListKnownHostsResponse)(nil),                // 427: xkms.v1.SSHListKnownHostsResponse
+	(*SSHRemoveKnownHostRequest)(nil),                // 428: xkms.v1.SSHRemoveKnownHostRequest
+	(*SSHAuthorizedEntry)(nil),                       // 429: xkms.v1.SSHAuthorizedEntry
+	(*SSHAddAuthorizedKeyRequest)(nil),               // 430: xkms.v1.SSHAddAuthorizedKeyRequest
+	(*SSHListAuthorizedKeysRequest)(nil),             // 431: xkms.v1.SSHListAuthorizedKeysRequest
+	(*SSHListAuthorizedKeysResponse)(nil),            // 432: xkms.v1.SSHListAuthorizedKeysResponse
+	(*SSHAuthorizedKeyRef)(nil),                      // 433: xkms.v1.SSHAuthorizedKeyRef
+	nil,                                              // 434: xkms.v1.UpdateKeyMetadataRequest.TagsEntry
+	nil,                                              // 435: xkms.v1.BackendStatusResponse.CapabilitiesEntry
+	nil,                                              // 436: xkms.v1.KeyMetadata.TagsEntry
+	nil,                                              // 437: xkms.v1.KeyUsageStats.OperationsEntry
+	nil,                                              // 438: xkms.v1.WrapKeyResponse.MetadataEntry
+	nil,                                              // 439: xkms.v1.UnwrapKeyRequest.MetadataEntry
+	nil,                                              // 440: xkms.v1.ImportKeyRequest.MetadataEntry
+	nil,                                              // 441: xkms.v1.ExportKeyResponse.MetadataEntry
+	nil,                                              // 442: xkms.v1.SealResponse.MetadataEntry
+	nil,                                              // 443: xkms.v1.UnsealRequest.MetadataEntry
+	nil,                                              // 444: xkms.v1.FrostKeyPackage.VerificationSharesEntry
+	nil,                                              // 445: xkms.v1.TPMPolicyCondition.PcrValuesEntry
+	nil,                                              // 446: xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
+	nil,                                              // 447: xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
+	(*timestamppb.Timestamp)(nil),                    // 448: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                            // 449: google.protobuf.Empty
 }
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
-	431, // 0: xkms.v1.InviteInfo.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 0: xkms.v1.InviteInfo.expires_at:type_name -> google.protobuf.Timestamp
 	5,   // 1: xkms.v1.UserResponse.user:type_name -> xkms.v1.UserInfo
 	7,   // 2: xkms.v1.UserResponse.invite:type_name -> xkms.v1.InviteInfo
 	5,   // 3: xkms.v1.ListUsersResponse.users:type_name -> xkms.v1.UserInfo
 	18,  // 4: xkms.v1.ListUserCredentialsResponse.credentials:type_name -> xkms.v1.UserCredential
 	22,  // 5: xkms.v1.ListBackendsResponse.backends:type_name -> xkms.v1.BackendInfo
 	22,  // 6: xkms.v1.GetBackendInfoResponse.backend:type_name -> xkms.v1.BackendInfo
-	431, // 7: xkms.v1.GenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
-	431, // 8: xkms.v1.KeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	448, // 7: xkms.v1.GenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
+	448, // 8: xkms.v1.KeyInfo.created_at:type_name -> google.protobuf.Timestamp
 	29,  // 9: xkms.v1.ListKeysResponse.keys:type_name -> xkms.v1.KeyInfo
 	29,  // 10: xkms.v1.GetKeyResponse.key:type_name -> xkms.v1.KeyInfo
-	431, // 11: xkms.v1.RotateKeyResponse.rotated_at:type_name -> google.protobuf.Timestamp
+	448, // 11: xkms.v1.RotateKeyResponse.rotated_at:type_name -> google.protobuf.Timestamp
 	45,  // 12: xkms.v1.ListKeyVersionsResponse.versions:type_name -> xkms.v1.KeyVersionInfo
 	59,  // 13: xkms.v1.RotateScopeKeysResponse.results:type_name -> xkms.v1.KeyRotationResult
 	63,  // 14: xkms.v1.RewrapRequest.source:type_name -> xkms.v1.DecryptRequest
@@ -30139,23 +31243,23 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	1,   // 25: xkms.v1.UpdateKeyStatusRequest.status:type_name -> xkms.v1.KeyStatus
 	1,   // 26: xkms.v1.UpdateKeyStatusResponse.status:type_name -> xkms.v1.KeyStatus
 	122, // 27: xkms.v1.GetKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
-	418, // 28: xkms.v1.UpdateKeyMetadataRequest.tags:type_name -> xkms.v1.UpdateKeyMetadataRequest.TagsEntry
+	434, // 28: xkms.v1.UpdateKeyMetadataRequest.tags:type_name -> xkms.v1.UpdateKeyMetadataRequest.TagsEntry
 	122, // 29: xkms.v1.UpdateKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
 	124, // 30: xkms.v1.SetKeyPolicyRequest.policy:type_name -> xkms.v1.KeyPolicy
 	124, // 31: xkms.v1.GetKeyPolicyResponse.policy:type_name -> xkms.v1.KeyPolicy
 	125, // 32: xkms.v1.SetKeyRotationPolicyRequest.policy:type_name -> xkms.v1.RotationPolicy
 	125, // 33: xkms.v1.SetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
 	125, // 34: xkms.v1.GetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
-	419, // 35: xkms.v1.BackendStatusResponse.capabilities:type_name -> xkms.v1.BackendStatusResponse.CapabilitiesEntry
+	435, // 35: xkms.v1.BackendStatusResponse.capabilities:type_name -> xkms.v1.BackendStatusResponse.CapabilitiesEntry
 	126, // 36: xkms.v1.SafetyCheckResponse.warnings:type_name -> xkms.v1.SafetyWarning
 	126, // 37: xkms.v1.SafetyReportResponse.all_items:type_name -> xkms.v1.SafetyWarning
 	0,   // 38: xkms.v1.KeyMetadata.algorithm:type_name -> xkms.v1.KeyAlgorithm
 	1,   // 39: xkms.v1.KeyMetadata.status:type_name -> xkms.v1.KeyStatus
 	2,   // 40: xkms.v1.KeyMetadata.usage:type_name -> xkms.v1.KeyUsage
 	125, // 41: xkms.v1.KeyMetadata.rotation_policy:type_name -> xkms.v1.RotationPolicy
-	420, // 42: xkms.v1.KeyMetadata.tags:type_name -> xkms.v1.KeyMetadata.TagsEntry
+	436, // 42: xkms.v1.KeyMetadata.tags:type_name -> xkms.v1.KeyMetadata.TagsEntry
 	123, // 43: xkms.v1.KeyMetadata.usage_stats:type_name -> xkms.v1.KeyUsageStats
-	421, // 44: xkms.v1.KeyUsageStats.operations:type_name -> xkms.v1.KeyUsageStats.OperationsEntry
+	437, // 44: xkms.v1.KeyUsageStats.operations:type_name -> xkms.v1.KeyUsageStats.OperationsEntry
 	2,   // 45: xkms.v1.KeyPolicy.allowed_operations:type_name -> xkms.v1.KeyUsage
 	134, // 46: xkms.v1.DerivedKeyHandle.tpm_handle:type_name -> xkms.v1.TPMDerivedKeyHandle
 	3,   // 47: xkms.v1.DeriveKeyECDHSecureRequest.derivation_mode:type_name -> xkms.v1.KeyDerivationMode
@@ -30169,17 +31273,17 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	3,   // 55: xkms.v1.GenerateEphemeralECDHRequest.derivation_mode:type_name -> xkms.v1.KeyDerivationMode
 	3,   // 56: xkms.v1.GenerateEphemeralECDHResponse.mode:type_name -> xkms.v1.KeyDerivationMode
 	133, // 57: xkms.v1.GenerateEphemeralECDHResponse.handle:type_name -> xkms.v1.DerivedKeyHandle
-	431, // 58: xkms.v1.GetImportParametersResponse.expires_at:type_name -> google.protobuf.Timestamp
-	422, // 59: xkms.v1.WrapKeyResponse.metadata:type_name -> xkms.v1.WrapKeyResponse.MetadataEntry
-	423, // 60: xkms.v1.UnwrapKeyRequest.metadata:type_name -> xkms.v1.UnwrapKeyRequest.MetadataEntry
-	424, // 61: xkms.v1.ImportKeyRequest.metadata:type_name -> xkms.v1.ImportKeyRequest.MetadataEntry
-	425, // 62: xkms.v1.ExportKeyResponse.metadata:type_name -> xkms.v1.ExportKeyResponse.MetadataEntry
-	426, // 63: xkms.v1.SealResponse.metadata:type_name -> xkms.v1.SealResponse.MetadataEntry
-	427, // 64: xkms.v1.UnsealRequest.metadata:type_name -> xkms.v1.UnsealRequest.MetadataEntry
-	431, // 65: xkms.v1.FrostKeyInfo.created_at:type_name -> google.protobuf.Timestamp
-	428, // 66: xkms.v1.FrostKeyPackage.verification_shares:type_name -> xkms.v1.FrostKeyPackage.VerificationSharesEntry
+	448, // 58: xkms.v1.GetImportParametersResponse.expires_at:type_name -> google.protobuf.Timestamp
+	438, // 59: xkms.v1.WrapKeyResponse.metadata:type_name -> xkms.v1.WrapKeyResponse.MetadataEntry
+	439, // 60: xkms.v1.UnwrapKeyRequest.metadata:type_name -> xkms.v1.UnwrapKeyRequest.MetadataEntry
+	440, // 61: xkms.v1.ImportKeyRequest.metadata:type_name -> xkms.v1.ImportKeyRequest.MetadataEntry
+	441, // 62: xkms.v1.ExportKeyResponse.metadata:type_name -> xkms.v1.ExportKeyResponse.MetadataEntry
+	442, // 63: xkms.v1.SealResponse.metadata:type_name -> xkms.v1.SealResponse.MetadataEntry
+	443, // 64: xkms.v1.UnsealRequest.metadata:type_name -> xkms.v1.UnsealRequest.MetadataEntry
+	448, // 65: xkms.v1.FrostKeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	444, // 66: xkms.v1.FrostKeyPackage.verification_shares:type_name -> xkms.v1.FrostKeyPackage.VerificationSharesEntry
 	188, // 67: xkms.v1.FrostGenerateKeyResponse.packages:type_name -> xkms.v1.FrostKeyPackage
-	431, // 68: xkms.v1.FrostGenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
+	448, // 68: xkms.v1.FrostGenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
 	188, // 69: xkms.v1.FrostImportKeyRequest.package:type_name -> xkms.v1.FrostKeyPackage
 	187, // 70: xkms.v1.FrostListKeysResponse.keys:type_name -> xkms.v1.FrostKeyInfo
 	187, // 71: xkms.v1.FrostGetKeyResponse.key:type_name -> xkms.v1.FrostKeyInfo
@@ -30198,9 +31302,9 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	256, // 84: xkms.v1.CreateTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
 	256, // 85: xkms.v1.GetTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
 	256, // 86: xkms.v1.ListTenantsResponse.tenants:type_name -> xkms.v1.TenantInfo
-	431, // 87: xkms.v1.PasswordEntry.expires_at:type_name -> google.protobuf.Timestamp
-	431, // 88: xkms.v1.PasswordEntry.created_at:type_name -> google.protobuf.Timestamp
-	431, // 89: xkms.v1.PasswordEntry.updated_at:type_name -> google.protobuf.Timestamp
+	448, // 87: xkms.v1.PasswordEntry.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 88: xkms.v1.PasswordEntry.created_at:type_name -> google.protobuf.Timestamp
+	448, // 89: xkms.v1.PasswordEntry.updated_at:type_name -> google.protobuf.Timestamp
 	270, // 90: xkms.v1.PasswordGetResponse.entry:type_name -> xkms.v1.PasswordEntry
 	270, // 91: xkms.v1.PasswordListResponse.passwords:type_name -> xkms.v1.PasswordEntry
 	308, // 92: xkms.v1.PasswordVaultCredential.key_ref:type_name -> xkms.v1.PasswordVaultKeyRef
@@ -30211,7 +31315,7 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	310, // 97: xkms.v1.PasswordVaultEnrollResponse.factor:type_name -> xkms.v1.PasswordVaultFactor
 	307, // 98: xkms.v1.PasswordVaultRotateRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
 	307, // 99: xkms.v1.PasswordVaultRecoverRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
-	429, // 100: xkms.v1.TPMPolicyCondition.pcr_values:type_name -> xkms.v1.TPMPolicyCondition.PcrValuesEntry
+	445, // 100: xkms.v1.TPMPolicyCondition.pcr_values:type_name -> xkms.v1.TPMPolicyCondition.PcrValuesEntry
 	326, // 101: xkms.v1.TPMPolicyBranch.conditions:type_name -> xkms.v1.TPMPolicyCondition
 	328, // 102: xkms.v1.TPMPolicyBranch.reference:type_name -> xkms.v1.TPMPolicyReference
 	327, // 103: xkms.v1.TPMPolicy.branches:type_name -> xkms.v1.TPMPolicyBranch
@@ -30220,475 +31324,500 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	338, // 106: xkms.v1.TrustRootListResponse.roots:type_name -> xkms.v1.TrustRoot
 	328, // 107: xkms.v1.TPMPolicyBranchVerification.reference:type_name -> xkms.v1.TPMPolicyReference
 	345, // 108: xkms.v1.TPMPolicyVerifyResponse.branches:type_name -> xkms.v1.TPMPolicyBranchVerification
-	431, // 109: xkms.v1.OIDCCredentialTokens.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 109: xkms.v1.OIDCCredentialTokens.expires_at:type_name -> google.protobuf.Timestamp
 	358, // 110: xkms.v1.OIDCCredentialCreateRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
 	359, // 111: xkms.v1.OIDCCredentialCreateRequest.config:type_name -> xkms.v1.OIDCCredentialConfig
 	360, // 112: xkms.v1.OIDCCredentialCreateRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
 	358, // 113: xkms.v1.OIDCCredentialImportRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
 	360, // 114: xkms.v1.OIDCCredentialImportRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
 	367, // 115: xkms.v1.OIDCCredentialListResponse.credentials:type_name -> xkms.v1.OIDCCredential
-	431, // 116: xkms.v1.OIDCDeviceLogin.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 116: xkms.v1.OIDCDeviceLogin.expires_at:type_name -> google.protobuf.Timestamp
 	358, // 117: xkms.v1.OIDCCredential.ref:type_name -> xkms.v1.OIDCCredentialRef
 	359, // 118: xkms.v1.OIDCCredential.config:type_name -> xkms.v1.OIDCCredentialConfig
-	431, // 119: xkms.v1.OIDCCredential.expires_at:type_name -> google.protobuf.Timestamp
-	431, // 120: xkms.v1.OIDCCredential.last_refresh:type_name -> google.protobuf.Timestamp
+	448, // 119: xkms.v1.OIDCCredential.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 120: xkms.v1.OIDCCredential.last_refresh:type_name -> google.protobuf.Timestamp
 	366, // 121: xkms.v1.OIDCCredential.device_login:type_name -> xkms.v1.OIDCDeviceLogin
-	431, // 122: xkms.v1.OIDCCredential.created_at:type_name -> google.protobuf.Timestamp
-	431, // 123: xkms.v1.OIDCCredential.updated_at:type_name -> google.protobuf.Timestamp
-	431, // 124: xkms.v1.OIDCAccessToken.expires_at:type_name -> google.protobuf.Timestamp
-	431, // 125: xkms.v1.PeerAttestationChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
-	430, // 126: xkms.v1.SubmitPeerAttestationRequest.pcrs:type_name -> xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
-	431, // 127: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
+	448, // 122: xkms.v1.OIDCCredential.created_at:type_name -> google.protobuf.Timestamp
+	448, // 123: xkms.v1.OIDCCredential.updated_at:type_name -> google.protobuf.Timestamp
+	448, // 124: xkms.v1.OIDCAccessToken.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 125: xkms.v1.PeerAttestationChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
+	446, // 126: xkms.v1.SubmitPeerAttestationRequest.pcrs:type_name -> xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
+	448, // 127: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
 	373, // 128: xkms.v1.ListSigningKeyBindingsResponse.bindings:type_name -> xkms.v1.SigningKeyBinding
-	431, // 129: xkms.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
-	431, // 130: xkms.v1.SSHKeyInfo.created_at:type_name -> google.protobuf.Timestamp
-	399, // 131: xkms.v1.SSHKeyResponse.key:type_name -> xkms.v1.SSHKeyInfo
-	399, // 132: xkms.v1.SSHListKeysResponse.keys:type_name -> xkms.v1.SSHKeyInfo
-	398, // 133: xkms.v1.SSHSignRequest.key:type_name -> xkms.v1.SSHKeyRef
-	431, // 134: xkms.v1.SSHPin.added_at:type_name -> google.protobuf.Timestamp
-	408, // 135: xkms.v1.SSHListKnownHostsResponse.pins:type_name -> xkms.v1.SSHPin
-	413, // 136: xkms.v1.SSHListAuthorizedKeysResponse.entries:type_name -> xkms.v1.SSHAuthorizedEntry
-	20,  // 137: xkms.v1.KeystoreService.Health:input_type -> xkms.v1.HealthRequest
-	23,  // 138: xkms.v1.KeystoreService.ListBackends:input_type -> xkms.v1.ListBackendsRequest
-	25,  // 139: xkms.v1.KeystoreService.GetBackendInfo:input_type -> xkms.v1.GetBackendInfoRequest
-	27,  // 140: xkms.v1.KeystoreService.GenerateKey:input_type -> xkms.v1.GenerateKeyRequest
-	30,  // 141: xkms.v1.KeystoreService.ListKeys:input_type -> xkms.v1.ListKeysRequest
-	32,  // 142: xkms.v1.KeystoreService.GetKey:input_type -> xkms.v1.GetKeyRequest
-	34,  // 143: xkms.v1.KeystoreService.Sign:input_type -> xkms.v1.SignRequest
-	36,  // 144: xkms.v1.KeystoreService.Verify:input_type -> xkms.v1.VerifyRequest
-	38,  // 145: xkms.v1.KeystoreService.DeleteKey:input_type -> xkms.v1.DeleteKeyRequest
-	40,  // 146: xkms.v1.KeystoreService.RotateKey:input_type -> xkms.v1.RotateKeyRequest
-	42,  // 147: xkms.v1.KeystoreService.CreateOTAImageKey:input_type -> xkms.v1.OTAImageKeyRequest
-	42,  // 148: xkms.v1.KeystoreService.RotateOTAImageKey:input_type -> xkms.v1.OTAImageKeyRequest
-	42,  // 149: xkms.v1.KeystoreService.ExportOTAImagePublicKey:input_type -> xkms.v1.OTAImageKeyRequest
-	44,  // 150: xkms.v1.KeystoreService.SignOTAImage:input_type -> xkms.v1.SignOTAImageRequest
-	46,  // 151: xkms.v1.KeystoreService.ListKeyVersions:input_type -> xkms.v1.ListKeyVersionsRequest
-	48,  // 152: xkms.v1.KeystoreService.EnableKeyVersion:input_type -> xkms.v1.EnableKeyVersionRequest
-	50,  // 153: xkms.v1.KeystoreService.DisableKeyVersion:input_type -> xkms.v1.DisableKeyVersionRequest
-	52,  // 154: xkms.v1.KeystoreService.EnableAllKeyVersions:input_type -> xkms.v1.EnableAllKeyVersionsRequest
-	54,  // 155: xkms.v1.KeystoreService.DisableAllKeyVersions:input_type -> xkms.v1.DisableAllKeyVersionsRequest
-	56,  // 156: xkms.v1.KeystoreService.RetireKeyVersion:input_type -> xkms.v1.RetireKeyVersionRequest
-	58,  // 157: xkms.v1.KeystoreService.RotateScopeKeys:input_type -> xkms.v1.RotateScopeKeysRequest
-	61,  // 158: xkms.v1.KeystoreService.Encrypt:input_type -> xkms.v1.EncryptRequest
-	63,  // 159: xkms.v1.KeystoreService.Decrypt:input_type -> xkms.v1.DecryptRequest
-	127, // 160: xkms.v1.KeystoreService.EncryptAsym:input_type -> xkms.v1.EncryptAsymRequest
-	65,  // 161: xkms.v1.KeystoreService.Rewrap:input_type -> xkms.v1.RewrapRequest
-	68,  // 162: xkms.v1.KeystoreService.EncryptBatch:input_type -> xkms.v1.EncryptBatchRequest
-	72,  // 163: xkms.v1.KeystoreService.DecryptBatch:input_type -> xkms.v1.DecryptBatchRequest
-	75,  // 164: xkms.v1.KeystoreService.GenerateDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
-	75,  // 165: xkms.v1.KeystoreService.GenerateWrappedDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
-	78,  // 166: xkms.v1.KeystoreService.GenerateHMAC:input_type -> xkms.v1.GenerateHMACRequest
-	80,  // 167: xkms.v1.KeystoreService.VerifyHMAC:input_type -> xkms.v1.VerifyHMACRequest
-	82,  // 168: xkms.v1.KeystoreService.GenerateRandom:input_type -> xkms.v1.GenerateRandomRequest
-	84,  // 169: xkms.v1.KeystoreService.Hash:input_type -> xkms.v1.HashRequest
-	86,  // 170: xkms.v1.KeystoreService.GetPublicKey:input_type -> xkms.v1.GetPublicKeyRequest
-	88,  // 171: xkms.v1.KeystoreService.RevokeKey:input_type -> xkms.v1.RevokeKeyRequest
-	90,  // 172: xkms.v1.KeystoreService.UpdateKeyStatus:input_type -> xkms.v1.UpdateKeyStatusRequest
-	92,  // 173: xkms.v1.KeystoreService.GetKeyMetadata:input_type -> xkms.v1.GetKeyMetadataRequest
-	94,  // 174: xkms.v1.KeystoreService.UpdateKeyMetadata:input_type -> xkms.v1.UpdateKeyMetadataRequest
-	96,  // 175: xkms.v1.KeystoreService.SetKeyPolicy:input_type -> xkms.v1.SetKeyPolicyRequest
-	98,  // 176: xkms.v1.KeystoreService.GetKeyPolicy:input_type -> xkms.v1.GetKeyPolicyRequest
-	100, // 177: xkms.v1.KeystoreService.DeleteKeyPolicy:input_type -> xkms.v1.DeleteKeyPolicyRequest
-	102, // 178: xkms.v1.KeystoreService.SetKeyRotationPolicy:input_type -> xkms.v1.SetKeyRotationPolicyRequest
-	104, // 179: xkms.v1.KeystoreService.GetKeyRotationPolicy:input_type -> xkms.v1.GetKeyRotationPolicyRequest
-	106, // 180: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:input_type -> xkms.v1.DeleteKeyRotationPolicyRequest
-	108, // 181: xkms.v1.KeystoreService.GetSupportedAlgorithms:input_type -> xkms.v1.GetSupportedAlgorithmsRequest
-	110, // 182: xkms.v1.KeystoreService.BackendStatus:input_type -> xkms.v1.BackendStatusRequest
-	112, // 183: xkms.v1.KeystoreService.BackendTest:input_type -> xkms.v1.BackendTestRequest
-	114, // 184: xkms.v1.KeystoreService.SetKeySafety:input_type -> xkms.v1.SetKeySafetyRequest
-	116, // 185: xkms.v1.KeystoreService.ClearKeySafety:input_type -> xkms.v1.ClearKeySafetyRequest
-	118, // 186: xkms.v1.KeystoreService.SafetyCheck:input_type -> xkms.v1.SafetyCheckRequest
-	120, // 187: xkms.v1.KeystoreService.SafetyReport:input_type -> xkms.v1.SafetyReportRequest
-	129, // 188: xkms.v1.KeystoreService.DeriveKey:input_type -> xkms.v1.DeriveKeyRequest
-	131, // 189: xkms.v1.KeystoreService.DeriveKeyECDH:input_type -> xkms.v1.DeriveKeyECDHRequest
-	137, // 190: xkms.v1.KeystoreService.DeriveKeyECDHSecure:input_type -> xkms.v1.DeriveKeyECDHSecureRequest
-	139, // 191: xkms.v1.KeystoreService.UseResidentKey:input_type -> xkms.v1.UseResidentKeyRequest
-	141, // 192: xkms.v1.KeystoreService.DestroyResidentKey:input_type -> xkms.v1.DestroyResidentKeyRequest
-	143, // 193: xkms.v1.KeystoreService.GenerateEphemeralECDH:input_type -> xkms.v1.GenerateEphemeralECDHRequest
-	145, // 194: xkms.v1.KeystoreService.SaveCert:input_type -> xkms.v1.SaveCertRequest
-	147, // 195: xkms.v1.KeystoreService.GetCert:input_type -> xkms.v1.GetCertRequest
-	149, // 196: xkms.v1.KeystoreService.DeleteCert:input_type -> xkms.v1.DeleteCertRequest
-	151, // 197: xkms.v1.KeystoreService.ListCerts:input_type -> xkms.v1.ListCertsRequest
-	153, // 198: xkms.v1.KeystoreService.CertExists:input_type -> xkms.v1.CertExistsRequest
-	155, // 199: xkms.v1.KeystoreService.SaveCertChain:input_type -> xkms.v1.SaveCertChainRequest
-	157, // 200: xkms.v1.KeystoreService.GetCertChain:input_type -> xkms.v1.GetCertChainRequest
-	159, // 201: xkms.v1.KeystoreService.GetTLSCertificate:input_type -> xkms.v1.GetTLSCertificateRequest
-	161, // 202: xkms.v1.KeystoreService.GetImportParameters:input_type -> xkms.v1.GetImportParametersRequest
-	163, // 203: xkms.v1.KeystoreService.WrapKey:input_type -> xkms.v1.WrapKeyRequest
-	165, // 204: xkms.v1.KeystoreService.UnwrapKey:input_type -> xkms.v1.UnwrapKeyRequest
-	167, // 205: xkms.v1.KeystoreService.WrapKeyByID:input_type -> xkms.v1.WrapKeyByIDRequest
-	169, // 206: xkms.v1.KeystoreService.UnwrapKeyByID:input_type -> xkms.v1.UnwrapKeyByIDRequest
-	171, // 207: xkms.v1.KeystoreService.ImportKey:input_type -> xkms.v1.ImportKeyRequest
-	173, // 208: xkms.v1.KeystoreService.ExportKey:input_type -> xkms.v1.ExportKeyRequest
-	175, // 209: xkms.v1.KeystoreService.ExportKeyMaterial:input_type -> xkms.v1.ExportKeyMaterialRequest
-	177, // 210: xkms.v1.KeystoreService.CopyKey:input_type -> xkms.v1.CopyKeyRequest
-	179, // 211: xkms.v1.KeystoreService.Seal:input_type -> xkms.v1.SealRequest
-	181, // 212: xkms.v1.KeystoreService.Unseal:input_type -> xkms.v1.UnsealRequest
-	183, // 213: xkms.v1.KeystoreService.CanSeal:input_type -> xkms.v1.CanSealRequest
-	185, // 214: xkms.v1.KeystoreService.AttestKey:input_type -> xkms.v1.AttestKeyRequest
-	191, // 215: xkms.v1.KeystoreService.FrostGenerateKey:input_type -> xkms.v1.FrostGenerateKeyRequest
-	193, // 216: xkms.v1.KeystoreService.FrostImportKey:input_type -> xkms.v1.FrostImportKeyRequest
-	195, // 217: xkms.v1.KeystoreService.FrostListKeys:input_type -> xkms.v1.FrostListKeysRequest
-	197, // 218: xkms.v1.KeystoreService.FrostGetKey:input_type -> xkms.v1.FrostGetKeyRequest
-	199, // 219: xkms.v1.KeystoreService.FrostDeleteKey:input_type -> xkms.v1.FrostDeleteKeyRequest
-	201, // 220: xkms.v1.KeystoreService.FrostGenerateNonces:input_type -> xkms.v1.FrostGenerateNoncesRequest
-	203, // 221: xkms.v1.KeystoreService.FrostSignRound:input_type -> xkms.v1.FrostSignRoundRequest
-	205, // 222: xkms.v1.KeystoreService.FrostAggregate:input_type -> xkms.v1.FrostAggregateRequest
-	207, // 223: xkms.v1.KeystoreService.FrostVerify:input_type -> xkms.v1.FrostVerifyRequest
-	209, // 224: xkms.v1.KeystoreService.GetCABundle:input_type -> xkms.v1.GetCABundleRequest
-	211, // 225: xkms.v1.KeystoreService.GetCACertificate:input_type -> xkms.v1.GetCACertificateRequest
-	213, // 226: xkms.v1.KeystoreService.SignCSR:input_type -> xkms.v1.SignCSRRequest
-	215, // 227: xkms.v1.KeystoreService.IssueCertificate:input_type -> xkms.v1.IssueCertificateRequest
-	217, // 228: xkms.v1.KeystoreService.RevokeCertificate:input_type -> xkms.v1.RevokeCertificateRequest
-	219, // 229: xkms.v1.KeystoreService.GenerateCRL:input_type -> xkms.v1.GenerateCRLRequest
-	221, // 230: xkms.v1.KeystoreService.IsRevoked:input_type -> xkms.v1.IsRevokedRequest
-	223, // 231: xkms.v1.KeystoreService.IssueEKCertificate:input_type -> xkms.v1.IssueEKCertificateRequest
-	225, // 232: xkms.v1.KeystoreService.IssueAKCertificate:input_type -> xkms.v1.IssueAKCertificateRequest
-	227, // 233: xkms.v1.KeystoreService.SignTCGCSR:input_type -> xkms.v1.SignTCGCSRRequest
-	229, // 234: xkms.v1.KeystoreService.EnrollDevice:input_type -> xkms.v1.EnrollDeviceRequest
-	231, // 235: xkms.v1.KeystoreService.IssueLAKCertificate:input_type -> xkms.v1.IssueLAKCertificateRequest
-	432, // 236: xkms.v1.KeystoreService.BootstrapListenerKeys:input_type -> google.protobuf.Empty
-	234, // 237: xkms.v1.KeystoreService.SetSOPIN:input_type -> xkms.v1.SetSOPINRequest
-	235, // 238: xkms.v1.KeystoreService.SetUserPIN:input_type -> xkms.v1.SetUserPINRequest
-	236, // 239: xkms.v1.KeystoreService.ChangeSOPIN:input_type -> xkms.v1.ChangeSOPINRequest
-	237, // 240: xkms.v1.KeystoreService.ChangeUserPIN:input_type -> xkms.v1.ChangeUserPINRequest
-	238, // 241: xkms.v1.KeystoreService.VerifySOPIN:input_type -> xkms.v1.VerifySOPINRequest
-	239, // 242: xkms.v1.KeystoreService.VerifyUserPIN:input_type -> xkms.v1.VerifyUserPINRequest
-	432, // 243: xkms.v1.KeystoreService.GetLockoutStatus:input_type -> google.protobuf.Empty
-	241, // 244: xkms.v1.KeystoreService.ResetLockout:input_type -> xkms.v1.ResetLockoutRequest
-	243, // 245: xkms.v1.KeystoreService.ListPIVSlots:input_type -> xkms.v1.ListPIVSlotsRequest
-	245, // 246: xkms.v1.KeystoreService.GetPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
-	247, // 247: xkms.v1.KeystoreService.StorePIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
-	248, // 248: xkms.v1.KeystoreService.DeletePIVCertificate:input_type -> xkms.v1.DeletePIVCertificateRequest
-	249, // 249: xkms.v1.KeystoreService.GeneratePIVKey:input_type -> xkms.v1.GeneratePIVKeyRequest
-	247, // 250: xkms.v1.KeystoreService.ImportPIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
-	245, // 251: xkms.v1.KeystoreService.ExportPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
-	251, // 252: xkms.v1.KeystoreService.GeneratePIVCSR:input_type -> xkms.v1.GeneratePIVCSRRequest
-	253, // 253: xkms.v1.KeystoreService.Algorithms:input_type -> xkms.v1.AlgorithmsRequest
-	263, // 254: xkms.v1.KeystoreService.CreateTenant:input_type -> xkms.v1.CreateTenantRequest
-	265, // 255: xkms.v1.KeystoreService.GetTenant:input_type -> xkms.v1.GetTenantRequest
-	267, // 256: xkms.v1.KeystoreService.ListTenants:input_type -> xkms.v1.ListTenantsRequest
-	269, // 257: xkms.v1.KeystoreService.DeleteTenant:input_type -> xkms.v1.DeleteTenantRequest
-	259, // 258: xkms.v1.KeystoreService.UpdateTenantEntitlements:input_type -> xkms.v1.UpdateTenantEntitlementsRequest
-	261, // 259: xkms.v1.KeystoreService.UpdateTenantQuotas:input_type -> xkms.v1.UpdateTenantQuotasRequest
-	271, // 260: xkms.v1.KeystoreService.PasswordAdd:input_type -> xkms.v1.PasswordAddRequest
-	273, // 261: xkms.v1.KeystoreService.PasswordGet:input_type -> xkms.v1.PasswordGetRequest
-	275, // 262: xkms.v1.KeystoreService.PasswordList:input_type -> xkms.v1.PasswordListRequest
-	277, // 263: xkms.v1.KeystoreService.PasswordUpdate:input_type -> xkms.v1.PasswordUpdateRequest
-	279, // 264: xkms.v1.KeystoreService.PasswordDelete:input_type -> xkms.v1.PasswordDeleteRequest
-	309, // 265: xkms.v1.KeystoreService.PasswordStoreUnlock:input_type -> xkms.v1.PasswordStoreUnlockRequest
-	311, // 266: xkms.v1.KeystoreService.PasswordVaultStatus:input_type -> xkms.v1.PasswordVaultStatusRequest
-	313, // 267: xkms.v1.KeystoreService.PasswordVaultEnroll:input_type -> xkms.v1.PasswordVaultEnrollRequest
-	315, // 268: xkms.v1.KeystoreService.PasswordVaultRotate:input_type -> xkms.v1.PasswordVaultRotateRequest
-	316, // 269: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:input_type -> xkms.v1.PasswordVaultRemoveFactorRequest
-	318, // 270: xkms.v1.KeystoreService.PasswordVaultRecover:input_type -> xkms.v1.PasswordVaultRecoverRequest
-	319, // 271: xkms.v1.KeystoreService.PasswordStoreLock:input_type -> xkms.v1.PasswordStoreLockRequest
-	320, // 272: xkms.v1.KeystoreService.PasswordStoreStatus:input_type -> xkms.v1.PasswordStoreStatusRequest
-	322, // 273: xkms.v1.KeystoreService.PasswordGenerate:input_type -> xkms.v1.PasswordGenerateRequest
-	324, // 274: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:input_type -> xkms.v1.PasswordStoreSetAccessModeRequest
-	330, // 275: xkms.v1.KeystoreService.TPMPolicyCreate:input_type -> xkms.v1.TPMPolicyCreateRequest
-	332, // 276: xkms.v1.KeystoreService.TPMPolicyGet:input_type -> xkms.v1.TPMPolicyRequest
-	334, // 277: xkms.v1.KeystoreService.TPMPolicyList:input_type -> xkms.v1.TPMPolicyListRequest
-	333, // 278: xkms.v1.KeystoreService.TPMPolicyUpdate:input_type -> xkms.v1.TPMPolicyUpdateRequest
-	332, // 279: xkms.v1.KeystoreService.TPMPolicyRevoke:input_type -> xkms.v1.TPMPolicyRequest
-	332, // 280: xkms.v1.KeystoreService.TPMPolicyVerify:input_type -> xkms.v1.TPMPolicyRequest
-	336, // 281: xkms.v1.KeystoreService.TPMPolicyDelete:input_type -> xkms.v1.TPMPolicyDeleteRequest
-	332, // 282: xkms.v1.KeystoreService.TPMPolicyObjects:input_type -> xkms.v1.TPMPolicyRequest
-	348, // 283: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:input_type -> xkms.v1.TPMPolicyAutoUnsealRequest
-	331, // 284: xkms.v1.KeystoreService.TPMPolicySetDescription:input_type -> xkms.v1.TPMPolicyDescriptionRequest
-	349, // 285: xkms.v1.KeystoreService.TPMObjectPolicy:input_type -> xkms.v1.TPMObjectPolicyRequest
-	351, // 286: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:input_type -> xkms.v1.TPMAuthorityRotateRequest
-	353, // 287: xkms.v1.KeystoreService.GetTenantTPMMode:input_type -> xkms.v1.TenantTPMModeRequest
-	355, // 288: xkms.v1.KeystoreService.SetTenantTPMMode:input_type -> xkms.v1.SetTenantTPMModeRequest
-	356, // 289: xkms.v1.KeystoreService.TenantVTPMStatus:input_type -> xkms.v1.TenantVTPMRequest
-	356, // 290: xkms.v1.KeystoreService.TenantVTPMStart:input_type -> xkms.v1.TenantVTPMRequest
-	356, // 291: xkms.v1.KeystoreService.TenantVTPMStop:input_type -> xkms.v1.TenantVTPMRequest
-	339, // 292: xkms.v1.KeystoreService.TrustRootList:input_type -> xkms.v1.TrustRootListRequest
-	341, // 293: xkms.v1.KeystoreService.TrustRootGet:input_type -> xkms.v1.TrustRootRequest
-	342, // 294: xkms.v1.KeystoreService.TrustRootImport:input_type -> xkms.v1.TrustRootImportRequest
-	341, // 295: xkms.v1.KeystoreService.TrustRootQuarantine:input_type -> xkms.v1.TrustRootRequest
-	341, // 296: xkms.v1.KeystoreService.TrustRootRemove:input_type -> xkms.v1.TrustRootRequest
-	361, // 297: xkms.v1.KeystoreService.OIDCCredentialCreate:input_type -> xkms.v1.OIDCCredentialCreateRequest
-	362, // 298: xkms.v1.KeystoreService.OIDCCredentialImport:input_type -> xkms.v1.OIDCCredentialImportRequest
-	358, // 299: xkms.v1.KeystoreService.OIDCCredentialGet:input_type -> xkms.v1.OIDCCredentialRef
-	363, // 300: xkms.v1.KeystoreService.OIDCCredentialList:input_type -> xkms.v1.OIDCCredentialListRequest
-	358, // 301: xkms.v1.KeystoreService.OIDCCredentialDelete:input_type -> xkms.v1.OIDCCredentialRef
-	358, // 302: xkms.v1.KeystoreService.OIDCCredentialRefresh:input_type -> xkms.v1.OIDCCredentialRef
-	358, // 303: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:input_type -> xkms.v1.OIDCCredentialRef
-	358, // 304: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:input_type -> xkms.v1.OIDCCredentialRef
-	358, // 305: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:input_type -> xkms.v1.OIDCCredentialRef
-	369, // 306: xkms.v1.KeystoreService.PeerAttestationChallenge:input_type -> xkms.v1.PeerAttestationChallengeRequest
-	371, // 307: xkms.v1.KeystoreService.SubmitPeerAttestation:input_type -> xkms.v1.SubmitPeerAttestationRequest
-	374, // 308: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
-	375, // 309: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
-	376, // 310: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
-	378, // 311: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
-	380, // 312: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
-	281, // 313: xkms.v1.KeystoreService.PKCS11StatePut:input_type -> xkms.v1.PKCS11StatePutRequest
-	283, // 314: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:input_type -> xkms.v1.PKCS11StatePutIfAbsentRequest
-	285, // 315: xkms.v1.KeystoreService.PKCS11StateCAS:input_type -> xkms.v1.PKCS11StateCASRequest
-	287, // 316: xkms.v1.KeystoreService.PKCS11StateCAD:input_type -> xkms.v1.PKCS11StateCADRequest
-	289, // 317: xkms.v1.KeystoreService.PKCS11StateGet:input_type -> xkms.v1.PKCS11StateGetRequest
-	291, // 318: xkms.v1.KeystoreService.PKCS11StateDelete:input_type -> xkms.v1.PKCS11StateDeleteRequest
-	293, // 319: xkms.v1.KeystoreService.PKCS11StateList:input_type -> xkms.v1.PKCS11StateListRequest
-	295, // 320: xkms.v1.KeystoreService.SealStorePut:input_type -> xkms.v1.SealStorePutRequest
-	297, // 321: xkms.v1.KeystoreService.SealStoreGet:input_type -> xkms.v1.SealStoreGetRequest
-	299, // 322: xkms.v1.KeystoreService.SealStoreDelete:input_type -> xkms.v1.SealStoreDeleteRequest
-	301, // 323: xkms.v1.KeystoreService.SealStoreList:input_type -> xkms.v1.SealStoreListRequest
-	303, // 324: xkms.v1.KeystoreService.SealStoreReseal:input_type -> xkms.v1.SealStoreResealRequest
-	305, // 325: xkms.v1.KeystoreService.SealStoreStatus:input_type -> xkms.v1.SealStoreStatusRequest
-	6,   // 326: xkms.v1.KeystoreService.CreateUser:input_type -> xkms.v1.CreateUserRequest
-	9,   // 327: xkms.v1.KeystoreService.ListUsers:input_type -> xkms.v1.ListUsersRequest
-	11,  // 328: xkms.v1.KeystoreService.GetUser:input_type -> xkms.v1.GetUserRequest
-	12,  // 329: xkms.v1.KeystoreService.DeleteUser:input_type -> xkms.v1.DeleteUserRequest
-	14,  // 330: xkms.v1.KeystoreService.EnableUser:input_type -> xkms.v1.EnableUserRequest
-	15,  // 331: xkms.v1.KeystoreService.DisableUser:input_type -> xkms.v1.DisableUserRequest
-	16,  // 332: xkms.v1.KeystoreService.BindUserCert:input_type -> xkms.v1.BindUserCertRequest
-	17,  // 333: xkms.v1.KeystoreService.ListUserCredentials:input_type -> xkms.v1.ListUserCredentialsRequest
-	382, // 334: xkms.v1.KeystoreService.BeginRegistration:input_type -> xkms.v1.BeginRegistrationRequest
-	384, // 335: xkms.v1.KeystoreService.FinishRegistration:input_type -> xkms.v1.FinishRegistrationRequest
-	386, // 336: xkms.v1.KeystoreService.BeginAuthentication:input_type -> xkms.v1.BeginAuthenticationRequest
-	388, // 337: xkms.v1.KeystoreService.FinishAuthentication:input_type -> xkms.v1.FinishAuthenticationRequest
-	390, // 338: xkms.v1.KeystoreService.GetInvite:input_type -> xkms.v1.GetInviteRequest
-	392, // 339: xkms.v1.KeystoreService.BeginInviteRegistration:input_type -> xkms.v1.BeginInviteRegistrationRequest
-	394, // 340: xkms.v1.KeystoreService.FinishInviteRegistration:input_type -> xkms.v1.FinishInviteRegistrationRequest
-	396, // 341: xkms.v1.KeystoreService.ActivateInvitePIV:input_type -> xkms.v1.ActivateInvitePIVRequest
-	400, // 342: xkms.v1.KeystoreService.SSHGenerateKey:input_type -> xkms.v1.SSHGenerateKeyRequest
-	401, // 343: xkms.v1.KeystoreService.SSHImportKey:input_type -> xkms.v1.SSHImportKeyRequest
-	403, // 344: xkms.v1.KeystoreService.SSHListKeys:input_type -> xkms.v1.SSHListKeysRequest
-	398, // 345: xkms.v1.KeystoreService.SSHGetKey:input_type -> xkms.v1.SSHKeyRef
-	398, // 346: xkms.v1.KeystoreService.SSHDeleteKey:input_type -> xkms.v1.SSHKeyRef
-	398, // 347: xkms.v1.KeystoreService.SSHExportPublic:input_type -> xkms.v1.SSHKeyRef
-	406, // 348: xkms.v1.KeystoreService.SSHSign:input_type -> xkms.v1.SSHSignRequest
-	409, // 349: xkms.v1.KeystoreService.SSHAddKnownHost:input_type -> xkms.v1.SSHAddKnownHostRequest
-	410, // 350: xkms.v1.KeystoreService.SSHListKnownHosts:input_type -> xkms.v1.SSHListKnownHostsRequest
-	412, // 351: xkms.v1.KeystoreService.SSHRemoveKnownHost:input_type -> xkms.v1.SSHRemoveKnownHostRequest
-	414, // 352: xkms.v1.KeystoreService.SSHAddAuthorizedKey:input_type -> xkms.v1.SSHAddAuthorizedKeyRequest
-	415, // 353: xkms.v1.KeystoreService.SSHListAuthorizedKeys:input_type -> xkms.v1.SSHListAuthorizedKeysRequest
-	417, // 354: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:input_type -> xkms.v1.SSHAuthorizedKeyRef
-	21,  // 355: xkms.v1.KeystoreService.Health:output_type -> xkms.v1.HealthResponse
-	24,  // 356: xkms.v1.KeystoreService.ListBackends:output_type -> xkms.v1.ListBackendsResponse
-	26,  // 357: xkms.v1.KeystoreService.GetBackendInfo:output_type -> xkms.v1.GetBackendInfoResponse
-	28,  // 358: xkms.v1.KeystoreService.GenerateKey:output_type -> xkms.v1.GenerateKeyResponse
-	31,  // 359: xkms.v1.KeystoreService.ListKeys:output_type -> xkms.v1.ListKeysResponse
-	33,  // 360: xkms.v1.KeystoreService.GetKey:output_type -> xkms.v1.GetKeyResponse
-	35,  // 361: xkms.v1.KeystoreService.Sign:output_type -> xkms.v1.SignResponse
-	37,  // 362: xkms.v1.KeystoreService.Verify:output_type -> xkms.v1.VerifyResponse
-	39,  // 363: xkms.v1.KeystoreService.DeleteKey:output_type -> xkms.v1.DeleteKeyResponse
-	41,  // 364: xkms.v1.KeystoreService.RotateKey:output_type -> xkms.v1.RotateKeyResponse
-	28,  // 365: xkms.v1.KeystoreService.CreateOTAImageKey:output_type -> xkms.v1.GenerateKeyResponse
-	41,  // 366: xkms.v1.KeystoreService.RotateOTAImageKey:output_type -> xkms.v1.RotateKeyResponse
-	43,  // 367: xkms.v1.KeystoreService.ExportOTAImagePublicKey:output_type -> xkms.v1.OTAImagePublicKeyResponse
-	35,  // 368: xkms.v1.KeystoreService.SignOTAImage:output_type -> xkms.v1.SignResponse
-	47,  // 369: xkms.v1.KeystoreService.ListKeyVersions:output_type -> xkms.v1.ListKeyVersionsResponse
-	49,  // 370: xkms.v1.KeystoreService.EnableKeyVersion:output_type -> xkms.v1.EnableKeyVersionResponse
-	51,  // 371: xkms.v1.KeystoreService.DisableKeyVersion:output_type -> xkms.v1.DisableKeyVersionResponse
-	53,  // 372: xkms.v1.KeystoreService.EnableAllKeyVersions:output_type -> xkms.v1.EnableAllKeyVersionsResponse
-	55,  // 373: xkms.v1.KeystoreService.DisableAllKeyVersions:output_type -> xkms.v1.DisableAllKeyVersionsResponse
-	57,  // 374: xkms.v1.KeystoreService.RetireKeyVersion:output_type -> xkms.v1.RetireKeyVersionResponse
-	60,  // 375: xkms.v1.KeystoreService.RotateScopeKeys:output_type -> xkms.v1.RotateScopeKeysResponse
-	62,  // 376: xkms.v1.KeystoreService.Encrypt:output_type -> xkms.v1.EncryptResponse
-	64,  // 377: xkms.v1.KeystoreService.Decrypt:output_type -> xkms.v1.DecryptResponse
-	128, // 378: xkms.v1.KeystoreService.EncryptAsym:output_type -> xkms.v1.EncryptAsymResponse
-	66,  // 379: xkms.v1.KeystoreService.Rewrap:output_type -> xkms.v1.RewrapResponse
-	70,  // 380: xkms.v1.KeystoreService.EncryptBatch:output_type -> xkms.v1.EncryptBatchResponse
-	74,  // 381: xkms.v1.KeystoreService.DecryptBatch:output_type -> xkms.v1.DecryptBatchResponse
-	76,  // 382: xkms.v1.KeystoreService.GenerateDataKey:output_type -> xkms.v1.GenerateDataKeyResponse
-	77,  // 383: xkms.v1.KeystoreService.GenerateWrappedDataKey:output_type -> xkms.v1.GenerateWrappedDataKeyResponse
-	79,  // 384: xkms.v1.KeystoreService.GenerateHMAC:output_type -> xkms.v1.GenerateHMACResponse
-	81,  // 385: xkms.v1.KeystoreService.VerifyHMAC:output_type -> xkms.v1.VerifyHMACResponse
-	83,  // 386: xkms.v1.KeystoreService.GenerateRandom:output_type -> xkms.v1.GenerateRandomResponse
-	85,  // 387: xkms.v1.KeystoreService.Hash:output_type -> xkms.v1.HashResponse
-	87,  // 388: xkms.v1.KeystoreService.GetPublicKey:output_type -> xkms.v1.GetPublicKeyResponse
-	89,  // 389: xkms.v1.KeystoreService.RevokeKey:output_type -> xkms.v1.RevokeKeyResponse
-	91,  // 390: xkms.v1.KeystoreService.UpdateKeyStatus:output_type -> xkms.v1.UpdateKeyStatusResponse
-	93,  // 391: xkms.v1.KeystoreService.GetKeyMetadata:output_type -> xkms.v1.GetKeyMetadataResponse
-	95,  // 392: xkms.v1.KeystoreService.UpdateKeyMetadata:output_type -> xkms.v1.UpdateKeyMetadataResponse
-	97,  // 393: xkms.v1.KeystoreService.SetKeyPolicy:output_type -> xkms.v1.SetKeyPolicyResponse
-	99,  // 394: xkms.v1.KeystoreService.GetKeyPolicy:output_type -> xkms.v1.GetKeyPolicyResponse
-	101, // 395: xkms.v1.KeystoreService.DeleteKeyPolicy:output_type -> xkms.v1.DeleteKeyPolicyResponse
-	103, // 396: xkms.v1.KeystoreService.SetKeyRotationPolicy:output_type -> xkms.v1.SetKeyRotationPolicyResponse
-	105, // 397: xkms.v1.KeystoreService.GetKeyRotationPolicy:output_type -> xkms.v1.GetKeyRotationPolicyResponse
-	107, // 398: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:output_type -> xkms.v1.DeleteKeyRotationPolicyResponse
-	109, // 399: xkms.v1.KeystoreService.GetSupportedAlgorithms:output_type -> xkms.v1.GetSupportedAlgorithmsResponse
-	111, // 400: xkms.v1.KeystoreService.BackendStatus:output_type -> xkms.v1.BackendStatusResponse
-	113, // 401: xkms.v1.KeystoreService.BackendTest:output_type -> xkms.v1.BackendTestResponse
-	115, // 402: xkms.v1.KeystoreService.SetKeySafety:output_type -> xkms.v1.SetKeySafetyResponse
-	117, // 403: xkms.v1.KeystoreService.ClearKeySafety:output_type -> xkms.v1.ClearKeySafetyResponse
-	119, // 404: xkms.v1.KeystoreService.SafetyCheck:output_type -> xkms.v1.SafetyCheckResponse
-	121, // 405: xkms.v1.KeystoreService.SafetyReport:output_type -> xkms.v1.SafetyReportResponse
-	130, // 406: xkms.v1.KeystoreService.DeriveKey:output_type -> xkms.v1.DeriveKeyResponse
-	132, // 407: xkms.v1.KeystoreService.DeriveKeyECDH:output_type -> xkms.v1.DeriveKeyECDHResponse
-	138, // 408: xkms.v1.KeystoreService.DeriveKeyECDHSecure:output_type -> xkms.v1.DeriveKeyECDHSecureResponse
-	140, // 409: xkms.v1.KeystoreService.UseResidentKey:output_type -> xkms.v1.UseResidentKeyResponse
-	142, // 410: xkms.v1.KeystoreService.DestroyResidentKey:output_type -> xkms.v1.DestroyResidentKeyResponse
-	144, // 411: xkms.v1.KeystoreService.GenerateEphemeralECDH:output_type -> xkms.v1.GenerateEphemeralECDHResponse
-	146, // 412: xkms.v1.KeystoreService.SaveCert:output_type -> xkms.v1.SaveCertResponse
-	148, // 413: xkms.v1.KeystoreService.GetCert:output_type -> xkms.v1.GetCertResponse
-	150, // 414: xkms.v1.KeystoreService.DeleteCert:output_type -> xkms.v1.DeleteCertResponse
-	152, // 415: xkms.v1.KeystoreService.ListCerts:output_type -> xkms.v1.ListCertsResponse
-	154, // 416: xkms.v1.KeystoreService.CertExists:output_type -> xkms.v1.CertExistsResponse
-	156, // 417: xkms.v1.KeystoreService.SaveCertChain:output_type -> xkms.v1.SaveCertChainResponse
-	158, // 418: xkms.v1.KeystoreService.GetCertChain:output_type -> xkms.v1.GetCertChainResponse
-	160, // 419: xkms.v1.KeystoreService.GetTLSCertificate:output_type -> xkms.v1.GetTLSCertificateResponse
-	162, // 420: xkms.v1.KeystoreService.GetImportParameters:output_type -> xkms.v1.GetImportParametersResponse
-	164, // 421: xkms.v1.KeystoreService.WrapKey:output_type -> xkms.v1.WrapKeyResponse
-	166, // 422: xkms.v1.KeystoreService.UnwrapKey:output_type -> xkms.v1.UnwrapKeyResponse
-	168, // 423: xkms.v1.KeystoreService.WrapKeyByID:output_type -> xkms.v1.WrapKeyByIDResponse
-	170, // 424: xkms.v1.KeystoreService.UnwrapKeyByID:output_type -> xkms.v1.UnwrapKeyByIDResponse
-	172, // 425: xkms.v1.KeystoreService.ImportKey:output_type -> xkms.v1.ImportKeyResponse
-	174, // 426: xkms.v1.KeystoreService.ExportKey:output_type -> xkms.v1.ExportKeyResponse
-	176, // 427: xkms.v1.KeystoreService.ExportKeyMaterial:output_type -> xkms.v1.ExportKeyMaterialResponse
-	178, // 428: xkms.v1.KeystoreService.CopyKey:output_type -> xkms.v1.CopyKeyResponse
-	180, // 429: xkms.v1.KeystoreService.Seal:output_type -> xkms.v1.SealResponse
-	182, // 430: xkms.v1.KeystoreService.Unseal:output_type -> xkms.v1.UnsealResponse
-	184, // 431: xkms.v1.KeystoreService.CanSeal:output_type -> xkms.v1.CanSealResponse
-	186, // 432: xkms.v1.KeystoreService.AttestKey:output_type -> xkms.v1.AttestKeyResponse
-	192, // 433: xkms.v1.KeystoreService.FrostGenerateKey:output_type -> xkms.v1.FrostGenerateKeyResponse
-	194, // 434: xkms.v1.KeystoreService.FrostImportKey:output_type -> xkms.v1.FrostImportKeyResponse
-	196, // 435: xkms.v1.KeystoreService.FrostListKeys:output_type -> xkms.v1.FrostListKeysResponse
-	198, // 436: xkms.v1.KeystoreService.FrostGetKey:output_type -> xkms.v1.FrostGetKeyResponse
-	200, // 437: xkms.v1.KeystoreService.FrostDeleteKey:output_type -> xkms.v1.FrostDeleteKeyResponse
-	202, // 438: xkms.v1.KeystoreService.FrostGenerateNonces:output_type -> xkms.v1.FrostGenerateNoncesResponse
-	204, // 439: xkms.v1.KeystoreService.FrostSignRound:output_type -> xkms.v1.FrostSignRoundResponse
-	206, // 440: xkms.v1.KeystoreService.FrostAggregate:output_type -> xkms.v1.FrostAggregateResponse
-	208, // 441: xkms.v1.KeystoreService.FrostVerify:output_type -> xkms.v1.FrostVerifyResponse
-	210, // 442: xkms.v1.KeystoreService.GetCABundle:output_type -> xkms.v1.GetCABundleResponse
-	212, // 443: xkms.v1.KeystoreService.GetCACertificate:output_type -> xkms.v1.GetCACertificateResponse
-	214, // 444: xkms.v1.KeystoreService.SignCSR:output_type -> xkms.v1.SignCSRResponse
-	216, // 445: xkms.v1.KeystoreService.IssueCertificate:output_type -> xkms.v1.IssueCertificateResponse
-	218, // 446: xkms.v1.KeystoreService.RevokeCertificate:output_type -> xkms.v1.RevokeCertificateResponse
-	220, // 447: xkms.v1.KeystoreService.GenerateCRL:output_type -> xkms.v1.GenerateCRLResponse
-	222, // 448: xkms.v1.KeystoreService.IsRevoked:output_type -> xkms.v1.IsRevokedResponse
-	224, // 449: xkms.v1.KeystoreService.IssueEKCertificate:output_type -> xkms.v1.IssueEKCertificateResponse
-	226, // 450: xkms.v1.KeystoreService.IssueAKCertificate:output_type -> xkms.v1.IssueAKCertificateResponse
-	228, // 451: xkms.v1.KeystoreService.SignTCGCSR:output_type -> xkms.v1.SignTCGCSRResponse
-	230, // 452: xkms.v1.KeystoreService.EnrollDevice:output_type -> xkms.v1.EnrollDeviceResponse
-	232, // 453: xkms.v1.KeystoreService.IssueLAKCertificate:output_type -> xkms.v1.IssueLAKCertificateResponse
-	233, // 454: xkms.v1.KeystoreService.BootstrapListenerKeys:output_type -> xkms.v1.BootstrapListenerKeysResponse
-	432, // 455: xkms.v1.KeystoreService.SetSOPIN:output_type -> google.protobuf.Empty
-	432, // 456: xkms.v1.KeystoreService.SetUserPIN:output_type -> google.protobuf.Empty
-	432, // 457: xkms.v1.KeystoreService.ChangeSOPIN:output_type -> google.protobuf.Empty
-	432, // 458: xkms.v1.KeystoreService.ChangeUserPIN:output_type -> google.protobuf.Empty
-	432, // 459: xkms.v1.KeystoreService.VerifySOPIN:output_type -> google.protobuf.Empty
-	432, // 460: xkms.v1.KeystoreService.VerifyUserPIN:output_type -> google.protobuf.Empty
-	240, // 461: xkms.v1.KeystoreService.GetLockoutStatus:output_type -> xkms.v1.LockoutStatusResponse
-	432, // 462: xkms.v1.KeystoreService.ResetLockout:output_type -> google.protobuf.Empty
-	244, // 463: xkms.v1.KeystoreService.ListPIVSlots:output_type -> xkms.v1.ListPIVSlotsResponse
-	246, // 464: xkms.v1.KeystoreService.GetPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
-	432, // 465: xkms.v1.KeystoreService.StorePIVCertificate:output_type -> google.protobuf.Empty
-	432, // 466: xkms.v1.KeystoreService.DeletePIVCertificate:output_type -> google.protobuf.Empty
-	250, // 467: xkms.v1.KeystoreService.GeneratePIVKey:output_type -> xkms.v1.GeneratePIVKeyResponse
-	432, // 468: xkms.v1.KeystoreService.ImportPIVCertificate:output_type -> google.protobuf.Empty
-	246, // 469: xkms.v1.KeystoreService.ExportPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
-	252, // 470: xkms.v1.KeystoreService.GeneratePIVCSR:output_type -> xkms.v1.GeneratePIVCSRResponse
-	255, // 471: xkms.v1.KeystoreService.Algorithms:output_type -> xkms.v1.AlgorithmsResponse
-	264, // 472: xkms.v1.KeystoreService.CreateTenant:output_type -> xkms.v1.CreateTenantResponse
-	266, // 473: xkms.v1.KeystoreService.GetTenant:output_type -> xkms.v1.GetTenantResponse
-	268, // 474: xkms.v1.KeystoreService.ListTenants:output_type -> xkms.v1.ListTenantsResponse
-	432, // 475: xkms.v1.KeystoreService.DeleteTenant:output_type -> google.protobuf.Empty
-	260, // 476: xkms.v1.KeystoreService.UpdateTenantEntitlements:output_type -> xkms.v1.UpdateTenantEntitlementsResponse
-	262, // 477: xkms.v1.KeystoreService.UpdateTenantQuotas:output_type -> xkms.v1.UpdateTenantQuotasResponse
-	272, // 478: xkms.v1.KeystoreService.PasswordAdd:output_type -> xkms.v1.PasswordAddResponse
-	274, // 479: xkms.v1.KeystoreService.PasswordGet:output_type -> xkms.v1.PasswordGetResponse
-	276, // 480: xkms.v1.KeystoreService.PasswordList:output_type -> xkms.v1.PasswordListResponse
-	278, // 481: xkms.v1.KeystoreService.PasswordUpdate:output_type -> xkms.v1.PasswordUpdateResponse
-	280, // 482: xkms.v1.KeystoreService.PasswordDelete:output_type -> xkms.v1.PasswordDeleteResponse
-	321, // 483: xkms.v1.KeystoreService.PasswordStoreUnlock:output_type -> xkms.v1.PasswordStoreStatusResponse
-	312, // 484: xkms.v1.KeystoreService.PasswordVaultStatus:output_type -> xkms.v1.PasswordVaultStatusResponse
-	314, // 485: xkms.v1.KeystoreService.PasswordVaultEnroll:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	314, // 486: xkms.v1.KeystoreService.PasswordVaultRotate:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	317, // 487: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:output_type -> xkms.v1.PasswordVaultRemoveFactorResponse
-	314, // 488: xkms.v1.KeystoreService.PasswordVaultRecover:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	321, // 489: xkms.v1.KeystoreService.PasswordStoreLock:output_type -> xkms.v1.PasswordStoreStatusResponse
-	321, // 490: xkms.v1.KeystoreService.PasswordStoreStatus:output_type -> xkms.v1.PasswordStoreStatusResponse
-	323, // 491: xkms.v1.KeystoreService.PasswordGenerate:output_type -> xkms.v1.PasswordGenerateResponse
-	325, // 492: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:output_type -> xkms.v1.PasswordStoreSetAccessModeResponse
-	329, // 493: xkms.v1.KeystoreService.TPMPolicyCreate:output_type -> xkms.v1.TPMPolicy
-	329, // 494: xkms.v1.KeystoreService.TPMPolicyGet:output_type -> xkms.v1.TPMPolicy
-	335, // 495: xkms.v1.KeystoreService.TPMPolicyList:output_type -> xkms.v1.TPMPolicyListResponse
-	329, // 496: xkms.v1.KeystoreService.TPMPolicyUpdate:output_type -> xkms.v1.TPMPolicy
-	329, // 497: xkms.v1.KeystoreService.TPMPolicyRevoke:output_type -> xkms.v1.TPMPolicy
-	346, // 498: xkms.v1.KeystoreService.TPMPolicyVerify:output_type -> xkms.v1.TPMPolicyVerifyResponse
-	337, // 499: xkms.v1.KeystoreService.TPMPolicyDelete:output_type -> xkms.v1.TPMPolicyDeleteResponse
-	347, // 500: xkms.v1.KeystoreService.TPMPolicyObjects:output_type -> xkms.v1.TPMPolicyObjectsResponse
-	329, // 501: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:output_type -> xkms.v1.TPMPolicy
-	329, // 502: xkms.v1.KeystoreService.TPMPolicySetDescription:output_type -> xkms.v1.TPMPolicy
-	350, // 503: xkms.v1.KeystoreService.TPMObjectPolicy:output_type -> xkms.v1.TPMObjectPolicyResponse
-	352, // 504: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:output_type -> xkms.v1.TPMAuthorityRotateResponse
-	354, // 505: xkms.v1.KeystoreService.GetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
-	354, // 506: xkms.v1.KeystoreService.SetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
-	357, // 507: xkms.v1.KeystoreService.TenantVTPMStatus:output_type -> xkms.v1.TenantVTPMStatusResponse
-	357, // 508: xkms.v1.KeystoreService.TenantVTPMStart:output_type -> xkms.v1.TenantVTPMStatusResponse
-	357, // 509: xkms.v1.KeystoreService.TenantVTPMStop:output_type -> xkms.v1.TenantVTPMStatusResponse
-	340, // 510: xkms.v1.KeystoreService.TrustRootList:output_type -> xkms.v1.TrustRootListResponse
-	338, // 511: xkms.v1.KeystoreService.TrustRootGet:output_type -> xkms.v1.TrustRoot
-	343, // 512: xkms.v1.KeystoreService.TrustRootImport:output_type -> xkms.v1.TrustRootImportResponse
-	338, // 513: xkms.v1.KeystoreService.TrustRootQuarantine:output_type -> xkms.v1.TrustRoot
-	344, // 514: xkms.v1.KeystoreService.TrustRootRemove:output_type -> xkms.v1.TrustRootRemoveResponse
-	367, // 515: xkms.v1.KeystoreService.OIDCCredentialCreate:output_type -> xkms.v1.OIDCCredential
-	367, // 516: xkms.v1.KeystoreService.OIDCCredentialImport:output_type -> xkms.v1.OIDCCredential
-	367, // 517: xkms.v1.KeystoreService.OIDCCredentialGet:output_type -> xkms.v1.OIDCCredential
-	364, // 518: xkms.v1.KeystoreService.OIDCCredentialList:output_type -> xkms.v1.OIDCCredentialListResponse
-	365, // 519: xkms.v1.KeystoreService.OIDCCredentialDelete:output_type -> xkms.v1.OIDCCredentialDeleteResponse
-	367, // 520: xkms.v1.KeystoreService.OIDCCredentialRefresh:output_type -> xkms.v1.OIDCCredential
-	368, // 521: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:output_type -> xkms.v1.OIDCAccessToken
-	367, // 522: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:output_type -> xkms.v1.OIDCCredential
-	367, // 523: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:output_type -> xkms.v1.OIDCCredential
-	370, // 524: xkms.v1.KeystoreService.PeerAttestationChallenge:output_type -> xkms.v1.PeerAttestationChallengeResponse
-	372, // 525: xkms.v1.KeystoreService.SubmitPeerAttestation:output_type -> xkms.v1.SubmitPeerAttestationResponse
-	373, // 526: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	373, // 527: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	377, // 528: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
-	379, // 529: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
-	381, // 530: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
-	282, // 531: xkms.v1.KeystoreService.PKCS11StatePut:output_type -> xkms.v1.PKCS11StatePutResponse
-	284, // 532: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:output_type -> xkms.v1.PKCS11StatePutIfAbsentResponse
-	286, // 533: xkms.v1.KeystoreService.PKCS11StateCAS:output_type -> xkms.v1.PKCS11StateCASResponse
-	288, // 534: xkms.v1.KeystoreService.PKCS11StateCAD:output_type -> xkms.v1.PKCS11StateCADResponse
-	290, // 535: xkms.v1.KeystoreService.PKCS11StateGet:output_type -> xkms.v1.PKCS11StateGetResponse
-	292, // 536: xkms.v1.KeystoreService.PKCS11StateDelete:output_type -> xkms.v1.PKCS11StateDeleteResponse
-	294, // 537: xkms.v1.KeystoreService.PKCS11StateList:output_type -> xkms.v1.PKCS11StateListResponse
-	296, // 538: xkms.v1.KeystoreService.SealStorePut:output_type -> xkms.v1.SealStorePutResponse
-	298, // 539: xkms.v1.KeystoreService.SealStoreGet:output_type -> xkms.v1.SealStoreGetResponse
-	300, // 540: xkms.v1.KeystoreService.SealStoreDelete:output_type -> xkms.v1.SealStoreDeleteResponse
-	302, // 541: xkms.v1.KeystoreService.SealStoreList:output_type -> xkms.v1.SealStoreListResponse
-	304, // 542: xkms.v1.KeystoreService.SealStoreReseal:output_type -> xkms.v1.SealStoreResealResponse
-	306, // 543: xkms.v1.KeystoreService.SealStoreStatus:output_type -> xkms.v1.SealStoreStatusResponse
-	8,   // 544: xkms.v1.KeystoreService.CreateUser:output_type -> xkms.v1.UserResponse
-	10,  // 545: xkms.v1.KeystoreService.ListUsers:output_type -> xkms.v1.ListUsersResponse
-	8,   // 546: xkms.v1.KeystoreService.GetUser:output_type -> xkms.v1.UserResponse
-	13,  // 547: xkms.v1.KeystoreService.DeleteUser:output_type -> xkms.v1.DeleteUserResponse
-	8,   // 548: xkms.v1.KeystoreService.EnableUser:output_type -> xkms.v1.UserResponse
-	8,   // 549: xkms.v1.KeystoreService.DisableUser:output_type -> xkms.v1.UserResponse
-	8,   // 550: xkms.v1.KeystoreService.BindUserCert:output_type -> xkms.v1.UserResponse
-	19,  // 551: xkms.v1.KeystoreService.ListUserCredentials:output_type -> xkms.v1.ListUserCredentialsResponse
-	383, // 552: xkms.v1.KeystoreService.BeginRegistration:output_type -> xkms.v1.BeginRegistrationResponse
-	385, // 553: xkms.v1.KeystoreService.FinishRegistration:output_type -> xkms.v1.FinishRegistrationResponse
-	387, // 554: xkms.v1.KeystoreService.BeginAuthentication:output_type -> xkms.v1.BeginAuthenticationResponse
-	389, // 555: xkms.v1.KeystoreService.FinishAuthentication:output_type -> xkms.v1.FinishAuthenticationResponse
-	391, // 556: xkms.v1.KeystoreService.GetInvite:output_type -> xkms.v1.GetInviteResponse
-	393, // 557: xkms.v1.KeystoreService.BeginInviteRegistration:output_type -> xkms.v1.BeginInviteRegistrationResponse
-	395, // 558: xkms.v1.KeystoreService.FinishInviteRegistration:output_type -> xkms.v1.FinishInviteRegistrationResponse
-	397, // 559: xkms.v1.KeystoreService.ActivateInvitePIV:output_type -> xkms.v1.ActivateInvitePIVResponse
-	402, // 560: xkms.v1.KeystoreService.SSHGenerateKey:output_type -> xkms.v1.SSHKeyResponse
-	402, // 561: xkms.v1.KeystoreService.SSHImportKey:output_type -> xkms.v1.SSHKeyResponse
-	404, // 562: xkms.v1.KeystoreService.SSHListKeys:output_type -> xkms.v1.SSHListKeysResponse
-	402, // 563: xkms.v1.KeystoreService.SSHGetKey:output_type -> xkms.v1.SSHKeyResponse
-	432, // 564: xkms.v1.KeystoreService.SSHDeleteKey:output_type -> google.protobuf.Empty
-	405, // 565: xkms.v1.KeystoreService.SSHExportPublic:output_type -> xkms.v1.SSHPublicKeyResponse
-	407, // 566: xkms.v1.KeystoreService.SSHSign:output_type -> xkms.v1.SSHSignResponse
-	432, // 567: xkms.v1.KeystoreService.SSHAddKnownHost:output_type -> google.protobuf.Empty
-	411, // 568: xkms.v1.KeystoreService.SSHListKnownHosts:output_type -> xkms.v1.SSHListKnownHostsResponse
-	432, // 569: xkms.v1.KeystoreService.SSHRemoveKnownHost:output_type -> google.protobuf.Empty
-	432, // 570: xkms.v1.KeystoreService.SSHAddAuthorizedKey:output_type -> google.protobuf.Empty
-	416, // 571: xkms.v1.KeystoreService.SSHListAuthorizedKeys:output_type -> xkms.v1.SSHListAuthorizedKeysResponse
-	432, // 572: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:output_type -> google.protobuf.Empty
-	355, // [355:573] is the sub-list for method output_type
-	137, // [137:355] is the sub-list for method input_type
-	137, // [137:137] is the sub-list for extension type_name
-	137, // [137:137] is the sub-list for extension extendee
-	0,   // [0:137] is the sub-list for field type_name
+	448, // 129: xkms.v1.AttestationEndorsement.created_at:type_name -> google.protobuf.Timestamp
+	382, // 130: xkms.v1.ListAttestationEndorsementsResponse.endorsements:type_name -> xkms.v1.AttestationEndorsement
+	448, // 131: xkms.v1.AttestationReferenceValues.not_before:type_name -> google.protobuf.Timestamp
+	448, // 132: xkms.v1.AttestationReferenceValues.not_after:type_name -> google.protobuf.Timestamp
+	448, // 133: xkms.v1.AttestationReferenceValues.stored_at:type_name -> google.protobuf.Timestamp
+	388, // 134: xkms.v1.ListAttestationReferenceValuesResponse.reference_values:type_name -> xkms.v1.AttestationReferenceValues
+	447, // 135: xkms.v1.AppraiseAttestationQuoteRequest.pcrs:type_name -> xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
+	396, // 136: xkms.v1.AttestationResult.checks:type_name -> xkms.v1.AttestationAppraisalCheck
+	448, // 137: xkms.v1.AttestationResult.appraised_at:type_name -> google.protobuf.Timestamp
+	448, // 138: xkms.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
+	448, // 139: xkms.v1.SSHKeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	415, // 140: xkms.v1.SSHKeyResponse.key:type_name -> xkms.v1.SSHKeyInfo
+	415, // 141: xkms.v1.SSHListKeysResponse.keys:type_name -> xkms.v1.SSHKeyInfo
+	414, // 142: xkms.v1.SSHSignRequest.key:type_name -> xkms.v1.SSHKeyRef
+	448, // 143: xkms.v1.SSHPin.added_at:type_name -> google.protobuf.Timestamp
+	424, // 144: xkms.v1.SSHListKnownHostsResponse.pins:type_name -> xkms.v1.SSHPin
+	429, // 145: xkms.v1.SSHListAuthorizedKeysResponse.entries:type_name -> xkms.v1.SSHAuthorizedEntry
+	20,  // 146: xkms.v1.KeystoreService.Health:input_type -> xkms.v1.HealthRequest
+	23,  // 147: xkms.v1.KeystoreService.ListBackends:input_type -> xkms.v1.ListBackendsRequest
+	25,  // 148: xkms.v1.KeystoreService.GetBackendInfo:input_type -> xkms.v1.GetBackendInfoRequest
+	27,  // 149: xkms.v1.KeystoreService.GenerateKey:input_type -> xkms.v1.GenerateKeyRequest
+	30,  // 150: xkms.v1.KeystoreService.ListKeys:input_type -> xkms.v1.ListKeysRequest
+	32,  // 151: xkms.v1.KeystoreService.GetKey:input_type -> xkms.v1.GetKeyRequest
+	34,  // 152: xkms.v1.KeystoreService.Sign:input_type -> xkms.v1.SignRequest
+	36,  // 153: xkms.v1.KeystoreService.Verify:input_type -> xkms.v1.VerifyRequest
+	38,  // 154: xkms.v1.KeystoreService.DeleteKey:input_type -> xkms.v1.DeleteKeyRequest
+	40,  // 155: xkms.v1.KeystoreService.RotateKey:input_type -> xkms.v1.RotateKeyRequest
+	42,  // 156: xkms.v1.KeystoreService.CreateOTAImageKey:input_type -> xkms.v1.OTAImageKeyRequest
+	42,  // 157: xkms.v1.KeystoreService.RotateOTAImageKey:input_type -> xkms.v1.OTAImageKeyRequest
+	42,  // 158: xkms.v1.KeystoreService.ExportOTAImagePublicKey:input_type -> xkms.v1.OTAImageKeyRequest
+	44,  // 159: xkms.v1.KeystoreService.SignOTAImage:input_type -> xkms.v1.SignOTAImageRequest
+	46,  // 160: xkms.v1.KeystoreService.ListKeyVersions:input_type -> xkms.v1.ListKeyVersionsRequest
+	48,  // 161: xkms.v1.KeystoreService.EnableKeyVersion:input_type -> xkms.v1.EnableKeyVersionRequest
+	50,  // 162: xkms.v1.KeystoreService.DisableKeyVersion:input_type -> xkms.v1.DisableKeyVersionRequest
+	52,  // 163: xkms.v1.KeystoreService.EnableAllKeyVersions:input_type -> xkms.v1.EnableAllKeyVersionsRequest
+	54,  // 164: xkms.v1.KeystoreService.DisableAllKeyVersions:input_type -> xkms.v1.DisableAllKeyVersionsRequest
+	56,  // 165: xkms.v1.KeystoreService.RetireKeyVersion:input_type -> xkms.v1.RetireKeyVersionRequest
+	58,  // 166: xkms.v1.KeystoreService.RotateScopeKeys:input_type -> xkms.v1.RotateScopeKeysRequest
+	61,  // 167: xkms.v1.KeystoreService.Encrypt:input_type -> xkms.v1.EncryptRequest
+	63,  // 168: xkms.v1.KeystoreService.Decrypt:input_type -> xkms.v1.DecryptRequest
+	127, // 169: xkms.v1.KeystoreService.EncryptAsym:input_type -> xkms.v1.EncryptAsymRequest
+	65,  // 170: xkms.v1.KeystoreService.Rewrap:input_type -> xkms.v1.RewrapRequest
+	68,  // 171: xkms.v1.KeystoreService.EncryptBatch:input_type -> xkms.v1.EncryptBatchRequest
+	72,  // 172: xkms.v1.KeystoreService.DecryptBatch:input_type -> xkms.v1.DecryptBatchRequest
+	75,  // 173: xkms.v1.KeystoreService.GenerateDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
+	75,  // 174: xkms.v1.KeystoreService.GenerateWrappedDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
+	78,  // 175: xkms.v1.KeystoreService.GenerateHMAC:input_type -> xkms.v1.GenerateHMACRequest
+	80,  // 176: xkms.v1.KeystoreService.VerifyHMAC:input_type -> xkms.v1.VerifyHMACRequest
+	82,  // 177: xkms.v1.KeystoreService.GenerateRandom:input_type -> xkms.v1.GenerateRandomRequest
+	84,  // 178: xkms.v1.KeystoreService.Hash:input_type -> xkms.v1.HashRequest
+	86,  // 179: xkms.v1.KeystoreService.GetPublicKey:input_type -> xkms.v1.GetPublicKeyRequest
+	88,  // 180: xkms.v1.KeystoreService.RevokeKey:input_type -> xkms.v1.RevokeKeyRequest
+	90,  // 181: xkms.v1.KeystoreService.UpdateKeyStatus:input_type -> xkms.v1.UpdateKeyStatusRequest
+	92,  // 182: xkms.v1.KeystoreService.GetKeyMetadata:input_type -> xkms.v1.GetKeyMetadataRequest
+	94,  // 183: xkms.v1.KeystoreService.UpdateKeyMetadata:input_type -> xkms.v1.UpdateKeyMetadataRequest
+	96,  // 184: xkms.v1.KeystoreService.SetKeyPolicy:input_type -> xkms.v1.SetKeyPolicyRequest
+	98,  // 185: xkms.v1.KeystoreService.GetKeyPolicy:input_type -> xkms.v1.GetKeyPolicyRequest
+	100, // 186: xkms.v1.KeystoreService.DeleteKeyPolicy:input_type -> xkms.v1.DeleteKeyPolicyRequest
+	102, // 187: xkms.v1.KeystoreService.SetKeyRotationPolicy:input_type -> xkms.v1.SetKeyRotationPolicyRequest
+	104, // 188: xkms.v1.KeystoreService.GetKeyRotationPolicy:input_type -> xkms.v1.GetKeyRotationPolicyRequest
+	106, // 189: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:input_type -> xkms.v1.DeleteKeyRotationPolicyRequest
+	108, // 190: xkms.v1.KeystoreService.GetSupportedAlgorithms:input_type -> xkms.v1.GetSupportedAlgorithmsRequest
+	110, // 191: xkms.v1.KeystoreService.BackendStatus:input_type -> xkms.v1.BackendStatusRequest
+	112, // 192: xkms.v1.KeystoreService.BackendTest:input_type -> xkms.v1.BackendTestRequest
+	114, // 193: xkms.v1.KeystoreService.SetKeySafety:input_type -> xkms.v1.SetKeySafetyRequest
+	116, // 194: xkms.v1.KeystoreService.ClearKeySafety:input_type -> xkms.v1.ClearKeySafetyRequest
+	118, // 195: xkms.v1.KeystoreService.SafetyCheck:input_type -> xkms.v1.SafetyCheckRequest
+	120, // 196: xkms.v1.KeystoreService.SafetyReport:input_type -> xkms.v1.SafetyReportRequest
+	129, // 197: xkms.v1.KeystoreService.DeriveKey:input_type -> xkms.v1.DeriveKeyRequest
+	131, // 198: xkms.v1.KeystoreService.DeriveKeyECDH:input_type -> xkms.v1.DeriveKeyECDHRequest
+	137, // 199: xkms.v1.KeystoreService.DeriveKeyECDHSecure:input_type -> xkms.v1.DeriveKeyECDHSecureRequest
+	139, // 200: xkms.v1.KeystoreService.UseResidentKey:input_type -> xkms.v1.UseResidentKeyRequest
+	141, // 201: xkms.v1.KeystoreService.DestroyResidentKey:input_type -> xkms.v1.DestroyResidentKeyRequest
+	143, // 202: xkms.v1.KeystoreService.GenerateEphemeralECDH:input_type -> xkms.v1.GenerateEphemeralECDHRequest
+	145, // 203: xkms.v1.KeystoreService.SaveCert:input_type -> xkms.v1.SaveCertRequest
+	147, // 204: xkms.v1.KeystoreService.GetCert:input_type -> xkms.v1.GetCertRequest
+	149, // 205: xkms.v1.KeystoreService.DeleteCert:input_type -> xkms.v1.DeleteCertRequest
+	151, // 206: xkms.v1.KeystoreService.ListCerts:input_type -> xkms.v1.ListCertsRequest
+	153, // 207: xkms.v1.KeystoreService.CertExists:input_type -> xkms.v1.CertExistsRequest
+	155, // 208: xkms.v1.KeystoreService.SaveCertChain:input_type -> xkms.v1.SaveCertChainRequest
+	157, // 209: xkms.v1.KeystoreService.GetCertChain:input_type -> xkms.v1.GetCertChainRequest
+	159, // 210: xkms.v1.KeystoreService.GetTLSCertificate:input_type -> xkms.v1.GetTLSCertificateRequest
+	161, // 211: xkms.v1.KeystoreService.GetImportParameters:input_type -> xkms.v1.GetImportParametersRequest
+	163, // 212: xkms.v1.KeystoreService.WrapKey:input_type -> xkms.v1.WrapKeyRequest
+	165, // 213: xkms.v1.KeystoreService.UnwrapKey:input_type -> xkms.v1.UnwrapKeyRequest
+	167, // 214: xkms.v1.KeystoreService.WrapKeyByID:input_type -> xkms.v1.WrapKeyByIDRequest
+	169, // 215: xkms.v1.KeystoreService.UnwrapKeyByID:input_type -> xkms.v1.UnwrapKeyByIDRequest
+	171, // 216: xkms.v1.KeystoreService.ImportKey:input_type -> xkms.v1.ImportKeyRequest
+	173, // 217: xkms.v1.KeystoreService.ExportKey:input_type -> xkms.v1.ExportKeyRequest
+	175, // 218: xkms.v1.KeystoreService.ExportKeyMaterial:input_type -> xkms.v1.ExportKeyMaterialRequest
+	177, // 219: xkms.v1.KeystoreService.CopyKey:input_type -> xkms.v1.CopyKeyRequest
+	179, // 220: xkms.v1.KeystoreService.Seal:input_type -> xkms.v1.SealRequest
+	181, // 221: xkms.v1.KeystoreService.Unseal:input_type -> xkms.v1.UnsealRequest
+	183, // 222: xkms.v1.KeystoreService.CanSeal:input_type -> xkms.v1.CanSealRequest
+	185, // 223: xkms.v1.KeystoreService.AttestKey:input_type -> xkms.v1.AttestKeyRequest
+	191, // 224: xkms.v1.KeystoreService.FrostGenerateKey:input_type -> xkms.v1.FrostGenerateKeyRequest
+	193, // 225: xkms.v1.KeystoreService.FrostImportKey:input_type -> xkms.v1.FrostImportKeyRequest
+	195, // 226: xkms.v1.KeystoreService.FrostListKeys:input_type -> xkms.v1.FrostListKeysRequest
+	197, // 227: xkms.v1.KeystoreService.FrostGetKey:input_type -> xkms.v1.FrostGetKeyRequest
+	199, // 228: xkms.v1.KeystoreService.FrostDeleteKey:input_type -> xkms.v1.FrostDeleteKeyRequest
+	201, // 229: xkms.v1.KeystoreService.FrostGenerateNonces:input_type -> xkms.v1.FrostGenerateNoncesRequest
+	203, // 230: xkms.v1.KeystoreService.FrostSignRound:input_type -> xkms.v1.FrostSignRoundRequest
+	205, // 231: xkms.v1.KeystoreService.FrostAggregate:input_type -> xkms.v1.FrostAggregateRequest
+	207, // 232: xkms.v1.KeystoreService.FrostVerify:input_type -> xkms.v1.FrostVerifyRequest
+	209, // 233: xkms.v1.KeystoreService.GetCABundle:input_type -> xkms.v1.GetCABundleRequest
+	211, // 234: xkms.v1.KeystoreService.GetCACertificate:input_type -> xkms.v1.GetCACertificateRequest
+	213, // 235: xkms.v1.KeystoreService.SignCSR:input_type -> xkms.v1.SignCSRRequest
+	215, // 236: xkms.v1.KeystoreService.IssueCertificate:input_type -> xkms.v1.IssueCertificateRequest
+	217, // 237: xkms.v1.KeystoreService.RevokeCertificate:input_type -> xkms.v1.RevokeCertificateRequest
+	219, // 238: xkms.v1.KeystoreService.GenerateCRL:input_type -> xkms.v1.GenerateCRLRequest
+	221, // 239: xkms.v1.KeystoreService.IsRevoked:input_type -> xkms.v1.IsRevokedRequest
+	223, // 240: xkms.v1.KeystoreService.IssueEKCertificate:input_type -> xkms.v1.IssueEKCertificateRequest
+	225, // 241: xkms.v1.KeystoreService.IssueAKCertificate:input_type -> xkms.v1.IssueAKCertificateRequest
+	227, // 242: xkms.v1.KeystoreService.SignTCGCSR:input_type -> xkms.v1.SignTCGCSRRequest
+	229, // 243: xkms.v1.KeystoreService.EnrollDevice:input_type -> xkms.v1.EnrollDeviceRequest
+	231, // 244: xkms.v1.KeystoreService.IssueLAKCertificate:input_type -> xkms.v1.IssueLAKCertificateRequest
+	449, // 245: xkms.v1.KeystoreService.BootstrapListenerKeys:input_type -> google.protobuf.Empty
+	234, // 246: xkms.v1.KeystoreService.SetSOPIN:input_type -> xkms.v1.SetSOPINRequest
+	235, // 247: xkms.v1.KeystoreService.SetUserPIN:input_type -> xkms.v1.SetUserPINRequest
+	236, // 248: xkms.v1.KeystoreService.ChangeSOPIN:input_type -> xkms.v1.ChangeSOPINRequest
+	237, // 249: xkms.v1.KeystoreService.ChangeUserPIN:input_type -> xkms.v1.ChangeUserPINRequest
+	238, // 250: xkms.v1.KeystoreService.VerifySOPIN:input_type -> xkms.v1.VerifySOPINRequest
+	239, // 251: xkms.v1.KeystoreService.VerifyUserPIN:input_type -> xkms.v1.VerifyUserPINRequest
+	449, // 252: xkms.v1.KeystoreService.GetLockoutStatus:input_type -> google.protobuf.Empty
+	241, // 253: xkms.v1.KeystoreService.ResetLockout:input_type -> xkms.v1.ResetLockoutRequest
+	243, // 254: xkms.v1.KeystoreService.ListPIVSlots:input_type -> xkms.v1.ListPIVSlotsRequest
+	245, // 255: xkms.v1.KeystoreService.GetPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
+	247, // 256: xkms.v1.KeystoreService.StorePIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
+	248, // 257: xkms.v1.KeystoreService.DeletePIVCertificate:input_type -> xkms.v1.DeletePIVCertificateRequest
+	249, // 258: xkms.v1.KeystoreService.GeneratePIVKey:input_type -> xkms.v1.GeneratePIVKeyRequest
+	247, // 259: xkms.v1.KeystoreService.ImportPIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
+	245, // 260: xkms.v1.KeystoreService.ExportPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
+	251, // 261: xkms.v1.KeystoreService.GeneratePIVCSR:input_type -> xkms.v1.GeneratePIVCSRRequest
+	253, // 262: xkms.v1.KeystoreService.Algorithms:input_type -> xkms.v1.AlgorithmsRequest
+	263, // 263: xkms.v1.KeystoreService.CreateTenant:input_type -> xkms.v1.CreateTenantRequest
+	265, // 264: xkms.v1.KeystoreService.GetTenant:input_type -> xkms.v1.GetTenantRequest
+	267, // 265: xkms.v1.KeystoreService.ListTenants:input_type -> xkms.v1.ListTenantsRequest
+	269, // 266: xkms.v1.KeystoreService.DeleteTenant:input_type -> xkms.v1.DeleteTenantRequest
+	259, // 267: xkms.v1.KeystoreService.UpdateTenantEntitlements:input_type -> xkms.v1.UpdateTenantEntitlementsRequest
+	261, // 268: xkms.v1.KeystoreService.UpdateTenantQuotas:input_type -> xkms.v1.UpdateTenantQuotasRequest
+	271, // 269: xkms.v1.KeystoreService.PasswordAdd:input_type -> xkms.v1.PasswordAddRequest
+	273, // 270: xkms.v1.KeystoreService.PasswordGet:input_type -> xkms.v1.PasswordGetRequest
+	275, // 271: xkms.v1.KeystoreService.PasswordList:input_type -> xkms.v1.PasswordListRequest
+	277, // 272: xkms.v1.KeystoreService.PasswordUpdate:input_type -> xkms.v1.PasswordUpdateRequest
+	279, // 273: xkms.v1.KeystoreService.PasswordDelete:input_type -> xkms.v1.PasswordDeleteRequest
+	309, // 274: xkms.v1.KeystoreService.PasswordStoreUnlock:input_type -> xkms.v1.PasswordStoreUnlockRequest
+	311, // 275: xkms.v1.KeystoreService.PasswordVaultStatus:input_type -> xkms.v1.PasswordVaultStatusRequest
+	313, // 276: xkms.v1.KeystoreService.PasswordVaultEnroll:input_type -> xkms.v1.PasswordVaultEnrollRequest
+	315, // 277: xkms.v1.KeystoreService.PasswordVaultRotate:input_type -> xkms.v1.PasswordVaultRotateRequest
+	316, // 278: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:input_type -> xkms.v1.PasswordVaultRemoveFactorRequest
+	318, // 279: xkms.v1.KeystoreService.PasswordVaultRecover:input_type -> xkms.v1.PasswordVaultRecoverRequest
+	319, // 280: xkms.v1.KeystoreService.PasswordStoreLock:input_type -> xkms.v1.PasswordStoreLockRequest
+	320, // 281: xkms.v1.KeystoreService.PasswordStoreStatus:input_type -> xkms.v1.PasswordStoreStatusRequest
+	322, // 282: xkms.v1.KeystoreService.PasswordGenerate:input_type -> xkms.v1.PasswordGenerateRequest
+	324, // 283: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:input_type -> xkms.v1.PasswordStoreSetAccessModeRequest
+	330, // 284: xkms.v1.KeystoreService.TPMPolicyCreate:input_type -> xkms.v1.TPMPolicyCreateRequest
+	332, // 285: xkms.v1.KeystoreService.TPMPolicyGet:input_type -> xkms.v1.TPMPolicyRequest
+	334, // 286: xkms.v1.KeystoreService.TPMPolicyList:input_type -> xkms.v1.TPMPolicyListRequest
+	333, // 287: xkms.v1.KeystoreService.TPMPolicyUpdate:input_type -> xkms.v1.TPMPolicyUpdateRequest
+	332, // 288: xkms.v1.KeystoreService.TPMPolicyRevoke:input_type -> xkms.v1.TPMPolicyRequest
+	332, // 289: xkms.v1.KeystoreService.TPMPolicyVerify:input_type -> xkms.v1.TPMPolicyRequest
+	336, // 290: xkms.v1.KeystoreService.TPMPolicyDelete:input_type -> xkms.v1.TPMPolicyDeleteRequest
+	332, // 291: xkms.v1.KeystoreService.TPMPolicyObjects:input_type -> xkms.v1.TPMPolicyRequest
+	348, // 292: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:input_type -> xkms.v1.TPMPolicyAutoUnsealRequest
+	331, // 293: xkms.v1.KeystoreService.TPMPolicySetDescription:input_type -> xkms.v1.TPMPolicyDescriptionRequest
+	349, // 294: xkms.v1.KeystoreService.TPMObjectPolicy:input_type -> xkms.v1.TPMObjectPolicyRequest
+	351, // 295: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:input_type -> xkms.v1.TPMAuthorityRotateRequest
+	353, // 296: xkms.v1.KeystoreService.GetTenantTPMMode:input_type -> xkms.v1.TenantTPMModeRequest
+	355, // 297: xkms.v1.KeystoreService.SetTenantTPMMode:input_type -> xkms.v1.SetTenantTPMModeRequest
+	356, // 298: xkms.v1.KeystoreService.TenantVTPMStatus:input_type -> xkms.v1.TenantVTPMRequest
+	356, // 299: xkms.v1.KeystoreService.TenantVTPMStart:input_type -> xkms.v1.TenantVTPMRequest
+	356, // 300: xkms.v1.KeystoreService.TenantVTPMStop:input_type -> xkms.v1.TenantVTPMRequest
+	339, // 301: xkms.v1.KeystoreService.TrustRootList:input_type -> xkms.v1.TrustRootListRequest
+	341, // 302: xkms.v1.KeystoreService.TrustRootGet:input_type -> xkms.v1.TrustRootRequest
+	342, // 303: xkms.v1.KeystoreService.TrustRootImport:input_type -> xkms.v1.TrustRootImportRequest
+	341, // 304: xkms.v1.KeystoreService.TrustRootQuarantine:input_type -> xkms.v1.TrustRootRequest
+	341, // 305: xkms.v1.KeystoreService.TrustRootRemove:input_type -> xkms.v1.TrustRootRequest
+	361, // 306: xkms.v1.KeystoreService.OIDCCredentialCreate:input_type -> xkms.v1.OIDCCredentialCreateRequest
+	362, // 307: xkms.v1.KeystoreService.OIDCCredentialImport:input_type -> xkms.v1.OIDCCredentialImportRequest
+	358, // 308: xkms.v1.KeystoreService.OIDCCredentialGet:input_type -> xkms.v1.OIDCCredentialRef
+	363, // 309: xkms.v1.KeystoreService.OIDCCredentialList:input_type -> xkms.v1.OIDCCredentialListRequest
+	358, // 310: xkms.v1.KeystoreService.OIDCCredentialDelete:input_type -> xkms.v1.OIDCCredentialRef
+	358, // 311: xkms.v1.KeystoreService.OIDCCredentialRefresh:input_type -> xkms.v1.OIDCCredentialRef
+	358, // 312: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:input_type -> xkms.v1.OIDCCredentialRef
+	358, // 313: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:input_type -> xkms.v1.OIDCCredentialRef
+	358, // 314: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:input_type -> xkms.v1.OIDCCredentialRef
+	369, // 315: xkms.v1.KeystoreService.PeerAttestationChallenge:input_type -> xkms.v1.PeerAttestationChallengeRequest
+	371, // 316: xkms.v1.KeystoreService.SubmitPeerAttestation:input_type -> xkms.v1.SubmitPeerAttestationRequest
+	374, // 317: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
+	375, // 318: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
+	376, // 319: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
+	378, // 320: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
+	380, // 321: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
+	383, // 322: xkms.v1.KeystoreService.PutAttestationEndorsement:input_type -> xkms.v1.PutAttestationEndorsementRequest
+	384, // 323: xkms.v1.KeystoreService.ListAttestationEndorsements:input_type -> xkms.v1.ListAttestationEndorsementsRequest
+	386, // 324: xkms.v1.KeystoreService.DeleteAttestationEndorsement:input_type -> xkms.v1.DeleteAttestationEndorsementRequest
+	389, // 325: xkms.v1.KeystoreService.PutAttestationReferenceValues:input_type -> xkms.v1.PutAttestationReferenceValuesRequest
+	390, // 326: xkms.v1.KeystoreService.GetAttestationReferenceValues:input_type -> xkms.v1.GetAttestationReferenceValuesRequest
+	391, // 327: xkms.v1.KeystoreService.ListAttestationReferenceValues:input_type -> xkms.v1.ListAttestationReferenceValuesRequest
+	393, // 328: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:input_type -> xkms.v1.DeleteAttestationReferenceValuesRequest
+	395, // 329: xkms.v1.KeystoreService.AppraiseAttestationQuote:input_type -> xkms.v1.AppraiseAttestationQuoteRequest
+	281, // 330: xkms.v1.KeystoreService.PKCS11StatePut:input_type -> xkms.v1.PKCS11StatePutRequest
+	283, // 331: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:input_type -> xkms.v1.PKCS11StatePutIfAbsentRequest
+	285, // 332: xkms.v1.KeystoreService.PKCS11StateCAS:input_type -> xkms.v1.PKCS11StateCASRequest
+	287, // 333: xkms.v1.KeystoreService.PKCS11StateCAD:input_type -> xkms.v1.PKCS11StateCADRequest
+	289, // 334: xkms.v1.KeystoreService.PKCS11StateGet:input_type -> xkms.v1.PKCS11StateGetRequest
+	291, // 335: xkms.v1.KeystoreService.PKCS11StateDelete:input_type -> xkms.v1.PKCS11StateDeleteRequest
+	293, // 336: xkms.v1.KeystoreService.PKCS11StateList:input_type -> xkms.v1.PKCS11StateListRequest
+	295, // 337: xkms.v1.KeystoreService.SealStorePut:input_type -> xkms.v1.SealStorePutRequest
+	297, // 338: xkms.v1.KeystoreService.SealStoreGet:input_type -> xkms.v1.SealStoreGetRequest
+	299, // 339: xkms.v1.KeystoreService.SealStoreDelete:input_type -> xkms.v1.SealStoreDeleteRequest
+	301, // 340: xkms.v1.KeystoreService.SealStoreList:input_type -> xkms.v1.SealStoreListRequest
+	303, // 341: xkms.v1.KeystoreService.SealStoreReseal:input_type -> xkms.v1.SealStoreResealRequest
+	305, // 342: xkms.v1.KeystoreService.SealStoreStatus:input_type -> xkms.v1.SealStoreStatusRequest
+	6,   // 343: xkms.v1.KeystoreService.CreateUser:input_type -> xkms.v1.CreateUserRequest
+	9,   // 344: xkms.v1.KeystoreService.ListUsers:input_type -> xkms.v1.ListUsersRequest
+	11,  // 345: xkms.v1.KeystoreService.GetUser:input_type -> xkms.v1.GetUserRequest
+	12,  // 346: xkms.v1.KeystoreService.DeleteUser:input_type -> xkms.v1.DeleteUserRequest
+	14,  // 347: xkms.v1.KeystoreService.EnableUser:input_type -> xkms.v1.EnableUserRequest
+	15,  // 348: xkms.v1.KeystoreService.DisableUser:input_type -> xkms.v1.DisableUserRequest
+	16,  // 349: xkms.v1.KeystoreService.BindUserCert:input_type -> xkms.v1.BindUserCertRequest
+	17,  // 350: xkms.v1.KeystoreService.ListUserCredentials:input_type -> xkms.v1.ListUserCredentialsRequest
+	398, // 351: xkms.v1.KeystoreService.BeginRegistration:input_type -> xkms.v1.BeginRegistrationRequest
+	400, // 352: xkms.v1.KeystoreService.FinishRegistration:input_type -> xkms.v1.FinishRegistrationRequest
+	402, // 353: xkms.v1.KeystoreService.BeginAuthentication:input_type -> xkms.v1.BeginAuthenticationRequest
+	404, // 354: xkms.v1.KeystoreService.FinishAuthentication:input_type -> xkms.v1.FinishAuthenticationRequest
+	406, // 355: xkms.v1.KeystoreService.GetInvite:input_type -> xkms.v1.GetInviteRequest
+	408, // 356: xkms.v1.KeystoreService.BeginInviteRegistration:input_type -> xkms.v1.BeginInviteRegistrationRequest
+	410, // 357: xkms.v1.KeystoreService.FinishInviteRegistration:input_type -> xkms.v1.FinishInviteRegistrationRequest
+	412, // 358: xkms.v1.KeystoreService.ActivateInvitePIV:input_type -> xkms.v1.ActivateInvitePIVRequest
+	416, // 359: xkms.v1.KeystoreService.SSHGenerateKey:input_type -> xkms.v1.SSHGenerateKeyRequest
+	417, // 360: xkms.v1.KeystoreService.SSHImportKey:input_type -> xkms.v1.SSHImportKeyRequest
+	419, // 361: xkms.v1.KeystoreService.SSHListKeys:input_type -> xkms.v1.SSHListKeysRequest
+	414, // 362: xkms.v1.KeystoreService.SSHGetKey:input_type -> xkms.v1.SSHKeyRef
+	414, // 363: xkms.v1.KeystoreService.SSHDeleteKey:input_type -> xkms.v1.SSHKeyRef
+	414, // 364: xkms.v1.KeystoreService.SSHExportPublic:input_type -> xkms.v1.SSHKeyRef
+	422, // 365: xkms.v1.KeystoreService.SSHSign:input_type -> xkms.v1.SSHSignRequest
+	425, // 366: xkms.v1.KeystoreService.SSHAddKnownHost:input_type -> xkms.v1.SSHAddKnownHostRequest
+	426, // 367: xkms.v1.KeystoreService.SSHListKnownHosts:input_type -> xkms.v1.SSHListKnownHostsRequest
+	428, // 368: xkms.v1.KeystoreService.SSHRemoveKnownHost:input_type -> xkms.v1.SSHRemoveKnownHostRequest
+	430, // 369: xkms.v1.KeystoreService.SSHAddAuthorizedKey:input_type -> xkms.v1.SSHAddAuthorizedKeyRequest
+	431, // 370: xkms.v1.KeystoreService.SSHListAuthorizedKeys:input_type -> xkms.v1.SSHListAuthorizedKeysRequest
+	433, // 371: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:input_type -> xkms.v1.SSHAuthorizedKeyRef
+	21,  // 372: xkms.v1.KeystoreService.Health:output_type -> xkms.v1.HealthResponse
+	24,  // 373: xkms.v1.KeystoreService.ListBackends:output_type -> xkms.v1.ListBackendsResponse
+	26,  // 374: xkms.v1.KeystoreService.GetBackendInfo:output_type -> xkms.v1.GetBackendInfoResponse
+	28,  // 375: xkms.v1.KeystoreService.GenerateKey:output_type -> xkms.v1.GenerateKeyResponse
+	31,  // 376: xkms.v1.KeystoreService.ListKeys:output_type -> xkms.v1.ListKeysResponse
+	33,  // 377: xkms.v1.KeystoreService.GetKey:output_type -> xkms.v1.GetKeyResponse
+	35,  // 378: xkms.v1.KeystoreService.Sign:output_type -> xkms.v1.SignResponse
+	37,  // 379: xkms.v1.KeystoreService.Verify:output_type -> xkms.v1.VerifyResponse
+	39,  // 380: xkms.v1.KeystoreService.DeleteKey:output_type -> xkms.v1.DeleteKeyResponse
+	41,  // 381: xkms.v1.KeystoreService.RotateKey:output_type -> xkms.v1.RotateKeyResponse
+	28,  // 382: xkms.v1.KeystoreService.CreateOTAImageKey:output_type -> xkms.v1.GenerateKeyResponse
+	41,  // 383: xkms.v1.KeystoreService.RotateOTAImageKey:output_type -> xkms.v1.RotateKeyResponse
+	43,  // 384: xkms.v1.KeystoreService.ExportOTAImagePublicKey:output_type -> xkms.v1.OTAImagePublicKeyResponse
+	35,  // 385: xkms.v1.KeystoreService.SignOTAImage:output_type -> xkms.v1.SignResponse
+	47,  // 386: xkms.v1.KeystoreService.ListKeyVersions:output_type -> xkms.v1.ListKeyVersionsResponse
+	49,  // 387: xkms.v1.KeystoreService.EnableKeyVersion:output_type -> xkms.v1.EnableKeyVersionResponse
+	51,  // 388: xkms.v1.KeystoreService.DisableKeyVersion:output_type -> xkms.v1.DisableKeyVersionResponse
+	53,  // 389: xkms.v1.KeystoreService.EnableAllKeyVersions:output_type -> xkms.v1.EnableAllKeyVersionsResponse
+	55,  // 390: xkms.v1.KeystoreService.DisableAllKeyVersions:output_type -> xkms.v1.DisableAllKeyVersionsResponse
+	57,  // 391: xkms.v1.KeystoreService.RetireKeyVersion:output_type -> xkms.v1.RetireKeyVersionResponse
+	60,  // 392: xkms.v1.KeystoreService.RotateScopeKeys:output_type -> xkms.v1.RotateScopeKeysResponse
+	62,  // 393: xkms.v1.KeystoreService.Encrypt:output_type -> xkms.v1.EncryptResponse
+	64,  // 394: xkms.v1.KeystoreService.Decrypt:output_type -> xkms.v1.DecryptResponse
+	128, // 395: xkms.v1.KeystoreService.EncryptAsym:output_type -> xkms.v1.EncryptAsymResponse
+	66,  // 396: xkms.v1.KeystoreService.Rewrap:output_type -> xkms.v1.RewrapResponse
+	70,  // 397: xkms.v1.KeystoreService.EncryptBatch:output_type -> xkms.v1.EncryptBatchResponse
+	74,  // 398: xkms.v1.KeystoreService.DecryptBatch:output_type -> xkms.v1.DecryptBatchResponse
+	76,  // 399: xkms.v1.KeystoreService.GenerateDataKey:output_type -> xkms.v1.GenerateDataKeyResponse
+	77,  // 400: xkms.v1.KeystoreService.GenerateWrappedDataKey:output_type -> xkms.v1.GenerateWrappedDataKeyResponse
+	79,  // 401: xkms.v1.KeystoreService.GenerateHMAC:output_type -> xkms.v1.GenerateHMACResponse
+	81,  // 402: xkms.v1.KeystoreService.VerifyHMAC:output_type -> xkms.v1.VerifyHMACResponse
+	83,  // 403: xkms.v1.KeystoreService.GenerateRandom:output_type -> xkms.v1.GenerateRandomResponse
+	85,  // 404: xkms.v1.KeystoreService.Hash:output_type -> xkms.v1.HashResponse
+	87,  // 405: xkms.v1.KeystoreService.GetPublicKey:output_type -> xkms.v1.GetPublicKeyResponse
+	89,  // 406: xkms.v1.KeystoreService.RevokeKey:output_type -> xkms.v1.RevokeKeyResponse
+	91,  // 407: xkms.v1.KeystoreService.UpdateKeyStatus:output_type -> xkms.v1.UpdateKeyStatusResponse
+	93,  // 408: xkms.v1.KeystoreService.GetKeyMetadata:output_type -> xkms.v1.GetKeyMetadataResponse
+	95,  // 409: xkms.v1.KeystoreService.UpdateKeyMetadata:output_type -> xkms.v1.UpdateKeyMetadataResponse
+	97,  // 410: xkms.v1.KeystoreService.SetKeyPolicy:output_type -> xkms.v1.SetKeyPolicyResponse
+	99,  // 411: xkms.v1.KeystoreService.GetKeyPolicy:output_type -> xkms.v1.GetKeyPolicyResponse
+	101, // 412: xkms.v1.KeystoreService.DeleteKeyPolicy:output_type -> xkms.v1.DeleteKeyPolicyResponse
+	103, // 413: xkms.v1.KeystoreService.SetKeyRotationPolicy:output_type -> xkms.v1.SetKeyRotationPolicyResponse
+	105, // 414: xkms.v1.KeystoreService.GetKeyRotationPolicy:output_type -> xkms.v1.GetKeyRotationPolicyResponse
+	107, // 415: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:output_type -> xkms.v1.DeleteKeyRotationPolicyResponse
+	109, // 416: xkms.v1.KeystoreService.GetSupportedAlgorithms:output_type -> xkms.v1.GetSupportedAlgorithmsResponse
+	111, // 417: xkms.v1.KeystoreService.BackendStatus:output_type -> xkms.v1.BackendStatusResponse
+	113, // 418: xkms.v1.KeystoreService.BackendTest:output_type -> xkms.v1.BackendTestResponse
+	115, // 419: xkms.v1.KeystoreService.SetKeySafety:output_type -> xkms.v1.SetKeySafetyResponse
+	117, // 420: xkms.v1.KeystoreService.ClearKeySafety:output_type -> xkms.v1.ClearKeySafetyResponse
+	119, // 421: xkms.v1.KeystoreService.SafetyCheck:output_type -> xkms.v1.SafetyCheckResponse
+	121, // 422: xkms.v1.KeystoreService.SafetyReport:output_type -> xkms.v1.SafetyReportResponse
+	130, // 423: xkms.v1.KeystoreService.DeriveKey:output_type -> xkms.v1.DeriveKeyResponse
+	132, // 424: xkms.v1.KeystoreService.DeriveKeyECDH:output_type -> xkms.v1.DeriveKeyECDHResponse
+	138, // 425: xkms.v1.KeystoreService.DeriveKeyECDHSecure:output_type -> xkms.v1.DeriveKeyECDHSecureResponse
+	140, // 426: xkms.v1.KeystoreService.UseResidentKey:output_type -> xkms.v1.UseResidentKeyResponse
+	142, // 427: xkms.v1.KeystoreService.DestroyResidentKey:output_type -> xkms.v1.DestroyResidentKeyResponse
+	144, // 428: xkms.v1.KeystoreService.GenerateEphemeralECDH:output_type -> xkms.v1.GenerateEphemeralECDHResponse
+	146, // 429: xkms.v1.KeystoreService.SaveCert:output_type -> xkms.v1.SaveCertResponse
+	148, // 430: xkms.v1.KeystoreService.GetCert:output_type -> xkms.v1.GetCertResponse
+	150, // 431: xkms.v1.KeystoreService.DeleteCert:output_type -> xkms.v1.DeleteCertResponse
+	152, // 432: xkms.v1.KeystoreService.ListCerts:output_type -> xkms.v1.ListCertsResponse
+	154, // 433: xkms.v1.KeystoreService.CertExists:output_type -> xkms.v1.CertExistsResponse
+	156, // 434: xkms.v1.KeystoreService.SaveCertChain:output_type -> xkms.v1.SaveCertChainResponse
+	158, // 435: xkms.v1.KeystoreService.GetCertChain:output_type -> xkms.v1.GetCertChainResponse
+	160, // 436: xkms.v1.KeystoreService.GetTLSCertificate:output_type -> xkms.v1.GetTLSCertificateResponse
+	162, // 437: xkms.v1.KeystoreService.GetImportParameters:output_type -> xkms.v1.GetImportParametersResponse
+	164, // 438: xkms.v1.KeystoreService.WrapKey:output_type -> xkms.v1.WrapKeyResponse
+	166, // 439: xkms.v1.KeystoreService.UnwrapKey:output_type -> xkms.v1.UnwrapKeyResponse
+	168, // 440: xkms.v1.KeystoreService.WrapKeyByID:output_type -> xkms.v1.WrapKeyByIDResponse
+	170, // 441: xkms.v1.KeystoreService.UnwrapKeyByID:output_type -> xkms.v1.UnwrapKeyByIDResponse
+	172, // 442: xkms.v1.KeystoreService.ImportKey:output_type -> xkms.v1.ImportKeyResponse
+	174, // 443: xkms.v1.KeystoreService.ExportKey:output_type -> xkms.v1.ExportKeyResponse
+	176, // 444: xkms.v1.KeystoreService.ExportKeyMaterial:output_type -> xkms.v1.ExportKeyMaterialResponse
+	178, // 445: xkms.v1.KeystoreService.CopyKey:output_type -> xkms.v1.CopyKeyResponse
+	180, // 446: xkms.v1.KeystoreService.Seal:output_type -> xkms.v1.SealResponse
+	182, // 447: xkms.v1.KeystoreService.Unseal:output_type -> xkms.v1.UnsealResponse
+	184, // 448: xkms.v1.KeystoreService.CanSeal:output_type -> xkms.v1.CanSealResponse
+	186, // 449: xkms.v1.KeystoreService.AttestKey:output_type -> xkms.v1.AttestKeyResponse
+	192, // 450: xkms.v1.KeystoreService.FrostGenerateKey:output_type -> xkms.v1.FrostGenerateKeyResponse
+	194, // 451: xkms.v1.KeystoreService.FrostImportKey:output_type -> xkms.v1.FrostImportKeyResponse
+	196, // 452: xkms.v1.KeystoreService.FrostListKeys:output_type -> xkms.v1.FrostListKeysResponse
+	198, // 453: xkms.v1.KeystoreService.FrostGetKey:output_type -> xkms.v1.FrostGetKeyResponse
+	200, // 454: xkms.v1.KeystoreService.FrostDeleteKey:output_type -> xkms.v1.FrostDeleteKeyResponse
+	202, // 455: xkms.v1.KeystoreService.FrostGenerateNonces:output_type -> xkms.v1.FrostGenerateNoncesResponse
+	204, // 456: xkms.v1.KeystoreService.FrostSignRound:output_type -> xkms.v1.FrostSignRoundResponse
+	206, // 457: xkms.v1.KeystoreService.FrostAggregate:output_type -> xkms.v1.FrostAggregateResponse
+	208, // 458: xkms.v1.KeystoreService.FrostVerify:output_type -> xkms.v1.FrostVerifyResponse
+	210, // 459: xkms.v1.KeystoreService.GetCABundle:output_type -> xkms.v1.GetCABundleResponse
+	212, // 460: xkms.v1.KeystoreService.GetCACertificate:output_type -> xkms.v1.GetCACertificateResponse
+	214, // 461: xkms.v1.KeystoreService.SignCSR:output_type -> xkms.v1.SignCSRResponse
+	216, // 462: xkms.v1.KeystoreService.IssueCertificate:output_type -> xkms.v1.IssueCertificateResponse
+	218, // 463: xkms.v1.KeystoreService.RevokeCertificate:output_type -> xkms.v1.RevokeCertificateResponse
+	220, // 464: xkms.v1.KeystoreService.GenerateCRL:output_type -> xkms.v1.GenerateCRLResponse
+	222, // 465: xkms.v1.KeystoreService.IsRevoked:output_type -> xkms.v1.IsRevokedResponse
+	224, // 466: xkms.v1.KeystoreService.IssueEKCertificate:output_type -> xkms.v1.IssueEKCertificateResponse
+	226, // 467: xkms.v1.KeystoreService.IssueAKCertificate:output_type -> xkms.v1.IssueAKCertificateResponse
+	228, // 468: xkms.v1.KeystoreService.SignTCGCSR:output_type -> xkms.v1.SignTCGCSRResponse
+	230, // 469: xkms.v1.KeystoreService.EnrollDevice:output_type -> xkms.v1.EnrollDeviceResponse
+	232, // 470: xkms.v1.KeystoreService.IssueLAKCertificate:output_type -> xkms.v1.IssueLAKCertificateResponse
+	233, // 471: xkms.v1.KeystoreService.BootstrapListenerKeys:output_type -> xkms.v1.BootstrapListenerKeysResponse
+	449, // 472: xkms.v1.KeystoreService.SetSOPIN:output_type -> google.protobuf.Empty
+	449, // 473: xkms.v1.KeystoreService.SetUserPIN:output_type -> google.protobuf.Empty
+	449, // 474: xkms.v1.KeystoreService.ChangeSOPIN:output_type -> google.protobuf.Empty
+	449, // 475: xkms.v1.KeystoreService.ChangeUserPIN:output_type -> google.protobuf.Empty
+	449, // 476: xkms.v1.KeystoreService.VerifySOPIN:output_type -> google.protobuf.Empty
+	449, // 477: xkms.v1.KeystoreService.VerifyUserPIN:output_type -> google.protobuf.Empty
+	240, // 478: xkms.v1.KeystoreService.GetLockoutStatus:output_type -> xkms.v1.LockoutStatusResponse
+	449, // 479: xkms.v1.KeystoreService.ResetLockout:output_type -> google.protobuf.Empty
+	244, // 480: xkms.v1.KeystoreService.ListPIVSlots:output_type -> xkms.v1.ListPIVSlotsResponse
+	246, // 481: xkms.v1.KeystoreService.GetPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
+	449, // 482: xkms.v1.KeystoreService.StorePIVCertificate:output_type -> google.protobuf.Empty
+	449, // 483: xkms.v1.KeystoreService.DeletePIVCertificate:output_type -> google.protobuf.Empty
+	250, // 484: xkms.v1.KeystoreService.GeneratePIVKey:output_type -> xkms.v1.GeneratePIVKeyResponse
+	449, // 485: xkms.v1.KeystoreService.ImportPIVCertificate:output_type -> google.protobuf.Empty
+	246, // 486: xkms.v1.KeystoreService.ExportPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
+	252, // 487: xkms.v1.KeystoreService.GeneratePIVCSR:output_type -> xkms.v1.GeneratePIVCSRResponse
+	255, // 488: xkms.v1.KeystoreService.Algorithms:output_type -> xkms.v1.AlgorithmsResponse
+	264, // 489: xkms.v1.KeystoreService.CreateTenant:output_type -> xkms.v1.CreateTenantResponse
+	266, // 490: xkms.v1.KeystoreService.GetTenant:output_type -> xkms.v1.GetTenantResponse
+	268, // 491: xkms.v1.KeystoreService.ListTenants:output_type -> xkms.v1.ListTenantsResponse
+	449, // 492: xkms.v1.KeystoreService.DeleteTenant:output_type -> google.protobuf.Empty
+	260, // 493: xkms.v1.KeystoreService.UpdateTenantEntitlements:output_type -> xkms.v1.UpdateTenantEntitlementsResponse
+	262, // 494: xkms.v1.KeystoreService.UpdateTenantQuotas:output_type -> xkms.v1.UpdateTenantQuotasResponse
+	272, // 495: xkms.v1.KeystoreService.PasswordAdd:output_type -> xkms.v1.PasswordAddResponse
+	274, // 496: xkms.v1.KeystoreService.PasswordGet:output_type -> xkms.v1.PasswordGetResponse
+	276, // 497: xkms.v1.KeystoreService.PasswordList:output_type -> xkms.v1.PasswordListResponse
+	278, // 498: xkms.v1.KeystoreService.PasswordUpdate:output_type -> xkms.v1.PasswordUpdateResponse
+	280, // 499: xkms.v1.KeystoreService.PasswordDelete:output_type -> xkms.v1.PasswordDeleteResponse
+	321, // 500: xkms.v1.KeystoreService.PasswordStoreUnlock:output_type -> xkms.v1.PasswordStoreStatusResponse
+	312, // 501: xkms.v1.KeystoreService.PasswordVaultStatus:output_type -> xkms.v1.PasswordVaultStatusResponse
+	314, // 502: xkms.v1.KeystoreService.PasswordVaultEnroll:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	314, // 503: xkms.v1.KeystoreService.PasswordVaultRotate:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	317, // 504: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:output_type -> xkms.v1.PasswordVaultRemoveFactorResponse
+	314, // 505: xkms.v1.KeystoreService.PasswordVaultRecover:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	321, // 506: xkms.v1.KeystoreService.PasswordStoreLock:output_type -> xkms.v1.PasswordStoreStatusResponse
+	321, // 507: xkms.v1.KeystoreService.PasswordStoreStatus:output_type -> xkms.v1.PasswordStoreStatusResponse
+	323, // 508: xkms.v1.KeystoreService.PasswordGenerate:output_type -> xkms.v1.PasswordGenerateResponse
+	325, // 509: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:output_type -> xkms.v1.PasswordStoreSetAccessModeResponse
+	329, // 510: xkms.v1.KeystoreService.TPMPolicyCreate:output_type -> xkms.v1.TPMPolicy
+	329, // 511: xkms.v1.KeystoreService.TPMPolicyGet:output_type -> xkms.v1.TPMPolicy
+	335, // 512: xkms.v1.KeystoreService.TPMPolicyList:output_type -> xkms.v1.TPMPolicyListResponse
+	329, // 513: xkms.v1.KeystoreService.TPMPolicyUpdate:output_type -> xkms.v1.TPMPolicy
+	329, // 514: xkms.v1.KeystoreService.TPMPolicyRevoke:output_type -> xkms.v1.TPMPolicy
+	346, // 515: xkms.v1.KeystoreService.TPMPolicyVerify:output_type -> xkms.v1.TPMPolicyVerifyResponse
+	337, // 516: xkms.v1.KeystoreService.TPMPolicyDelete:output_type -> xkms.v1.TPMPolicyDeleteResponse
+	347, // 517: xkms.v1.KeystoreService.TPMPolicyObjects:output_type -> xkms.v1.TPMPolicyObjectsResponse
+	329, // 518: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:output_type -> xkms.v1.TPMPolicy
+	329, // 519: xkms.v1.KeystoreService.TPMPolicySetDescription:output_type -> xkms.v1.TPMPolicy
+	350, // 520: xkms.v1.KeystoreService.TPMObjectPolicy:output_type -> xkms.v1.TPMObjectPolicyResponse
+	352, // 521: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:output_type -> xkms.v1.TPMAuthorityRotateResponse
+	354, // 522: xkms.v1.KeystoreService.GetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
+	354, // 523: xkms.v1.KeystoreService.SetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
+	357, // 524: xkms.v1.KeystoreService.TenantVTPMStatus:output_type -> xkms.v1.TenantVTPMStatusResponse
+	357, // 525: xkms.v1.KeystoreService.TenantVTPMStart:output_type -> xkms.v1.TenantVTPMStatusResponse
+	357, // 526: xkms.v1.KeystoreService.TenantVTPMStop:output_type -> xkms.v1.TenantVTPMStatusResponse
+	340, // 527: xkms.v1.KeystoreService.TrustRootList:output_type -> xkms.v1.TrustRootListResponse
+	338, // 528: xkms.v1.KeystoreService.TrustRootGet:output_type -> xkms.v1.TrustRoot
+	343, // 529: xkms.v1.KeystoreService.TrustRootImport:output_type -> xkms.v1.TrustRootImportResponse
+	338, // 530: xkms.v1.KeystoreService.TrustRootQuarantine:output_type -> xkms.v1.TrustRoot
+	344, // 531: xkms.v1.KeystoreService.TrustRootRemove:output_type -> xkms.v1.TrustRootRemoveResponse
+	367, // 532: xkms.v1.KeystoreService.OIDCCredentialCreate:output_type -> xkms.v1.OIDCCredential
+	367, // 533: xkms.v1.KeystoreService.OIDCCredentialImport:output_type -> xkms.v1.OIDCCredential
+	367, // 534: xkms.v1.KeystoreService.OIDCCredentialGet:output_type -> xkms.v1.OIDCCredential
+	364, // 535: xkms.v1.KeystoreService.OIDCCredentialList:output_type -> xkms.v1.OIDCCredentialListResponse
+	365, // 536: xkms.v1.KeystoreService.OIDCCredentialDelete:output_type -> xkms.v1.OIDCCredentialDeleteResponse
+	367, // 537: xkms.v1.KeystoreService.OIDCCredentialRefresh:output_type -> xkms.v1.OIDCCredential
+	368, // 538: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:output_type -> xkms.v1.OIDCAccessToken
+	367, // 539: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:output_type -> xkms.v1.OIDCCredential
+	367, // 540: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:output_type -> xkms.v1.OIDCCredential
+	370, // 541: xkms.v1.KeystoreService.PeerAttestationChallenge:output_type -> xkms.v1.PeerAttestationChallengeResponse
+	372, // 542: xkms.v1.KeystoreService.SubmitPeerAttestation:output_type -> xkms.v1.SubmitPeerAttestationResponse
+	373, // 543: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	373, // 544: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	377, // 545: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
+	379, // 546: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
+	381, // 547: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
+	382, // 548: xkms.v1.KeystoreService.PutAttestationEndorsement:output_type -> xkms.v1.AttestationEndorsement
+	385, // 549: xkms.v1.KeystoreService.ListAttestationEndorsements:output_type -> xkms.v1.ListAttestationEndorsementsResponse
+	387, // 550: xkms.v1.KeystoreService.DeleteAttestationEndorsement:output_type -> xkms.v1.DeleteAttestationEndorsementResponse
+	388, // 551: xkms.v1.KeystoreService.PutAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	388, // 552: xkms.v1.KeystoreService.GetAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	392, // 553: xkms.v1.KeystoreService.ListAttestationReferenceValues:output_type -> xkms.v1.ListAttestationReferenceValuesResponse
+	394, // 554: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:output_type -> xkms.v1.DeleteAttestationReferenceValuesResponse
+	397, // 555: xkms.v1.KeystoreService.AppraiseAttestationQuote:output_type -> xkms.v1.AttestationResult
+	282, // 556: xkms.v1.KeystoreService.PKCS11StatePut:output_type -> xkms.v1.PKCS11StatePutResponse
+	284, // 557: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:output_type -> xkms.v1.PKCS11StatePutIfAbsentResponse
+	286, // 558: xkms.v1.KeystoreService.PKCS11StateCAS:output_type -> xkms.v1.PKCS11StateCASResponse
+	288, // 559: xkms.v1.KeystoreService.PKCS11StateCAD:output_type -> xkms.v1.PKCS11StateCADResponse
+	290, // 560: xkms.v1.KeystoreService.PKCS11StateGet:output_type -> xkms.v1.PKCS11StateGetResponse
+	292, // 561: xkms.v1.KeystoreService.PKCS11StateDelete:output_type -> xkms.v1.PKCS11StateDeleteResponse
+	294, // 562: xkms.v1.KeystoreService.PKCS11StateList:output_type -> xkms.v1.PKCS11StateListResponse
+	296, // 563: xkms.v1.KeystoreService.SealStorePut:output_type -> xkms.v1.SealStorePutResponse
+	298, // 564: xkms.v1.KeystoreService.SealStoreGet:output_type -> xkms.v1.SealStoreGetResponse
+	300, // 565: xkms.v1.KeystoreService.SealStoreDelete:output_type -> xkms.v1.SealStoreDeleteResponse
+	302, // 566: xkms.v1.KeystoreService.SealStoreList:output_type -> xkms.v1.SealStoreListResponse
+	304, // 567: xkms.v1.KeystoreService.SealStoreReseal:output_type -> xkms.v1.SealStoreResealResponse
+	306, // 568: xkms.v1.KeystoreService.SealStoreStatus:output_type -> xkms.v1.SealStoreStatusResponse
+	8,   // 569: xkms.v1.KeystoreService.CreateUser:output_type -> xkms.v1.UserResponse
+	10,  // 570: xkms.v1.KeystoreService.ListUsers:output_type -> xkms.v1.ListUsersResponse
+	8,   // 571: xkms.v1.KeystoreService.GetUser:output_type -> xkms.v1.UserResponse
+	13,  // 572: xkms.v1.KeystoreService.DeleteUser:output_type -> xkms.v1.DeleteUserResponse
+	8,   // 573: xkms.v1.KeystoreService.EnableUser:output_type -> xkms.v1.UserResponse
+	8,   // 574: xkms.v1.KeystoreService.DisableUser:output_type -> xkms.v1.UserResponse
+	8,   // 575: xkms.v1.KeystoreService.BindUserCert:output_type -> xkms.v1.UserResponse
+	19,  // 576: xkms.v1.KeystoreService.ListUserCredentials:output_type -> xkms.v1.ListUserCredentialsResponse
+	399, // 577: xkms.v1.KeystoreService.BeginRegistration:output_type -> xkms.v1.BeginRegistrationResponse
+	401, // 578: xkms.v1.KeystoreService.FinishRegistration:output_type -> xkms.v1.FinishRegistrationResponse
+	403, // 579: xkms.v1.KeystoreService.BeginAuthentication:output_type -> xkms.v1.BeginAuthenticationResponse
+	405, // 580: xkms.v1.KeystoreService.FinishAuthentication:output_type -> xkms.v1.FinishAuthenticationResponse
+	407, // 581: xkms.v1.KeystoreService.GetInvite:output_type -> xkms.v1.GetInviteResponse
+	409, // 582: xkms.v1.KeystoreService.BeginInviteRegistration:output_type -> xkms.v1.BeginInviteRegistrationResponse
+	411, // 583: xkms.v1.KeystoreService.FinishInviteRegistration:output_type -> xkms.v1.FinishInviteRegistrationResponse
+	413, // 584: xkms.v1.KeystoreService.ActivateInvitePIV:output_type -> xkms.v1.ActivateInvitePIVResponse
+	418, // 585: xkms.v1.KeystoreService.SSHGenerateKey:output_type -> xkms.v1.SSHKeyResponse
+	418, // 586: xkms.v1.KeystoreService.SSHImportKey:output_type -> xkms.v1.SSHKeyResponse
+	420, // 587: xkms.v1.KeystoreService.SSHListKeys:output_type -> xkms.v1.SSHListKeysResponse
+	418, // 588: xkms.v1.KeystoreService.SSHGetKey:output_type -> xkms.v1.SSHKeyResponse
+	449, // 589: xkms.v1.KeystoreService.SSHDeleteKey:output_type -> google.protobuf.Empty
+	421, // 590: xkms.v1.KeystoreService.SSHExportPublic:output_type -> xkms.v1.SSHPublicKeyResponse
+	423, // 591: xkms.v1.KeystoreService.SSHSign:output_type -> xkms.v1.SSHSignResponse
+	449, // 592: xkms.v1.KeystoreService.SSHAddKnownHost:output_type -> google.protobuf.Empty
+	427, // 593: xkms.v1.KeystoreService.SSHListKnownHosts:output_type -> xkms.v1.SSHListKnownHostsResponse
+	449, // 594: xkms.v1.KeystoreService.SSHRemoveKnownHost:output_type -> google.protobuf.Empty
+	449, // 595: xkms.v1.KeystoreService.SSHAddAuthorizedKey:output_type -> google.protobuf.Empty
+	432, // 596: xkms.v1.KeystoreService.SSHListAuthorizedKeys:output_type -> xkms.v1.SSHListAuthorizedKeysResponse
+	449, // 597: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:output_type -> google.protobuf.Empty
+	372, // [372:598] is the sub-list for method output_type
+	146, // [146:372] is the sub-list for method input_type
+	146, // [146:146] is the sub-list for extension type_name
+	146, // [146:146] is the sub-list for extension extendee
+	0,   // [0:146] is the sub-list for field type_name
 }
 
 func init() { file_pkg_api_grpc_proto_xkmsv1_xkms_proto_init() }
@@ -30705,7 +31834,7 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc), len(file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   426,
+			NumMessages:   443,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
