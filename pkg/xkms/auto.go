@@ -142,7 +142,7 @@ func AutoInitialize(config *AutoConfig) (err error) {
 		}
 		opened = append(opened, kp)
 
-		ks, newErr := New(&BackendConfig{
+		ks, newErr := newAutoKeystore(&BackendConfig{
 			Backend:     kp,
 			CertStorage: certStorage,
 		})
@@ -183,6 +183,10 @@ func createCertStorage(ds storage.Backend) (storage.Backend, error) {
 	}
 	return storage.NewPrefixBackend(ds, "certs/")
 }
+
+// newAutoKeystore builds the keystore AutoInitialize wraps around each
+// provider; tests replace it to make one backend's keystore fail.
+var newAutoKeystore = New
 
 // resolveBackendConfig returns the configuration map for a given backend
 // type: a key-prefixed "key_storage" view over config.Datastore (its own
