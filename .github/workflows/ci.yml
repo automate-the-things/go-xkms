@@ -4223,9 +4223,10 @@ jobs:
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
             cd xkey
-            go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-            go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-            go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+            rm -rf build/coverage/ci && mkdir -p build/coverage/ci
+            go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/1.out -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
+            go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/2.out -v -tags codec_json ./pkg/oath/...
+            go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/3.out -tags "codec_json tpm_simulator" -count=1 \
               ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
               ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
               ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
@@ -4235,11 +4236,17 @@ jobs:
               ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
               ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
               ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-            go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
+            go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/4.out -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
             go vet -tags ble ./...
-            go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-            go test -timeout 60m ./pkg/attestation/... -count=1
+            go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/5.out -tags ble ./pkg/phone/ -count=1
+            go test -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/6.out ./pkg/attestation/... -count=1
           '
+
+      # The merged total of the profiles above against xkey/Makefile's
+      # COVERAGE_THRESHOLD, which the script reads from the Makefile.
+      - name: xkey coverage gate (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" 'scripts/xkey-coverage-gate.sh build/coverage/ci'
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
@@ -4272,9 +4279,10 @@ jobs:
           scripts/ci-go-integrity.sh
           set -e
           cd xkey
-          go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-          go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-          go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+          rm -rf build/coverage/ci && mkdir -p build/coverage/ci
+          go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/1.out -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
+          go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/2.out -v -tags codec_json ./pkg/oath/...
+          go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/3.out -tags "codec_json tpm_simulator" -count=1 \
             ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
             ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
             ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
@@ -4284,10 +4292,17 @@ jobs:
             ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
             ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
             ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-          go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
+          go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/4.out -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
           go vet -tags ble ./...
-          go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-          go test -timeout 60m ./pkg/attestation/... -count=1
+          go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/5.out -tags ble ./pkg/phone/ -count=1
+          go test -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/6.out ./pkg/attestation/... -count=1
+
+      - name: xkey coverage gate (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: scripts/xkey-coverage-gate.sh build/coverage/ci
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
