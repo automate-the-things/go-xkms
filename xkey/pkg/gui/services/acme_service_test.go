@@ -303,6 +303,20 @@ func TestACMEService_RenewCertificate_ClientError(t *testing.T) {
 	assert.True(t, fx.fake.closed)
 }
 
+// TestACMEService_RenewCertificate_NoCertificate: a renewal that returns no
+// certificate and no error is refused as the CLI refuses it, not by a
+// recovered nil dereference.
+func TestACMEService_RenewCertificate_NoCertificate(t *testing.T) {
+	fx := newACMEFixture(t)
+	fx.fake.renewed = nil
+	csrPath, _ := writeACMETestCSR(t)
+	out, err := fx.svc.RenewCertificate(fx.conn, ACMERenewRequest{CertPath: fx.certPath, Domain: "example.test", Challenge: "http-01", CSRPath: csrPath})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no certificate")
+	assert.NotContains(t, err.Error(), "panic")
+	assert.Empty(t, out)
+}
+
 func TestACMEService_RenewCertificate_NeedsDomain(t *testing.T) {
 	fx := newACMEFixture(t)
 	_, err := fx.svc.RenewCertificate(fx.conn, ACMERenewRequest{CertPath: fx.certPath})
