@@ -132,5 +132,8 @@ func serverTLSConfig(opts ServerOptions) (*tls.Config, error) {
 	}
 	cfg = cfg.Clone()
 	cfg.Certificates = loaded.Certificates
+	// Go TLS prefers GetClientCertificate to Certificates: the file pair is
+	// the selected identity, so a cloned callback must not present another.
+	cfg.GetClientCertificate = nil
 	return cfg, nil
 }
