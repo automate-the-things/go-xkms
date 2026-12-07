@@ -14,13 +14,72 @@
 package auth
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// committingNodeUsers stores updates the way the node's user store does: an
+// update is judged by its Guard against the record as committed, then
+// written. beforeCommit runs once, between the caller's read and the commit,
+// so a test can land a concurrent write in that window.
+type committingNodeUsers struct {
+	*fakeNodeUsers
+	beforeCommit func()
+}
+
+func (c *committingNodeUsers) UpdateUser(ctx context.Context, req *qrdbsdk.UpdateUserRequest) (*qrdbsdk.User, error) {
+	if hook := c.beforeCommit; hook != nil {
+		c.beforeCommit = nil
+		hook()
+	}
+	prior := *c.users[req.ID]
+	next := prior
+	if req.Name != "" {
+		next.Name = req.Name
+	}
+	if req.Lifecycle != "" {
+		next.Lifecycle = req.Lifecycle
+	}
+	if req.Guard != nil {
+		if err := req.Guard(&prior, &next); err != nil {
+			return nil, err
+		}
+	}
+	c.users[req.ID] = &next
+	return &next, nil
+}
+
+func TestCeremonyUsers_ActivationIsConditionalOnPending(t *testing.T) {
+	ctx := context.Background()
+	_, base, authorized := newCeremonyFixture()
+	node := &committingNodeUsers{fakeNodeUsers: base}
+	users := NewCeremonyUsers(ceremonyTenant, func() CeremonyUserService { return node }, authorized)
+	activate := func(name string) error {
+		_, err := users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{
+			ID: 2, Name: name, Lifecycle: string(qrdbsdk.LifecycleActive),
+		})
+		return err
+	}
+
+	// Both activations read the invitation while it is pending; the second
+	// commits first, inside the first one's read-to-write window.
+	var winnerErr error
+	node.beforeCommit = func() { winnerErr = activate("Winner") }
+	loserErr := activate("Loser")
+
+	require.NoError(t, winnerErr, "the first activation to commit succeeds")
+	require.Error(t, loserErr, "a second activation of the same invitation fails")
+	stored := base.users[2]
+	assert.Equal(t, "Winner", stored.Name, "the losing activation leaves the stored user unchanged")
+	assert.Equal(t, qrdbsdk.LifecycleActive, stored.Lifecycle)
+	assert.Empty(t, authorized.calls)
+}
 
 // TestWireUser_ProjectsBindingsThroughSDKTypes pins that the ceremony
 // client projects cert and role bindings onto the wire user in full and in
