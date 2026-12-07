@@ -430,11 +430,18 @@ func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
 	case p.Enabled && p.IntervalSeconds == 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "an enabled policy needs an interval"}
+	case p.Enabled && p.AutoRotate && p.IntervalSeconds < int64(MinAutoRotateInterval/time.Second):
+		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "an auto-rotate interval must be at least " + MinAutoRotateInterval.String()}
 	case p.NextRotation < 0:
 		return &InvalidKeyPolicyError{Field: "next_rotation", Reason: "negative"}
 	}
 	return nil
 }
+
+// MinAutoRotateInterval is the shortest interval an auto-rotating policy may
+// set. It is the daemon's default rotation tick: a shorter interval would make
+// every tick create a new backend key, without bound when RetainVersions is 0.
+const MinAutoRotateInterval = time.Minute
 
 // GetKeyRotationPolicy returns a key's rotation policy, nil when it has
 // none.
