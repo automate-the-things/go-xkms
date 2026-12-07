@@ -112,6 +112,11 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		// never visible without it; with none, every key use fails closed
 		// with ErrKeyUseAuditNotConfigured.
 		KeyUseAudit: cfg.KeyUseAudit,
+		// The version and policy stores are part of the construction too,
+		// so no key use (a revoked key's included) runs before they are
+		// in place.
+		KeyVersions: cfg.KeyVersions,
+		KeyPolicies: cfg.KeyPolicies,
 	}); err != nil {
 		return nil, err
 	}
@@ -120,12 +125,6 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	svc, err := pkgxkms.Get()
 	if err != nil {
 		return nil, err
-	}
-	if cfg.KeyVersions != nil {
-		svc.SetKeyVersionStore(cfg.KeyVersions)
-	}
-	if cfg.KeyPolicies != nil {
-		svc.SetKeyPolicyStore(cfg.KeyPolicies)
 	}
 	return svc, nil
 }
