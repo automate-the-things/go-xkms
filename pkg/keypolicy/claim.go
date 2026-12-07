@@ -31,8 +31,9 @@ const (
 	// claimEntityType is the DAO entity type of a key's purge/cancel claim.
 	claimEntityType = "key_policy_claims"
 
-	// maxClaimHops bounds the walk past claims whose holders stopped.
-	maxClaimHops = 16
+	// maxClaimAttempts bounds the retries of a claim that other contenders
+	// take or release between its reads.
+	maxClaimAttempts = 16
 )
 
 // claimEntity is the datastore claim one purge or cancellation holds on a key.
@@ -56,15 +57,13 @@ func newClaimDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*claimEntity], er
 		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
 }
 
-// successorName is the claim name that takes over the expired claim token held.
-func successorName(name, token string) string { return name + "@" + token }
-
 // Claim takes the datastore-wide claim on the key of tenant, backend and
 // keyID, which the purge and the cancellation of its deletion both hold, so
 // at most one of them acts on the key across every node sharing the
 // datastore. It returns ErrDeletionInProgress while another holder's claim
-// is live. A claim older than ClaimTTL is taken over by atomically creating
-// its successor, so exactly one contender takes over a stopped holder.
+// is live. A claim older than ClaimTTL is taken over by atomically swapping
+// it for the new one in place, so exactly one contender takes over a
+// stopped holder, and however many holders stop, the key keeps one claim.
 func (s *Store) Claim(ctx context.Context, tenant, backend, keyID string, now time.Time) (release func(), err error) {
 	name, err := recordName(tenant, backend, keyID)
 	if err != nil {
@@ -76,41 +75,43 @@ func (s *Store) Claim(ctx context.Context, tenant, backend, keyID string, now ti
 	}
 	token := hex.EncodeToString(raw)
 
-	at := name
-	for hop := 0; hop < maxClaimHops; hop++ {
-		claim := &claimEntity{Name: at, Token: token, ExpiresAt: now.Add(ClaimTTL).Unix()}
+	for attempt := 0; attempt < maxClaimAttempts; attempt++ {
+		claim := &claimEntity{Name: name, Token: token, ExpiresAt: now.Add(ClaimTTL).Unix()}
 		stored, err := s.claims.SaveIfAbsent(ctx, claim)
 		if err != nil {
-			return nil, &StoreError{Op: "claim", Key: at, Err: err}
+			return nil, &StoreError{Op: "claim", Key: name, Err: err}
 		}
 		if stored {
-			return func() { s.releaseClaim(at, token) }, nil
+			return s.releaser(claim), nil
 		}
-		held, err := s.claims.GetByNaturalKey(ctx, at)
+		held, err := s.claims.GetByNaturalKey(ctx, name)
 		if qrdbsdk.IsDAONotFound(err) {
 			continue
 		}
 		if err != nil {
-			return nil, &StoreError{Op: "claim", Key: at, Err: err}
+			return nil, &StoreError{Op: "claim", Key: name, Err: err}
 		}
 		if now.Unix() < held.ExpiresAt {
 			return nil, ErrDeletionInProgress
 		}
-		at = successorName(name, held.Token)
+		claim.ID = held.ID
+		swapped, err := s.claims.CompareAndSwap(ctx, held, claim)
+		if err != nil {
+			return nil, &StoreError{Op: "claim", Key: name, Err: err}
+		}
+		if swapped {
+			return s.releaser(claim), nil
+		}
 	}
 	return nil, ErrDeletionInProgress
 }
 
-// releaseClaim removes the claim at name held under token, unless a
-// successor has taken it over, which would then be reachable again.
-func (s *Store) releaseClaim(name, token string) {
-	ctx := context.Background()
-	if _, err := s.claims.GetByNaturalKey(ctx, successorName(name, token)); !qrdbsdk.IsDAONotFound(err) {
-		return
+// releaser returns the release of claim: it deletes the claim only while it
+// is still the one stored, so a holder whose claim was taken over never
+// frees its successor's.
+func (s *Store) releaser(claim *claimEntity) func() {
+	return func() {
+		held := *claim
+		_, _ = s.claims.DeleteIfMatch(context.Background(), &held)
 	}
-	held, err := s.claims.GetByNaturalKey(ctx, name)
-	if err != nil || held.Token != token {
-		return
-	}
-	_ = s.claims.Delete(ctx, held)
 }
