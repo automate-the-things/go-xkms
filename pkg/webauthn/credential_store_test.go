@@ -429,6 +429,42 @@ func TestCredentialStore_FenceHidesRecoveredCredentialBeforeActivation(t *testin
 	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the finalized fence is never recovered")
 }
 
+// A fence guards an activation write that may still commit after its lease
+// runs out: a claim recovered from an expired fence stays a fence, so no
+// credential is ever committed (and readable) under it, while an activation
+// that stores no credential may still recover it.
+func TestCredentialStore_ExpiredFenceNeverCommitsACredential(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+
+	activation, err := newTestCredentialStore(t, factory).ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.NoError(t, activation.Commit(ctx, nil))
+	require.NoError(t, activation.Fence(ctx))
+	// The guarded activation write is delayed past the fence's lease.
+
+	enrolment := newTestCredentialStore(t, factory)
+	enrolment.now = pastClaimLease()
+	recovered, err := enrolment.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	cred := &Credential{ID: []byte("after-fence-id"), UserID: uniquenessOwner}
+	require.NoError(t, recovered.Save(ctx, cred))
+	require.ErrorIs(t, recovered.Commit(ctx, cred), ErrFirstCredentialClaimed,
+		"a credential is never committed under a claim recovered from an expired fence")
+
+	owned, err := newTestCredentialStore(t, factory).GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Empty(t, owned, "the late fence's activation may still commit: no passkey is readable")
+
+	retry := newTestCredentialStore(t, factory)
+	retry.now = func() time.Time { return pastClaimLease()().Add(2 * firstCredentialClaimLease) }
+	again, err := retry.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.NoError(t, err, "an activation without a credential still recovers the expired fence")
+	require.NoError(t, again.Commit(ctx, nil))
+	require.NoError(t, again.Fence(ctx))
+	require.NoError(t, again.Finalize(ctx))
+}
+
 // TestCredentialStore_ReleaseAfterFenceRestoresDisplacedClaim: an
 // activation that fenced another ceremony's claim and then failed to commit
 // gives that claim back, so the other ceremony's credential is readable
