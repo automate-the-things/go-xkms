@@ -491,14 +491,6 @@ func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteReque
 	return t.service.GetInvite(ctx, req)
 }
 
-// ReattestDevice forwards to the service.
-func (t *Transport) ReattestDevice(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-	return t.service.ReattestDevice(ctx, req)
-}
-
 // BeginInviteRegistration opens the invite-authorized WebAuthn registration ceremony.
 func (t *Transport) BeginInviteRegistration(ctx context.Context, req *transport.BeginInviteRegistrationRequest) (*transport.BeginInviteRegistrationResponse, error) {
 	if !t.connected {

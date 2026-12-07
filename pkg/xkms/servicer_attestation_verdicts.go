@@ -13,14 +13,7 @@
 
 package xkms
 
-import (
-	"context"
-	"errors"
-
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
-)
+import "github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 
 // continuousAttestation pairs the re-attestation engine with the store its
 // verdicts are read from.
@@ -59,56 +52,4 @@ func (s *XKMSService) SetDefaultContinuousAttestation(store *continuous.Store) b
 			return true
 		}
 	}
-}
-
-// verdictSubsystem returns the wired subsystem, the caller's tenant and the
-// requested device, or ErrNotConfigured.
-func (s *XKMSService) verdictSubsystem(ctx context.Context, action string, req *transport.AttestationVerdictRequest) (*continuousAttestation, string, string, error) {
-	// The permission is checked first: a refused caller never reaches the
-	// verdict subsystem, nor learns whether it is configured.
-	if err := s.AuthorizeCaller(ctx, auth.ResourceAttestationVerdicts, action); err != nil {
-		return nil, "", "", &VerdictPermissionError{Permission: auth.ResourceAttestationVerdicts + ":" + action, Err: err}
-	}
-	ca := s.verdicts.load()
-	if ca == nil {
-		return nil, "", "", ErrNotConfigured
-	}
-	if req == nil || req.DeviceID == "" {
-		return nil, "", "", &continuous.InputError{Field: "device ID", Cause: errors.New("is empty")}
-	}
-	return ca, callerTenant(ctx), req.DeviceID, nil
-}
-
-// VerdictPermissionError refuses a verdict call by a caller without the
-// permission it requires. It matches the authorizer's refusal under
-// errors.Is.
-type VerdictPermissionError struct {
-	// Permission is the resource:action the call requires.
-	Permission string
-	// Err is the authorizer's refusal.
-	Err error
-}
-
-// Error reports the permission and the refusal.
-func (e *VerdictPermissionError) Error() string {
-	return "attestation: the verdict call requires " + e.Permission + ": " + e.Err.Error()
-}
-
-// Unwrap returns the authorizer's refusal.
-func (e *VerdictPermissionError) Unwrap() error { return e.Err }
-
-// ReattestDevice re-attests the device now and returns the stored verdict.
-func (s *XKMSService) ReattestDevice(ctx context.Context, req *transport.AttestationVerdictRequest) (*transport.AttestationVerdict, error) {
-	ca, tenant, deviceID, err := s.verdictSubsystem(ctx, auth.ActionCreate, req)
-	if err != nil {
-		return nil, err
-	}
-	if ca.engine == nil {
-		return nil, ErrNotConfigured
-	}
-	v, err := ca.engine.Reattest(ctx, tenant, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
 }
