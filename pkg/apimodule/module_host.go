@@ -205,13 +205,6 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		}
 		deps.Storage = open
 		deps.DAOs = daos
-		// The verdict database opens apart, so its failure leaves only
-		// the verdict store off.
-		verdicts, err := m.hostDAOs(client, compose.VerdictDatabases())
-		if err != nil {
-			deps.Logger.Warn("module host verdict storage unavailable", "error", err)
-		}
-		deps.VerdictDAOs = verdicts
 		// The host node's lease primitive serializes OIDC credential
 		// refreshes and elects their scheduler across the host's
 		// cluster. A client whose transport carries no coordination
@@ -265,19 +258,4 @@ func (m *Module) hostStorage(client *qrdbsdk.Client, databases []string) (compos
 		}
 	}
 	return open, ds.DAOFactory(), nil
-}
-
-// hostDAOs opens databases on the host node's datastore and returns the
-// DAO factory serving them, or nil and the error when any fails to open.
-func (m *Module) hostDAOs(client *qrdbsdk.Client, databases []string) (*qrdbsdk.DAOFactory, error) {
-	ds, err := m.openDatastore(client)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range databases {
-		if _, err := ds.DatabaseKVStore(context.Background(), name); err != nil {
-			return nil, err
-		}
-	}
-	return ds.DAOFactory(), nil
 }
