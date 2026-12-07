@@ -258,6 +258,10 @@ func (c *rotationClaim) release(ctx context.Context, store *keypolicy.Store, ten
 
 // settleRotation sets the deadline one interval past the tick's now, over the
 // one the rotation set from the wall clock, and releases the claim.
+// settleRotationLoaded, when set by a test, runs in settleRotation after the
+// policy record is read and before the new deadline is written.
+var settleRotationLoaded func()
+
 func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, claim *rotationClaim, now time.Time) error {
 	held, err := store.HoldsRotation(ctx, tenant, due.Backend, due.KeyID, claim.owner, now.Add(time.Since(claim.claimedAt)))
 	if err == nil && !held {
@@ -268,6 +272,9 @@ func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, 
 	}
 	unlock := store.Lock(tenant, due.Backend, due.KeyID)
 	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
+	if settleRotationLoaded != nil {
+		settleRotationLoaded()
+	}
 	if err == nil && found && rec.Rotation != nil && rec.Rotation.AutoRotate {
 		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
 		rec.UpdatedAt = now.Unix()
