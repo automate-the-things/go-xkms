@@ -27,6 +27,8 @@ import (
 // writes it, in table order.
 var attestationAppraisalDocSentinels = []string{
 	"`xkms.ErrNotConfigured`",
+	"`auth.ErrUnauthenticated`",
+	"`qrdbsdk.PermissionDeniedError`",
 	"`ErrNilRequest`",
 	"`ErrInvalidName`",
 	"`ErrInvalidTenant`",
