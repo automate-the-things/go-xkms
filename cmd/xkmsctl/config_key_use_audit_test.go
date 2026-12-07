@@ -15,8 +15,11 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -70,5 +73,63 @@ func TestCreateXKMSService_KeyUseAuditSurvivesTheNextCommand(t *testing.T) {
 		if seen[keyID] == 0 {
 			t.Errorf("no key-use event for %s in the trail (events by key %v)", keyID, seen)
 		}
+	}
+}
+
+// TestLockKeyUseAudit_OpensInsideTheDataDirectory checks the trail's lock
+// file is created in the data directory with owner-only permissions, and
+// that a second taker waits for the first to release it.
+func TestLockKeyUseAudit_OpensInsideTheDataDirectory(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := lockKeyUseAudit(dir)
+	if err != nil {
+		t.Fatalf("lockKeyUseAudit: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, keyUseAuditLockFile))
+	if err != nil {
+		t.Fatalf("lock file not in the data directory: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("lock file mode = %o, want 600", got)
+		}
+	}
+
+	type result struct {
+		f   *os.File
+		err error
+	}
+	second := make(chan result, 1)
+	go func() {
+		f, err := lockKeyUseAudit(dir)
+		second <- result{f, err}
+	}()
+
+	select {
+	case r := <-second:
+		if r.f != nil {
+			_ = r.f.Close()
+		}
+		t.Fatalf("second lock returned while the first was held (err=%v)", r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	if err := unlockTrail(first); err != nil {
+		t.Fatalf("unlockTrail: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first lock: %v", err)
+	}
+
+	select {
+	case r := <-second:
+		if r.err != nil {
+			t.Fatalf("second lockKeyUseAudit: %v", r.err)
+		}
+		_ = unlockTrail(r.f)
+		_ = r.f.Close()
+	case <-time.After(10 * time.Second):
+		t.Fatal("second lock did not succeed after the first was released")
 	}
 }
