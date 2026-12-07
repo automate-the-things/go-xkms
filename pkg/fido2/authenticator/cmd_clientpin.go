@@ -32,6 +32,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/crypto/hkdf"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator/keybackend"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -867,17 +868,24 @@ func uvConsentRPID(req *ClientPINRequest) string {
 
 // uvConsentDisplayName is the name the verifier shows for rpID: rpID itself
 // when it fits pairingproto.VerifyUserRPNameMaxLen, otherwise an ellipsis and
-// the longest dot-separated suffix that fits, so the registrable domain stays
-// visible. An over-long rpID with no such suffix is returned whole and fails
-// pairingproto.ValidateVerifyUserRPName. The token always binds the full rpID.
+// the longest dot-separated suffix that fits and still contains the whole
+// registrable domain (eTLD+1), so distinct domains never share a prompt. An
+// over-long rpID with no such suffix (or no registrable domain) is returned
+// whole and fails pairingproto.ValidateVerifyUserRPName, so the request is
+// refused. The token always binds the full rpID.
 func uvConsentDisplayName(rpID string) string {
 	if len(rpID) <= pairingproto.VerifyUserRPNameMaxLen {
 		return rpID
 	}
+	registrable, err := publicsuffix.EffectiveTLDPlusOne(rpID)
+	if err != nil {
+		return rpID
+	}
 	const ellipsis = "…"
 	start := len(rpID) - (pairingproto.VerifyUserRPNameMaxLen - len(ellipsis))
-	for i := start; i < len(rpID); i++ {
-		if rpID[i] == '.' && i+1 < len(rpID) {
+	limit := len(rpID) - len(registrable) - 1
+	for i := start; i <= limit; i++ {
+		if rpID[i] == '.' {
 			return ellipsis + rpID[i:]
 		}
 	}
