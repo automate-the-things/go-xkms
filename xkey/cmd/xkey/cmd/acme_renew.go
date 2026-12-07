@@ -116,11 +116,9 @@ material is ever written.`,
 			if err := req.Validate(); err != nil {
 				return fmt.Errorf("acme: renew: %w", err)
 			}
-			stop, err := services.SetACMERenewSolver(req, httpAddr)
-			if err != nil {
+			if err := services.SetACMERenewSolver(req, httpAddr); err != nil {
 				return err
 			}
-			defer stop()
 			return flags.withACMEClient(c, "", func(client acmeClient) error {
 				ctx, cancel := services.ACMERenewContext(c.Context(), timeout)
 				defer cancel()
