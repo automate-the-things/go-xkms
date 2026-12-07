@@ -241,6 +241,16 @@ func (s *Service) DeleteCredential(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	// Delete the historical versions while their index (the metadata and
+	// the current value) still exists: an interruption then leaves the
+	// credential present, so a retry or restart re-reads the same history
+	// instead of finding the credential absent with versions orphaned.
+	for _, version := range history {
+		key := credentialPrefix + name + barrierVersionPrefix + strconv.FormatUint(version, 10)
+		if err := s.barrier.Delete(ctx, key); err != nil && !barrierNotFound(err) {
+			return fmt.Errorf("credentials: delete version %d of %q: %w", version, name, err)
+		}
+	}
 	if err := s.store.DeleteCredential(ctx, name); err != nil {
 		if !barrierNotFound(err) {
 			return err
@@ -256,12 +266,6 @@ func (s *Service) DeleteCredential(ctx context.Context, name string) error {
 					return fmt.Errorf("credentials: delete %q: %w", name, ErrCredentialNotFound)
 				}
 			}
-		}
-	}
-	for _, version := range history {
-		key := credentialPrefix + name + barrierVersionPrefix + strconv.FormatUint(version, 10)
-		if err := s.barrier.Delete(ctx, key); err != nil && !barrierNotFound(err) {
-			return fmt.Errorf("credentials: delete version %d of %q: %w", version, name, err)
 		}
 	}
 	return nil
