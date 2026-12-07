@@ -354,6 +354,9 @@ var (
 	QRDBPermissionAction    = qrdb.PermissionAction
 )
 
+// WithIdentity binds the caller identity every KMS call takes its tenant from.
+var WithIdentity = qrdb.WithIdentity
+
 // Seal strategy ID constants are exported from the xkms SDK's seal.go
 // (StrategyTPM2/PKCS11/AWSKMS/GCPKMS/AzureKV/Vault/Shamir/Passphrase). The
 // former QRDBStrategy* re-exports here were redundant and unused; removed.
