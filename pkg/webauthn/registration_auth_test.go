@@ -16,6 +16,7 @@ package webauthn
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"testing"
 
@@ -308,6 +309,38 @@ func TestSessionAccountFromIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, handle, acct.UserID)
 	assert.Equal(t, "a@example.com", acct.Email)
+}
+
+// TestBeginAddCredential_RefusesOtherTenantSession: a bearer session binds a
+// tenant-local account id, so a session from one tenant must not open an
+// add-passkey ceremony on the relying party of another tenant, even when the
+// account id and email coincide there.
+func TestBeginAddCredential_RefusesOtherTenantSession(t *testing.T) {
+	f := newEnrollFixture(t, true)
+	ctx := context.Background()
+	user, _ := f.enroll(t, "owner@example.com")
+	require.Len(t, user.WebAuthnID(), 8)
+	f.svc.users = tenantStore{UserStore: f.svc.users, tenant: "tenant-a"}
+
+	identity := func(tenant string) *auth.Identity {
+		return &auth.Identity{
+			Subject:  "owner",
+			UserID:   binary.BigEndian.Uint64(user.WebAuthnID()),
+			TenantID: tenant,
+			Metadata: map[string]string{"email": "owner@example.com"},
+		}
+	}
+
+	acct, err := SessionAccountFromIdentity(identity("tenant-b"))
+	require.NoError(t, err)
+	_, _, err = f.svc.BeginAddCredential(ctx, acct)
+	require.ErrorIs(t, err, ErrSessionAccountMismatch)
+
+	acct, err = SessionAccountFromIdentity(identity("tenant-a"))
+	require.NoError(t, err)
+	_, sessionID, err := f.svc.BeginAddCredential(ctx, acct)
+	require.NoError(t, err)
+	assert.NotEmpty(t, sessionID)
 }
 
 // TestSessionAccountFromIdentity_Rejects covers identities that name no
