@@ -3,7 +3,7 @@
   (`/api/v1/attestation/endorsements`, `/api/v1/attestation/reference-values`,
   `POST /api/v1/attestation/appraise`), gRPC (`PutAttestationEndorsement` …
   `AppraiseAttestationQuote`) and MCP (`attestation.endorsement.*`,
-  `attestation.reference_values.*`, `attestation.quote.appraise`). Every
+  `attestation.reference_values.*`, `attestation.appraise`). Every
   `sdk/go` client transport carries them, so a remote caller can appraise
   through the server's Verifier; USB returns `ErrNotSupported`. The
   TypeScript SDK adds `client.attestation`. The eight permissions are
