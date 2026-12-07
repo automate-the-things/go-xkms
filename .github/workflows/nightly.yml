@@ -287,12 +287,12 @@ jobs:
       GO_BUILD_TAGS: ""
 
     steps:
-      # DELIBERATE divergence from ci-template v1: no
-      # `sudo docker system prune -af --volumes`. Our Actions hosts are
-      # SHARED between repositories, and that prune is host-global (go-xkms#2).
-      # `image prune -f` (no -a) removes only dangling images; never widen it
-      # to -a and never add --volumes. `builder prune -af` drops build cache
-      # only, a pure performance resource.
+      # DELIBERATE divergence from ci-template v1: this step prunes nothing
+      # (no `docker system|image|builder prune`). The Docker daemon may be
+      # shared with other jobs, and any prune on a shared daemon is
+      # host-global: it removes other jobs' pull leases and images mid-run
+      # (go-xkms#2, #2591). The job removes the images it built, by name, at
+      # the end (make clean-test-containers CLEAN_RUN_IMAGES=1).
       - name: Free up disk space
         timeout-minutes: 15
         run: |
@@ -301,8 +301,6 @@ jobs:
           sudo rm -rf /usr/local/lib/android
           sudo rm -rf /opt/ghc
           sudo rm -rf /opt/hostedtoolcache/CodeQL
-          docker image prune -f || true
-          docker builder prune -af || true
           df -h
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -427,7 +425,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: ${{ runner.environment != 'self-hosted' }}
