@@ -46,11 +46,11 @@ func TestKeyVersions_TPM2TenantKeyRotatesUnderItsPolicy(t *testing.T) {
 	pubV1 := generateTPMKey(t, svc, "acme", "signer", "acme-boot")
 
 	msg := []byte("signed before the rotation")
-	oldSig, err := svc.Sign(acme, &transport.SignRequest{Backend: "tpm2", KeyID: "signer", Data: msg, TenantID: "acme"})
+	oldSig, err := svc.Sign(acme, &transport.SignRequest{Backend: "tpm2", KeyID: "signer", Data: msg})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), oldSig.KeyVersion)
 
-	rotated, err := svc.RotateKey(acme, &transport.RotateKeyRequest{Backend: "tpm2", KeyID: "signer", TenantID: "acme"})
+	rotated, err := svc.RotateKey(acme, &transport.RotateKeyRequest{Backend: "tpm2", KeyID: "signer"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), rotated.KeyVersion)
 	pubV2 := ecdsaFromPEM(t, rotated.PublicKeyPEM)
@@ -67,18 +67,18 @@ func TestKeyVersions_TPM2TenantKeyRotatesUnderItsPolicy(t *testing.T) {
 	assert.Error(t, err, "the version is not in the system scope")
 
 	// Sign uses version 2; both versions' signatures verify.
-	newSig, err := svc.Sign(acme, &transport.SignRequest{Backend: "tpm2", KeyID: "signer", Data: msg, TenantID: "acme"})
+	newSig, err := svc.Sign(acme, &transport.SignRequest{Backend: "tpm2", KeyID: "signer", Data: msg})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), newSig.KeyVersion)
 	digest := sha256.Sum256(msg)
 	assert.True(t, ecdsa.VerifyASN1(pubV2, digest[:], newSig.Signature), "version 2 signed")
 	assert.True(t, ecdsa.VerifyASN1(pubV1, digest[:], oldSig.Signature), "version 1 signed")
 
-	verified, err := svc.Verify(acme, &transport.VerifyRequest{Backend: "tpm2", KeyID: "signer", Data: msg, Signature: oldSig.Signature, TenantID: "acme"})
+	verified, err := svc.Verify(acme, &transport.VerifyRequest{Backend: "tpm2", KeyID: "signer", Data: msg, Signature: oldSig.Signature})
 	require.NoError(t, err)
 	assert.True(t, verified.Valid, "the old signature verifies without key_version")
 	assert.Equal(t, uint32(1), verified.KeyVersion)
-	verified, err = svc.Verify(acme, &transport.VerifyRequest{Backend: "tpm2", KeyID: "signer", Data: msg, Signature: newSig.Signature, TenantID: "acme", KeyVersion: 2})
+	verified, err = svc.Verify(acme, &transport.VerifyRequest{Backend: "tpm2", KeyID: "signer", Data: msg, Signature: newSig.Signature, KeyVersion: 2})
 	require.NoError(t, err)
 	assert.True(t, verified.Valid)
 
@@ -95,7 +95,7 @@ func TestKeyVersions_TPM2TenantKeyRotatesUnderItsPolicy(t *testing.T) {
 		assert.NotEqual(t, "signer--v2", k.KeyID, "a version is never listed on its own")
 	}
 	assert.Equal(t, 1, seen)
-	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "tpm2", KeyID: "signer", TenantID: "globex"})
+	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{Backend: "tpm2", KeyID: "signer"})
 	assert.Error(t, err, "globex cannot rotate acme's key")
 
 	// Deleting the key deletes both TPM objects and frees the policy.
