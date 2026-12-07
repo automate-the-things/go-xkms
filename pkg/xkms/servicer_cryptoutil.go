@@ -92,7 +92,26 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpEncrypt, sizes...); err != nil {
+	// Each item is a use of its own with its own allow event: the run
+	// writes every item's event but the last, which the gate writes, so
+	// the batch is charged after every event and encrypts only after both.
+	uses := []keyUse{{}}
+	run := func() (string, error) {
+		// The current version is resolved inside the decision: one that is
+		// unavailable is a denial of the whole batch.
+		if _, err := uses[0].version(k); err != nil {
+			return "", err
+		}
+		version := keyUseVersions(k, uses)
+		outcome, reason, _ := keyUseDecision(nil)
+		for i := 1; i < len(req.Items); i++ {
+			if err := s.auditKeyUse(ctx, k, keypolicy.OpEncrypt, version, outcome, reason); err != nil {
+				return "", &keyUseAuditFailure{err}
+			}
+		}
+		return version, nil
+	}
+	if err := s.gateKeyUse(ctx, k, keypolicy.OpEncrypt, func() string { return keyUseVersions(k, uses) }, nil, run, sizes...); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -154,7 +173,6 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	// only those are charged to the key's usage count.
 	var charged []bool
 	run := func() (string, error) {
-		used := make([]uint32, 0, len(req.Items))
 		denials := make([]error, len(req.Items))
 		allDenied := len(req.Items) > 0
 		for i, item := range req.Items {
@@ -179,7 +197,6 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			}
 			allDenied = false
 			results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
-			used = append(used, opened.KeyVersion)
 		}
 		if allDenied {
 			// The gate records the first item's denial; every other item
@@ -193,25 +210,34 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 			firstDenial = denials[0]
 			return keyVersionList(uses[0].selected(k)...), firstDenial
 		}
-		for i, r := range results {
-			if denials[i] != nil {
-				if charged == nil {
-					charged = make([]bool, len(results))
-					for j := range charged {
-						charged[j] = denials[j] == nil
-					}
-				}
-				outcome, reason, _ := keyUseDecision(denials[i])
-				if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(uses[i].selected(k)...), outcome, reason); err != nil {
-					return "", &keyUseAuditFailure{err}
-				}
-				continue
-			}
-			if r.Error != "" {
-				used = append(used, uses[i].selected(k)...)
+		// Each admitted item is a use of its own with its own allow event,
+		// as each refused item has its deny event. The gate writes the last
+		// admitted item's event, so the batch is charged after every event.
+		last := -1
+		for i := range results {
+			if denials[i] == nil {
+				last = i
 			}
 		}
-		return keyVersionList(used...), nil
+		for i, r := range results {
+			if denials[i] != nil && charged == nil {
+				charged = make([]bool, len(results))
+				for j := range charged {
+					charged[j] = denials[j] == nil
+				}
+			}
+			if i == last {
+				continue
+			}
+			outcome, reason, _ := keyUseDecision(denials[i])
+			if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, batchItemVersion(k, uses[i], r), outcome, reason); err != nil {
+				return "", &keyUseAuditFailure{err}
+			}
+		}
+		if last < 0 {
+			return "", nil
+		}
+		return batchItemVersion(k, uses[last], results[last]), nil
 	}
 	admitted := func() []bool { return charged }
 	if err := s.gateKeyUses(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
@@ -229,6 +255,15 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		// results, not a failure of the batch.
 	}
 	return &transport.DecryptBatchResponse{Results: results}, nil
+}
+
+// batchItemVersion is the version a batch item's event names: the version
+// that opened it, or the versions it selected when none did.
+func batchItemVersion(k *versionedKey, use keyUse, r transport.DecryptBatchResult) string {
+	if r.Error == "" {
+		return keyVersionList(r.KeyVersion)
+	}
+	return keyVersionList(use.selected(k)...)
 }
 
 // checkBatchSize refuses an empty batch and one over transport.MaxBatchItems.
