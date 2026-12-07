@@ -118,6 +118,14 @@ export class HttpCore {
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
 
     const useAuth = opts.auth !== false;
+    // The bearer token is a credential: an authenticated request is held to
+    // the same https:// requirement as a credential-bearing body, checked
+    // before the token is fetched or attached.
+    const authenticated =
+      (useAuth && this.token !== undefined) || headers['Authorization'] !== undefined;
+    if (authenticated && !this.allowInsecureTransport && !url.startsWith('https://')) {
+      throw new XkmsInsecureTransportError(url);
+    }
     if (useAuth && this.token && headers['Authorization'] === undefined) {
       const token = await this.token();
       if (token) {
