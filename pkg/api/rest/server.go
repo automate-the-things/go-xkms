@@ -67,15 +67,14 @@ type Server struct {
 	transparencyLogHandlers *TransparencyLogHandlers
 	oidcCredentialHandlers  *OIDCCredentialHandlers
 	signingKeyHandlers      *SigningKeyHandlers
-	peerAttestationHandlers *PeerAttestationHandlers
-	credentialHandlers      *CredentialHandlers
-	bootstrapHandlers       *BootstrapHandlers
-	caHandlers              *CAHandlers
-	sshHandlers             *SSHHandlers
-	sshClient               sdkssh.Client
-
-	// attestationAppraisalHandlers serves the attestation Verifier API.
+	// attestationAppraisalHandlers serves the attestation Verifier.
 	attestationAppraisalHandlers *AttestationAppraisalHandlers
+	peerAttestationHandlers      *PeerAttestationHandlers
+	credentialHandlers           *CredentialHandlers
+	bootstrapHandlers            *BootstrapHandlers
+	caHandlers                   *CAHandlers
+	sshHandlers                  *SSHHandlers
+	sshClient                    sdkssh.Client
 
 	// cors carries the CORS policy for the router; nil disables CORS
 	// entirely (no headers emitted — correct for the same-origin web UI).
@@ -465,8 +464,8 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
 		server.transparencyLogHandlers = NewTransparencyLogHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
-		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
+		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
 		server.peerAttestationHandlers = NewPeerAttestationHandlers(cfg.XKMSService)
 		server.credentialHandlers = NewCredentialHandlers(cfg.XKMSService, log)
 	}

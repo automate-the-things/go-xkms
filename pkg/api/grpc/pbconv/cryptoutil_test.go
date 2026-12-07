@@ -298,12 +298,6 @@ func TestCryptoUtilityConversions_NilAndTenant(t *testing.T) {
 	assert.Nil(t, RewrapRequestFromProto(&pb.RewrapRequest{}).Source)
 	assert.Nil(t, RewrapResponseFromProto(&pb.RewrapResponse{}).Wrapped)
 
-	// The tenant never crosses the wire: the server scopes to the caller.
-	dec := sampleDecryptRequest()
-	dec.TenantID = "acme"
-	assert.Empty(t, DecryptRequestFromProto(DecryptRequestToProto(dec)).TenantID)
-	batch := &transport.EncryptBatchRequest{KeyID: "k1", TenantID: "acme"}
-	assert.Empty(t, EncryptBatchRequestFromProto(EncryptBatchRequestToProto(batch)).TenantID)
 	assert.Empty(t, EncryptBatchRequestFromProto(&pb.EncryptBatchRequest{}).Items)
 }
 

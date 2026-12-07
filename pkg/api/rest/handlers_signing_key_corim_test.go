@@ -52,7 +52,7 @@ func signingXKMS(t *testing.T) (*xkms.XKMSService, crypto.PublicKey) {
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "release-manager", TenantID: "acme"})
 	key, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: "acme",
+		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(key.PublicKeyPEM))

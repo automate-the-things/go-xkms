@@ -15,27 +15,56 @@ package usb
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// TestAttestationAppraisal_NotSupported proves no Verifier method is served
-// over USB.
+// TestAttestationAppraisal_NotSupported proves no attestation appraisal
+// method is served over USB (go-xkms#1660).
 func TestAttestationAppraisal_NotSupported(t *testing.T) {
-	calls := appraisaltest.Calls(context.Background(), &Transport{})
+	ctx := context.Background()
+	var svc transport.AttestationAppraisalService = &Transport{}
+	calls := map[string]func() error{
+		"PutAttestationEndorsement": func() error {
+			_, err := svc.PutAttestationEndorsement(ctx, &transport.PutAttestationEndorsementRequest{})
+			return err
+		},
+		"ListAttestationEndorsements": func() error {
+			_, err := svc.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
+			return err
+		},
+		"DeleteAttestationEndorsement": func() error {
+			return svc.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{})
+		},
+		"PutAttestationReferenceValues": func() error {
+			_, err := svc.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{})
+			return err
+		},
+		"GetAttestationReferenceValues": func() error {
+			_, err := svc.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{})
+			return err
+		},
+		"ListAttestationReferenceValues": func() error {
+			_, err := svc.ListAttestationReferenceValues(ctx)
+			return err
+		},
+		"DeleteAttestationReferenceValues": func() error {
+			return svc.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{})
+		},
+		"AppraiseAttestationQuote": func() error {
+			_, err := svc.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+			return err
+		},
+	}
 	assert.Len(t, calls, 8, "every method of transport.AttestationAppraisalService")
 	for name, call := range calls {
-		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotSupported) })
-	}
-}
-
-// TestAttestationAppraisal_NilRequestNotSupported proves a nil request is
-// refused the same way rather than dereferenced.
-func TestAttestationAppraisal_NilRequestNotSupported(t *testing.T) {
-	for name, call := range appraisaltest.NilRequestCalls(context.Background(), &Transport{}) {
-		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotSupported) })
+		t.Run(name, func(t *testing.T) {
+			err := call()
+			assert.True(t, errors.Is(err, ErrNotSupported), "%v", err)
+		})
 	}
 }

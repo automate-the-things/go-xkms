@@ -15,12 +15,18 @@ package pbconv
 
 import (
 	"context"
+	"errors"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
-// AttestationEndorsementToProto converts an endorsement to its wire form.
+// AttestationEndorsementToProto converts a trust anchor to its proto form.
 func AttestationEndorsementToProto(e *transport.AttestationEndorsement) *pb.AttestationEndorsement {
 	if e == nil {
 		return nil
@@ -34,21 +40,55 @@ func AttestationEndorsementToProto(e *transport.AttestationEndorsement) *pb.Atte
 	}
 }
 
-// AttestationEndorsementFromProto converts a wire endorsement.
+// AttestationEndorsementFromProto converts a proto trust anchor.
 func AttestationEndorsementFromProto(e *pb.AttestationEndorsement) *transport.AttestationEndorsement {
 	if e == nil {
 		return nil
 	}
 	return &transport.AttestationEndorsement{
 		Name:           e.GetName(),
-		Kind:           transport.AttestationEndorsementKind(e.GetKind()),
+		Kind:           appraisal.EndorsementKind(e.GetKind()),
 		CertificatePEM: e.GetCertificatePem(),
 		PublicKeyPEM:   e.GetPublicKeyPem(),
 		CreatedAt:      timeFromProto(e.GetCreatedAt()),
 	}
 }
 
-// ListAttestationEndorsementsResponseToProto converts an endorsement list.
+// PutAttestationEndorsementRequestToProto converts a put request.
+func PutAttestationEndorsementRequestToProto(r *transport.PutAttestationEndorsementRequest) *pb.PutAttestationEndorsementRequest {
+	if r == nil {
+		return nil
+	}
+	return &pb.PutAttestationEndorsementRequest{
+		Name:           r.Name,
+		Kind:           string(r.Kind),
+		CertificatePem: r.CertificatePEM,
+		PublicKeyPem:   r.PublicKeyPEM,
+	}
+}
+
+// PutAttestationEndorsementRequestFromProto converts a proto put request.
+func PutAttestationEndorsementRequestFromProto(r *pb.PutAttestationEndorsementRequest) *transport.PutAttestationEndorsementRequest {
+	if r == nil {
+		return nil
+	}
+	return &transport.PutAttestationEndorsementRequest{
+		Name:           r.GetName(),
+		Kind:           appraisal.EndorsementKind(r.GetKind()),
+		CertificatePEM: r.GetCertificatePem(),
+		PublicKeyPEM:   r.GetPublicKeyPem(),
+	}
+}
+
+// ListAttestationEndorsementsRequestFromProto converts a proto list request.
+func ListAttestationEndorsementsRequestFromProto(r *pb.ListAttestationEndorsementsRequest) *transport.ListAttestationEndorsementsRequest {
+	if r == nil {
+		return nil
+	}
+	return &transport.ListAttestationEndorsementsRequest{Kind: appraisal.EndorsementKind(r.GetKind())}
+}
+
+// ListAttestationEndorsementsResponseToProto converts a trust-anchor list.
 func ListAttestationEndorsementsResponseToProto(r *transport.ListAttestationEndorsementsResponse) *pb.ListAttestationEndorsementsResponse {
 	out := &pb.ListAttestationEndorsementsResponse{}
 	if r == nil {
@@ -60,8 +100,8 @@ func ListAttestationEndorsementsResponseToProto(r *transport.ListAttestationEndo
 	return out
 }
 
-// ListAttestationEndorsementsResponseFromProto converts a wire endorsement
-// list.
+// ListAttestationEndorsementsResponseFromProto converts a proto trust-anchor
+// list; an absent list is an empty one.
 func ListAttestationEndorsementsResponseFromProto(r *pb.ListAttestationEndorsementsResponse) *transport.ListAttestationEndorsementsResponse {
 	out := &transport.ListAttestationEndorsementsResponse{Endorsements: []*transport.AttestationEndorsement{}}
 	for _, e := range r.GetEndorsements() {
@@ -70,19 +110,15 @@ func ListAttestationEndorsementsResponseFromProto(r *pb.ListAttestationEndorseme
 	return out
 }
 
-// PutAttestationEndorsementRequestFromProto converts a wire endorsement
-// request.
-func PutAttestationEndorsementRequestFromProto(r *pb.PutAttestationEndorsementRequest) *transport.PutAttestationEndorsementRequest {
-	return &transport.PutAttestationEndorsementRequest{
-		Name:           r.GetName(),
-		Kind:           transport.AttestationEndorsementKind(r.GetKind()),
-		CertificatePEM: r.GetCertificatePem(),
-		PublicKeyPEM:   r.GetPublicKeyPem(),
+// DeleteAttestationEndorsementRequestFromProto converts a proto delete request.
+func DeleteAttestationEndorsementRequestFromProto(r *pb.DeleteAttestationEndorsementRequest) *transport.DeleteAttestationEndorsementRequest {
+	if r == nil {
+		return nil
 	}
+	return &transport.DeleteAttestationEndorsementRequest{Name: r.GetName()}
 }
 
-// AttestationReferenceValuesToProto converts reference values to their wire
-// form.
+// AttestationReferenceValuesToProto converts stored reference values.
 func AttestationReferenceValuesToProto(v *transport.AttestationReferenceValues) *pb.AttestationReferenceValues {
 	if v == nil {
 		return nil
@@ -101,7 +137,7 @@ func AttestationReferenceValuesToProto(v *transport.AttestationReferenceValues) 
 	}
 }
 
-// AttestationReferenceValuesFromProto converts wire reference values.
+// AttestationReferenceValuesFromProto converts proto reference values.
 func AttestationReferenceValuesFromProto(v *pb.AttestationReferenceValues) *transport.AttestationReferenceValues {
 	if v == nil {
 		return nil
@@ -120,8 +156,35 @@ func AttestationReferenceValuesFromProto(v *pb.AttestationReferenceValues) *tran
 	}
 }
 
-// ListAttestationReferenceValuesResponseToProto converts a reference-values
-// list.
+// PutAttestationReferenceValuesRequestToProto converts a put request.
+func PutAttestationReferenceValuesRequestToProto(r *transport.PutAttestationReferenceValuesRequest) *pb.PutAttestationReferenceValuesRequest {
+	if r == nil {
+		return nil
+	}
+	return &pb.PutAttestationReferenceValuesRequest{Name: r.Name, SignedCorim: r.SignedCoRIM, Repository: r.Repository}
+}
+
+// PutAttestationReferenceValuesRequestFromProto converts a proto put request.
+func PutAttestationReferenceValuesRequestFromProto(r *pb.PutAttestationReferenceValuesRequest) *transport.PutAttestationReferenceValuesRequest {
+	if r == nil {
+		return nil
+	}
+	return &transport.PutAttestationReferenceValuesRequest{
+		Name:        r.GetName(),
+		SignedCoRIM: r.GetSignedCorim(),
+		Repository:  r.GetRepository(),
+	}
+}
+
+// GetAttestationReferenceValuesRequestFromProto converts a proto get request.
+func GetAttestationReferenceValuesRequestFromProto(r *pb.GetAttestationReferenceValuesRequest) *transport.GetAttestationReferenceValuesRequest {
+	if r == nil {
+		return nil
+	}
+	return &transport.GetAttestationReferenceValuesRequest{Name: r.GetName()}
+}
+
+// ListAttestationReferenceValuesResponseToProto converts a reference-values list.
 func ListAttestationReferenceValuesResponseToProto(r *transport.ListAttestationReferenceValuesResponse) *pb.ListAttestationReferenceValuesResponse {
 	out := &pb.ListAttestationReferenceValuesResponse{}
 	if r == nil {
@@ -133,8 +196,8 @@ func ListAttestationReferenceValuesResponseToProto(r *transport.ListAttestationR
 	return out
 }
 
-// ListAttestationReferenceValuesResponseFromProto converts a wire
-// reference-values list.
+// ListAttestationReferenceValuesResponseFromProto converts a proto
+// reference-values list; an absent list is an empty one.
 func ListAttestationReferenceValuesResponseFromProto(r *pb.ListAttestationReferenceValuesResponse) *transport.ListAttestationReferenceValuesResponse {
 	out := &transport.ListAttestationReferenceValuesResponse{ReferenceValues: []*transport.AttestationReferenceValues{}}
 	for _, v := range r.GetReferenceValues() {
@@ -143,19 +206,19 @@ func ListAttestationReferenceValuesResponseFromProto(r *pb.ListAttestationRefere
 	return out
 }
 
-// PutAttestationReferenceValuesRequestFromProto converts a wire
-// reference-values request.
-func PutAttestationReferenceValuesRequestFromProto(r *pb.PutAttestationReferenceValuesRequest) *transport.PutAttestationReferenceValuesRequest {
-	return &transport.PutAttestationReferenceValuesRequest{
-		Name:        r.GetName(),
-		SignedCoRIM: r.GetSignedCorim(),
-		Repository:  r.GetRepository(),
+// DeleteAttestationReferenceValuesRequestFromProto converts a proto delete request.
+func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationReferenceValuesRequest) *transport.DeleteAttestationReferenceValuesRequest {
+	if r == nil {
+		return nil
 	}
+	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts quote evidence to its wire
-// form.
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
 func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
+	if r == nil {
+		return nil
+	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
 		Quote:            r.Quote,
@@ -167,8 +230,11 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 	}
 }
 
-// AppraiseAttestationQuoteRequestFromProto converts wire quote evidence.
+// AppraiseAttestationQuoteRequestFromProto converts a proto appraisal request.
 func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequest) *transport.AppraiseAttestationQuoteRequest {
+	if r == nil {
+		return nil
+	}
 	return &transport.AppraiseAttestationQuoteRequest{
 		AKCertificatePEM: r.GetAkCertificatePem(),
 		Quote:            r.GetQuote(),
@@ -180,7 +246,7 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 	}
 }
 
-// AttestationResultToProto converts an attestation result to its wire form.
+// AttestationResultToProto converts an attestation result.
 func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationResult {
 	if r == nil {
 		return nil
@@ -192,15 +258,20 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		ManifestId:           r.ManifestID,
 		Signer:               r.Signer,
 		BaselineSource:       r.BaselineSource,
+		TrustAnchor:          r.TrustAnchor,
+		BootState:            r.BootState,
+		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
 	}
 	for _, c := range r.Checks {
-		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason})
+		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
+			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
+		})
 	}
 	return out
 }
 
-// AttestationResultFromProto converts a wire attestation result.
+// AttestationResultFromProto converts a proto attestation result.
 func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationResult {
 	if r == nil {
 		return nil
@@ -208,29 +279,28 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 	out := &transport.AttestationResult{
 		Verified:             r.GetVerified(),
 		CryptographicFailure: r.GetCryptographicFailure(),
-		Checks:               []transport.AttestationAppraisalCheck{},
 		ReferenceValues:      r.GetReferenceValues(),
 		ManifestID:           r.GetManifestId(),
 		Signer:               r.GetSigner(),
 		BaselineSource:       r.GetBaselineSource(),
+		TrustAnchor:          r.GetTrustAnchor(),
+		BootState:            r.GetBootState(),
+		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
 	}
 	for _, c := range r.GetChecks() {
-		out.Checks = append(out.Checks, transport.AttestationAppraisalCheck{
-			Name:    c.GetName(),
-			Outcome: transport.AttestationAppraisalOutcome(c.GetOutcome()),
-			Reason:  c.GetReason(),
+		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
+			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
 		})
 	}
 	return out
 }
 
-// Compile-time check that the client serves the whole Verifier API.
 var _ transport.AttestationAppraisalService = AttestationAppraisalClient{}
 
 // AttestationAppraisalClient serves transport.AttestationAppraisalService
-// over a generated xkms.v1 client. The gRPC and Unix-socket transports, which
-// both speak the generated protocol, delegate to it once they hold a
+// over a generated xkms.v1 client. The gRPC and Unix-socket transports,
+// which both speak the generated protocol, delegate to it once they hold a
 // connection. Errors are the server's gRPC status errors, unchanged.
 type AttestationAppraisalClient struct {
 	// Client is the connected generated client.
@@ -242,19 +312,18 @@ func (c AttestationAppraisalClient) PutAttestationEndorsement(ctx context.Contex
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{
-		Name: req.Name, Kind: string(req.Kind), CertificatePem: req.CertificatePEM, PublicKeyPem: req.PublicKeyPEM,
-	})
+	resp, err := c.Client.PutAttestationEndorsement(ctx, PutAttestationEndorsementRequestToProto(req))
 	if err != nil {
 		return nil, err
 	}
 	return AttestationEndorsementFromProto(resp), nil
 }
 
-// ListAttestationEndorsements lists trust anchors, optionally by kind.
+// ListAttestationEndorsements lists the trust anchors, optionally by kind.
 func (c AttestationAppraisalClient) ListAttestationEndorsements(ctx context.Context, req *transport.ListAttestationEndorsementsRequest) (*transport.ListAttestationEndorsementsResponse, error) {
 	if req == nil {
-		return nil, ErrNilRequest
+		// A nil filter is the empty filter, as for the embedded servicer.
+		req = &transport.ListAttestationEndorsementsRequest{}
 	}
 	resp, err := c.Client.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{Kind: string(req.Kind)})
 	if err != nil {
@@ -272,14 +341,13 @@ func (c AttestationAppraisalClient) DeleteAttestationEndorsement(ctx context.Con
 	return err
 }
 
-// PutAttestationReferenceValues verifies and stores a signed CoRIM.
+// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+// reference values.
 func (c AttestationAppraisalClient) PutAttestationReferenceValues(ctx context.Context, req *transport.PutAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{
-		Name: req.Name, SignedCorim: req.SignedCoRIM, Repository: req.Repository,
-	})
+	resp, err := c.Client.PutAttestationReferenceValues(ctx, PutAttestationReferenceValuesRequestToProto(req))
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +366,7 @@ func (c AttestationAppraisalClient) GetAttestationReferenceValues(ctx context.Co
 	return AttestationReferenceValuesFromProto(resp), nil
 }
 
-// ListAttestationReferenceValues lists stored reference values.
+// ListAttestationReferenceValues lists the stored reference values.
 func (c AttestationAppraisalClient) ListAttestationReferenceValues(ctx context.Context) (*transport.ListAttestationReferenceValuesResponse, error) {
 	resp, err := c.Client.ListAttestationReferenceValues(ctx, &pb.ListAttestationReferenceValuesRequest{})
 	if err != nil {
@@ -316,14 +384,53 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	return err
 }
 
-// AppraiseAttestationQuote appraises TPM quote evidence.
+// AppraiseAttestationQuote appraises a TPM quote and returns the
+// attestation result.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
-		return nil, err
+		return nil, EvidenceRefusalFromStatus(err)
 	}
 	return AttestationResultFromProto(resp), nil
 }
+
+// EvidenceRefusalStatus returns the gRPC status of a classified appraisal
+// error, with appraisal.EvidenceRefusedCode in its details when err is a
+// device evidence refusal.
+func EvidenceRefusalStatus(code codes.Code, err error) error {
+	st := status.New(code, err.Error())
+	if !errors.Is(err, appraisal.ErrEvidenceRefused) {
+		return st.Err()
+	}
+	withInfo, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+		Reason: appraisal.EvidenceRefusedCode,
+		Domain: EvidenceRefusalDomain,
+	})
+	if detailErr != nil {
+		return st.Err()
+	}
+	return withInfo.Err()
+}
+
+// EvidenceRefusalFromStatus restores a device evidence refusal a server
+// reported through EvidenceRefusalStatus, so the returned error matches
+// appraisal.ErrEvidenceRefused. Any other error is returned unchanged.
+func EvidenceRefusalFromStatus(err error) error {
+	st, ok := status.FromError(err)
+	if !ok {
+		return err
+	}
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == appraisal.EvidenceRefusedCode && info.GetDomain() == EvidenceRefusalDomain {
+			return &appraisal.RemoteEvidenceRefusedError{Cause: err}
+		}
+	}
+	return err
+}
+
+// EvidenceRefusalDomain is the ErrorInfo domain of a device evidence refusal.
+const EvidenceRefusalDomain = "xkms.attestation"

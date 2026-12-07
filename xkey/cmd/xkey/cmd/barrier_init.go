@@ -175,7 +175,7 @@ func runBarrierInit(cmd *cobra.Command, args []string) (err error) {
 			Err:       credErr,
 		}
 	}
-	defer func() { err = errors.Join(err, xkms.DestroyCredentials(creds)) }()
+	defer func() { err = errors.Join(err, destroySealCredentials(creds)) }()
 
 	if err := barrier.Initialize(ctx, creds); err != nil {
 		return &BarrierError{

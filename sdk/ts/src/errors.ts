@@ -101,6 +101,24 @@ export class XkmsInsecureTransportError extends Error {
 }
 
 /**
+ * An SSH sign response whose signature format differs from the requested
+ * algorithm (for example a server that ignores `algorithm` and answers in
+ * the key's default). Mirrors the Go SDK's UnsupportedSignatureAlgorithmError:
+ * the mismatch is refused, never accepted as a fallback.
+ */
+export class UnsupportedSignatureAlgorithmError extends Error {
+  readonly algorithm: string;
+  readonly format: string;
+
+  constructor(algorithm: string, format: string) {
+    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
+    this.name = 'UnsupportedSignatureAlgorithmError';
+    this.algorithm = algorithm;
+    this.format = format;
+  }
+}
+
+/**
  * parseErrorEnvelope maps a failed HTTP response body to an XkmsApiError.
  * Tolerates non-JSON bodies (proxies, HTML error pages).
  */

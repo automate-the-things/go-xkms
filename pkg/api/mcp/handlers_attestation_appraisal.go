@@ -14,46 +14,57 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // The attestation.endorsement.*, attestation.reference_values.* and
-// attestation.quote.appraise handlers are the MCP server side of the
-// attestation Verifier API (go-xkms#1608). Each decodes its parameters --
-// the fields of the transport request -- and delegates to XKMSService, which
-// binds the call to the caller's tenant; they gate on the
-// attestation_endorsements:*, attestation_reference_values:* and
-// attestation_verifier:verify pairs in server.go's rpcMethods table.
+// attestation.appraise handlers are the MCP server side of the attestation
+// Verifier's appraisal API (row 1660). Each decodes its parameters -- the
+// fields of the transport request -- and delegates to XKMSService, which
+// binds the call to the caller's tenant; they gate on the same
+// resource:action pair as the REST routes (pkg/api/rest/routes.go).
 
-// appraisalCall decodes a P from req and runs call with it, mapping its
-// error through the Verifier classification.
-func appraisalCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, op string, call func(context.Context, *P) (R, error)) (interface{}, error) {
-	return servicerCall(s, ctx, req, op, mapAppraisalError, call)
+// attestationAppraisalCall decodes the params into a P, calls the service and
+// maps its error through the appraisal classification.
+func attestationAppraisalCall[P, R any](s *Server, ctx context.Context, req *JSONRPCRequest, op string, call func(context.Context, *P) (R, error)) (interface{}, error) {
+	return servicerCall(s, ctx, req, op, mapAttestationAppraisalError, call)
 }
 
-// mapAppraisalError converts a Verifier API error into a *KeyOpError
-// through apierrors.AttestationAppraisalClassOf.
-func mapAppraisalError(err error, operation string) error {
-	return mapClassifiedError(err, operation, apierrors.AttestationAppraisalClassOf)
+// mapAttestationAppraisalError converts an appraisal API error into a
+// *KeyOpError.
+func mapAttestationAppraisalError(err error, operation string) error {
+	if errors.Is(err, appraisal.ErrEvidenceRefused) {
+		operation = appraisal.EvidenceRefusedCode + ": " + operation
+	}
+	shown, withheld := apierrors.AttestationAppraisalClientError(err)
+	if withheld {
+		slog.Error("attestation appraisal error withheld from the client", slog.String("operation", operation), slog.Any("error", err))
+	}
+	return mapClassifiedError(shown, operation, apierrors.AttestationAppraisalClassOf)
 }
 
-// handleEndorsementPut handles attestation.endorsement.put.
-func (s *Server) handleEndorsementPut(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "endorsement put", s.xkmsService.PutAttestationEndorsement)
+// handleAttestationEndorsementPut stores a trust anchor.
+func (s *Server) handleAttestationEndorsementPut(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation endorsement put", s.xkmsService.PutAttestationEndorsement)
 }
 
-// handleEndorsementList handles attestation.endorsement.list.
-func (s *Server) handleEndorsementList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "endorsement list", s.xkmsService.ListAttestationEndorsements)
+// handleAttestationEndorsementList lists the trust anchors, optionally by kind.
+func (s *Server) handleAttestationEndorsementList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation endorsement list", s.xkmsService.ListAttestationEndorsements)
 }
 
-// handleEndorsementDelete handles attestation.endorsement.delete, answering
-// with the request it removed.
-func (s *Server) handleEndorsementDelete(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "endorsement delete", func(ctx context.Context, params *transport.DeleteAttestationEndorsementRequest) (*transport.DeleteAttestationEndorsementRequest, error) {
+// handleAttestationEndorsementDelete removes a trust anchor and echoes the
+// request.
+func (s *Server) handleAttestationEndorsementDelete(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation endorsement delete", func(ctx context.Context, params *transport.DeleteAttestationEndorsementRequest) (*transport.DeleteAttestationEndorsementRequest, error) {
 		if err := s.xkmsService.DeleteAttestationEndorsement(ctx, params); err != nil {
 			return nil, err
 		}
@@ -61,28 +72,28 @@ func (s *Server) handleEndorsementDelete(ctx context.Context, req *JSONRPCReques
 	})
 }
 
-// handleReferenceValuesPut handles attestation.reference_values.put.
-func (s *Server) handleReferenceValuesPut(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "reference values put", s.xkmsService.PutAttestationReferenceValues)
+// handleAttestationReferenceValuesPut verifies a signed CoRIM and stores its
+// reference values.
+func (s *Server) handleAttestationReferenceValuesPut(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation reference values put", s.xkmsService.PutAttestationReferenceValues)
 }
 
-// handleReferenceValuesGet handles attestation.reference_values.get.
-func (s *Server) handleReferenceValuesGet(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "reference values get", s.xkmsService.GetAttestationReferenceValues)
+// handleAttestationReferenceValuesGet returns stored reference values.
+func (s *Server) handleAttestationReferenceValuesGet(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation reference values get", s.xkmsService.GetAttestationReferenceValues)
 }
 
-// handleReferenceValuesList handles attestation.reference_values.list, which
-// takes no parameters.
-func (s *Server) handleReferenceValuesList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "reference values list", func(ctx context.Context, _ *struct{}) (*transport.ListAttestationReferenceValuesResponse, error) {
+// handleAttestationReferenceValuesList lists the stored reference values.
+func (s *Server) handleAttestationReferenceValuesList(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation reference values list", func(ctx context.Context, _ *struct{}) (*transport.ListAttestationReferenceValuesResponse, error) {
 		return s.xkmsService.ListAttestationReferenceValues(ctx)
 	})
 }
 
-// handleReferenceValuesDelete handles attestation.reference_values.delete,
-// answering with the request it removed.
-func (s *Server) handleReferenceValuesDelete(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "reference values delete", func(ctx context.Context, params *transport.DeleteAttestationReferenceValuesRequest) (*transport.DeleteAttestationReferenceValuesRequest, error) {
+// handleAttestationReferenceValuesDelete removes stored reference values and
+// echoes the request.
+func (s *Server) handleAttestationReferenceValuesDelete(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return attestationAppraisalCall(s, ctx, req, "attestation reference values delete", func(ctx context.Context, params *transport.DeleteAttestationReferenceValuesRequest) (*transport.DeleteAttestationReferenceValuesRequest, error) {
 		if err := s.xkmsService.DeleteAttestationReferenceValues(ctx, params); err != nil {
 			return nil, err
 		}
@@ -90,7 +101,15 @@ func (s *Server) handleReferenceValuesDelete(ctx context.Context, req *JSONRPCRe
 	})
 }
 
-// handleQuoteAppraise handles attestation.quote.appraise.
-func (s *Server) handleQuoteAppraise(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	return appraisalCall(s, ctx, req, "quote appraise", s.xkmsService.AppraiseAttestationQuote)
+// handleAttestationAppraise appraises a TPM quote and returns the attestation
+// result.
+func (s *Server) handleAttestationAppraise(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	// JSON null (or absent params) is no request: decoding it would leave
+	// an empty evidence object and appraise that.
+	if s.xkmsService != nil {
+		if trimmed := bytes.TrimSpace(req.Params); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil, &KeyOpError{Code: ErrCodeInvalidParams, Err: &errs.Wrapped{Msg: "invalid params", Err: appraisal.ErrNilRequest}}
+		}
+	}
+	return attestationAppraisalCall(s, ctx, req, "attestation appraise", s.xkmsService.AppraiseAttestationQuote)
 }

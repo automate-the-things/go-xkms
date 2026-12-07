@@ -78,6 +78,9 @@ type XKMSService struct {
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
 
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
+
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
 	// tenant lifecycle: entitlement-gated isolation modes, system-managed
@@ -716,6 +719,19 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
 	}, nil
+}
+
+// Release clears the process-wide service when it is svc, so the next
+// Initialize builds a fresh one. Unlike Reset it closes nothing: the caller
+// that built svc's backends closes them. A different or nil svc is a no-op.
+func Release(svc *XKMSService) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != svc {
+		return
+	}
+	service = nil
+	initOnce = sync.Once{}
 }
 
 // Reset clears the service (useful for testing)

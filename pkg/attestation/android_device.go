@@ -44,6 +44,10 @@ type AndroidDeviceTrust struct {
 	// *android.StatusList loaded from a file on a host that cannot reach
 	// it. It is required.
 	Revocation android.StatusListSource
+
+	// CurrentTime is the instant the chain's validity windows are checked
+	// at; the zero value means the current time.
+	CurrentTime time.Time
 }
 
 // AndroidDeviceKey is a verified Android device-key attestation.
@@ -88,11 +92,12 @@ func VerifyAndroidDeviceKey(chainDER [][]byte, trust *AndroidDeviceTrust) (*Andr
 	}
 	opts := android.DeviceVerifyOptions(trust.Roots)
 	opts.Revocation = trust.Revocation
+	opts.CurrentTime = trust.CurrentTime
 	desc, err := android.VerifyKeyAttestation(chain, opts)
 	if err != nil {
 		return nil, err
 	}
-	anchor, err := VerifiedTrustAnchor(chain, trust.Roots)
+	anchor, err := verifiedTrustAnchorAt(chain, trust.Roots, trust.CurrentTime)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +140,19 @@ func ParseDERChain(derChain [][]byte) ([]*x509.Certificate, error) {
 // the verified path ends in. Certificates after chain[0] are offered only
 // as intermediates, so one the peer appended can never become the anchor.
 func VerifiedTrustAnchor(chain []*x509.Certificate, roots *x509.CertPool) (*x509.Certificate, error) {
+	return verifiedTrustAnchorAt(chain, roots, time.Time{})
+}
+
+// verifiedTrustAnchorAt is VerifiedTrustAnchor with the chain validated at
+// now; the zero time means the current time.
+func verifiedTrustAnchorAt(chain []*x509.Certificate, roots *x509.CertPool, now time.Time) (*x509.Certificate, error) {
 	if len(chain) == 0 {
 		return nil, ErrEmptyCertificateChain
 	}
 	if roots == nil {
 		return nil, ErrNoTrustAnchors
 	}
-	paths, err := verifyX509Chain(chain, roots, time.Time{})
+	paths, err := verifyX509Chain(chain, roots, now)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrChainNotAnchored, Detail: fmt.Sprintf("%v", err)}
 	}

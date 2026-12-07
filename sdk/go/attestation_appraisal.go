@@ -14,7 +14,7 @@
 package xkms
 
 import (
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	pkgtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
@@ -29,6 +29,12 @@ import (
 // The service verbs scope every call to the caller's tenant. An embedder
 // that appraises in-process, such as a container runtime, calls the
 // Appraiser with the tenant directly.
+
+// AttestationAppraisalService is a server's attestation Verifier: the verbs
+// above, called over a Client's transport and scoped to the caller's tenant.
+// NewAttestationVerifier is the in-process X.509 chain verifier; this is the
+// remote one. Every Client carries it, so call the verbs on the Client.
+type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
 
 // AttestationAppraiser appraises TPM quotes, hosts and containers against a
 // tenant's endorsements and reference values.
@@ -47,6 +53,11 @@ var WithAttestationAppraiserClock = appraisal.WithClock
 // WithAttestationSigningKeySource sets the source of the public keys that
 // verify a repository's signatures; an XKMSService is one.
 var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
+
+// WithAttestationPlatformRoots makes the platform trust-root store
+// authoritative over ak-root endorsements: a root it holds in quarantine
+// anchors no attestation key. Pass the service's TrustRootStore.
+var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
@@ -85,6 +96,10 @@ const (
 	// AttestationEndorsementReferenceSigner anchors signed CoRIM reference
 	// values.
 	AttestationEndorsementReferenceSigner = appraisal.EndorsementReferenceSigner
+	// AttestationEndorsementAndroidRoot anchors Android key attestation chains.
+	AttestationEndorsementAndroidRoot = appraisal.EndorsementAndroidRoot
+	// AttestationEndorsementEKRoot anchors TPM endorsement-key certificates.
+	AttestationEndorsementEKRoot = appraisal.EndorsementEKRoot
 )
 
 // Reference values: the signed baselines evidence is compared against.
@@ -126,13 +141,13 @@ type (
 	SignedAttestationCoRIM = appraisal.SignedCoRIM
 	// SignAttestationImageRequest is an image to sign with the key its
 	// repository resolves to, and the registry credentials to push with.
-	SignAttestationImageRequest = transport.SignImageRequest
+	SignAttestationImageRequest = pkgtransport.SignImageRequest
 	// AttestationImageRegistryCredentials are a registry's basic
 	// credentials, used for one SignImage call.
-	AttestationImageRegistryCredentials = transport.ImageRegistryCredentials
+	AttestationImageRegistryCredentials = pkgtransport.ImageRegistryCredentials
 	// SignedAttestationImage is the signed image's attestation, the key and
 	// certificate that signed it, and where the registry stored it.
-	SignedAttestationImage = transport.SignedImage
+	SignedAttestationImage = pkgtransport.SignedImage
 	// AttestationSigningKeySource returns the public half of a tenant key.
 	AttestationSigningKeySource = appraisal.SigningKeySource
 	// AttestationTenantSigningKeys resolves the keys of one tenant's

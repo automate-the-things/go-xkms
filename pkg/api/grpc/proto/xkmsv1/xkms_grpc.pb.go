@@ -199,6 +199,13 @@ const (
 	KeystoreService_OIDCCredentialDevicePoll_FullMethodName           = "/xkms.v1.KeystoreService/OIDCCredentialDevicePoll"
 	KeystoreService_PeerAttestationChallenge_FullMethodName           = "/xkms.v1.KeystoreService/PeerAttestationChallenge"
 	KeystoreService_SubmitPeerAttestation_FullMethodName              = "/xkms.v1.KeystoreService/SubmitPeerAttestation"
+	KeystoreService_SetSigningKeyBinding_FullMethodName               = "/xkms.v1.KeystoreService/SetSigningKeyBinding"
+	KeystoreService_GetSigningKeyBinding_FullMethodName               = "/xkms.v1.KeystoreService/GetSigningKeyBinding"
+	KeystoreService_ListSigningKeyBindings_FullMethodName             = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
+	KeystoreService_DeleteSigningKeyBinding_FullMethodName            = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
+	KeystoreService_ResolveSigningKey_FullMethodName                  = "/xkms.v1.KeystoreService/ResolveSigningKey"
+	KeystoreService_SignCoRIM_FullMethodName                          = "/xkms.v1.KeystoreService/SignCoRIM"
+	KeystoreService_SignImage_FullMethodName                          = "/xkms.v1.KeystoreService/SignImage"
 	KeystoreService_PutAttestationEndorsement_FullMethodName          = "/xkms.v1.KeystoreService/PutAttestationEndorsement"
 	KeystoreService_ListAttestationEndorsements_FullMethodName        = "/xkms.v1.KeystoreService/ListAttestationEndorsements"
 	KeystoreService_DeleteAttestationEndorsement_FullMethodName       = "/xkms.v1.KeystoreService/DeleteAttestationEndorsement"
@@ -207,13 +214,6 @@ const (
 	KeystoreService_ListAttestationReferenceValues_FullMethodName     = "/xkms.v1.KeystoreService/ListAttestationReferenceValues"
 	KeystoreService_DeleteAttestationReferenceValues_FullMethodName   = "/xkms.v1.KeystoreService/DeleteAttestationReferenceValues"
 	KeystoreService_AppraiseAttestationQuote_FullMethodName           = "/xkms.v1.KeystoreService/AppraiseAttestationQuote"
-	KeystoreService_SetSigningKeyBinding_FullMethodName               = "/xkms.v1.KeystoreService/SetSigningKeyBinding"
-	KeystoreService_GetSigningKeyBinding_FullMethodName               = "/xkms.v1.KeystoreService/GetSigningKeyBinding"
-	KeystoreService_ListSigningKeyBindings_FullMethodName             = "/xkms.v1.KeystoreService/ListSigningKeyBindings"
-	KeystoreService_DeleteSigningKeyBinding_FullMethodName            = "/xkms.v1.KeystoreService/DeleteSigningKeyBinding"
-	KeystoreService_ResolveSigningKey_FullMethodName                  = "/xkms.v1.KeystoreService/ResolveSigningKey"
-	KeystoreService_SignCoRIM_FullMethodName                          = "/xkms.v1.KeystoreService/SignCoRIM"
-	KeystoreService_SignImage_FullMethodName                          = "/xkms.v1.KeystoreService/SignImage"
 	KeystoreService_PKCS11StatePut_FullMethodName                     = "/xkms.v1.KeystoreService/PKCS11StatePut"
 	KeystoreService_PKCS11StatePutIfAbsent_FullMethodName             = "/xkms.v1.KeystoreService/PKCS11StatePutIfAbsent"
 	KeystoreService_PKCS11StateCAS_FullMethodName                     = "/xkms.v1.KeystoreService/PKCS11StateCAS"
@@ -706,26 +706,6 @@ type KeystoreServiceClient interface {
 	// SubmitPeerAttestation answers the caller's outstanding challenge with a
 	// TPM quote and stores the evidence the attested-caller gate checks.
 	SubmitPeerAttestation(ctx context.Context, in *SubmitPeerAttestationRequest, opts ...grpc.CallOption) (*SubmitPeerAttestationResponse, error)
-	// PutAttestationEndorsement stores a trust anchor: an attestation-key root
-	// or a reference-value signer.
-	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
-	// ListAttestationEndorsements lists the tenant's trust anchors, optionally
-	// of one kind.
-	ListAttestationEndorsements(ctx context.Context, in *ListAttestationEndorsementsRequest, opts ...grpc.CallOption) (*ListAttestationEndorsementsResponse, error)
-	// DeleteAttestationEndorsement removes a trust anchor.
-	DeleteAttestationEndorsement(ctx context.Context, in *DeleteAttestationEndorsementRequest, opts ...grpc.CallOption) (*DeleteAttestationEndorsementResponse, error)
-	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
-	// reference values.
-	PutAttestationReferenceValues(ctx context.Context, in *PutAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
-	// GetAttestationReferenceValues returns stored reference values.
-	GetAttestationReferenceValues(ctx context.Context, in *GetAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
-	// ListAttestationReferenceValues lists the tenant's reference values.
-	ListAttestationReferenceValues(ctx context.Context, in *ListAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*ListAttestationReferenceValuesResponse, error)
-	// DeleteAttestationReferenceValues removes stored reference values.
-	DeleteAttestationReferenceValues(ctx context.Context, in *DeleteAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*DeleteAttestationReferenceValuesResponse, error)
-	// AppraiseAttestationQuote appraises TPM quote evidence against stored
-	// reference values and returns the attestation result.
-	AppraiseAttestationQuote(ctx context.Context, in *AppraiseAttestationQuoteRequest, opts ...grpc.CallOption) (*AttestationResult, error)
 	// SetSigningKeyBinding names the key that signs a repository.
 	SetSigningKeyBinding(ctx context.Context, in *SetSigningKeyBindingRequest, opts ...grpc.CallOption) (*SigningKeyBinding, error)
 	// GetSigningKeyBinding returns a repository's binding.
@@ -744,6 +724,24 @@ type KeystoreServiceClient interface {
 	// image's repository and pushes the DSSE attestation to the registry as an
 	// OCI 1.1 referrer and to the image's cosign ".att" tag.
 	SignImage(ctx context.Context, in *SignImageRequest, opts ...grpc.CallOption) (*SignedImage, error)
+	// PutAttestationEndorsement stores a trust anchor.
+	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
+	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
+	ListAttestationEndorsements(ctx context.Context, in *ListAttestationEndorsementsRequest, opts ...grpc.CallOption) (*ListAttestationEndorsementsResponse, error)
+	// DeleteAttestationEndorsement removes a trust anchor.
+	DeleteAttestationEndorsement(ctx context.Context, in *DeleteAttestationEndorsementRequest, opts ...grpc.CallOption) (*DeleteAttestationEndorsementResponse, error)
+	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+	// reference values.
+	PutAttestationReferenceValues(ctx context.Context, in *PutAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
+	// GetAttestationReferenceValues returns stored reference values.
+	GetAttestationReferenceValues(ctx context.Context, in *GetAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*AttestationReferenceValues, error)
+	// ListAttestationReferenceValues lists the stored reference values.
+	ListAttestationReferenceValues(ctx context.Context, in *ListAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*ListAttestationReferenceValuesResponse, error)
+	// DeleteAttestationReferenceValues removes stored reference values.
+	DeleteAttestationReferenceValues(ctx context.Context, in *DeleteAttestationReferenceValuesRequest, opts ...grpc.CallOption) (*DeleteAttestationReferenceValuesResponse, error)
+	// AppraiseAttestationQuote appraises a TPM quote and returns the
+	// attestation result.
+	AppraiseAttestationQuote(ctx context.Context, in *AppraiseAttestationQuoteRequest, opts ...grpc.CallOption) (*AttestationResult, error)
 	PKCS11StatePut(ctx context.Context, in *PKCS11StatePutRequest, opts ...grpc.CallOption) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(ctx context.Context, in *PKCS11StatePutIfAbsentRequest, opts ...grpc.CallOption) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(ctx context.Context, in *PKCS11StateCASRequest, opts ...grpc.CallOption) (*PKCS11StateCASResponse, error)
@@ -2586,6 +2584,76 @@ func (c *keystoreServiceClient) SubmitPeerAttestation(ctx context.Context, in *S
 	return out, nil
 }
 
+func (c *keystoreServiceClient) SetSigningKeyBinding(ctx context.Context, in *SetSigningKeyBindingRequest, opts ...grpc.CallOption) (*SigningKeyBinding, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SigningKeyBinding)
+	err := c.cc.Invoke(ctx, KeystoreService_SetSigningKeyBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) GetSigningKeyBinding(ctx context.Context, in *GetSigningKeyBindingRequest, opts ...grpc.CallOption) (*SigningKeyBinding, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SigningKeyBinding)
+	err := c.cc.Invoke(ctx, KeystoreService_GetSigningKeyBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ListSigningKeyBindings(ctx context.Context, in *ListSigningKeyBindingsRequest, opts ...grpc.CallOption) (*ListSigningKeyBindingsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSigningKeyBindingsResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ListSigningKeyBindings_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) DeleteSigningKeyBinding(ctx context.Context, in *DeleteSigningKeyBindingRequest, opts ...grpc.CallOption) (*DeleteSigningKeyBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteSigningKeyBindingResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_DeleteSigningKeyBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ResolveSigningKey(ctx context.Context, in *ResolveSigningKeyRequest, opts ...grpc.CallOption) (*SigningKeyResolution, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SigningKeyResolution)
+	err := c.cc.Invoke(ctx, KeystoreService_ResolveSigningKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SignCoRIM(ctx context.Context, in *SignCoRIMRequest, opts ...grpc.CallOption) (*SignedCoRIM, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignedCoRIM)
+	err := c.cc.Invoke(ctx, KeystoreService_SignCoRIM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SignImage(ctx context.Context, in *SignImageRequest, opts ...grpc.CallOption) (*SignedImage, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignedImage)
+	err := c.cc.Invoke(ctx, KeystoreService_SignImage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttestationEndorsement)
@@ -2660,76 +2728,6 @@ func (c *keystoreServiceClient) AppraiseAttestationQuote(ctx context.Context, in
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttestationResult)
 	err := c.cc.Invoke(ctx, KeystoreService_AppraiseAttestationQuote_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) SetSigningKeyBinding(ctx context.Context, in *SetSigningKeyBindingRequest, opts ...grpc.CallOption) (*SigningKeyBinding, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SigningKeyBinding)
-	err := c.cc.Invoke(ctx, KeystoreService_SetSigningKeyBinding_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) GetSigningKeyBinding(ctx context.Context, in *GetSigningKeyBindingRequest, opts ...grpc.CallOption) (*SigningKeyBinding, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SigningKeyBinding)
-	err := c.cc.Invoke(ctx, KeystoreService_GetSigningKeyBinding_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) ListSigningKeyBindings(ctx context.Context, in *ListSigningKeyBindingsRequest, opts ...grpc.CallOption) (*ListSigningKeyBindingsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListSigningKeyBindingsResponse)
-	err := c.cc.Invoke(ctx, KeystoreService_ListSigningKeyBindings_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) DeleteSigningKeyBinding(ctx context.Context, in *DeleteSigningKeyBindingRequest, opts ...grpc.CallOption) (*DeleteSigningKeyBindingResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(DeleteSigningKeyBindingResponse)
-	err := c.cc.Invoke(ctx, KeystoreService_DeleteSigningKeyBinding_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) ResolveSigningKey(ctx context.Context, in *ResolveSigningKeyRequest, opts ...grpc.CallOption) (*SigningKeyResolution, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SigningKeyResolution)
-	err := c.cc.Invoke(ctx, KeystoreService_ResolveSigningKey_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) SignCoRIM(ctx context.Context, in *SignCoRIMRequest, opts ...grpc.CallOption) (*SignedCoRIM, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SignedCoRIM)
-	err := c.cc.Invoke(ctx, KeystoreService_SignCoRIM_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) SignImage(ctx context.Context, in *SignImageRequest, opts ...grpc.CallOption) (*SignedImage, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SignedImage)
-	err := c.cc.Invoke(ctx, KeystoreService_SignImage_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3604,26 +3602,6 @@ type KeystoreServiceServer interface {
 	// SubmitPeerAttestation answers the caller's outstanding challenge with a
 	// TPM quote and stores the evidence the attested-caller gate checks.
 	SubmitPeerAttestation(context.Context, *SubmitPeerAttestationRequest) (*SubmitPeerAttestationResponse, error)
-	// PutAttestationEndorsement stores a trust anchor: an attestation-key root
-	// or a reference-value signer.
-	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
-	// ListAttestationEndorsements lists the tenant's trust anchors, optionally
-	// of one kind.
-	ListAttestationEndorsements(context.Context, *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error)
-	// DeleteAttestationEndorsement removes a trust anchor.
-	DeleteAttestationEndorsement(context.Context, *DeleteAttestationEndorsementRequest) (*DeleteAttestationEndorsementResponse, error)
-	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
-	// reference values.
-	PutAttestationReferenceValues(context.Context, *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
-	// GetAttestationReferenceValues returns stored reference values.
-	GetAttestationReferenceValues(context.Context, *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
-	// ListAttestationReferenceValues lists the tenant's reference values.
-	ListAttestationReferenceValues(context.Context, *ListAttestationReferenceValuesRequest) (*ListAttestationReferenceValuesResponse, error)
-	// DeleteAttestationReferenceValues removes stored reference values.
-	DeleteAttestationReferenceValues(context.Context, *DeleteAttestationReferenceValuesRequest) (*DeleteAttestationReferenceValuesResponse, error)
-	// AppraiseAttestationQuote appraises TPM quote evidence against stored
-	// reference values and returns the attestation result.
-	AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error)
 	// SetSigningKeyBinding names the key that signs a repository.
 	SetSigningKeyBinding(context.Context, *SetSigningKeyBindingRequest) (*SigningKeyBinding, error)
 	// GetSigningKeyBinding returns a repository's binding.
@@ -3642,6 +3620,24 @@ type KeystoreServiceServer interface {
 	// image's repository and pushes the DSSE attestation to the registry as an
 	// OCI 1.1 referrer and to the image's cosign ".att" tag.
 	SignImage(context.Context, *SignImageRequest) (*SignedImage, error)
+	// PutAttestationEndorsement stores a trust anchor.
+	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
+	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
+	ListAttestationEndorsements(context.Context, *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error)
+	// DeleteAttestationEndorsement removes a trust anchor.
+	DeleteAttestationEndorsement(context.Context, *DeleteAttestationEndorsementRequest) (*DeleteAttestationEndorsementResponse, error)
+	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+	// reference values.
+	PutAttestationReferenceValues(context.Context, *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
+	// GetAttestationReferenceValues returns stored reference values.
+	GetAttestationReferenceValues(context.Context, *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
+	// ListAttestationReferenceValues lists the stored reference values.
+	ListAttestationReferenceValues(context.Context, *ListAttestationReferenceValuesRequest) (*ListAttestationReferenceValuesResponse, error)
+	// DeleteAttestationReferenceValues removes stored reference values.
+	DeleteAttestationReferenceValues(context.Context, *DeleteAttestationReferenceValuesRequest) (*DeleteAttestationReferenceValuesResponse, error)
+	// AppraiseAttestationQuote appraises a TPM quote and returns the
+	// attestation result.
+	AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error)
 	PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(context.Context, *PKCS11StatePutIfAbsentRequest) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(context.Context, *PKCS11StateCASRequest) (*PKCS11StateCASResponse, error)
@@ -4252,6 +4248,27 @@ func (UnimplementedKeystoreServiceServer) PeerAttestationChallenge(context.Conte
 func (UnimplementedKeystoreServiceServer) SubmitPeerAttestation(context.Context, *SubmitPeerAttestationRequest) (*SubmitPeerAttestationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitPeerAttestation not implemented")
 }
+func (UnimplementedKeystoreServiceServer) SetSigningKeyBinding(context.Context, *SetSigningKeyBindingRequest) (*SigningKeyBinding, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetSigningKeyBinding not implemented")
+}
+func (UnimplementedKeystoreServiceServer) GetSigningKeyBinding(context.Context, *GetSigningKeyBindingRequest) (*SigningKeyBinding, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSigningKeyBinding not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ListSigningKeyBindings(context.Context, *ListSigningKeyBindingsRequest) (*ListSigningKeyBindingsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSigningKeyBindings not implemented")
+}
+func (UnimplementedKeystoreServiceServer) DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBindingRequest) (*DeleteSigningKeyBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteSigningKeyBinding not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveSigningKey not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SignCoRIM(context.Context, *SignCoRIMRequest) (*SignedCoRIM, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignCoRIM not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SignImage(context.Context, *SignImageRequest) (*SignedImage, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignImage not implemented")
+}
 func (UnimplementedKeystoreServiceServer) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutAttestationEndorsement not implemented")
 }
@@ -4275,27 +4292,6 @@ func (UnimplementedKeystoreServiceServer) DeleteAttestationReferenceValues(conte
 }
 func (UnimplementedKeystoreServiceServer) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method AppraiseAttestationQuote not implemented")
-}
-func (UnimplementedKeystoreServiceServer) SetSigningKeyBinding(context.Context, *SetSigningKeyBindingRequest) (*SigningKeyBinding, error) {
-	return nil, status.Error(codes.Unimplemented, "method SetSigningKeyBinding not implemented")
-}
-func (UnimplementedKeystoreServiceServer) GetSigningKeyBinding(context.Context, *GetSigningKeyBindingRequest) (*SigningKeyBinding, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetSigningKeyBinding not implemented")
-}
-func (UnimplementedKeystoreServiceServer) ListSigningKeyBindings(context.Context, *ListSigningKeyBindingsRequest) (*ListSigningKeyBindingsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method ListSigningKeyBindings not implemented")
-}
-func (UnimplementedKeystoreServiceServer) DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBindingRequest) (*DeleteSigningKeyBindingResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method DeleteSigningKeyBinding not implemented")
-}
-func (UnimplementedKeystoreServiceServer) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
-	return nil, status.Error(codes.Unimplemented, "method ResolveSigningKey not implemented")
-}
-func (UnimplementedKeystoreServiceServer) SignCoRIM(context.Context, *SignCoRIMRequest) (*SignedCoRIM, error) {
-	return nil, status.Error(codes.Unimplemented, "method SignCoRIM not implemented")
-}
-func (UnimplementedKeystoreServiceServer) SignImage(context.Context, *SignImageRequest) (*SignedImage, error) {
-	return nil, status.Error(codes.Unimplemented, "method SignImage not implemented")
 }
 func (UnimplementedKeystoreServiceServer) PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PKCS11StatePut not implemented")
@@ -7612,6 +7608,132 @@ func _KeystoreService_SubmitPeerAttestation_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_SetSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSigningKeyBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SetSigningKeyBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SetSigningKeyBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SetSigningKeyBinding(ctx, req.(*SetSigningKeyBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_GetSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSigningKeyBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).GetSigningKeyBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_GetSigningKeyBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).GetSigningKeyBinding(ctx, req.(*GetSigningKeyBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ListSigningKeyBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSigningKeyBindingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ListSigningKeyBindings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ListSigningKeyBindings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ListSigningKeyBindings(ctx, req.(*ListSigningKeyBindingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_DeleteSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteSigningKeyBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).DeleteSigningKeyBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_DeleteSigningKeyBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).DeleteSigningKeyBinding(ctx, req.(*DeleteSigningKeyBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ResolveSigningKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveSigningKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ResolveSigningKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ResolveSigningKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ResolveSigningKey(ctx, req.(*ResolveSigningKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SignCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignCoRIMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignCoRIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignCoRIM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignCoRIM(ctx, req.(*SignCoRIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SignImage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignImageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignImage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignImage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignImage(ctx, req.(*SignImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PutAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PutAttestationEndorsementRequest)
 	if err := dec(in); err != nil {
@@ -7752,132 +7874,6 @@ func _KeystoreService_AppraiseAttestationQuote_Handler(srv interface{}, ctx cont
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).AppraiseAttestationQuote(ctx, req.(*AppraiseAttestationQuoteRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_SetSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SetSigningKeyBindingRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).SetSigningKeyBinding(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_SetSigningKeyBinding_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).SetSigningKeyBinding(ctx, req.(*SetSigningKeyBindingRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_GetSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetSigningKeyBindingRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).GetSigningKeyBinding(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_GetSigningKeyBinding_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).GetSigningKeyBinding(ctx, req.(*GetSigningKeyBindingRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_ListSigningKeyBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListSigningKeyBindingsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).ListSigningKeyBindings(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_ListSigningKeyBindings_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).ListSigningKeyBindings(ctx, req.(*ListSigningKeyBindingsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_DeleteSigningKeyBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeleteSigningKeyBindingRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).DeleteSigningKeyBinding(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_DeleteSigningKeyBinding_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).DeleteSigningKeyBinding(ctx, req.(*DeleteSigningKeyBindingRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_ResolveSigningKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ResolveSigningKeyRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).ResolveSigningKey(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_ResolveSigningKey_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).ResolveSigningKey(ctx, req.(*ResolveSigningKeyRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_SignCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SignCoRIMRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).SignCoRIM(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_SignCoRIM_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).SignCoRIM(ctx, req.(*SignCoRIMRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_SignImage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SignImageRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).SignImage(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_SignImage_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).SignImage(ctx, req.(*SignImageRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -9350,6 +9346,34 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_SubmitPeerAttestation_Handler,
 		},
 		{
+			MethodName: "SetSigningKeyBinding",
+			Handler:    _KeystoreService_SetSigningKeyBinding_Handler,
+		},
+		{
+			MethodName: "GetSigningKeyBinding",
+			Handler:    _KeystoreService_GetSigningKeyBinding_Handler,
+		},
+		{
+			MethodName: "ListSigningKeyBindings",
+			Handler:    _KeystoreService_ListSigningKeyBindings_Handler,
+		},
+		{
+			MethodName: "DeleteSigningKeyBinding",
+			Handler:    _KeystoreService_DeleteSigningKeyBinding_Handler,
+		},
+		{
+			MethodName: "ResolveSigningKey",
+			Handler:    _KeystoreService_ResolveSigningKey_Handler,
+		},
+		{
+			MethodName: "SignCoRIM",
+			Handler:    _KeystoreService_SignCoRIM_Handler,
+		},
+		{
+			MethodName: "SignImage",
+			Handler:    _KeystoreService_SignImage_Handler,
+		},
+		{
 			MethodName: "PutAttestationEndorsement",
 			Handler:    _KeystoreService_PutAttestationEndorsement_Handler,
 		},
@@ -9380,34 +9404,6 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AppraiseAttestationQuote",
 			Handler:    _KeystoreService_AppraiseAttestationQuote_Handler,
-		},
-		{
-			MethodName: "SetSigningKeyBinding",
-			Handler:    _KeystoreService_SetSigningKeyBinding_Handler,
-		},
-		{
-			MethodName: "GetSigningKeyBinding",
-			Handler:    _KeystoreService_GetSigningKeyBinding_Handler,
-		},
-		{
-			MethodName: "ListSigningKeyBindings",
-			Handler:    _KeystoreService_ListSigningKeyBindings_Handler,
-		},
-		{
-			MethodName: "DeleteSigningKeyBinding",
-			Handler:    _KeystoreService_DeleteSigningKeyBinding_Handler,
-		},
-		{
-			MethodName: "ResolveSigningKey",
-			Handler:    _KeystoreService_ResolveSigningKey_Handler,
-		},
-		{
-			MethodName: "SignCoRIM",
-			Handler:    _KeystoreService_SignCoRIM_Handler,
-		},
-		{
-			MethodName: "SignImage",
-			Handler:    _KeystoreService_SignImage_Handler,
 		},
 		{
 			MethodName: "PKCS11StatePut",

@@ -19,16 +19,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
-// AttestationAppraisalService is the attestation Verifier (go-xkms#1608):
-// the store of trust anchors (endorsements) and signed reference values, and
-// the appraisal of TPM quote evidence against them. Every method acts on the
-// caller's tenant.
+// AttestationAppraisalService is the attestation Verifier (go-xkms#1660): it
+// manages a tenant's trust anchors and reference values and appraises TPM
+// quotes against them. Every call acts on the caller's tenant. The REST and
+// embedded transports serve it; the other transports do not yet, so it is
+// not part of Client.
 type AttestationAppraisalService interface {
 	// PutAttestationEndorsement stores a trust anchor.
 	// Permission: attestation_endorsements:create.
 	PutAttestationEndorsement(ctx context.Context, req *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
 
-	// ListAttestationEndorsements lists trust anchors, optionally by kind.
+	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
 	// Permission: attestation_endorsements:list.
 	ListAttestationEndorsements(ctx context.Context, req *ListAttestationEndorsementsRequest) (*ListAttestationEndorsementsResponse, error)
 
@@ -36,15 +37,15 @@ type AttestationAppraisalService interface {
 	// Permission: attestation_endorsements:delete.
 	DeleteAttestationEndorsement(ctx context.Context, req *DeleteAttestationEndorsementRequest) error
 
-	// PutAttestationReferenceValues verifies and stores a signed CoRIM.
-	// Permission: attestation_reference_values:create.
+	// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+	// reference values. Permission: attestation_reference_values:create.
 	PutAttestationReferenceValues(ctx context.Context, req *PutAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
 
 	// GetAttestationReferenceValues returns stored reference values.
 	// Permission: attestation_reference_values:get.
 	GetAttestationReferenceValues(ctx context.Context, req *GetAttestationReferenceValuesRequest) (*AttestationReferenceValues, error)
 
-	// ListAttestationReferenceValues lists stored reference values.
+	// ListAttestationReferenceValues lists the stored reference values.
 	// Permission: attestation_reference_values:list.
 	ListAttestationReferenceValues(ctx context.Context) (*ListAttestationReferenceValuesResponse, error)
 
@@ -52,7 +53,7 @@ type AttestationAppraisalService interface {
 	// Permission: attestation_reference_values:delete.
 	DeleteAttestationReferenceValues(ctx context.Context, req *DeleteAttestationReferenceValuesRequest) error
 
-	// AppraiseAttestationQuote appraises TPM quote evidence and returns the
+	// AppraiseAttestationQuote appraises a TPM quote and returns the
 	// attestation result. Permission: attestation_verifier:verify.
 	AppraiseAttestationQuote(ctx context.Context, req *AppraiseAttestationQuoteRequest) (*AttestationResult, error)
 }
@@ -64,9 +65,8 @@ type AttestationAppraisalServicer interface {
 }
 
 // The appraisal request and response types are aliases of the appraisal
-// domain types, which carry the JSON tags, as types_signing_key.go does.
+// package's, so every transport carries the one definition.
 type (
-	AttestationEndorsementKind              = appraisal.EndorsementKind
 	AttestationEndorsement                  = appraisal.Endorsement
 	PutAttestationEndorsementRequest        = appraisal.PutEndorsementRequest
 	ListAttestationEndorsementsRequest      = appraisal.ListEndorsementsRequest
@@ -79,6 +79,4 @@ type (
 	DeleteAttestationReferenceValuesRequest = appraisal.DeleteReferenceValuesRequest
 	AppraiseAttestationQuoteRequest         = appraisal.AppraiseQuoteRequest
 	AttestationResult                       = appraisal.AttestationResult
-	AttestationAppraisalCheck               = appraisal.AppraisalCheck
-	AttestationAppraisalOutcome             = appraisal.AppraisalOutcome
 )

@@ -18,12 +18,14 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// TestAttestationAppraisalClassOf proves the Verifier's errors, typed and
-// sentinel, classify the way every transport reports them.
+// TestAttestationAppraisalClassOf proves each appraisal sentinel, bare or
+// wrapped, maps to its class (go-xkms#1660).
 func TestAttestationAppraisalClassOf(t *testing.T) {
 	tests := []struct {
 		err  error
@@ -31,29 +33,39 @@ func TestAttestationAppraisalClassOf(t *testing.T) {
 	}{
 		{xkms.ErrNotConfigured, ClassUnavailable},
 		{appraisal.ErrNilRequest, ClassInvalidArgument},
-		{&appraisal.NameError{Name: "a/b"}, ClassInvalidArgument},
-		{&appraisal.EndorsementInvalidError{Reason: "no key"}, ClassInvalidArgument},
-		{&appraisal.ReferenceValuesRejectedError{Reason: "bad signature"}, ClassInvalidArgument},
-		{&appraisal.AKIntermediateError{Index: 1}, ClassInvalidArgument},
+		{appraisal.ErrInvalidName, ClassInvalidArgument},
+		{appraisal.ErrInvalidTenant, ClassInvalidArgument},
+		{appraisal.ErrInvalidRepository, ClassInvalidArgument},
+		{appraisal.ErrEndorsementInvalid, ClassInvalidArgument},
+		{appraisal.ErrReferenceValuesRejected, ClassInvalidArgument},
+		{appraisal.ErrInvalidAKIntermediate, ClassInvalidArgument},
+		{&appraisal.EvidenceRefusedError{Check: appraisal.AppraisalCheckEKCertificate, Cause: errors.New("no anchor")}, ClassInvalidArgument},
 		{fmt.Errorf("get: %w", appraisal.ErrRecordNotFound), ClassNotFound},
-		{&appraisal.StoreError{Op: "put", Err: errors.New("down")}, ClassUnavailable},
-		// A rejection caused by a store outage is the outage.
-		{&appraisal.ReferenceValuesRejectedError{Reason: "key source", Cause: appraisal.ErrStoreUnavailable}, ClassUnavailable},
+		{appraisal.ErrStoreUnavailable, ClassUnavailable},
+		{fmt.Errorf("release key: %w", xkms.ErrKeyNotFound), ClassFailedPrecondition},
 	}
 	for _, tt := range tests {
 		got, ok := AttestationAppraisalClassOf(tt.err)
-		if !ok || got != tt.want {
-			t.Errorf("AttestationAppraisalClassOf(%v) = %v, %v; want %v, true", tt.err, got, ok, tt.want)
-		}
+		assert.True(t, ok, "%v must classify", tt.err)
+		assert.Equal(t, tt.want, got, "%v", tt.err)
 	}
 }
 
-// TestAttestationAppraisalClassOf_Unclassified proves nil and an error
-// outside the model are not classified.
+// TestAttestationAppraisalClassOf_Unclassified proves an error outside the
+// table is left for the caller's Internal fallback.
 func TestAttestationAppraisalClassOf_Unclassified(t *testing.T) {
-	for _, err := range []error{nil, errors.New("unrelated")} {
-		if _, ok := AttestationAppraisalClassOf(err); ok {
-			t.Errorf("AttestationAppraisalClassOf(%v) classified an unclassified error", err)
-		}
+	for _, err := range []error{nil, errors.New("disk full")} {
+		_, ok := AttestationAppraisalClassOf(err)
+		assert.False(t, ok, "%v", err)
 	}
+}
+
+func TestAttestationAppraisalClientError_SigningKeyVersionMissing(t *testing.T) {
+	err := fmt.Errorf("sign repository CoRIM: %w", &xkms.KeyVersionMissingError{KeyID: "acme-release-key", Version: 3})
+	shown, withheld := AttestationAppraisalClientError(err)
+	assert.True(t, withheld, "the bound key ID stays server-side")
+	assert.NotContains(t, shown.Error(), "acme-release-key")
+	class, ok := AttestationAppraisalClassOf(shown)
+	assert.True(t, ok)
+	assert.Equal(t, ClassFailedPrecondition, class)
 }

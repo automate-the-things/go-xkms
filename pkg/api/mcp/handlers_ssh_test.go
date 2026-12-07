@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -130,6 +131,46 @@ func TestSSHKeys_SignRejectsEmptyDigest(t *testing.T) {
 	var invalid *SSHInvalidParamsError
 	require.ErrorAs(t, err, &invalid)
 	assert.ErrorIs(t, err, ErrSSHDigestRequired)
+	var opErr *KeyOpError
+	require.ErrorAs(t, err, &opErr)
+	assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
+}
+
+// TestSSHKeys_SignUnknownKey proves a signer lookup failure surfaces as an
+// error instead of a nil-signer panic.
+func TestSSHKeys_SignUnknownKey(t *testing.T) {
+	server := newSSHServer(t)
+
+	digest := sha256.Sum256([]byte("payload"))
+	_, err := server.handleSSHKeysSign(context.Background(), sshRequest(t, "ssh.keys.sign",
+		SSHSignParams{Scope: "user", Owner: "alice", Name: "absent", Digest: digest[:]}))
+
+	assert.Error(t, err)
+}
+
+// TestSSHKeys_SignWithAlgorithm proves the handler signs with the requested
+// algorithm and refuses one the key cannot use with a typed invalid-params error.
+func TestSSHKeys_SignWithAlgorithm(t *testing.T) {
+	server := newSSHServer(t)
+	ctx := context.Background()
+	key := generateSSHKey(t, server, "signing-key")
+	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(key.PublicKey))
+	require.NoError(t, err)
+
+	digest := sha256.Sum256([]byte("payload"))
+	result, err := server.handleSSHKeysSign(ctx, sshRequest(t, "ssh.keys.sign",
+		SSHSignParams{Scope: "user", Owner: "alice", Name: "signing-key", Digest: digest[:], Algorithm: pub.Type()}))
+	require.NoError(t, err)
+	sig := result.(SSHSignResult)
+	assert.Equal(t, pub.Type(), sig.Format)
+	require.NoError(t, pub.Verify(digest[:], &gossh.Signature{Format: sig.Format, Blob: sig.Blob, Rest: sig.Rest}))
+
+	_, err = server.handleSSHKeysSign(ctx, sshRequest(t, "ssh.keys.sign",
+		SSHSignParams{Scope: "user", Owner: "alice", Name: "signing-key", Digest: digest[:], Algorithm: gossh.KeyAlgoRSASHA256}))
+	require.Error(t, err)
+	var unsupported *sdkssh.UnsupportedSignatureAlgorithmError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, gossh.KeyAlgoRSASHA256, unsupported.Algorithm)
 	var opErr *KeyOpError
 	require.ErrorAs(t, err, &opErr)
 	assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
