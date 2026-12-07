@@ -15,8 +15,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -133,9 +135,14 @@ func walRebootCrashCopy(t testing.TB, src string) string {
 	const attempts = 200
 	before := walRebootQuiesce(t, src)
 	for range attempts {
-		dst := walRebootCopyTree(t, src)
-		after := walRebootTreeState(t, src)
-		if walRebootSameState(before, after) {
+		dst, err := walRebootCopyTree(t, src)
+		// A file the node removes mid-copy (a rotated WAL segment, a
+		// replaced temp file) means the store changed: retry like any
+		// other change. Any other copy error is a real failure.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+		if err == nil && walRebootSameState(before, walRebootTreeState(t, src)) {
 			return dst
 		}
 		require.NoError(t, os.RemoveAll(dst))
@@ -205,10 +212,10 @@ func walRebootQuiesce(t testing.TB, root string) map[string]walRebootFileState {
 
 // walRebootCopyTree copies every directory and regular file under src to a
 // fresh t.TempDir().
-func walRebootCopyTree(t testing.TB, src string) string {
+func walRebootCopyTree(t testing.TB, src string) (string, error) {
 	t.Helper()
 	dst := t.TempDir()
-	require.NoError(t, filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -237,8 +244,8 @@ func walRebootCopyTree(t testing.TB, src string) string {
 			return err
 		}
 		return out.Close()
-	}))
-	return dst
+	})
+	return dst, err
 }
 
 // walRebootStoreBytes is the size on disk of the main store's WAL and
