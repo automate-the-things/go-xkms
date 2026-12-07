@@ -217,6 +217,60 @@ func (b *engineBackend) CompareAndSwap(_ context.Context, key string, expected, 
 	return true, nil, nil
 }
 
+// PutAllIfAllUnchanged applies every write in one committed engine batch,
+// and only while every guard holds against the bytes stored now: a nil
+// guard value requires the key to be absent, any other value requires it
+// to be present and equal. The guards are read and the batch committed
+// under writeMu, the mutex every other write here takes, so no write lands
+// in between. A guard that does not hold reports (false, nil) and writes
+// nothing. The seal barrier requires this of its base for its multi-key
+// writes (the versioned credential records).
+func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+
+	for _, g := range guards {
+		exists, err := b.eng.Exists([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if g.Value == nil {
+			if exists {
+				return false, nil
+			}
+			continue
+		}
+		if !exists {
+			return false, nil
+		}
+		current, err := b.eng.Get([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+
+	batch := b.eng.Batch()
+	defer func() { _ = batch.Close() }()
+	for _, w := range writes {
+		var err error
+		if w.Delete {
+			err = batch.Delete([]byte(w.Key))
+		} else {
+			err = batch.Set([]byte(w.Key), w.Value)
+		}
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", w.Key, err)
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		return false, mapErr("put-all-if-all-unchanged", "", err)
+	}
+	return true, nil
+}
+
 // CompareAndDelete atomically removes key only when its stored value still
 // equals expected, reporting deleted=false (with a nil error) when the key was
 // absent or held a different value.

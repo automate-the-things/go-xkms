@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -193,6 +194,21 @@ func (g guardedStorageBackend) CompareAndSwap(ctx context.Context, key string, e
 	}
 	swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
 	return swapped, err
+}
+
+// PutAllIfAllUnchanged gives a barrier over an xkms backend its guarded
+// multi-key batch, which the barrier's versioned credential records need:
+// the value and its metadata land in one commit or not at all. It forwards
+// to the wrapped backend's storage.GuardedBatcher; a backend without the
+// capability is refused with storage.ErrGuardedBatchUnsupported inside
+// go-qrdb's GuardedBatchUnsupportedError, which go-qrdb reads as "this store
+// cannot". It never degrades to checking the guards and then writing.
+func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	gb, ok := g.Backend.(storage.GuardedBatcher)
+	if !ok {
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
+	}
+	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // Barrier is a type alias for qrdbsdk.StorageBarrier. An xkms storage.Backend
