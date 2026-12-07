@@ -2790,8 +2790,7 @@ jobs:
           HOSTED_TOOLCHAIN_REF: ${{ needs.ci-images.outputs.hosted_toolchain_ref }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Mask the pool registry, host:port and bare host before the first pull;
-        # a hosted runner takes the hosted reference, never the LAN-only pool one.
+        # Mask the pool registry, host:port and bare host before the first pull.
         run: |
           reg=${CI_IMAGE_REGISTRY%/}
           if [ -n "$reg" ]; then
