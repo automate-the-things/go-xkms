@@ -13,13 +13,11 @@
 
 package main
 
-// TestRun_SIGTERMWhileSealedExitsZero drives run() on a passphrase-barrier
-// node that nobody unseals, so run() blocks in server construction behind
-// the sealed-window listener. A SIGTERM delivered there must end the wait:
-// run() returns 0 and its deferred PID-file removal runs. As in
-// TestRun_FullLifecycleGracefulShutdown, the signal goes to this test
+// The tests here drive run() on a passphrase-barrier node and signal it. As
+// in TestRun_FullLifecycleGracefulShutdown, the signal goes to this test
 // process; run()'s handler is an ordinary signal.Notify, so the signal only
-// cancels this run()'s shutdown context once the handler is installed.
+// cancels this run()'s shutdown context once the handler is installed. None
+// of them is parallel, so two signals never overlap.
 
 import (
 	"errors"
@@ -30,18 +28,20 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
 )
 
-func TestRun_SIGTERMWhileSealedExitsZero(t *testing.T) {
-	restoreFlags := swapFlagCommandLine(t)
-	defer restoreFlags()
-
+// startSealedRun starts run() on a passphrase-barrier node that nobody
+// unseals and returns once run() waits in server construction behind the
+// sealed-window listener, with its PID file written. It returns run()'s
+// result channel and the PID file path.
+func startSealedRun(t *testing.T) (chan int, string) {
+	t.Helper()
 	cfgPath, _, port := writeWALDaemonConfig(t)
 	pidFile := filepath.Join(t.TempDir(), "xkmsd.pid")
-
-	origArgs := os.Args
-	os.Args = []string{"xkmsd", "--config", cfgPath, "--pid-file", pidFile}
-	t.Cleanup(func() { os.Args = origArgs })
+	setRunArgs(t, "--config", cfgPath, "--pid-file", pidFile)
 
 	done := make(chan int, 1)
 	go func() { done <- run() }()
@@ -69,21 +69,61 @@ func TestRun_SIGTERMWhileSealedExitsZero(t *testing.T) {
 	if _, err := os.Stat(pidFile); err != nil {
 		t.Fatalf("PID file not written before the sealed wait: %v", err)
 	}
+	return done, pidFile
+}
 
-	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatalf("failed to send SIGTERM to self: %v", err)
+// signalAndAwaitExit sends sig to this process, waits for run() to return
+// and checks its deferred PID-file removal ran. It returns run()'s code.
+func signalAndAwaitExit(t *testing.T, sig syscall.Signal, done <-chan int, pidFile string) int {
+	t.Helper()
+	if err := syscall.Kill(syscall.Getpid(), sig); err != nil {
+		t.Fatalf("failed to send %v to self: %v", sig, err)
 	}
-
+	var code int
 	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("run() = %d, want 0 for SIGTERM while sealed", code)
-		}
+	case code = <-done:
 	case <-time.After(15 * time.Second):
-		t.Fatal("run() did not return after SIGTERM while sealed")
+		t.Fatalf("run() did not return after %v", sig)
 	}
-
 	if _, err := os.Stat(pidFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("PID file still present after run() returned (stat err %v)", err)
+	}
+	return code
+}
+
+// TestRun_SIGTERMWhileSealedExitsZero: a SIGTERM delivered during the sealed
+// wait must end it: run() returns 0 and its deferred PID-file removal runs.
+func TestRun_SIGTERMWhileSealedExitsZero(t *testing.T) {
+	restoreFlags := swapFlagCommandLine(t)
+	defer restoreFlags()
+
+	done, pidFile := startSealedRun(t)
+	if code := signalAndAwaitExit(t, syscall.SIGTERM, done, pidFile); code != 0 {
+		t.Fatalf("run() = %d, want 0 for SIGTERM while sealed", code)
+	}
+}
+
+// TestRun_SignalWhileSealedWithReleaseFailureExitsNonZero: a signal ends the
+// sealed wait, but releasing what construction built fails (a storage close
+// or flush error, joined into the error New returns). That is not a clean
+// shutdown, so run() must not report success.
+func TestRun_SignalWhileSealedWithReleaseFailureExitsNonZero(t *testing.T) {
+	restoreFlags := swapFlagCommandLine(t)
+	defer restoreFlags()
+
+	injected := errors.New("server: close storage after a cancelled boot: injected flush failure")
+	orig := newServer
+	newServer = func(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
+		srv, err := orig(cfg, opts...)
+		if err != nil {
+			err = errors.Join(err, injected)
+		}
+		return srv, err
+	}
+	t.Cleanup(func() { newServer = orig })
+
+	done, pidFile := startSealedRun(t)
+	if code := signalAndAwaitExit(t, syscall.SIGTERM, done, pidFile); code == 0 {
+		t.Fatal("run() = 0 after a signal while sealed whose release failed, want non-zero")
 	}
 }
