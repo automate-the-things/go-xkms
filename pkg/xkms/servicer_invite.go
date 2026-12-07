@@ -296,6 +296,16 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	}
 
 	if err := s.activateInviteUser(ctx, userID); err != nil {
+		if errors.Is(err, ErrInviteUnusable) {
+			// The passkey was saved before the refused activation; withdraw
+			// it so the account this call did not activate keeps no
+			// credential from it. CreateCredential stores the credential
+			// under the attested credential ID.
+			credID := parsed.Response.AttestationObject.AuthData.AttData.CredentialID
+			if delErr := s.webauthnService.DeleteCredential(ctx, credID); delErr != nil {
+				return nil, &ErrUserOperation{Operation: "withdraw refused invite passkey", Err: delErr}
+			}
+		}
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
@@ -394,9 +404,16 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 // which leaves the invitation intact and the account recoverable — mirrors
 // go-quicbaas's ActivateFIDO2Finish / PIVActivator.Activate.
 func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) error {
-	active := string(qrdbsdk.LifecycleActive)
-	if _, err := s.users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: active}); err != nil {
-		if u, gErr := s.users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+	if _, err := s.users.ActivatePending(ctx, userID); err != nil {
+		// The account is no longer pending: another redemption activated it,
+		// or an administrator disabled it first. Either way this caller did
+		// not activate it, and must not read the winner's activation as its
+		// own.
+		var notPending *qrdbtransport.AccountNotPendingError
+		if errors.As(err, &notPending) {
+			return ErrInviteUnusable
+		}
+		if u, gErr := s.users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == string(qrdbsdk.LifecycleActive) {
 			return nil
 		}
 		return &ErrUserOperation{Operation: "activate invited user", Err: err}
