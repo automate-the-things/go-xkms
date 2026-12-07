@@ -95,10 +95,11 @@ func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
 			if p.KeyScope != "" {
 				keyScope = p.KeyScope
 			}
-			// An explicit --key-owner wins over the profile's owner.
-			if keyOwner == "" && p.KeyOwner != "" {
-				keyOwner = p.KeyOwner
-			}
+		}
+		// The profile's owner applies with or without --key: only an
+		// explicit --key-owner changes it.
+		if keyOwner == "" && p.KeyOwner != "" {
+			keyOwner = p.KeyOwner
 		}
 		if p.KeySource == "local" {
 			local = true
