@@ -74,6 +74,34 @@ func TestGovulncheckAllowScript(t *testing.T) {
 			refusal: "malformed entry",
 		},
 		{
+			name: "an impossible month and day fail", allow: "GO-2026-6911 2099-99-99 https://github.com/jeremyhahn/go-xkms/issues/2326\n", scan: "reached.json", today: "2026-11-20",
+			refusal: "malformed entry",
+		},
+		{
+			name: "a day past the end of the month fails", allow: "GO-2026-6911 2026-02-30 https://github.com/jeremyhahn/go-xkms/issues/2326\n", scan: "reached.json", today: "2026-11-20",
+			refusal: "malformed entry",
+		},
+		{
+			name: "February 29 of a common year fails", allow: "GO-2026-6911 2027-02-29 https://github.com/jeremyhahn/go-xkms/issues/2326\n", scan: "reached.json", today: "2026-11-20",
+			refusal: "malformed entry",
+		},
+		{
+			name: "February 29 of a leap year passes", allow: "GO-2026-6911 2028-02-29 https://github.com/jeremyhahn/go-xkms/issues/2326\n", scan: "reached.json", today: "2026-11-20",
+			want: []string{"allowlisted GO-2026-6911 until 2028-02-29"},
+		},
+		{
+			name: "a bare https:// URL fails", allow: "GO-2026-6911 2026-12-04 https://\n", scan: "reached.json", today: "2026-11-20",
+			refusal: "malformed entry",
+		},
+		{
+			name: "a URL without a path fails", allow: "GO-2026-6911 2026-12-04 https://github.com\n", scan: "reached.json", today: "2026-11-20",
+			refusal: "malformed entry",
+		},
+		{
+			name: "an impossible --today fails", allow: allow6911, scan: "reached.json", today: "2026-13-01",
+			refusal: "is not a calendar date",
+		},
+		{
 			name: "a failed scan fails", allow: allow6911, scan: "reached.json", today: "2026-11-20", fail: true,
 			refusal: "govulncheck failed",
 		},
@@ -83,11 +111,9 @@ func TestGovulncheckAllowScript(t *testing.T) {
 			if err := os.WriteFile(allow, []byte(c.allow), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("bash", script, "-tags=x", "./...") // #nosec G204 -- the repository's own script
+			cmd := exec.Command("bash", script, "--allow-file", allow, "--today", c.today, "-tags=x", "./...") // #nosec G204 -- the repository's own script
 			cmd.Env = append(os.Environ(),
 				"GOVULNCHECK_BIN="+fake,
-				"GOVULNCHECK_ALLOW_FILE="+allow,
-				"GOVULNCHECK_TODAY="+c.today,
 				"FAKE_GOVULNCHECK_JSON="+filepath.Join(fixtures, c.scan),
 			)
 			if c.fail {
@@ -113,6 +139,57 @@ func TestGovulncheckAllowScript(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGovulncheckAllowScriptIgnoresEnvironment proves that make vuln, which
+// passes no --allow-file or --today, is bound to the checked-in allowlist and
+// the current UTC date: GOVULNCHECK_ALLOW_FILE and GOVULNCHECK_TODAY in the
+// caller's environment cannot accept a reached id or revive an expired entry.
+func TestGovulncheckAllowScriptIgnoresEnvironment(t *testing.T) {
+	script, err := filepath.Abs("../../scripts/govulncheck-allow.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures, err := filepath.Abs("testdata/govulncheck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(t.TempDir(), "govulncheck")
+	if err := os.WriteFile(fake, []byte(fakeGovulncheck), 0o755); err != nil { // #nosec G306 -- the stub must be executable
+		t.Fatal(err)
+	}
+	allow := filepath.Join(t.TempDir(), "allow")
+	if err := os.WriteFile(allow, []byte(allow6911), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T, args []string, env ...string) string {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{script}, args...)...) // #nosec G204 -- the repository's own script
+		cmd.Env = append(os.Environ(),
+			"GOVULNCHECK_BIN="+fake,
+			"FAKE_GOVULNCHECK_JSON="+filepath.Join(fixtures, "reached.json"),
+		)
+		cmd.Env = append(cmd.Env, env...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("the gate passed under an environment override:\n%s", out)
+		}
+		return string(out)
+	}
+	t.Run("GOVULNCHECK_ALLOW_FILE does not replace the checked-in allowlist", func(t *testing.T) {
+		// The checked-in allowlist does not list GO-2026-6911.
+		out := run(t, []string{"./..."}, "GOVULNCHECK_ALLOW_FILE="+allow, "GOVULNCHECK_TODAY=2026-11-20")
+		if !strings.Contains(out, "GO-2026-6911 is reached and not allowlisted") {
+			t.Fatalf("the refusal does not come from the checked-in allowlist:\n%s", out)
+		}
+	})
+	t.Run("GOVULNCHECK_TODAY does not replace the UTC date", func(t *testing.T) {
+		// The entry expired on 2026-12-04, before any date this test runs on.
+		out := run(t, []string{"--allow-file", allow, "./..."}, "GOVULNCHECK_TODAY=2026-11-20")
+		if !strings.Contains(out, "GO-2026-6911 expired on 2026-12-04") {
+			t.Fatalf("the refusal does not use the UTC date:\n%s", out)
+		}
+	})
 }
 
 // TestGovulncheckAllowFile checks that the checked-in allowlist holds no entry.
