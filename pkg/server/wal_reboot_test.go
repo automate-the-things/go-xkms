@@ -176,6 +176,45 @@ func walRebootTreeState(t testing.TB, root string) map[string]walRebootFileState
 	return state
 }
 
+// TestWalRebootTreeState_FilesRemovedMidWalk walks a tree while a goroutine
+// removes its files, as the node deletes WAL segments while the reboot test
+// walks its data directory. A file that vanishes between readdir and lstat
+// is not an error.
+func TestWalRebootTreeState_FilesRemovedMidWalk(t *testing.T) {
+	root := t.TempDir()
+	for round := 0; round < 20; round++ {
+		var paths []string
+		for d := 0; d < 10; d++ {
+			dir := filepath.Join(root, fmt.Sprintf("r%d-d%d", round, d))
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			for f := 0; f < 50; f++ {
+				p := filepath.Join(dir, fmt.Sprintf("seg-%03d", f))
+				require.NoError(t, os.WriteFile(p, []byte("wal"), 0o600))
+				paths = append(paths, p)
+			}
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, p := range paths {
+				_ = os.Remove(p)
+			}
+		}()
+		for removing := true; removing; {
+			select {
+			case <-done:
+				removing = false
+			default:
+			}
+			state := walRebootTreeState(t, root)
+			for p := range state {
+				require.True(t, strings.HasPrefix(p, root), "walk left the root: %s", p)
+			}
+		}
+	}
+}
+
 func walRebootSameState(a, b map[string]walRebootFileState) bool {
 	if len(a) != len(b) {
 		return false
