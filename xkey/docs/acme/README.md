@@ -26,7 +26,20 @@ account key; never printed), `--trusted-root` (repeatable) and
 The server finds the account from the account key (RFC 8555 7.3.1), so the
 verbs keep no local account state.
 
-Code: `xkey/cmd/xkey/cmd/acme.go`, `acme_account.go`, `acme_revoke.go`, `acme_endorse.go`.
+Code: `xkey/cmd/xkey/cmd/acme.go`, `acme_account.go`, `acme_endorse.go`,
+`acme_enroll.go`, `acme_renew.go`, `acme_revoke.go`;
+`xkey/pkg/gui/services/acme_client.go`, `acme_service.go`;
+`xkey/frontend/src/views/ACME.svelte`.
+
+## Tests
+
+| Tests | Covers | Gate |
+|---|---|---|
+| `xkey/cmd/xkey/cmd/acme_test.go`, `acme_eab_test.go`, `acme_endorse_test.go`, `acme_enroll_test.go`, `acme_enroll_config_test.go`, `acme_enroll_dispatch_test.go`, `acme_enroll_ek_test.go`, `acme_enroll_iak_test.go`, `acme_enroll_identity_test.go`, `acme_enroll_timeout_test.go`, `acme_renew_test.go`, `acme_renew_atomic_test.go`, `acme_renew_deadline_test.go`, `acme_renew_http01_test.go`, `acme_renew_inputs_test.go`, `acme_csr_helper_test.go` | CLI verbs, EAB, EK attribute errors, atomic in-place renewal, http-01 listen address | `make test-xkey`, `make coverage-xkey-cmd` |
+| `xkey/cmd/xkey/cmd/acme_enroll_iak_simulator_test.go`, `acme_enroll_reopen_simulator_test.go` | enrollment on the TPM simulator | `make coverage-xkey-cmd` (tag `tpm_simulator`) |
+| `xkey/pkg/gui/services/acme_service_test.go`, `acme_csr_test.go`, `acme_dispatch_test.go`, `acme_eab_test.go`, `acme_enroll_timeout_test.go`, `acme_https_test.go`, `acme_renew_deadline_test.go`, `acme_renew_http01_test.go`, `acme_renew_inputs_test.go`, `acme_shutdown_test.go` | GUI service, renewal without a certificate, shutdown cancel and drain | `cd xkey && go test -tags "ble codec_json tpm_simulator" ./pkg/gui/...` |
+| `pkg/acme/client/register_account_ctx_test.go`, `register_account_eab_test.go`, `renew_binding_test.go`, `request_authz_test.go` | client EAB, renewal bound to the old certificate, valid authorizations skipped, http-01 served by the client | `make coverage` |
+| `xkey/frontend/src/views/ACME.test.ts` | GUI view | `make test-web` |
 
 ## Call path
 
