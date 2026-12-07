@@ -137,6 +137,7 @@ type memoryRegistry struct {
 	pushErr      error
 	closed       bool
 	constructErr error
+	constructed  bool
 }
 
 // install makes svc build this registry for SignImage.
@@ -145,6 +146,7 @@ func (r *memoryRegistry) install(svc *XKMSService) {
 		if r.constructErr != nil {
 			return nil, r.constructErr
 		}
+		r.constructed = true
 		r.auth = opts.Auth
 		return r, nil
 	}
@@ -202,7 +204,20 @@ func imageSigningService(t *testing.T, grants ...string) (*XKMSService, context.
 	svc.SetCA(ca)
 	registry := &memoryRegistry{}
 	registry.install(svc)
+	svc.SetTransparencyLog(&recordingImageLog{})
 	return svc, ctx, ca, registry, release
+}
+
+// recordingImageLog is a transparency log that accepts every image-signed
+// entry; only AppendImageSigned is implemented.
+type recordingImageLog struct {
+	TransparencyLog
+	entries []tlog.ImageSigned
+}
+
+func (l *recordingImageLog) AppendImageSigned(_ context.Context, e tlog.ImageSigned) (uint64, error) {
+	l.entries = append(l.entries, e)
+	return uint64(len(l.entries) - 1), nil
 }
 
 func signImageRequest() *transport.SignImageRequest {
@@ -424,5 +439,19 @@ func TestSignImage_FailedTransparencyLogAppendPushesNothing(t *testing.T) {
 	_, err := svc.SignImage(ctx, signImageRequest())
 	require.ErrorIs(t, err, image.ErrTransparencyLogAppend)
 	assert.Equal(t, 1, log.appends)
+	assert.Empty(t, registry.pushed)
+}
+
+// TestSignImage_WithoutTransparencyLogPublishesNothing pins that every image
+// signature is appended to the log: with no log configured the service
+// issues no certificate and never contacts the registry.
+func TestSignImage_WithoutTransparencyLogPublishesNothing(t *testing.T) {
+	svc, ctx, ca, registry, _ := imageSigningService(t, corimSignPermission)
+	svc.SetTransparencyLog(nil)
+
+	_, err := svc.SignImage(ctx, signImageRequest())
+	require.ErrorIs(t, err, ErrTransparencyLogNotConfigured)
+	assert.Empty(t, ca.profile, "a code-signing certificate was issued")
+	assert.False(t, registry.constructed, "the registry client was constructed")
 	assert.Empty(t, registry.pushed)
 }
