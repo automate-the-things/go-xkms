@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/claimclock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -184,6 +185,77 @@ func TestPurgeDueKeys_RotationOverlappingPurge(t *testing.T) {
 		_, err := findKeyAttrs(ctx, shared, name)
 		assert.Error(t, err, "no backend key %s outlives the purge", name)
 	}
+}
+
+func TestPurgeDueKeys_RotationOutlivingItsClaimLeavesNoOrphan(t *testing.T) {
+	// Two services on one datastore and one backend: node B's rotation
+	// stalls in key generation past the rotation claim's lifetime; node A
+	// takes the expired claim over, purges the key, and B then creates the
+	// next version's backend key after A listed the versions.
+	shared, err := setupDeriveService(t).LookupBackend("software")
+	require.NoError(t, err)
+	kv := qrdbsdk.NewMemoryKVStore()
+	policies := testutil.NewMemoryDAOFactory()
+	newNode := func(b Backend) *XKMSService {
+		svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
+		require.NoError(t, err)
+		versions, err := keyversion.NewStore(dao.NewStoreFactory(kv))
+		require.NoError(t, err)
+		svc.SetKeyVersionStore(versions)
+		store, err := keypolicy.NewStore(policies)
+		require.NoError(t, err)
+		svc.SetKeyPolicyStore(store)
+		return svc
+	}
+	generating, proceed := make(chan struct{}), make(chan struct{})
+	nodeA := newNode(shared)
+	nodeB := newNode(&blockingGenerateBackend{Backend: shared, generating: generating, proceed: proceed})
+	genKey(t, nodeA, "", "signer", "ecdsa", 0)
+	ctx := context.Background()
+	now := time.Now()
+	t.Cleanup(func() { claimclock.Now = time.Now })
+
+	rotated := make(chan error, 1)
+	go func() {
+		_, err := nodeB.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
+		rotated <- err
+	}()
+	select {
+	case <-generating:
+	case <-time.After(15 * time.Second):
+		t.Fatal("node B's rotation never reached key generation")
+	}
+
+	// B's claim expires while it generates; A purges under the claim it
+	// takes over.
+	_, err = nodeA.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
+	require.NoError(t, err)
+	claimclock.Now = func() time.Time { return time.Now().Add(keyversion.ClaimTTL + time.Minute) }
+	purged, err := nodeA.PurgeDueKeys(ctx, "", dueAfter(now))
+	claimclock.Now = time.Now
+	require.NoError(t, err)
+	require.Len(t, purged, 1, "A purges the key under the claim it took over")
+
+	// B resumes and creates the next version after the purge.
+	close(proceed)
+	select {
+	case err := <-rotated:
+		require.Error(t, err, "B's rotation of a purged key fails")
+	case <-time.After(15 * time.Second):
+		t.Fatal("node B's rotation never returned")
+	}
+
+	_, err = nodeA.GetKey(ctx, "software", "signer")
+	assert.ErrorIs(t, err, ErrKeyNotFound)
+	for _, name := range []string{"signer", keyversion.Name("signer", 2)} {
+		_, err := findKeyAttrs(ctx, shared, name)
+		assert.Error(t, err, "no backend key %s outlives the purge", name)
+	}
+	versions, err := nodeA.requireVersionStore()
+	require.NoError(t, err)
+	_, found, err := versions.Load(ctx, "", "software", "signer")
+	require.NoError(t, err)
+	assert.False(t, found, "no version record outlives the purge")
 }
 
 // blockingGenerateBackend signals generating when an ECDSA key is generated
