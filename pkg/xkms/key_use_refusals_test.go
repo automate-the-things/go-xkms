@@ -15,10 +15,13 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
@@ -112,5 +115,57 @@ func TestKeyUseAudit_UnauthenticatedUseOfAnAmbiguousKeyIsOneDenial(t *testing.T)
 		// Under FIPS-only operation a legacy unwrap is refused by policy
 		// before any key is used.
 		require.Empty(t, keyUseEvents(rec, "two-unwrap"))
+	}
+}
+
+// failOnceSink fails its first event and records every later one.
+type failOnceSink struct {
+	audittest.Recorder
+	err    error
+	failed bool
+}
+
+func (f *failOnceSink) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if !f.failed {
+		f.failed = true
+		return f.err
+	}
+	return f.Recorder.Emit(ctx, ev)
+}
+
+// TestKeyUseAudit_BatchDenialAuditFailureIsTheBatchError pins that a refused
+// batch item whose denial cannot be recorded fails the batch with that audit
+// error: the batch's own event is never written, so the failure is never
+// followed by an allow.
+func TestKeyUseAudit_BatchDenialAuditFailureIsTheBatchError(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
+	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
+	enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
+		Backend: "software", KeyID: "aead", Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}},
+	})
+	require.NoError(t, err)
+	current := decryptItem(enc.Results[0].Result)
+	current.KeyVersion = 1
+	missing := current
+	missing.KeyVersion = 9
+
+	for _, tc := range []struct {
+		name  string
+		items []transport.DecryptBatchItem
+	}{
+		{"one item refused", []transport.DecryptBatchItem{current, missing}},
+		{"every item refused", []transport.DecryptBatchItem{missing, missing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sinkErr := errors.New("audit sink down")
+			sink := &failOnceSink{err: sinkErr}
+			svc.SetKeyUseAuditLogger(sink)
+			resp, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: tc.items})
+			require.ErrorIs(t, err, sinkErr)
+			require.Nil(t, resp)
+			require.Empty(t, keyUseEvents(&sink.Recorder, "aead"))
+		})
 	}
 }
