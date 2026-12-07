@@ -144,10 +144,24 @@ func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 	if err := client.Call(ctx, "health", nil, nil); err != nil {
 		// The cleanup shares the caller's setup budget: a stalled
 		// session DELETE must not hold the caller past its deadline.
-		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, client.CloseContext(ctx))
+		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, closeWithin(ctx, client.Close))
 	}
 
 	return &mcpClient{client: client}, nil
+}
+
+// closeWithin runs close and returns its error, or ctx's error once ctx is
+// done first. The close keeps running in its goroutine until it finishes on
+// its own bounded timeout; the caller just stops waiting for it.
+func closeWithin(ctx context.Context, close func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ----------------------------------------------------------------------------
