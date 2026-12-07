@@ -337,6 +337,11 @@ func AssemblePossessionCSR(cri, signature []byte) ([]byte, error) {
 	if rest, err := asn1.Unmarshal(signature, &sig); err != nil || len(rest) != 0 {
 		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not a DER ECDSA-Sig-Value"}
 	}
+	// The decoder ignores elements past the struct's two inside the
+	// SEQUENCE; re-encoding holds the signature to exactly r and s.
+	if exact, err := asn1.Marshal(sig); err != nil || !bytes.Equal(exact, signature) {
+		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not exactly the two-integer ECDSA-Sig-Value"}
+	}
 
 	csr, err := asn1.Marshal(possessionCSR{
 		Info:      asn1.RawValue{FullBytes: cri},
