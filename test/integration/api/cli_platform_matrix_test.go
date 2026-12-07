@@ -177,6 +177,73 @@ func TestCLIClusterMatrix(t *testing.T) {
 	}
 }
 
+// authFactorID matches the factor ID line xkmsctl prints for a factor record
+// and for a login.
+var authFactorID = regexp.MustCompile(`(?m)^\s*(?:Factor )?ID:\s*(\S+)`)
+
+// TestCLIAuthMatrix runs the auth family in order on each transport that
+// serves the auth-factor service: it binds a FIDO2 factor to a disposable
+// numeric user, lists, rotates and relabels it, logs in with the rotated
+// credential and removes it. The CLI reports no numeric ID for a user it
+// registers, so the user is a fresh numeric ID per transport, owned by this
+// run only; no existing account is touched.
+func TestCLIAuthMatrix(t *testing.T) {
+	runner := commands.NewTestRunner()
+	runner.RequireCLI(t)
+
+	for i, protocol := range commands.CLIProtocols() {
+		t.Run(string(protocol), func(t *testing.T) {
+			base := uint64(time.Now().UnixNano())&0xffffffffff + uint64(i)<<40 + 1
+			user := strconv.FormatUint(base, 10)
+			cred := fmt.Sprintf("%016x01", base)
+			rotated := fmt.Sprintf("%016x02", base)
+			factorID := ""
+
+			step := func(t *testing.T, cmd commands.CommandDefinition) (map[string]string, string) {
+				switch cmd.Name {
+				case "auth-factor-add":
+					return map[string]string{"user": user, "credential-hex": cred}, ""
+				case "auth-factor-list":
+					return map[string]string{"user": user}, ""
+				case "auth-factor-rotate":
+					return map[string]string{"Factor ID": factorID, "user": user, "credential-hex": rotated}, ""
+				case "auth-factor-relabel", "auth-factor-remove":
+					return map[string]string{"Factor ID": factorID}, ""
+				case "auth-login":
+					return map[string]string{"credential-hex": rotated}, ""
+				}
+				return nil, ""
+			}
+			check := func(t *testing.T, res *commands.TestResult) {
+				switch res.Command.Name {
+				case "auth-factor-add", "auth-factor-rotate":
+					m := authFactorID.FindStringSubmatch(res.Stdout)
+					if m == nil {
+						t.Fatalf("%s printed no factor ID: %s", res.Command.Name, res.Stdout)
+					}
+					if m[1] == factorID {
+						t.Fatalf("%s kept factor ID %s", res.Command.Name, factorID)
+					}
+					factorID = m[1]
+				case "auth-factor-list", "auth-factor-relabel":
+					if !strings.Contains(res.Stdout, factorID) {
+						t.Fatalf("%s does not show factor %s: %s", res.Command.Name, factorID, res.Stdout)
+					}
+				case "auth-login":
+					m := authFactorID.FindStringSubmatch(res.Stdout)
+					if m == nil || m[1] != factorID {
+						t.Fatalf("auth login did not log in with factor %s: %s", factorID, res.Stdout)
+					}
+					if !strings.Contains(res.Stdout, "User ID:   "+user) {
+						t.Fatalf("auth login reports another user than %s: %s", user, res.Stdout)
+					}
+				}
+			}
+			runWorkflowCell(t, runner, protocol, commands.CategoryAuth, step, check)
+		})
+	}
+}
+
 // TestCLIBootstrapMatrix runs bootstrap show-keys on every transport and
 // the local bootstrap verbs once, on the embedded cell: key generation then
 // display, SPKI pins and TLSA records of a fresh certificate, and auto
