@@ -22,7 +22,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -66,7 +65,7 @@ func TestRunPivGenerate_RunsUnderTheCommandContext(t *testing.T) {
 	// command's context tells the command context from a background one.
 	const tenant = "acme"
 	gen := newPIVGenerateCmd(t)
-	gen.SetContext(auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: tenant}))
+	gen.SetContext(xkms.WithIdentity(context.Background(), &xkms.QRDBIdentity{Subject: "alice", TenantID: tenant}))
 	var out bytes.Buffer
 	gen.SetOut(&out)
 
