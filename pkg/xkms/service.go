@@ -25,6 +25,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -75,6 +76,9 @@ type XKMSService struct {
 	keyProviders   map[string]Backend // partial key provider name -> Backend
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
+
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
 
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
@@ -144,7 +148,7 @@ type XKMSService struct {
 	// tenantTarget decides a request that names a tenant other than the
 	// caller's (SetTenantTargetAuthorizer). Nil confines decisions to the
 	// caller's own tenant.
-	tenantTarget qrdbsdk.TenantTargetAuthorizer
+	tenantTarget qrdbserver.TenantTargetAuthorizer
 
 	// escrow holds the configured external key-escrow agents (pkg/escrow).
 	// Nil when escrow is not configured, in which case every EscrowServicer
@@ -360,7 +364,7 @@ func (s *XKMSService) AuditLogger() qrdbsdk.NodeAuditLogger {
 // AuthMiddleware its transports gate on), which decides a request naming a
 // tenant other than the caller's under go-qrdb's scope rules. Nil confines
 // every decision to the caller's own tenant.
-func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbsdk.TenantTargetAuthorizer) {
+func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
 	s.tenantTarget = a
 }
 
@@ -698,6 +702,19 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
 	}, nil
+}
+
+// Release clears the process-wide service when it is svc, so the next
+// Initialize builds a fresh one. Unlike Reset it closes nothing: the caller
+// that built svc's backends closes them. A different or nil svc is a no-op.
+func Release(svc *XKMSService) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != svc {
+		return
+	}
+	service = nil
+	initOnce = sync.Once{}
 }
 
 // Reset clears the service (useful for testing)
