@@ -1205,3 +1205,20 @@ func TestRotateKey_ConflictCleanupNeverDeletesAVersionRecordedElsewhere(t *testi
 	mine, err := here.rotateKey(ctx, b, "software", "k")
 	requireRecordedVersionKeepsItsKey(t, here, mine, err, other, otherErr)
 }
+
+// A Key ID that names a key's family selects no key of the other family
+// that shares its name: an AES-qualified Key ID never selects an RSA key,
+// and an RSA-qualified one never selects an AES key.
+func TestSelects_RefusesTheOtherKeyFamily(t *testing.T) {
+	aes := &types.KeyAttributes{CN: "k", KeyType: types.KeyTypeEncryption, SymmetricAlgorithm: types.SymmetricAES256GCM}
+	rsaKey := &types.KeyAttributes{CN: "k", KeyType: types.KeyTypeEncryption, KeyAlgorithm: x509.RSA}
+
+	assert.True(t, selects(&types.KeyAttributes{SymmetricAlgorithm: types.SymmetricAES256GCM}, aes))
+	assert.False(t, selects(&types.KeyAttributes{SymmetricAlgorithm: types.SymmetricAES256GCM}, rsaKey),
+		"a symmetric selector selects no asymmetric key")
+	assert.True(t, selects(&types.KeyAttributes{KeyAlgorithm: x509.RSA}, rsaKey))
+	assert.False(t, selects(&types.KeyAttributes{KeyAlgorithm: x509.RSA}, aes),
+		"an asymmetric selector selects no symmetric key")
+	// A listing that reports neither family still cannot tell keys apart.
+	assert.True(t, selects(&types.KeyAttributes{SymmetricAlgorithm: types.SymmetricAES256GCM}, &types.KeyAttributes{CN: "k"}))
+}
