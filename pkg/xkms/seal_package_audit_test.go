@@ -103,3 +103,20 @@ func TestPackageSeal_UsesAreRecordedForTheLocalCaller(t *testing.T) {
 		assert.Equal(t, auth.LocalServiceSubject, e.Subject, e.Details["operation"])
 	}
 }
+
+// TestPackageSeal_UnsealOfNilSealedDataIsRefused pins that an unseal naming a
+// backend refuses nil sealed data with the error Unseal returns for it.
+func TestPackageSeal_UnsealOfNilSealedDataIsRefused(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	defaults := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	require.NoError(t, ensureSealingKey(ctx, b, defaults))
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	plain, err := UnsealWithBackend(ctx, "software", nil, &types.UnsealOptions{KeyAttributes: &types.KeyAttributes{CN: defaults.CN}})
+	require.ErrorIs(t, err, ErrInvalidSealedData)
+	require.Nil(t, plain)
+}
