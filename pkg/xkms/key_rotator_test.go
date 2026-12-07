@@ -3,6 +3,7 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -473,6 +474,61 @@ func TestKeyRotatorTick_ClaimHeldByAnotherNode(t *testing.T) {
 	loaded, _, err = local.Load(ctx, "", "software", "k")
 	require.NoError(t, err)
 	assert.NoError(t, loaded.Check("", keypolicy.OpSign, 0, later))
+}
+
+// deleteCountingBackend counts the key material DeleteKey removes.
+type deleteCountingBackend struct {
+	Backend
+	deletes int
+}
+
+func (b *deleteCountingBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	b.deletes++
+	return b.Backend.DeleteKey(ctx, attrs)
+}
+
+func TestKeyRotatorTick_LeavesKeysThatAreNotEnabled(t *testing.T) {
+	now := time.Unix(1_900_000_000, 0)
+	for _, status := range []keypolicy.Status{keypolicy.StatusRevoked, keypolicy.StatusDisabled} {
+		for _, due := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/due=%t", status, due), func(t *testing.T) {
+				counting := &deleteCountingBackend{}
+				svc := rotatorServiceWith(t, func(b Backend) map[string]Backend {
+					counting.Backend = b
+					return map[string]Backend{"software": counting}
+				})
+				genKey(t, svc, "", "k", "ecdsa", 0)
+				rotate(t, svc, "", "k")
+				rotate(t, svc, "", "k")
+				next := now.Unix()
+				if !due {
+					next = now.Unix() + 600
+				}
+				rot := autoRotate(next)
+				rot.RetainVersions = 1
+				rec := keypolicy.Implicit("k", "software")
+				rec.Rotation = &rot
+				rec.Status = status
+				require.NoError(t, svc.KeyPolicyStore().Put(context.Background(), "", rec))
+				counting.deletes = 0
+
+				tick, err := NewKeyRotator(svc).Tick(context.Background(), now)
+				require.NoError(t, err)
+				assert.Zero(t, tick.Rotated)
+				require.Len(t, tick.Results, 1)
+				assert.Equal(t, transport.KeyRotationSkipped, tick.Results[0].State)
+				assert.NotEmpty(t, tick.Results[0].Reason)
+				assert.Empty(t, tick.Results[0].Retired)
+				assert.Zero(t, counting.deletes, "no key material of a %s key is deleted", status)
+				assert.Equal(t, uint32(3), versionOf(t, svc, "", "k"))
+				assert.Equal(t, map[uint32]string{
+					1: string(transport.KeyVersionEnabled),
+					2: string(transport.KeyVersionEnabled),
+					3: string(transport.KeyVersionEnabled),
+				}, versionStates(t, svc, "k"))
+			})
+		}
+	}
 }
 
 // TestKeyRotatorTick_NeedsPolicyStore proves a tick without a key policy
