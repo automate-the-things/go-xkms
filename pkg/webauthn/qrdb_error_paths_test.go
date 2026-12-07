@@ -174,6 +174,14 @@ func (f *faultyUserClient) AddCertBinding(ctx context.Context, userID uint64, th
 	return f.inner.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (f *faultyUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.inner.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
+func (f *faultyUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return f.inner.ActivatePending(ctx, userID)
+}
+
 // newFaultyAdapter builds an adapter pair over uc and factory so tests can
 // drive the qrdb store error paths.
 func newFaultyAdapter(t *testing.T, uc qrdbtransport.UserClient, factory *qrdbsdk.DAOFactory) (UserStore, CredentialStore) {
