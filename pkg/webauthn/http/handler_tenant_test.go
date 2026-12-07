@@ -210,3 +210,25 @@ func TestHandler_EnrolService_PicksTheEnrollingTenant(t *testing.T) {
 	_, err = h.enrolService(req)
 	assert.Error(t, err)
 }
+
+// TestHandler_BeginLogin_NoRouterRefusesNamedTenant pins that a handler
+// without a tenant router never answers a login naming another tenant
+// with the system relying party: the tenant in the body or the header is
+// refused, and only the system tenant (or no tenant) reaches the RP.
+func TestHandler_BeginLogin_NoRouterRefusesNamedTenant(t *testing.T) {
+	h := NewHandler(newHandlerTestService(t, "system"))
+
+	rec := beginLogin(h, `{"tenant_id":"`+handlerTestTenant+`"}`, "")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "body tenant without a router: %s", rec.Body.String())
+	assert.Empty(t, rec.Header().Get(HeaderSessionID), "no ceremony starts for an unrouted tenant")
+
+	rec = beginLogin(h, "", handlerTestTenant)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "header tenant without a router: %s", rec.Body.String())
+	assert.Empty(t, rec.Header().Get(HeaderSessionID), "no ceremony starts for an unrouted tenant")
+
+	rec = beginLogin(h, `{"tenant_id":"system"}`, "")
+	assert.Equal(t, http.StatusOK, rec.Code, "the installed RP's own tenant: %s", rec.Body.String())
+
+	rec = beginLogin(h, "", "")
+	assert.Equal(t, http.StatusOK, rec.Code, "no tenant named: %s", rec.Body.String())
+}
