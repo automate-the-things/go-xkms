@@ -269,6 +269,15 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 		_ = agentSess.Stop(context.Background())
 		return nil, errors.Join(&LaunchError{Op: "write known_hosts", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
 	}
+	// IdentitiesOnly=yes stops ssh offering every key the agent holds, so it
+	// offers only keys an IdentityFile names. Name the agent-held key by its
+	// public half: ssh then asks the agent to sign with it, and no private
+	// material ever touches disk.
+	idFile := filepath.Join(workDir, "identity.pub")
+	if werr := fsutil.WriteFileAtomic(idFile, ssh.MarshalAuthorizedKey(req.Signer.PublicKey()), 0o600); werr != nil { // #nosec G304 G703 -- operator-supplied WorkDir, not attacker-controlled
+		_ = agentSess.Stop(context.Background())
+		return nil, errors.Join(&LaunchError{Op: "write identity", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
+	}
 
 	strict := req.StrictHostKeyChecking
 	if strict == "" {
@@ -276,6 +285,7 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 	}
 	args := []string{
 		"-o", "IdentitiesOnly=yes",
+		"-i", idFile,
 		"-o", "UserKnownHostsFile=" + khFile,
 		"-o", "StrictHostKeyChecking=" + strict,
 	}
