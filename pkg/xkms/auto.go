@@ -14,6 +14,8 @@
 package xkms
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -38,9 +40,12 @@ type AutoConfig struct {
 	// DefaultBackend overrides the default backend selection.
 	// When empty, defaults to "software". Naming a known backend this
 	// binary was built without fails AutoInitialize with a
-	// *FeatureNotCompiledError; if the named backend is compiled in but
-	// fails to initialize, the first successfully initialized backend is
-	// used.
+	// *FeatureNotCompiledError. A named backend that is compiled in but
+	// fails to start (its factory or keystore fails, as hardware does when
+	// the device is absent) fails AutoInitialize closed with an error
+	// matching ErrDefaultBackendNotFound that wraps the backend's error; it
+	// never falls back to software or another backend. Only an empty
+	// DefaultBackend is resolved by ResolveDefaultBackend.
 	DefaultBackend string
 
 	// BackendConfigs provides per-backend configuration overrides. Keys are
@@ -72,10 +77,14 @@ type AutoConfig struct {
 // a BackendConfigs entry or DefaultBackend naming a backend this binary was
 // built without returns a *FeatureNotCompiledError, and a backend whose key
 // storage cannot be derived from Datastore returns a *BackendStorageError.
+// A configured DefaultBackend that fails to start is not skipped either: it
+// returns an error matching ErrDefaultBackendNotFound that wraps the
+// backend's own error, so startup never falls back to another store. A
+// skipped backend whose factory succeeded is closed at once.
 //
 // Returns ErrNoBackendsAvailable if no backends could be initialized.
 // Returns an error from Initialize if the service is already initialized.
-func AutoInitialize(config *AutoConfig) error {
+func AutoInitialize(config *AutoConfig) (err error) {
 	if config == nil {
 		config = &AutoConfig{}
 	}
@@ -88,7 +97,8 @@ func AutoInitialize(config *AutoConfig) error {
 			return err
 		}
 	}
-	if bt := BackendType(config.DefaultBackend); bt.IsValid() {
+	if config.DefaultBackend != "" {
+		bt := BackendType(config.DefaultBackend)
 		if _, err := RequireBackend(bt); err != nil {
 			return err
 		}
@@ -110,6 +120,23 @@ func AutoInitialize(config *AutoConfig) error {
 	// go into keyProviders map.
 	backends := make(map[string]Backend, len(supported))
 	keyProviders := make(map[string]Backend)
+
+	// Providers opened by this attempt reach the service only when it
+	// succeeds; on any error return they are closed here, or nothing would
+	// release the devices and sessions they hold.
+	var opened []io.Closer
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, c := range opened {
+			if closeErr := c.Close(); closeErr != nil {
+				slog.Warn("failed to close backend after AutoInitialize failure",
+					"error", closeErr)
+			}
+		}
+	}()
+
 	for _, bt := range supported {
 		factory, reqErr := RequireBackend(bt)
 		if reqErr != nil {
@@ -121,24 +148,46 @@ func AutoInitialize(config *AutoConfig) error {
 			return &BackendStorageError{Backend: string(bt), Err: cfgErr}
 		}
 
+		// A configured default that cannot start (its factory or keystore
+		// fails, as a hardware backend does when the device is absent)
+		// stops initialization: falling back would put every key created
+		// without an explicit backend in another store, such as software.
+		isDefault := config.DefaultBackend != "" && string(bt) == config.DefaultBackend
+
 		kp, factoryErr := factory(backendConfig)
 		if factoryErr != nil {
+			if isDefault {
+				return fmt.Errorf("%w: %s: %w", ErrDefaultBackendNotFound, bt, factoryErr)
+			}
 			slog.Warn("failed to initialize backend, skipping",
 				"backend", string(bt),
 				"error", factoryErr)
 			continue
 		}
 
-		ks, newErr := New(&BackendConfig{
+		ks, newErr := newAutoKeystore(&BackendConfig{
 			Backend:     kp,
 			CertStorage: certStorage,
 		})
 		if newErr != nil {
+			// The provider never reaches a keystore, so nothing else would
+			// release the device or session it holds.
+			if kp != nil {
+				if closeErr := kp.Close(); closeErr != nil {
+					slog.Warn("failed to close backend whose keystore failed",
+						"backend", string(bt),
+						"error", closeErr)
+				}
+			}
+			if isDefault {
+				return fmt.Errorf("%w: %s: %w", ErrDefaultBackendNotFound, bt, newErr)
+			}
 			slog.Warn("failed to create keystore for backend, skipping",
 				"backend", string(bt),
 				"error", newErr)
 			continue
 		}
+		opened = append(opened, kp)
 
 		if IsKeyProviderType(bt) {
 			keyProviders[string(bt)] = ks
@@ -149,6 +198,15 @@ func AutoInitialize(config *AutoConfig) error {
 
 	if len(backends) == 0 {
 		return ErrNoBackendsAvailable
+	}
+
+	// A configured default must be one of the loaded backends (a key-provider
+	// type such as pkcs8 cannot serve as one); ResolveDefaultBackend falls
+	// back only when no default is configured.
+	if config.DefaultBackend != "" {
+		if _, ok := backends[config.DefaultBackend]; !ok {
+			return fmt.Errorf("%w: %s", ErrDefaultBackendNotFound, config.DefaultBackend)
+		}
 	}
 
 	// Resolve default backend name
@@ -175,6 +233,10 @@ func createCertStorage(ds storage.Backend) (storage.Backend, error) {
 	}
 	return storage.NewPrefixBackend(ds, "certs/")
 }
+
+// newAutoKeystore builds the keystore AutoInitialize wraps around each
+// provider; tests replace it to make one backend's keystore fail.
+var newAutoKeystore = New
 
 // resolveBackendConfig returns the configuration map for a given backend
 // type: a key-prefixed "key_storage" view over config.Datastore (its own
