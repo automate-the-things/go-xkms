@@ -1,0 +1,1 @@
+- **Device endorsement request and approval record.** `pkg/acme/endorsement` encodes a device's endorsement request (EK, MAC, nonce) as a versioned base64url CBOR payload that fits one QR code, and `Approve` records the admin's endorsement of it, naming the admin's principal and tenant (#2616).
