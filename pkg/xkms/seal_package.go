@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -40,6 +41,8 @@ func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendN
 // key gate as XKMSService.Seal, audited and charged before the backend
 // call, and seals under the key's current version.
 func (s *XKMSService) sealWith(ctx context.Context, b Backend, backendName string, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	// A package-level seal is an in-process use, as every package helper's.
+	ctx = auth.WithLocalCaller(ctx)
 	var attrs *types.KeyAttributes
 	if opts != nil {
 		attrs = opts.KeyAttributes
@@ -75,6 +78,8 @@ func (s *XKMSService) sealWith(ctx context.Context, b Backend, backendName strin
 // same key gate as XKMSService.Unseal, trying the versions the blob allows
 // and auditing the one that opened it.
 func (s *XKMSService) unsealWith(ctx context.Context, b Backend, backendName string, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	// A package-level unseal is an in-process use, as every package helper's.
+	ctx = auth.WithLocalCaller(ctx)
 	var attrs *types.KeyAttributes
 	if opts != nil {
 		attrs = opts.KeyAttributes
