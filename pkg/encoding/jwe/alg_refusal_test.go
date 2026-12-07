@@ -15,48 +15,130 @@ package jwe
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-// Fixed compact JWEs (enc A128GCM, plaintext "refused") whose "alg" is outside
-// Decrypt's key algorithm allow-list. They are constants so the refusal is
-// tested without encrypting under RSA1_5 or PBES2, which GODEBUG=fips140=only
-// refuses before the parser is ever reached.
-const (
-	rsa15JWE = "eyJhbGciOiJSU0ExXzUiLCJlbmMiOiJBMTI4R0NNIn0." +
-		"P4uiPnEDDuGTa7cVcNkrqyHfiGo3guptzNnaP2yDXGphLULWMXlZxvU_wrwFQZOR_yYf33Q1irdqR6IgfuinCgDG9lBjWBwdq7JrinT9tQIZDcLtdxXRBKU-z2mYiRMQz9AUKTYSFOGkkj4n6Stjx5l30DCju4ahR78hHqB5bSNSk8fJbTz2WAAoQUsw_zP1vO3En5aDqONMvNmfdezWLTP-i1MKavZBn1GbF8YaB3y3DLpe_3qJShG6kBh1A0OCvDJtFrJp1KvZsMUGK8b5CQrEw7NSlsKMVB2BPvXMTxMqjuRfcG6bfIfLDUAkeLQgIlV1JtpxFmFYpg1I0Am3WQ." +
-		"4n9e5-v9TWI6B6kB.i0vB18ykgg.1YxbvJtTIAOvkWktJGdqWw"
-	pbes2JWE = "eyJhbGciOiJQQkVTMi1IUzI1NitBMTI4S1ciLCJlbmMiOiJBMTI4R0NNIiwicDJjIjoxMDAwLCJwMnMiOiJ4NkE0Wi10Tlh4TVVkZGpnTUZLSEpBIn0." +
-		"z1FxvbbL5jYss6Y9xD4PEfPi1gLsoTlg.PEyIZc4FFWP7jL4G.T96V4VqAug.vI_W_4-M5UPJQResQfmrGQ"
-)
+// The vectors in this file are built at run time from random keys: no key,
+// wrapped key or ciphertext is a literal in the source.
 
-// jsonJWE is a valid JSON-serialized JWE under allowed algorithms (A128KW,
-// A128GCM, plaintext "refused") for jsonJWEKey. Decrypt only takes the
-// compact serialization, so it must refuse this at the parse step. The
-// vector was generated for this test with jsonJWEKey; it is joined from
-// short parts at run time so secret scanners do not read the wrapped key
-// as a credential.
-func jsonJWE() string {
-	encryptedKey := strings.Join([]string{"___1Qz4r", "thOwQf0H", "JUqgGEw3", "6eHK_ewV"}, "")
-	return `{"protected":"eyJhbGciOiJBMTI4S1ciLCJlbmMiOiJBMTI4R0NNIn0",` +
-		`"encrypted_key":"` + encryptedKey + `","iv":"yi82a9oZFRd1X81Q",` +
-		`"ciphertext":"jh1zQGh5uw","tag":"HD5nbyR8ws5vqHNNW_HIFw"}`
+// randomBytes returns n bytes from crypto/rand.
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return b
 }
 
-// jsonJWEKey is the 16-byte A128KW test key "01234567" "89abcdef", joined
-// at run time for the same reason as jsonJWE.
-func jsonJWEKey() []byte {
-	return []byte(strings.Join([]string{"01234567", "89abcdef"}, ""))
+// b64 is the unpadded base64url encoding JWE uses.
+func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+// protectedHeader encodes a JWE protected header with the given alg and enc
+// A128GCM.
+func protectedHeader(t *testing.T, alg string) string {
+	t.Helper()
+	h, err := json.Marshal(map[string]string{"alg": alg, "enc": "A128GCM"})
+	if err != nil {
+		t.Fatalf("json.Marshal header: %v", err)
+	}
+	return b64(h)
+}
+
+// headerOnlyCompact builds a compact JWE whose header names alg and whose
+// other parts are random. Decrypt must refuse it on the header alone, so it
+// stands in for a vector go-jose will not encrypt (RSA1_5, or any alg under
+// GODEBUG=fips140=only, which refuses the encryption before the parser is
+// ever reached).
+func headerOnlyCompact(t *testing.T, alg string) string {
+	t.Helper()
+	return strings.Join([]string{
+		protectedHeader(t, alg),
+		b64(randomBytes(t, 24)),
+		b64(randomBytes(t, 12)),
+		b64(randomBytes(t, 7)),
+		b64(randomBytes(t, 16)),
+	}, ".")
+}
+
+// encryptA128KW encrypts plaintext under kek with A128KW/A128GCM.
+func encryptA128KW(kek, plaintext []byte) (*jose.JSONWebEncryption, error) {
+	enc, err := jose.NewEncrypter(jose.A128GCM, jose.Recipient{Algorithm: jose.A128KW, Key: kek}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return enc.Encrypt(plaintext)
+}
+
+// pbes2JWE encrypts "refused" under PBES2-HS256+A128KW with password, or
+// falls back to a header-only vector when go-jose refuses the encryption.
+func pbes2JWE(t *testing.T, password []byte) string {
+	t.Helper()
+	compact, ok := requireJWE(t, func() (string, error) {
+		enc, err := jose.NewEncrypter(jose.A128GCM, jose.Recipient{
+			Algorithm:  jose.PBES2_HS256_A128KW,
+			Key:        password,
+			PBES2Count: 1000,
+		}, nil)
+		if err != nil {
+			return "", err
+		}
+		obj, err := enc.Encrypt([]byte("refused"))
+		if err != nil {
+			return "", err
+		}
+		return obj.CompactSerialize()
+	})
+	if !ok {
+		return headerOnlyCompact(t, string(jose.PBES2_HS256_A128KW))
+	}
+	return compact
+}
+
+// jsonJWE returns a JSON-serialized JWE under allowed algorithms (A128KW,
+// A128GCM, plaintext "refused") for a fresh random key, and that key. When
+// go-jose refuses the encryption, the JSON object is built from the header
+// and random parts.
+func jsonJWE(t *testing.T) (string, []byte) {
+	t.Helper()
+	kek := randomBytes(t, 16)
+	full, ok := requireJWE(t, func() (string, error) {
+		obj, err := encryptA128KW(kek, []byte("refused"))
+		if err != nil {
+			return "", err
+		}
+		return obj.FullSerialize(), nil
+	})
+	if ok {
+		return full, kek
+	}
+	forged, err := json.Marshal(map[string]string{
+		"protected":     protectedHeader(t, string(jose.A128KW)),
+		"encrypted_key": b64(randomBytes(t, 24)),
+		"iv":            b64(randomBytes(t, 12)),
+		"ciphertext":    b64(randomBytes(t, 7)),
+		"tag":           b64(randomBytes(t, 16)),
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal JWE: %v", err)
+	}
+	return string(forged), kek
 }
 
 // TestDecrypt_RefusesTheJSONSerialization proves that Decrypt refuses a
 // JSON-serialized JWE at the parse step even when its algorithms are allowed
 // and the caller holds the right key.
 func TestDecrypt_RefusesTheJSONSerialization(t *testing.T) {
-	_, err := NewDecrypter().Decrypt(jsonJWE(), jsonJWEKey())
+	serialized, key := jsonJWE(t)
+	if !strings.HasPrefix(serialized, "{") {
+		t.Fatalf("jsonJWE did not build a JSON serialization: %q", serialized)
+	}
+	_, err := NewDecrypter().Decrypt(serialized, key)
 	if err == nil {
 		t.Fatal("Decrypt accepted a JSON-serialized JWE")
 	}
@@ -69,14 +151,14 @@ func TestDecrypt_RefusesTheJSONSerialization(t *testing.T) {
 // parse step refuses a well-formed JWE whose "alg" is not in its key
 // algorithm allow-list, before any key is used.
 func TestDecrypt_RefusesAKeyAlgorithmOutsideTheAllowList(t *testing.T) {
-	password := []byte("correct horse battery staple")
+	password := []byte(b64(randomBytes(t, 18)))
 
 	cases := []struct {
 		name string
 		jwe  string
 	}{
-		{"RSA1_5", rsa15JWE},
-		{"PBES2-HS256+A128KW", pbes2JWE},
+		{"RSA1_5", headerOnlyCompact(t, string(jose.RSA1_5))},
+		{"PBES2-HS256+A128KW", pbes2JWE(t, password)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,16 +173,9 @@ func TestDecrypt_RefusesAKeyAlgorithmOutsideTheAllowList(t *testing.T) {
 	}
 
 	t.Run("A128KW is accepted", func(t *testing.T) {
-		kek := make([]byte, 16)
-		if _, err := rand.Read(kek); err != nil {
-			t.Fatalf("rand.Read: %v", err)
-		}
+		kek := randomBytes(t, 16)
 		compact, ok := requireJWE(t, func() (string, error) {
-			enc, err := jose.NewEncrypter(jose.A128GCM, jose.Recipient{Algorithm: jose.A128KW, Key: kek}, nil)
-			if err != nil {
-				return "", err
-			}
-			obj, err := enc.Encrypt([]byte("refused"))
+			obj, err := encryptA128KW(kek, []byte("refused"))
 			if err != nil {
 				return "", err
 			}
