@@ -84,7 +84,7 @@ func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick,
 		certified := map[string]map[string]struct{}{}
 		for _, rec := range records {
 			if !rotationDue(rec.Rotation, now) {
-				if result, ok := r.retainDue(ctx, tenant, rec, certified); ok {
+				if result, ok := r.retainDue(ctx, store, tenant, rec, now, certified); ok {
 					tick.add(result)
 				}
 				continue
@@ -232,21 +232,32 @@ type rotationClaim struct {
 // left alone until the rotation succeeds. A nil claim means another tick holds
 // the rotation or the key is no longer due.
 func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, due *keypolicy.Record, now time.Time) (*rotationClaim, int32, error) {
-	owner := make([]byte, 16)
-	if _, err := rand.Read(owner); err != nil {
+	claim, err := leaseKey(ctx, store, tenant, due, now)
+	if err != nil || claim == nil {
 		return nil, 0, err
 	}
-	claim := &rotationClaim{deadline: due.Rotation.NextRotation, owner: hex.EncodeToString(owner), claimedAt: time.Now()}
-	ok, err := store.ClaimRotation(ctx, tenant, due.Backend, due.KeyID, claim.owner, now, KeyRotationLease)
-	if err != nil || !ok {
-		return nil, 0, err
-	}
+	claim.deadline = due.Rotation.NextRotation
 	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
 	if err == nil && found && notEnabledReason(rec) == "" && rotationDue(rec.Rotation, now) && rec.Rotation.NextRotation == claim.deadline {
 		return claim, rec.Rotation.RetainVersions, nil
 	}
 	// Another node finished this rotation, or the policy changed, since the listing.
 	return nil, 0, errors.Join(err, claim.release(ctx, store, tenant, due))
+}
+
+// leaseKey takes the key's rotation lease for KeyRotationLease under a fresh
+// owner. It returns nil without an error while another node holds the lease.
+func leaseKey(ctx context.Context, store *keypolicy.Store, tenant string, rec *keypolicy.Record, now time.Time) (*rotationClaim, error) {
+	owner := make([]byte, 16)
+	if _, err := rand.Read(owner); err != nil {
+		return nil, err
+	}
+	claim := &rotationClaim{owner: hex.EncodeToString(owner), claimedAt: time.Now()}
+	ok, err := store.ClaimRotation(ctx, tenant, rec.Backend, rec.KeyID, claim.owner, now, KeyRotationLease)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return claim, nil
 }
 
 // KeyRotationLease is how long a rotation lease holds: a lease a node never
@@ -338,9 +349,12 @@ func retirable(rec *keyversion.Record, retain int) []uint32 {
 // retainDue retires the versions of a key that is not due for rotation but
 // holds more than its RetainVersions, after a manual rotation or a failed
 // retirement, whether or not the policy rotates automatically. Disabled,
-// revoked, pinned and certified keys are skipped with their reason. It returns false when the
-// key has nothing to retire.
-func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolicy.Record, certified map[string]map[string]struct{}) (KeyRotatorResult, bool) {
+// revoked, pinned and certified keys are skipped with their reason. It holds
+// the key's rotation lease while it retires, so nodes ticking together do not
+// delete the same versions; a key whose lease another node holds is skipped
+// with SkipReasonRotationClaimed for this tick. It returns false when the key
+// has nothing to retire.
+func (r *KeyRotator) retainDue(ctx context.Context, store *keypolicy.Store, tenant string, rec *keypolicy.Record, now time.Time, certified map[string]map[string]struct{}) (KeyRotatorResult, bool) {
 	rot := rec.Rotation
 	if rot == nil || !rot.Enabled || rot.RetainVersions <= 0 {
 		return KeyRotatorResult{}, false
@@ -366,8 +380,17 @@ func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolic
 		result.State, result.Reason = transport.KeyRotationSkipped, reason
 		return result, true
 	}
+	var claim *rotationClaim
+	if err == nil {
+		claim, err = leaseKey(ctx, store, tenant, rec, now)
+	}
+	if err == nil && claim == nil {
+		result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRotationClaimed
+		return result, true
+	}
 	if err == nil {
 		result.Retired, err = r.svc.retireBeyond(ctx, backendName, tenant, rec.KeyID, int(rot.RetainVersions))
+		err = errors.Join(err, claim.release(ctx, store, tenant, rec))
 	}
 	result.State, result.Reason = transport.KeyRotationSkipped, SkipReasonRetentionOnly
 	if err != nil {
