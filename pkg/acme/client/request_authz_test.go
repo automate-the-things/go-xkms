@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,6 +172,19 @@ func assertNotListening(t *testing.T, addr string) {
 	if err == nil {
 		_ = conn.Close()
 		t.Fatalf("an http-01 responder still listens on %s", addr)
+	}
+}
+
+// pendingThenValid returns an authorization status that reads "pending" on
+// the first fetch and "valid" on every later one, as a server reports an
+// authorization before and after its challenge is solved.
+func pendingThenValid() func() string {
+	var fetches atomic.Int32
+	return func() string {
+		if fetches.Add(1) == 1 {
+			return "pending"
+		}
+		return "valid"
 	}
 }
 
