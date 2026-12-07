@@ -255,6 +255,11 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports gate on. NewService wires it as
+	// SetAuthorizer does; nil leaves RBAC off, as SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -708,11 +713,13 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	svc.SetAuthorizer(config.Authorizer)
+	return svc, nil
 }
 
 // Release clears the process-wide service when it is svc, so the next
