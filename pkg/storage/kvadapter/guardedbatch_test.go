@@ -17,7 +17,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +32,7 @@ func TestNew_GuardedBatchBackendOffersMultiGuardedBatch(t *testing.T) {
 
 	store, err := New(backend)
 	require.NoError(t, err)
-	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	batch, ok := store.(qrdbsdk.MultiGuardedBatchKVStore)
 	require.True(t, ok, "a backend with a guarded batch must yield a MultiGuardedBatchKVStore")
 
 	require.NoError(t, store.Put(ctx, "owner", []byte("me")))
@@ -67,6 +66,6 @@ func TestNew_NoGuardedBatchBackendOffersNoBatch(t *testing.T) {
 	require.NoError(t, err)
 	store, err := New(prefixed)
 	require.NoError(t, err)
-	_, ok := store.(kvstore.GuardedBatchKVStore)
+	_, ok := store.(qrdbsdk.GuardedBatchKVStore)
 	assert.False(t, ok)
 }

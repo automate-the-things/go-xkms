@@ -17,7 +17,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/storagetest"
@@ -176,9 +175,11 @@ func TestGuardedStorageBackend_GuardedBatchUnsupportedIsRefused(t *testing.T) {
 	ok, err := g.PutAllIfAllUnchanged(context.Background(), nil,
 		[]qrdbsdk.KVWrite{{Key: "k", Value: []byte("v")}})
 	assert.False(t, ok)
-	var unsupported *kvstore.GuardedBatchUnsupportedError
-	require.ErrorAs(t, err, &unsupported)
-	assert.ErrorIs(t, unsupported.Err, storage.ErrGuardedBatchUnsupported)
+	// go-qrdb's GuardedBatchUnsupportedError matches the atomic-write sentinel
+	// and unwraps to the backend's own refusal; storage's sentinel is a plain
+	// error, so the first match can only come from that wrapper.
+	require.ErrorIs(t, err, qrdbsdk.ErrKVAtomicWriteUnsupported)
+	assert.ErrorIs(t, err, storage.ErrGuardedBatchUnsupported)
 }
 
 // noSwapBackend hides its base's optional capabilities.
