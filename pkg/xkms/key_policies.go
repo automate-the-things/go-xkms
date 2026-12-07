@@ -199,8 +199,6 @@ func keyUseVersions(k *versionedKey, uses []keyUse) string {
 	return strings.Join(names, ",")
 }
 
-// refuseUnexportable refuses the export of a key whose backend record is not
-// exportable, a denial by the key's own policy.
 // keyVersionList is the audit record of the versions ns, each listed once in
 // first-listed order.
 func keyVersionList(ns ...uint32) string {

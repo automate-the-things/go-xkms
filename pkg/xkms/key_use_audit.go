@@ -45,11 +45,6 @@ const (
 // key-use audit sink is set.
 var ErrKeyUseAuditNotConfigured = errors.New("xkms: key-use audit sink not configured")
 
-// DefaultKeyUseAuditRingCapacity is the size a host gives the in-memory go-qrdb
-// audit ring buffer it injects to keep its key-use trail in process; it
-// matches the embedded node's default audit ring.
-const DefaultKeyUseAuditRingCapacity = 1024
-
 // SetKeyUseAuditLogger sets the go-qrdb audit sink every key-use decision is
 // written to; with nil every key use fails with ErrKeyUseAuditNotConfigured.
 func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
