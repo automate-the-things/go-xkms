@@ -256,7 +256,12 @@ const keyUseAuditLockWait = 30 * time.Second
 // lockKeyUseAudit takes the exclusive cross-process lock on the trail in
 // dir, polling until keyUseAuditLockWait has passed.
 func lockKeyUseAudit(dir string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Join(dir, keyUseAuditLockFile), os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- dir is the CLI's data directory
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := root.OpenFile(keyUseAuditLockFile, os.O_RDWR|os.O_CREATE, 0o600)
+	_ = root.Close()
 	if err != nil {
 		return nil, err
 	}
