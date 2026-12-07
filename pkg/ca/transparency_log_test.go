@@ -399,11 +399,11 @@ func TestTransparencyLog_RevocationReasonOutOfRange(t *testing.T) {
 	before := f.size(t)
 
 	err = f.ca.Revoke(f.ctx, issued.Certificate.SerialNumber, 256)
-	require.ErrorIs(t, err, ErrTransparencyLogEntryMissing)
+	require.ErrorIs(t, err, ErrInvalidRevocationReason)
 	require.Equal(t, before, f.size(t))
 	revoked, err := f.ca.IsRevoked(issued.Certificate.SerialNumber)
 	require.NoError(t, err)
-	require.True(t, revoked)
+	require.False(t, revoked, "a reason the log refuses is refused before the revocation is written")
 }
 
 func TestTransparencyLog_NoLogRecordsNothing(t *testing.T) {

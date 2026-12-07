@@ -833,6 +833,12 @@ func (ca *CA) recordRevocationCommitted(ctx context.Context, serial *big.Int, re
 	if serial == nil {
 		return false, ErrInvalidCertificate
 	}
+	// The log refuses an unassigned reason, and a retry reloads the stored
+	// one, so it is refused before the revocation or its pending append is
+	// written: nothing durable is left that no retry could reconcile.
+	if !IsValidRevocationReason(reason) {
+		return false, &errs.Detail{Err: ErrInvalidRevocationReason, Detail: fmt.Sprintf("reason %d", reason)}
+	}
 
 	key := serial.Text(10)
 
