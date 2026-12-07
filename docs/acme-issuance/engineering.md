@@ -925,8 +925,9 @@ type DeviceResolver interface {
 }
 
 type ProvisionedDevice struct {
-    DeviceIDKey         []byte // DER SubjectPublicKeyInfo: the raw-key path
-    DeviceIDCertificate []byte // DER DeviceID certificate: the endorsement path
+    DeviceIDKey          []byte // DER SubjectPublicKeyInfo: the raw-key path
+    DeviceIDCertificate  []byte // DER DeviceID certificate: the endorsement path
+    ApplicationReference []byte // 32 bytes: the registered application reference
 }
 ```
 
@@ -936,9 +937,20 @@ type ProvisionedDevice struct {
   `ErrDeviceNotProvisioned`. Any other failure is any other error. Both refuse
   the device; the sentinel only lets a caller tell an unprovisioned device from
   a registry that is down.
-- Exactly one field of the record is set. Neither or both is
-  `ErrProvisioningRecordInvalid`, as is a key that is not an ECDSA P-256
-  SubjectPublicKeyInfo or a certificate that does not parse.
+- Issuance needs the 32-byte `ApplicationReference`
+  (`ApplicationReferenceSize`, `anchors.go:125`) plus exactly one of
+  `DeviceIDKey` or `DeviceIDCertificate`. Neither or both credentials is
+  `ErrProvisioningRecordInvalid`, as is a reference of any other length, a key
+  that is not an ECDSA P-256 SubjectPublicKeyInfo or a certificate that does
+  not parse. A record with no reference is refused at finalization
+  (`ErrPossessionApplicationEvidenceMismatch`): the possession request's
+  measurements are matched against the registered reference, always.
+- At finalization the verifier selects the reference through
+  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:118`),
+  where `record` is the finalization's one registry snapshot
+  (`RegistrySnapshot`); a nil `record` means the registry is queried again for
+  `ueid`. A verifier that overrides it can refuse the device, and finalization
+  honours that refusal.
 
 **The two paths.** `VerifyRegisteredDevice` (`registry.go:116`) reads the UEID
 from the alias leaf only as the lookup key, then anchors the leaf along the path
