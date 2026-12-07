@@ -33,4 +33,8 @@ var (
 
 	// ErrEmptyTenant is returned when the endorsing admin has no tenant.
 	ErrEmptyTenant = errors.New("endorsement: empty admin tenant")
+	// ErrMalformedEndorserExtension is returned when the endorser certificate
+	// extension cannot be built or parsed: bad ASN.1, trailing data, or an
+	// empty principal or tenant.
+	ErrMalformedEndorserExtension = errors.New("endorsement: malformed endorser extension")
 )
