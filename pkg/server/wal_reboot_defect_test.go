@@ -83,8 +83,19 @@ func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
 	walRebootUnsyncedScenario(t)
 }
 
+// (2c) A zero-extended WAL tail replays. go-qrdb v0.58.7-alpha fixed this
+// half of the damaged-tail defect, so it runs in the default tag set.
+func TestWALReboot_ZeroExtendedTailReplays(t *testing.T) {
+	for _, delta := range walRebootZeroExtendDeltas {
+		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
+			walRebootDamagedTailScenario(t, delta)
+		})
+	}
+}
+
+// The torn-tail half of (2c) still reproduces at go-qrdb v0.58.7-alpha.
 func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
-	for _, delta := range walRebootDamageDeltas {
+	for _, delta := range walRebootTornDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
 			walRebootExpectDefect(t, "TestWALReboot_DamagedTailReplays", func(tb testing.TB) {
 				walRebootDamagedTailScenario(tb, delta)
@@ -131,9 +142,12 @@ func walRebootDamageWAL(t testing.TB, dataDir string, delta int64) {
 	require.NoError(t, os.Truncate(w, fi.Size()+delta))
 }
 
-// walRebootDamageDeltas are the WAL length changes the damaged-tail scenario
-// applies.
-var walRebootDamageDeltas = []int64{-1, -100, 1, 4096}
+// walRebootTornDeltas tear the WAL tail and walRebootZeroExtendDeltas
+// zero-extend it: the WAL length changes the damaged-tail scenario applies.
+var (
+	walRebootTornDeltas       = []int64{-1, -100}
+	walRebootZeroExtendDeltas = []int64{1, 4096}
+)
 
 // (2c) A torn or zero-extended WAL tail must not make the store
 // unopenable: a durable prefix (run 0, synced by a clean Close and a
