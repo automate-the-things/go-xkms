@@ -340,6 +340,10 @@ func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService = w }
 // SetWebAuthn service.
 func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnTenants = r }
 
+// WebAuthnTenants returns the tenant router the SDK ceremony lane routes
+// through, nil when none is installed.
+func (s *XKMSService) WebAuthnTenants() *webauthn.TenantRouter { return s.webauthnTenants }
+
 // WebAuthnTenantExists reports whether tenantID names a registered tenant,
 // for TenantRouter. A login is unauthenticated, so this asks the tenant
 // service directly with no caller admission; it answers only the router,

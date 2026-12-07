@@ -742,6 +742,15 @@ func (s *Server) Handler() http.Handler {
 	return s.server.Handler
 }
 
+// WebAuthnTenants returns the tenant router the browser WebAuthn lane
+// routes logins through, nil when that lane is not tenant-aware.
+func (s *Server) WebAuthnTenants() *webauthn.TenantRouter {
+	if s.webauthnHandler == nil {
+		return nil
+	}
+	return s.webauthnHandler.Tenants()
+}
+
 // Stop gracefully stops the REST API server.
 func (s *Server) Stop(ctx context.Context) error {
 	s.logger.Info("Shutting down server")
