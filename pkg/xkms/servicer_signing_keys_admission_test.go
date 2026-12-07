@@ -149,6 +149,7 @@ func TestSignImage_AdmittedThroughTheKeyPolicy(t *testing.T) {
 			ctx := withSigningKeys(t, svc, corimSignPermission, "attestation_signing_keys:bind")
 			svc.SetCA(newCodeSigningCA(t))
 			(&memoryRegistry{}).install(svc)
+			svc.SetTransparencyLog(&recordingImageLog{})
 			tc.prepare(t, svc, ctx)
 			_, err := svc.SignImage(ctx, signImageRequest())
 			tc.refused(t, err)
@@ -174,6 +175,7 @@ func TestSignImage_ChargesBothSignaturesToTheUsageLimit(t *testing.T) {
 			ctx := withSigningKeys(t, svc, corimSignPermission, "attestation_signing_keys:bind")
 			svc.SetCA(newCodeSigningCA(t))
 			(&memoryRegistry{}).install(svc)
+			svc.SetTransparencyLog(&recordingImageLog{})
 			generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 			_, err := svc.SetKeyPolicy(identityCtx("tenant-a"), &transport.SetKeyPolicyRequest{
 				Backend: "software", KeyID: appraisal.ReleaseSigningKeyID,
