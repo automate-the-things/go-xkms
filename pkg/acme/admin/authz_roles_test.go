@@ -58,62 +58,29 @@ func (g *grantTableRBAC) ListOwnPermissions(ctx context.Context) ([]db.Permissio
 	return g.ListPermissions(ctx, nil)
 }
 
-func TestPermissionGate_AdminRoleCannotCreateOrUpdateRoles(t *testing.T) {
+// TestPermissionGate_AdminRoleCreatesAndUpdatesRolesPerQrdb: the gate adds no
+// rule of its own to go-qrdb's answer. An identity holding only the built-in
+// admin role (by name or by tenant role ID) creates and updates roles when
+// go-qrdb grants them, and is refused when go-qrdb refuses.
+func TestPermissionGate_AdminRoleCreatesAndUpdatesRolesPerQrdb(t *testing.T) {
 	adminRoleID := qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)
-	rbac := &grantTableRBAC{grants: map[string][]string{
-		qrdbsdk.RoleNameAdmin: {"roles:create", "roles:update", "roles:delete"},
-		qrdbsdk.RoleNameSO:    {"roles:create", "roles:update"},
-		"role-editor":         {"roles:update"},
+	granting := NewPermissionGate(auth.NewAuthorizer(&grantTableRBAC{grants: map[string][]string{
+		qrdbsdk.RoleNameAdmin: {"roles:create", "roles:update"},
 		adminRoleID:           {"roles:create", "roles:update"},
-	}}
-	gate := NewPermissionGate(auth.NewAuthorizer(rbac), discardLogger())
+	}}), discardLogger())
+	denying := NewPermissionGate(auth.NewAuthorizer(&grantTableRBAC{grants: map[string][]string{
+		qrdbsdk.RoleNameAdmin: {"roles:delete"},
+		adminRoleID:           {"roles:delete"},
+	}}), discardLogger())
+	require.True(t, granting.Enforcing())
 
-	cases := []struct {
-		name    string
-		roles   []string
-		action  string
-		allowed bool
-	}{
-		{"admin create", []string{qrdbsdk.RoleNameAdmin}, auth.ActionCreate, false},
-		{"admin update", []string{qrdbsdk.RoleNameAdmin}, auth.ActionUpdate, false},
-		{"admin delete keeps its grant", []string{qrdbsdk.RoleNameAdmin}, auth.ActionDelete, true},
-		{"so create", []string{qrdbsdk.RoleNameSO}, auth.ActionCreate, true},
-		{"admin and so create", []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO}, auth.ActionCreate, true},
-		{"admin and editor update", []string{qrdbsdk.RoleNameAdmin, "role-editor"}, auth.ActionUpdate, true},
-		{"admin and editor create", []string{qrdbsdk.RoleNameAdmin, "role-editor"}, auth.ActionCreate, false},
-		{"admin by id create", []string{adminRoleID}, auth.ActionCreate, false},
-		{"admin by id and editor update", []string{adminRoleID, "role-editor"}, auth.ActionUpdate, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: tc.roles,
-			})
-			err := gate.Authorize(ctx, auth.ResourceRoles, tc.action)
-			if tc.allowed {
-				assert.NoError(t, err)
-			} else {
-				assert.Error(t, err)
-			}
-		})
-	}
-}
-
-// TestPermissionGate_AdminRoleExclusionOffWhenRBACDisabled: with the
-// authorizer disabled every authenticated request is allowed, so an identity
-// holding only Admin (by name or by tenant role ID) may create and update
-// roles exactly like one holding no roles.
-func TestPermissionGate_AdminRoleExclusionOffWhenRBACDisabled(t *testing.T) {
-	gate := NewPermissionGate(auth.NewAuthorizer(nil), discardLogger())
-	require.False(t, gate.Enforcing())
-
-	adminRoleID := qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)
-	for _, roles := range [][]string{nil, {qrdbsdk.RoleNameAdmin}, {adminRoleID}} {
+	for _, role := range []string{qrdbsdk.RoleNameAdmin, adminRoleID} {
 		for _, action := range []string{auth.ActionCreate, auth.ActionUpdate} {
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: roles,
+				Subject: "tester", TenantID: "t1", Roles: []string{role},
 			})
-			assert.NoError(t, gate.Authorize(ctx, auth.ResourceRoles, action), "roles %v %s", roles, action)
+			assert.NoError(t, granting.Authorize(ctx, auth.ResourceRoles, action), "granted %s %s", role, action)
+			assert.Error(t, denying.Authorize(ctx, auth.ResourceRoles, action), "denied %s %s", role, action)
 		}
 	}
 }
