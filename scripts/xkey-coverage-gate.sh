@@ -57,7 +57,7 @@ fi
 if [ $((10#$whole * 10 + 10#$frac)) -lt $((threshold * 10)) ]; then
 	echo "xkey coverage ${total}% is below the threshold ${threshold}% (xkey/Makefile COVERAGE_THRESHOLD)" >&2
 	echo "Least covered functions:" >&2
-	head -n -1 "$funcs" | sort -t$'\t' -k3 -g | head -n 10 >&2 || true
+	head -n -1 "$funcs" | sort -k3,3 -g | head -n 10 >&2 || true
 	exit 1
 fi
 echo "xkey coverage ${total}% meets the threshold ${threshold}%"
