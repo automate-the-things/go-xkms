@@ -975,18 +975,33 @@ func runTrustUninstallXKMSd(cmd *cobra.Command, fingerprint string) error {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
 	}
-	installed, err := osCertStore.IsInstalled(osTrustLabel(fingerprint))
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
-	}
-	if !installed {
-		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s is not installed in the OS trust store", fingerprint)}
-	}
-	if err := osCertStore.Remove(osTrustLabel(fingerprint)); err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	if err := removeInstalledRoot(osCertStore, fingerprint); err != nil {
+		return err
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Certificate %s removed from OS trust store\n", fingerprint)
+	return nil
+}
+
+// removeInstalledRoot removes the OS store entry of fingerprint. The entry's
+// label carries only the first 16 hex digits, so the installed certificate
+// is read and all 64 digits compared first: a fingerprint that shares the
+// label but names another certificate is refused and the entry stays.
+func removeInstalledRoot(osCertStore truststore.OSCertStore, fingerprint string) error {
+	label := osTrustLabel(fingerprint)
+	cert, err := osCertStore.InstalledCertificate(label)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	}
+	if cert == nil {
+		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s is not installed in the OS trust store", fingerprint)}
+	}
+	if got := truststore.Fingerprint(cert); got != fingerprint {
+		return &DetailError{Err: ErrTrustUninstallFailed, Detail: fmt.Sprintf(": OS trust store entry %s holds certificate %s, not %s", label, got, fingerprint)}
+	}
+	if err := osCertStore.Remove(label); err != nil {
+		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	}
 	return nil
 }
 
@@ -1126,10 +1141,8 @@ func runTrustUninstall(cmd *cobra.Command, args []string) (err error) {
 		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
 	}
 
-	label := osTrustLabel(fingerprint)
-
-	if err := osCertStore.Remove(label); err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+	if err := removeInstalledRoot(osCertStore, fingerprint); err != nil {
+		return err
 	}
 
 	// Update the installation status in the trust store metadata.

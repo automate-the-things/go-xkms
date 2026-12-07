@@ -502,6 +502,36 @@ func TestLinuxCertStore_IsInstalled_InvalidLabel(t *testing.T) {
 	}
 }
 
+func TestLinuxCertStore_InstalledCertificate(t *testing.T) {
+	certDir := t.TempDir()
+	store := NewLinuxCertStoreWithDir(certDir, ".crt", "echo", []string{"done"})
+	cert := generateTestCert(t, "InstalledCertificate Test CA")
+	if err := store.Install(cert, "read-me"); err != nil {
+		t.Fatalf("Install() returned unexpected error: %v", err)
+	}
+
+	got, err := store.InstalledCertificate("read-me")
+	if err != nil {
+		t.Fatalf("InstalledCertificate() returned unexpected error: %v", err)
+	}
+	if got == nil || Fingerprint(got) != Fingerprint(cert) {
+		t.Fatal("InstalledCertificate() did not return the installed certificate")
+	}
+
+	if got, err := store.InstalledCertificate("absent"); err != nil || got != nil {
+		t.Errorf("InstalledCertificate(absent) = %v, %v; want nil, nil", got, err)
+	}
+	if _, err := store.InstalledCertificate("bad/label"); !errors.Is(err, ErrInvalidLabel) {
+		t.Errorf("InstalledCertificate(bad/label) error = %v, want ErrInvalidLabel", err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "garbage.crt"), []byte("not pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstalledCertificate("garbage"); !errors.Is(err, ErrStorageRead) {
+		t.Errorf("InstalledCertificate(garbage) error = %v, want ErrStorageRead", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // RefreshSystemStore tests
 // ---------------------------------------------------------------------------
