@@ -18,6 +18,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"strings"
 	"testing"
 
@@ -167,6 +168,29 @@ func TestSSHGRPC_CrossOwnerReadsAnswerAsMissing(t *testing.T) {
 			requireGRPCSSHOwnersIntact(t, seededClient)
 		})
 	}
+}
+
+// TestSSHGRPC_OwnerlessAuthorizedGetRefused: an authorized-key lookup by
+// name needs an explicit owner. An ownerless Get is refused before any
+// partition is read, for the entry's own tenant admin, another tenant and
+// the platform (to which an empty owner would otherwise resolve) alike, and
+// returns no entry.
+func TestSSHGRPC_OwnerlessAuthorizedGetRefused(t *testing.T) {
+	svc, client := newGRPCSSHTenancyService(t)
+	seedGRPCSSHOwners(t, svc)
+
+	for label, id := range map[string]*auth.Identity{"entry tenant admin": grpcSSHAdminB, "other tenant": grpcSSHAliceA, "platform": grpcSSHPlatform} {
+		t.Run(label, func(t *testing.T) {
+			entry, err := client.AuthorizedKeys().Get(grpcSSHAs(id), "tenant", "", "b-entry")
+			require.Error(t, err, "an ownerless authorized-key Get was answered")
+			assert.Nil(t, entry, "an ownerless authorized-key Get read an entry")
+			var refusal *tenancy.OwnerBindingError
+			require.True(t, errors.As(err, &refusal), "an ownerless Get must answer the owner-binding refusal, got %v", err)
+			var invalid *sdkssh.InvalidRequestError
+			assert.True(t, errors.As(refusal.Cause, &invalid), "the refusal names the missing owner, got cause %v", refusal.Cause)
+		})
+	}
+	requireGRPCSSHOwnersIntact(t, client)
 }
 
 // TestSSHGRPC_CrossOwnerListsHideForeignAssets proves no listing returns an
