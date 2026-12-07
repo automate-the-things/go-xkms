@@ -841,6 +841,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// The material is only wrapped under the gate; the destination key is
 	// created once the use's audit event is written, so a use that cannot
 	// be audited leaves no copy behind.
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	var (
 		copyAttrs   *types.KeyAttributes
 		copyWrapped *backend.WrappedKeyMaterial
@@ -866,11 +871,6 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err != nil {
 		return nil, err
 	}
-	done, err := s.reserveKey(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
 	if err := dstImporter.ImportKey(ctx, copyAttrs, copyWrapped); err != nil {
 		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
