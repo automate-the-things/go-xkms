@@ -190,7 +190,7 @@ func generateAppKey(t *testing.T, f *releasesigningtest.Fixture) crypto.PublicKe
 	// tenant's key.
 	resp, err := f.Service.GenerateKey(releasesigningtest.Context(releasesigningtest.Tenant), &transport.GenerateKeyRequest{
 		KeyID: signingKeyAppKey, Backend: "software", KeyType: "signing",
-		Algorithm: "ecdsa", Curve: "P-256", TenantID: releasesigningtest.Tenant,
+		Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
