@@ -68,9 +68,8 @@ const (
 // DeleteKeyPolicy, GetKeyRotationPolicy, DeleteKeyRotationPolicy and
 // ClearKeySafety take nothing more.
 type KeyManagementRequest struct {
-	Backend  string `json:"backend"`
-	KeyID    string `json:"key_id"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Backend string `json:"backend"`
+	KeyID   string `json:"key_id"`
 }
 
 // KeyManagementResponse confirms a change to one key at Timestamp (Unix
@@ -84,10 +83,9 @@ type KeyManagementResponse struct {
 // GetPublicKeyRequest asks for the public key of an asymmetric key. Version
 // 0 is the current version.
 type GetPublicKeyRequest struct {
-	Backend  string `json:"backend"`
-	KeyID    string `json:"key_id"`
-	Version  uint64 `json:"version,omitempty"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Backend string `json:"backend"`
+	KeyID   string `json:"key_id"`
+	Version uint64 `json:"version,omitempty"`
 }
 
 // GetPublicKeyResponse carries the PKIX, DER-encoded public key.
@@ -101,10 +99,9 @@ type GetPublicKeyResponse struct {
 
 // RevokeKeyRequest revokes a key for good.
 type RevokeKeyRequest struct {
-	Backend  string `json:"backend"`
-	KeyID    string `json:"key_id"`
-	Reason   string `json:"reason,omitempty"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Backend string `json:"backend"`
+	KeyID   string `json:"key_id"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // RevokeKeyResponse reports the revoked key's status.
@@ -117,11 +114,10 @@ type RevokeKeyResponse struct {
 // UpdateKeyStatusRequest enables or disables a key (Version 0) or one of
 // its versions.
 type UpdateKeyStatusRequest struct {
-	Backend  string    `json:"backend"`
-	KeyID    string    `json:"key_id"`
-	Version  uint64    `json:"version,omitempty"`
-	Status   KeyStatus `json:"status"`
-	TenantID string    `json:"tenant_id,omitempty"`
+	Backend string    `json:"backend"`
+	KeyID   string    `json:"key_id"`
+	Version uint64    `json:"version,omitempty"`
+	Status  KeyStatus `json:"status"`
 }
 
 // UpdateKeyStatusResponse reports the status set.
@@ -138,7 +134,6 @@ type ScheduleKeyDeletionRequest struct {
 	Backend       string `json:"backend"`
 	KeyID         string `json:"key_id"`
 	WindowSeconds int64  `json:"window_seconds,omitempty"`
-	TenantID      string `json:"tenant_id,omitempty"`
 }
 
 // KeyDeletionResponse reports a key's status and its deletion date (Unix
@@ -187,7 +182,6 @@ type UpdateKeyMetadataRequest struct {
 	Description string            `json:"description,omitempty"`
 	Tags        map[string]string `json:"tags,omitempty"`
 	RemoveTags  []string          `json:"remove_tags,omitempty"`
-	TenantID    string            `json:"tenant_id,omitempty"`
 }
 
 // KeyPolicy is a key's access policy. It narrows what RBAC grants and never
@@ -207,10 +201,9 @@ type KeyPolicy struct {
 
 // SetKeyPolicyRequest sets a key's access policy.
 type SetKeyPolicyRequest struct {
-	Backend  string     `json:"backend"`
-	KeyID    string     `json:"key_id"`
-	Policy   *KeyPolicy `json:"policy"`
-	TenantID string     `json:"tenant_id,omitempty"`
+	Backend string     `json:"backend"`
+	KeyID   string     `json:"key_id"`
+	Policy  *KeyPolicy `json:"policy"`
 }
 
 // SetKeyPolicyResponse reports the version of the policy stored.
@@ -238,10 +231,9 @@ type RotationPolicy struct {
 
 // SetKeyRotationPolicyRequest sets a key's rotation policy.
 type SetKeyRotationPolicyRequest struct {
-	Backend  string          `json:"backend"`
-	KeyID    string          `json:"key_id"`
-	Policy   *RotationPolicy `json:"policy"`
-	TenantID string          `json:"tenant_id,omitempty"`
+	Backend string          `json:"backend"`
+	KeyID   string          `json:"key_id"`
+	Policy  *RotationPolicy `json:"policy"`
 }
 
 // KeyRotationPolicyResponse carries a key's rotation policy; Policy is nil
@@ -256,8 +248,7 @@ type KeyRotationPolicyResponse struct {
 // BackendRequest names a backend; empty is the default backend.
 // GetSupportedAlgorithms, BackendStatus and BackendTest take it.
 type BackendRequest struct {
-	Backend  string `json:"backend"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Backend string `json:"backend"`
 }
 
 // GetSupportedAlgorithmsResponse lists the algorithms a backend supports.
@@ -295,7 +286,6 @@ type SetKeySafetyRequest struct {
 	MaxOperations  uint64 `json:"max_operations,omitempty"`
 	MaxBytes       uint64 `json:"max_bytes,omitempty"`
 	WarningPercent int32  `json:"warning_percent,omitempty"`
-	TenantID       string `json:"tenant_id,omitempty"`
 }
 
 // SafetyWarning is the usage of one key with usage limits.
@@ -313,7 +303,6 @@ type SafetyWarning struct {
 // SafetyCheckRequest asks for the keys of the caller's tenant at or past
 // their warning threshold.
 type SafetyCheckRequest struct {
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // SafetyCheckResponse lists the keys at or past their warning threshold.
@@ -326,8 +315,7 @@ type SafetyCheckResponse struct {
 // with usage limits. Format is "", "json", "table" or "prometheus"; it names
 // how a client renders the report, which the service returns structured.
 type SafetyReportRequest struct {
-	Format   string `json:"format,omitempty"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Format string `json:"format,omitempty"`
 }
 
 // SafetyReportResponse is the usage of every key with usage limits.

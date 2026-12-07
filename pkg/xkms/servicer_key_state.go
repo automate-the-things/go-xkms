@@ -31,14 +31,14 @@ import (
 // versions stay until PurgeDueKeys runs after the deletion date, and every
 // operation with the key is refused meanwhile.
 func (s *XKMSService) ScheduleKeyDeletionFor(ctx context.Context, backendName, keyID string, window time.Duration) (*keypolicy.Record, error) {
-	return s.scheduleKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID, window)
+	return s.scheduleKeyDeletionIn(ctx, backendName, keyID, window)
 }
 
-func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, tenantID, keyID string, window time.Duration) (*keypolicy.Record, error) {
+func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, keyID string, window time.Duration) (*keypolicy.Record, error) {
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
-	k, err := s.resolveKeyIn(ctx, "ScheduleKeyDeletion", backendName, tenantID, keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -50,10 +50,10 @@ func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, te
 // CancelKeyDeletionFor returns a key pending deletion in the caller's tenant to
 // the state it had before the deletion was scheduled.
 func (s *XKMSService) CancelKeyDeletionFor(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
-	return s.cancelKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	return s.cancelKeyDeletionIn(ctx, backendName, keyID)
 }
 
-func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tenantID, keyID string) (*keypolicy.Record, error) {
+func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
 	if keyID == "" {
 		return nil, ErrInvalidKeyID
 	}
@@ -61,7 +61,7 @@ func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tena
 	if err != nil {
 		return nil, err
 	}
-	k, err := s.resolveKeyIn(ctx, "CancelKeyDeletion", backendName, tenantID, keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.Sc
 	if req.WindowSeconds < 0 {
 		return nil, &InvalidKeyPolicyError{Field: "window_seconds", Reason: "negative"}
 	}
-	rec, err := s.scheduleKeyDeletionIn(ctx, req.Backend, req.TenantID, req.KeyID, time.Duration(req.WindowSeconds)*time.Second)
+	rec, err := s.scheduleKeyDeletionIn(ctx, req.Backend, req.KeyID, time.Duration(req.WindowSeconds)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *XKMSService) CancelKeyDeletion(ctx context.Context, req *transport.KeyM
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil cancel key deletion request"}
 	}
-	rec, err := s.cancelKeyDeletionIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	rec, err := s.cancelKeyDeletionIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}

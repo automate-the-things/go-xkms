@@ -31,13 +31,13 @@ import (
 // keyRequest returns the key-scoped request of keyID in backend, scoped to
 // the caller's tenant.
 func keyRequest(ctx context.Context, backend, keyID string) *transport.KeyManagementRequest {
-	return &transport.KeyManagementRequest{Backend: backend, KeyID: keyID, TenantID: callerTenantID(ctx)}
+	return &transport.KeyManagementRequest{Backend: backend, KeyID: keyID}
 }
 
 // backendRequest returns the request of backend, scoped to the caller's
 // tenant.
 func backendRequest(ctx context.Context, backend string) *transport.BackendRequest {
-	return &transport.BackendRequest{Backend: backend, TenantID: callerTenantID(ctx)}
+	return &transport.BackendRequest{Backend: backend}
 }
 
 // GetPublicKey implements KeystoreService.GetPublicKey.
@@ -45,7 +45,7 @@ func (s *Service) GetPublicKey(ctx context.Context, req *pb.GetPublicKeyRequest)
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
-	in := &transport.GetPublicKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Version: req.GetVersion(), TenantID: callerTenantID(ctx)}
+	in := &transport.GetPublicKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Version: req.GetVersion()}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.GetPublicKeyResponse, error) {
 		resp, err := x.GetPublicKey(ctx, in)
 		if err != nil {
@@ -66,7 +66,7 @@ func (s *Service) RevokeKey(ctx context.Context, req *pb.RevokeKeyRequest) (*pb.
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
-	in := &transport.RevokeKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Reason: req.GetReason(), TenantID: callerTenantID(ctx)}
+	in := &transport.RevokeKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Reason: req.GetReason()}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RevokeKeyResponse, error) {
 		resp, err := x.RevokeKey(ctx, in)
 		if err != nil {
@@ -82,11 +82,10 @@ func (s *Service) UpdateKeyStatus(ctx context.Context, req *pb.UpdateKeyStatusRe
 		return nil, err
 	}
 	in := &transport.UpdateKeyStatusRequest{
-		Backend:  req.GetBackend(),
-		KeyID:    req.GetKeyId(),
-		Version:  req.GetVersion(),
-		Status:   pbconv.KeyStatusFromProto(req.GetStatus()),
-		TenantID: callerTenantID(ctx),
+		Backend: req.GetBackend(),
+		KeyID:   req.GetKeyId(),
+		Version: req.GetVersion(),
+		Status:  pbconv.KeyStatusFromProto(req.GetStatus()),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.UpdateKeyStatusResponse, error) {
 		resp, err := x.UpdateKeyStatus(ctx, in)
@@ -111,7 +110,6 @@ func (s *Service) ScheduleKeyDeletion(ctx context.Context, req *pb.ScheduleKeyDe
 		Backend:       req.GetBackend(),
 		KeyID:         req.GetKeyId(),
 		WindowSeconds: req.GetWindowSeconds(),
-		TenantID:      callerTenantID(ctx),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.KeyDeletionResponse, error) {
 		resp, err := x.ScheduleKeyDeletion(ctx, in)
@@ -129,9 +127,8 @@ func (s *Service) CancelKeyDeletion(ctx context.Context, req *pb.CancelKeyDeleti
 		return nil, err
 	}
 	in := &transport.KeyManagementRequest{
-		Backend:  req.GetBackend(),
-		KeyID:    req.GetKeyId(),
-		TenantID: callerTenantID(ctx),
+		Backend: req.GetBackend(),
+		KeyID:   req.GetKeyId(),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.KeyDeletionResponse, error) {
 		resp, err := x.CancelKeyDeletion(ctx, in)
@@ -173,7 +170,6 @@ func (s *Service) UpdateKeyMetadata(ctx context.Context, req *pb.UpdateKeyMetada
 		return nil, err
 	}
 	in := pbconv.UpdateKeyMetadataRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.UpdateKeyMetadataResponse, error) {
 		resp, err := x.UpdateKeyMetadata(ctx, in)
 		if err != nil {
@@ -189,10 +185,9 @@ func (s *Service) SetKeyPolicy(ctx context.Context, req *pb.SetKeyPolicyRequest)
 		return nil, err
 	}
 	in := &transport.SetKeyPolicyRequest{
-		Backend:  req.GetBackend(),
-		KeyID:    req.GetKeyId(),
-		Policy:   pbconv.KeyPolicyFromProto(req.GetPolicy()),
-		TenantID: callerTenantID(ctx),
+		Backend: req.GetBackend(),
+		KeyID:   req.GetKeyId(),
+		Policy:  pbconv.KeyPolicyFromProto(req.GetPolicy()),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SetKeyPolicyResponse, error) {
 		resp, err := x.SetKeyPolicy(ctx, in)
@@ -240,10 +235,9 @@ func (s *Service) SetKeyRotationPolicy(ctx context.Context, req *pb.SetKeyRotati
 		return nil, err
 	}
 	in := &transport.SetKeyRotationPolicyRequest{
-		Backend:  req.GetBackend(),
-		KeyID:    req.GetKeyId(),
-		Policy:   pbconv.RotationPolicyFromProto(req.GetPolicy()),
-		TenantID: callerTenantID(ctx),
+		Backend: req.GetBackend(),
+		KeyID:   req.GetKeyId(),
+		Policy:  pbconv.RotationPolicyFromProto(req.GetPolicy()),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SetKeyRotationPolicyResponse, error) {
 		resp, err := x.SetKeyRotationPolicy(ctx, in)
@@ -345,7 +339,6 @@ func (s *Service) SetKeySafety(ctx context.Context, req *pb.SetKeySafetyRequest)
 		MaxOperations:  req.GetMaxOperations(),
 		MaxBytes:       req.GetMaxBytes(),
 		WarningPercent: req.GetWarningPercent(),
-		TenantID:       callerTenantID(ctx),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SetKeySafetyResponse, error) {
 		resp, err := x.SetKeySafety(ctx, in)
@@ -376,7 +369,7 @@ func (s *Service) SafetyCheck(ctx context.Context, _ *pb.SafetyCheckRequest) (*p
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
 		return nil, err
 	}
-	in := &transport.SafetyCheckRequest{TenantID: callerTenantID(ctx)}
+	in := &transport.SafetyCheckRequest{}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SafetyCheckResponse, error) {
 		resp, err := x.SafetyCheck(ctx, in)
 		if err != nil {
@@ -391,7 +384,7 @@ func (s *Service) SafetyReport(ctx context.Context, req *pb.SafetyReportRequest)
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
 		return nil, err
 	}
-	in := &transport.SafetyReportRequest{Format: req.GetFormat(), TenantID: callerTenantID(ctx)}
+	in := &transport.SafetyReportRequest{Format: req.GetFormat()}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SafetyReportResponse, error) {
 		resp, err := x.SafetyReport(ctx, in)
 		if err != nil {

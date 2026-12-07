@@ -43,9 +43,8 @@ func (h *HandlerContext) keyManagementRequest(w http.ResponseWriter, r *http.Req
 		return nil, false
 	}
 	return &transport.KeyManagementRequest{
-		Backend:  backendFromRequest(r, ""),
-		KeyID:    keyID,
-		TenantID: callerTenantID(r.Context()),
+		Backend: backendFromRequest(r, ""),
+		KeyID:   keyID,
 	}, true
 }
 
@@ -55,8 +54,7 @@ func (h *HandlerContext) backendRequest(w http.ResponseWriter, r *http.Request) 
 		return nil, false
 	}
 	return &transport.BackendRequest{
-		Backend:  backendFromRequest(r, ""),
-		TenantID: callerTenantID(r.Context()),
+		Backend: backendFromRequest(r, ""),
 	}, true
 }
 
@@ -67,9 +65,8 @@ func (h *HandlerContext) GetPublicKeyHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	req := transport.GetPublicKeyRequest{
-		Backend:  backendFromRequest(r, ""),
-		KeyID:    keyID,
-		TenantID: callerTenantID(r.Context()),
+		Backend: backendFromRequest(r, ""),
+		KeyID:   keyID,
 	}
 	if v := r.URL.Query().Get("version"); v != "" {
 		version, err := strconv.ParseUint(v, 10, 64)
@@ -95,7 +92,6 @@ func (h *HandlerContext) RevokeKeyHandler(w http.ResponseWriter, r *http.Request
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.RevokeKey(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -112,7 +108,6 @@ func (h *HandlerContext) UpdateKeyStatusHandler(w http.ResponseWriter, r *http.R
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.UpdateKeyStatus(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -129,7 +124,6 @@ func (h *HandlerContext) ScheduleKeyDeletionHandler(w http.ResponseWriter, r *ht
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.ScheduleKeyDeletion(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -166,7 +160,6 @@ func (h *HandlerContext) UpdateKeyMetadataHandler(w http.ResponseWriter, r *http
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.UpdateKeyMetadata(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -183,7 +176,6 @@ func (h *HandlerContext) SetKeyPolicyHandler(w http.ResponseWriter, r *http.Requ
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.SetKeyPolicy(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -220,7 +212,6 @@ func (h *HandlerContext) SetKeyRotationPolicyHandler(w http.ResponseWriter, r *h
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.SetKeyRotationPolicy(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -273,7 +264,6 @@ func (h *HandlerContext) BackendTestHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.BackendTest(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -290,7 +280,6 @@ func (h *HandlerContext) SetKeySafetyHandler(w http.ResponseWriter, r *http.Requ
 	}
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
-	req.TenantID = callerTenantID(r.Context())
 	resp, err := h.xkmsService.SetKeySafety(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -310,7 +299,7 @@ func (h *HandlerContext) SafetyCheckHandler(w http.ResponseWriter, r *http.Reque
 	if !h.keyManagementReady(w) {
 		return
 	}
-	req := transport.SafetyCheckRequest{TenantID: callerTenantID(r.Context())}
+	req := transport.SafetyCheckRequest{}
 	resp, err := h.xkmsService.SafetyCheck(r.Context(), &req)
 	respondKeyOp(w, resp, err)
 }
@@ -321,8 +310,7 @@ func (h *HandlerContext) SafetyReportHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	req := transport.SafetyReportRequest{
-		Format:   r.URL.Query().Get("format"),
-		TenantID: callerTenantID(r.Context()),
+		Format: r.URL.Query().Get("format"),
 	}
 	resp, err := h.xkmsService.SafetyReport(r.Context(), &req)
 	respondKeyOp(w, resp, err)
