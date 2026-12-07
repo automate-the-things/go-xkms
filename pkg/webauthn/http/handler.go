@@ -43,6 +43,10 @@ func (h *Handler) WithTenants(router *webauthn.TenantRouter) *Handler {
 	return h
 }
 
+// Tenants returns the tenant router WithTenants installed, nil when login
+// is not tenant-aware.
+func (h *Handler) Tenants() *webauthn.TenantRouter { return h.tenants }
+
 // loginService returns the relying party a login request reaches.
 func (h *Handler) loginService(r *http.Request, tenantID string) (*webauthn.Service, error) {
 	if tenantID == "" {
