@@ -118,7 +118,7 @@ func newCatchAllMCPServer(t *testing.T) (string, func()) {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
 			d, _ := json.Marshal(transport.RotateScopeKeysResponse{
-				TenantID: params.TenantID, Rotated: 1,
+				TenantID: "acme", Rotated: 1,
 				Results: []transport.KeyRotationResult{{Backend: "software", KeyID: "signer", KeyVersion: 3}},
 			})
 			return jsonrpcResponse{Result: d}

@@ -132,14 +132,14 @@ func TestRotateKey_ReportsKeyType(t *testing.T) {
 	storeExportableRSAKey(t, svc, "acme", "acme-key")
 
 	resp, err := svc.RotateKey(identityCtx("acme"), &transport.RotateKeyRequest{
-		Backend: "software", KeyID: "acme-key", TenantID: "acme",
+		Backend: "software", KeyID: "acme-key",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "ENCRYPTION", resp.KeyType)
 	assert.True(t, strings.Contains(resp.PublicKeyPEM, "BEGIN PUBLIC KEY"))
 
 	_, err = svc.RotateKey(identityCtx("globex"), &transport.RotateKeyRequest{
-		Backend: "software", KeyID: "acme-key", TenantID: "globex",
+		Backend: "software", KeyID: "acme-key",
 	})
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 }

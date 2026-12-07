@@ -72,10 +72,10 @@ func TestModule_HostStores_KeyUseAuditReachesHostSink(t *testing.T) {
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err)
-	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data")})
 	require.NoError(t, err)
 
 	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
@@ -106,7 +106,7 @@ func TestModule_MCPFirstKeyUseReachesHostSink(t *testing.T) {
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err)
 
@@ -136,10 +136,10 @@ func TestModule_HostStores_KeyUseAuditFailureReachesCaller(t *testing.T) {
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err)
-	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data")})
 	require.Error(t, err, "a sink failure reaches the caller")
 	require.Nil(t, resp, "no signature without an audit record")
 }
@@ -159,7 +159,7 @@ func TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err)
 
@@ -173,7 +173,7 @@ func TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T
 	require.Nil(t, st.KeyPolicies)
 	require.Nil(t, st.KeyUseAudit, "no key-use sink without the policy store")
 
-	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data")})
 	require.ErrorIs(t, err, xkms.ErrKeyUseAuditNotConfigured, "key use stays unavailable")
 	require.Nil(t, resp)
 

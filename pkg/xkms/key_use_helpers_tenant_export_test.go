@@ -29,7 +29,7 @@ func genSecret(t *testing.T, svc *XKMSService, tenant, keyID string, exportable 
 	t.Helper()
 	_, err := svc.GenerateKey(ctxFor(tenant), &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: keyID, KeyType: "secret", Algorithm: "aes-256-gcm",
-		Exportable: exportable, TenantID: tenant,
+		Exportable: exportable,
 	})
 	require.NoError(t, err)
 }
