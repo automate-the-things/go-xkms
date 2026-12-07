@@ -329,6 +329,11 @@ func (s *Service) BeginAddCredential(ctx context.Context, acct SessionAccount) (
 	if len(acct.UserID) == 0 || acct.Email == "" {
 		return nil, "", ErrSessionAccountMismatch
 	}
+	// The handle is tenant-local: a session of another tenant names a
+	// different account even when its id and email coincide here.
+	if rp := s.TenantID(); rp != "" && acct.TenantID != "" && acct.TenantID != rp {
+		return nil, "", ErrSessionAccountMismatch
+	}
 
 	user, err := s.users.GetByID(ctx, acct.UserID)
 	if err != nil {

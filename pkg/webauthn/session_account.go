@@ -28,6 +28,11 @@ type SessionAccount struct {
 
 	// Email is the account's email login key.
 	Email string
+
+	// TenantID is the tenant of the authenticated identity. A bearer
+	// account id is tenant-local, so a relying party scoped to another
+	// tenant must refuse the session.
+	TenantID string
 }
 
 // SessionAccountFromIdentity maps an authenticated identity onto the WebAuthn
@@ -51,11 +56,11 @@ func SessionAccountFromIdentity(id *auth.Identity) (SessionAccount, error) {
 	if id.UserID != 0 {
 		handle := make([]byte, 8)
 		binary.BigEndian.PutUint64(handle, id.UserID)
-		return SessionAccount{UserID: handle, Email: email}, nil
+		return SessionAccount{UserID: handle, Email: email, TenantID: id.TenantID}, nil
 	}
 	handle, err := base64.RawURLEncoding.DecodeString(id.Subject)
 	if err != nil || len(handle) == 0 {
 		return SessionAccount{}, ErrSessionAccountMismatch
 	}
-	return SessionAccount{UserID: handle, Email: email}, nil
+	return SessionAccount{UserID: handle, Email: email, TenantID: id.TenantID}, nil
 }
