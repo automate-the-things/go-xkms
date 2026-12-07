@@ -329,6 +329,23 @@ func TestKeyRotationPolicy_RefusesNegativeRetainVersions(t *testing.T) {
 	require.Equal(t, "retain_versions", invalid.Field)
 }
 
+func TestKeyRotationPolicy_RefusesAutoRotateIntervalBelowTheFloor(t *testing.T) {
+	svc := keyManagementService(t)
+	set := func(p *transport.RotationPolicy) error {
+		_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: "signer", Policy: p})
+		return err
+	}
+
+	var invalid *InvalidKeyPolicyError
+	require.ErrorAs(t, set(&transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 1}), &invalid,
+		"a one-second interval would create a backend key every tick")
+	require.Equal(t, "interval_seconds", invalid.Field)
+	require.ErrorAs(t, set(&transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 59}), &invalid)
+
+	require.NoError(t, set(&transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 60}), "the floor itself is accepted")
+	require.NoError(t, set(&transport.RotationPolicy{Enabled: true, IntervalSeconds: 1}), "a manual policy is never rotated by the tick")
+}
+
 func TestKeySafety_SetReportAndClear(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := ctxFor("")
