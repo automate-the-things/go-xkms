@@ -47,6 +47,7 @@ __export(index_exports, {
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError: () => VaultPasskeyPrfUnsupportedError,
@@ -147,6 +148,16 @@ var XkmsNetworkError = class extends Error {
     __publicField(this, "cause2");
     this.name = "XkmsNetworkError";
     this.cause2 = cause;
+  }
+};
+var UnsupportedSignatureAlgorithmError = class extends Error {
+  constructor(algorithm, format) {
+    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
+    __publicField(this, "algorithm");
+    __publicField(this, "format");
+    this.name = "UnsupportedSignatureAlgorithmError";
+    this.algorithm = algorithm;
+    this.format = format;
   }
 };
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
@@ -705,10 +716,10 @@ var KeyVersionsClient = class {
   disableAll(id, backend) {
     return this.http.request("POST", versionsPath(id, "/disable-all"), { query: { backend } });
   }
-  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, or of tenantId (system callers only). */
-  rotateAll(tenantId) {
+  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, taken from the caller's identity. */
+  rotateAll() {
     return this.http.request("POST", `${BASE5}/rotate-all`, {
-      body: tenantId ? { tenant_id: tenantId } : {}
+      body: {}
     });
   }
 };
@@ -1247,8 +1258,14 @@ var SshClient = class {
     return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope, owner, name, req) {
-    return this.http.request("POST", keyPath2(scope, owner, name, "/sign"), { body: req });
+  async sign(scope, owner, name, req) {
+    const res = await this.http.request("POST", keyPath2(scope, owner, name, "/sign"), {
+      body: req
+    });
+    if (req.algorithm && res.format !== req.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    }
+    return res;
   }
   // ------------------------------------------------------------------
   // Known hosts
@@ -1909,6 +1926,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   SshClient,
   TenantsClient,
   TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,

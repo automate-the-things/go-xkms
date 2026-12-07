@@ -131,19 +131,25 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 	return store, nil
 }
 
-// BuildAttestationAppraiser opens the appraisal store on daos and returns an
-// Appraiser whose repository signatures verify against keys.
-func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, keys appraisal.SigningKeySource) (*appraisal.Appraiser, error) {
+// BuildAttestationAppraiser builds the attestation Verifier's appraiser over
+// the appraisal.DatabaseName database daos serves. svc, the XKMSService it is
+// wired into (SetAttestationAppraiser), is its repository signing-key
+// source: without it every repository-signed CoRIM fails as a ConfigError.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService) (*appraisal.Appraiser, error) {
 	if daos == nil {
-		return nil, &NilDependencyError{Feature: FeatureAttestation, Dependency: "DAO factory"}
+		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
 	}
 	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: daos})
 	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestation, Err: err}
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	appraiser, err := appraisal.NewAppraiser(store, appraisal.WithSigningKeySource(keys))
+	var opts []appraisal.Option
+	if svc != nil {
+		opts = append(opts, appraisal.WithSigningKeySource(svc))
+	}
+	appraiser, err := appraisal.NewAppraiser(store, opts...)
 	if err != nil {
-		return nil, &FeatureBuildError{Feature: FeatureAttestation, Err: err}
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
 	return appraiser, nil
 }

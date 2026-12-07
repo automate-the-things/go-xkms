@@ -43,6 +43,11 @@ const draftIf = "!github.event.pull_request.draft"
 // never a draft (ci-template v1.26).
 const fullTierJobIf = "(" + fullTierIf + ") && " + draftIf
 
+// integrationPaths is the v1.76 clause (ci-template v1.76, item 412): a
+// ci:full pull request runs a full-tier job under the schedule guard only
+// when a changed file matches INTEGRATION_PATTERN.
+const integrationPaths = "needs.preflight.outputs.integration_paths != 'false'"
+
 // gateDraft is CI Gate's DRAFT env, which fails the gate on a draft rather
 // than let it pass on skipped jobs (ci-template v1.26).
 const gateDraft = "${{ github.event.pull_request.draft == true }}"
@@ -70,10 +75,58 @@ const guardedNightlyIf = "(" + nightlyIf + ") && " + verdictRun
 // request a changed file that matches LINT_GATES_PATTERN.
 const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.lint_gates != 'false'"
 
+// codeIf is the whole condition of a `code` job (v1.30; the #2261 split):
+// the guard's `run` and not a docs-only pull request, on which CI Gate
+// accepts its skip.
+const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true'"
+
+// diffIf is the whole condition of a `diff` job (ci-template v1.80, the
+// gitleaks job): it scans a pull request's diff, so it runs on pull_request
+// and merge_group only, never on a draft, under the guard.
+const diffIf = "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && " +
+	draftIf + " && " + verdictRun
+
+// mqSkip is the clause v1.80 appends to a guarded job's if:: a merge_group
+// run skips the job when a green pull_request run of the same tree proved it.
+// The key must be the job's own name.
+func mqSkip(name string) string {
+	return " && !contains(needs.preflight.outputs.mq_skip, '," + name + ",')"
+}
+
+// failureIssueJob is the ci-template v1.81 job that reports a failed
+// schedule run: a reusable-workflow caller of failureIssueWorkflow that
+// needs every job, CI Gate included, so it runs after the gate and cannot be
+// in the gate's needs or have a check line there.
+const failureIssueJob = "failure-issue"
+
+// failureIssueWorkflow is the workflow failureIssueJob calls (failure-issue.yml
+// v1, shipped with ci-template v1.81).
+const failureIssueWorkflow = "./.github/workflows/failure-issue.yml"
+
+// localWorkflowPrefix starts the `uses:` of a job that calls a reusable
+// workflow of this repository.
+const localWorkflowPrefix = "./.github/workflows/"
+
+// reportsAfterGate reports whether name is the ci-template v1.81
+// failure-issue job: named failureIssueJob, calling failureIssueWorkflow, and
+// needing the gate. Only that job is exempt from the gate's needs and check
+// lines; any other job, or a failure-issue job of another shape, is not.
+func reportsAfterGate(name string, j job) bool {
+	return name == failureIssueJob && j.Uses == failureIssueWorkflow && slices.Contains(j.Needs, gateJob)
+}
+
+// callsLocalWorkflow reports whether j is a reusable-workflow caller of a
+// workflow in this repository. GitHub refuses timeout-minutes (and runs-on)
+// on a `uses:` job (ci-template v1.81's failure-issue job is one); the bound
+// belongs to the called workflow's own jobs, which TestCIJobsAreBounded reads.
+func callsLocalWorkflow(j job) bool {
+	return strings.HasPrefix(j.Uses, localWorkflowPrefix)
+}
+
 // gateLine matches one `check <job> "${{ needs.<job>.result }}" <tier>` line
 // of CI Gate's script.
 var gateLine = regexp.MustCompile(
-	`^check\s+(\S+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}"\s+(\S+)$`)
+	`^check\s+(\S+)\s+"\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}"\s+(\S+)(?:\s+#.*)?$`)
 
 type workflow struct {
 	On struct {
@@ -89,6 +142,7 @@ type job struct {
 	If             string    `yaml:"if"`
 	Needs          needsList `yaml:"needs"`
 	TimeoutMinutes int       `yaml:"timeout-minutes"`
+	Uses           string    `yaml:"uses"`
 	Steps          []struct {
 		If  string            `yaml:"if"`
 		Env map[string]string `yaml:"env"`
@@ -164,8 +218,8 @@ func gateTiers(gate job) (map[string]string, []string) {
 				continue
 			}
 			name, ref, tier := m[1], m[2], m[3]
-			if tier != "pr" && tier != "scoped" && tier != "full" && tier != "nightly" {
-				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, scoped, full or nightly", name, tier))
+			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" {
+				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly or diff", name, tier))
 			}
 			if name != ref {
 				problems = append(problems, fmt.Sprintf("CI Gate line for %s reads needs.%s.result", name, ref))
@@ -206,7 +260,10 @@ func tierProblems(wf workflow) []string {
 
 	names := make([]string, 0, len(wf.Jobs))
 	for name := range wf.Jobs {
-		if name != gateJob {
+		// ci-template v1.81: the failure-issue job needs the gate, so it
+		// reports after it and is neither in its needs nor checked by it
+		// (checked below).
+		if name != gateJob && !reportsAfterGate(name, wf.Jobs[name]) {
 			names = append(names, name)
 		}
 	}
@@ -224,9 +281,20 @@ func tierProblems(wf workflow) []string {
 		}
 		cond := condition(j.If)
 		guarded := slices.Contains(j.Needs, scheduleGuardJob)
+		if guarded {
+			skip := mqSkip(name)
+			if cond == strings.TrimPrefix(skip, " && ") {
+				cond = "" // the if: is the merge queue skip alone (static-analysis)
+			}
+			cond = strings.TrimSuffix(cond, skip)
+		}
 		switch tier {
+		case "diff":
+			if !guarded || cond != diffIf {
+				problems = append(problems, fmt.Sprintf("%s is tagged diff but its if: is %q, want %q with %s in its needs", name, cond, diffIf, scheduleGuardJob))
+			}
 		case "full":
-			if cond != fullTierJobIf && (!guarded || cond != fullTierJobIf+" && "+verdictRun) {
+			if cond != fullTierJobIf && (!guarded || (cond != fullTierJobIf+" && "+verdictRun && cond != fullTierJobIf+" && "+verdictRun+" && "+integrationPaths)) {
 				problems = append(problems, fmt.Sprintf("%s is tagged full but its if: is %q, want %q", name, cond, fullTierJobIf))
 			}
 		case "nightly":
@@ -236,6 +304,15 @@ func tierProblems(wf workflow) []string {
 		case "scoped":
 			if !guarded || cond != scopedIf {
 				problems = append(problems, fmt.Sprintf("%s is tagged scoped but its if: is %q, want %q with %s in its needs", name, cond, scopedIf, scheduleGuardJob))
+			}
+		case "code":
+			if !guarded || cond != codeIf {
+				problems = append(problems, fmt.Sprintf("%s is tagged code but its if: is %q, want %q with %s in its needs", name, cond, codeIf, scheduleGuardJob))
+			}
+			for _, need := range j.Needs {
+				if t := tiers[need]; t == "full" || t == "nightly" {
+					problems = append(problems, fmt.Sprintf("code-tier %s needs %s-tier %s", name, t, need))
+				}
 			}
 		case "pr":
 			guardedPR := guarded && (cond == verdictRun || cond == draftIf+" && "+verdictRun)
@@ -248,7 +325,9 @@ func tierProblems(wf workflow) []string {
 				problems = append(problems, fmt.Sprintf("%s is tagged pr but its if: is %q, want %q or none", name, cond, draftIf))
 			}
 			for _, need := range j.Needs {
-				if t := tiers[need]; t == "full" || t == "nightly" {
+				// A code job skips on a docs-only PR, and a pr job that
+				// needs it would skip with it.
+				if t := tiers[need]; t == "full" || t == "nightly" || t == "code" {
 					problems = append(problems, fmt.Sprintf("pr-tier %s needs %s-tier %s", name, t, need))
 				}
 			}
@@ -256,13 +335,16 @@ func tierProblems(wf workflow) []string {
 	}
 
 	for name := range tiers {
-		if _, ok := wf.Jobs[name]; !ok || name == gateJob {
+		if j, ok := wf.Jobs[name]; !ok || name == gateJob || reportsAfterGate(name, j) {
 			problems = append(problems, fmt.Sprintf("CI Gate checks %s, which is not a gated job", name))
 		}
 	}
 	for _, need := range gate.Needs {
-		if _, ok := wf.Jobs[need]; !ok {
+		j, ok := wf.Jobs[need]
+		if !ok {
 			problems = append(problems, fmt.Sprintf("%s needs %s, which is not a job", gateJob, need))
+		} else if reportsAfterGate(need, j) {
+			problems = append(problems, fmt.Sprintf("%s needs %s, which needs it", gateJob, need))
 		}
 	}
 	return problems
@@ -285,9 +367,10 @@ var untimedJobs = map[string]bool{
 const releasabilityRef = "$RELEASABILITY_TEST"
 
 // boundProblems reports every job without a timeout-minutes, other than
-// untimedJobs, and every go test invocation without a -timeout (#1587): an
-// unbounded job or test binary hangs until the runner's implicit limit
-// instead of failing. A line naming releasabilityRef is read with the
+// untimedJobs and callers of a local reusable workflow (callsLocalWorkflow,
+// ci-template v1.81), and every go test invocation without a -timeout
+// (#1587): an unbounded job or test binary hangs until the runner's implicit
+// limit instead of failing. A line naming releasabilityRef is read with the
 // workflow's value in its place, and skipped when that value is empty.
 func boundProblems(wf workflow) []string {
 	releasability := wf.Env["RELEASABILITY_TEST"]
@@ -300,7 +383,7 @@ func boundProblems(wf workflow) []string {
 	var problems []string
 	for _, name := range names {
 		j := wf.Jobs[name]
-		if j.TimeoutMinutes <= 0 && !untimedJobs[name] {
+		if j.TimeoutMinutes <= 0 && !untimedJobs[name] && !callsLocalWorkflow(j) {
 			problems = append(problems, fmt.Sprintf("%s has no timeout-minutes", name))
 		}
 		for _, step := range j.Steps {
@@ -374,11 +457,15 @@ jobs:
     needs: [preflight]
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' }}
     timeout-minutes: 45
+  gitleaks:
+    needs: [preflight]
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
+    timeout-minutes: 10
   preflight:
     if: ${{ !github.event.pull_request.draft }}
   ci-gate:
     if: always()
-    needs: [lint, build, race, soak, lint-gates, preflight]
+    needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]
     timeout-minutes: 5
     steps:
       - env:
@@ -391,7 +478,14 @@ jobs:
           check race  "${{ needs.race.result }}" full
           check soak  "${{ needs.soak.result }}" nightly
           check lint-gates "${{ needs.lint-gates.result }}" scoped
+          check gitleaks "${{ needs.gitleaks.result }}" diff   # v1.80
           check preflight "${{ needs.preflight.result }}" pr
+  failure-issue:
+    needs: [lint, build, race, soak, lint-gates, gitleaks, preflight, ci-gate]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
 `
 
 func TestCIGateTiersCatchEachMismatch(t *testing.T) {
@@ -406,12 +500,21 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"pr job tagged full", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" full`, "build is tagged full but its if:"},
 		{"pr job with an if", "needs: [lint]\n", "needs: [lint]\n    if: github.event_name == 'push'\n", "build is tagged pr but its if:"},
 		{"job missing from the gate", "          check race  \"${{ needs.race.result }}\" full\n", "", "race has no check line in CI Gate"},
-		{"job missing from gate needs", "needs: [lint, build, race, soak, lint-gates, preflight]", "needs: [lint, build, soak, lint-gates, preflight]", "race is not in ci-gate needs"},
+		{"job missing from gate needs", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]", "needs: [lint, build, soak, lint-gates, gitleaks, preflight]", "race is not in ci-gate needs"},
+		{"scoped job with the merge queue skip", " && needs.preflight.outputs.lint_gates != 'false' }}", " && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}", ""},
+		{"merge queue skip keyed to another job", " && needs.preflight.outputs.lint_gates != 'false' }}", " && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}", "lint-gates is tagged scoped but its if:"},
+		{"merge queue skip without needing the guard", "    if: ${{ !github.event.pull_request.draft }}\n    timeout-minutes: 10\n  build:", "    if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}\n    timeout-minutes: 10\n  build:", "lint is tagged pr but its if:"},
+		{"pr job whose if is the merge queue skip alone", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !contains(needs.preflight.outputs.mq_skip, ',build,') }}\n", ""},
+		{"diff job on every event", "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && ", "", "gitleaks is tagged diff but its if:"},
+		{"diff job without the guard in needs", "  gitleaks:\n    needs: [preflight]\n", "  gitleaks:\n", "gitleaks is tagged diff but its if:"},
+		{"diff tag on a scoped job", `"${{ needs.lint-gates.result }}" scoped`, `"${{ needs.lint-gates.result }}" diff`, "lint-gates is tagged diff but its if:"},
 		{"unknown tier", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" fast`, `tags build "fast"`},
 		{"tier missing", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}"`, "is malformed"},
 		{"line reads another job", `build "${{ needs.build.result }}"`, `build "${{ needs.race.result }}"`, "reads needs.race.result"},
 		{"pr job needs a full job", "needs: [lint]\n", "needs: [lint, race]\n", "pr-tier build needs full-tier race"},
 		{"pr job needs a nightly job", "needs: [lint]\n", "needs: [lint, soak]\n", "pr-tier build needs nightly-tier soak"},
+		{"code job without the docs-only skip", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" code`, "build is tagged code but its if:"},
+		{"pr job needs a code job", `"${{ needs.lint.result }}" pr`, `"${{ needs.lint.result }}" code`, "pr-tier build needs code-tier lint"},
 		{"labeled trigger", "reopened]", "reopened, labeled]", "has labeled"},
 		{"label missing from full if", " ||\n      contains(github.event.pull_request.labels.*.name, 'ci:full'))", ")", "race is tagged full but its if:"},
 		{"full job without the draft guard", ")) && !github.event.pull_request.draft }}", ")) }}", "race is tagged full but its if:"},
@@ -421,6 +524,8 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"nightly job under the guard without needing it", "    needs: [preflight]\n    if: ${{ (github.event_name == 'schedule'", "    if: ${{ (github.event_name == 'schedule'", "soak is tagged nightly but its if:"},
 		{"nightly job with the v1.29.3 guard clause", "if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.verdict == 'run' }}", "if: ${{ (github.event_name == 'schedule' && needs.preflight.outputs.verdict == 'run') || github.event_name == 'workflow_dispatch' }}", "soak is tagged nightly but its if:"},
 		{"full job under the guard without needing it", ")) && !github.event.pull_request.draft }}", ")) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}", "race is tagged full but its if:"},
+		{"full job with integration_paths but no guard", ")) && !github.event.pull_request.draft }}", ")) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}", "race is tagged full but its if:"},
+		{"full job with integration_paths and no verdict", ")) && !github.event.pull_request.draft }}", ")) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' }}", "race is tagged full but its if:"},
 		{"full job under the guard", "    needs: [build]\n    if: >-", "    needs: [build, preflight]\n    if: >-", ""},
 		{"pr job under the guard", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n", ""},
 		{"pr job with the v1.29.3 guard clause", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !github.event.pull_request.draft && (github.event_name != 'schedule' || needs.preflight.outputs.verdict == 'run') }}\n", "build is tagged pr but its if:"},
@@ -432,6 +537,13 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"CI_FULL_TIER drifts from the full tier", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request' &&", "CI_FULL_TIER: ${{ (github.event_name == 'push' &&", "env.CI_FULL_TIER is"},
 		{"CI_FULL_TIER takes a dispatch off main", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'))", "CI_FULL_TIER: ${{ (github.event_name != 'pull_request')", "env.CI_FULL_TIER is"},
 		{"NIGHTLY drifts from the nightly if", "NIGHTLY: ${{ github.event_name == 'schedule' || ", "NIGHTLY: ${{ ", "CI Gate NIGHTLY is"},
+		// ci-template v1.81: only the failure-issue caller that needs the
+		// gate reports after it.
+		{"failure-issue checked by the gate", "          check preflight \"${{ needs.preflight.result }}\" pr\n", "          check preflight \"${{ needs.preflight.result }}\" pr\n          check failure-issue \"${{ needs.failure-issue.result }}\" pr\n", "CI Gate checks failure-issue, which is not a gated job"},
+		{"gate needs failure-issue", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight]", "needs: [lint, build, race, soak, lint-gates, gitleaks, preflight, failure-issue]", "ci-gate needs failure-issue, which needs it"},
+		{"failure-issue that does not need the gate", "preflight, ci-gate]", "preflight]", "failure-issue is not in ci-gate needs"},
+		{"failure-issue that runs steps", "    uses: ./.github/workflows/failure-issue.yml\n", "    runs-on: x\n", "failure-issue is not in ci-gate needs"},
+		{"failure-issue that calls another workflow", "uses: ./.github/workflows/failure-issue.yml", "uses: ./.github/workflows/scans.yml", "failure-issue is not in ci-gate needs"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -464,8 +576,28 @@ func TestCIJobsAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
-	for _, p := range boundProblems(parseWorkflow(t, data)) {
+	wf := parseWorkflow(t, data)
+	for _, p := range boundProblems(wf) {
 		t.Error(p)
+	}
+	// A caller of a local reusable workflow carries no timeout-minutes
+	// (ci-template v1.81's failure-issue job), so the called workflow's own
+	// jobs must be bounded.
+	called := map[string]bool{}
+	for _, j := range wf.Jobs {
+		if callsLocalWorkflow(j) {
+			called[j.Uses] = true
+		}
+	}
+	for uses := range called {
+		path := "../../" + strings.TrimPrefix(uses, "./")
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		for _, p := range boundProblems(parseWorkflow(t, b)) {
+			t.Errorf("%s: %s", path, p)
+		}
 	}
 }
 
@@ -479,6 +611,10 @@ func TestCIBoundsCatchEachMissingBound(t *testing.T) {
 		{"none", "", "", ""},
 		{"job without timeout-minutes", "    timeout-minutes: 30\n", "", "race has no timeout-minutes"},
 		{"template job without timeout-minutes is exempt", "    timeout-minutes: 5\n", "", ""},
+		// ci-template v1.81: a `uses:` job cannot carry timeout-minutes; a
+		// job that runs steps can.
+		{"failure-issue that runs steps without timeout-minutes", "    uses: ./.github/workflows/failure-issue.yml\n", "    runs-on: x\n", "failure-issue has no timeout-minutes"},
+		{"caller of a remote workflow without timeout-minutes", "uses: ./.github/workflows/failure-issue.yml", "uses: example/repo/.github/workflows/x.yml@v1", "failure-issue has no timeout-minutes"},
 		{"go test without -timeout", "go test -timeout 15m ./...", "go test ./...", "build runs go test without -timeout"},
 		{"releasability test set without -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "./test/releasability/..."`, "build runs go test without -timeout"},
 		{"releasability test set with -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "-timeout 5m ./test/releasability/..."`, ""},

@@ -35,10 +35,6 @@
   const REVOKE_REASON = "Your role cannot revoke certificates. Ask an administrator for the certs:revoke permission.";
   const READ_REASON = "Your role cannot read revocation data. Ask an administrator for the certs:read permission.";
 
-  function isMissingCA(e: unknown): boolean {
-    return e instanceof XkmsApiError && e.status === 503;
-  }
-
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -106,13 +102,25 @@
       }
     } catch (e) {
       caCert = null;
-      // The server answers a CA that is not configured or not initialized
-      // with 503 (caErrorStatusMap): that is the setup empty state, not a
-      // failure to retry.
-      if (!isMissingCA(e)) error = e instanceof Error ? e.message : String(e);
+      // No CA yet is the setup empty state, not a load failure.
+      error = isMissingCA(e) ? null : e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
+  }
+
+  // The CA handler's error table (pkg/api/rest/handlers_ca.go) answers 503
+  // with xkms.ErrNotConfigured when no CA is wired and ca.ErrNotInitialized
+  // (wrapped by the operation) when the CA is not initialized. Any other 503,
+  // including a gateway's own JSON body, stays a load failure.
+  const CA_NOT_CONFIGURED = "keystore: subsystem not configured";
+  const CA_NOT_INITIALIZED = "ca: not initialized";
+
+  function isMissingCA(e: unknown): boolean {
+    if (!(e instanceof XkmsApiError) || e.status !== 503) return false;
+    const text = e.envelope?.error;
+    if (typeof text !== "string") return false;
+    return text === CA_NOT_CONFIGURED || text === CA_NOT_INITIALIZED || text.endsWith(`: ${CA_NOT_INITIALIZED}`);
   }
 
   async function issue(): Promise<void> {
