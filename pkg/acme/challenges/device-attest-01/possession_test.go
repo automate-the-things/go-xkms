@@ -648,7 +648,13 @@ type possessionFixture struct {
 
 func newPossessionFixture(t *testing.T) *possessionFixture {
 	t.Helper()
-	leafDER, key := newDICEAlias(t, DICENonce(diceKeyAuth))
+	// The alias attests the vector's claims, measurements (claim 273)
+	// included, under this challenge's nonce.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	aliasClaims := vectorClaimsSet(t)
+	aliasClaims.Nonce = DICENonce(diceKeyAuth)
+	leafDER := aliasWithClaims(t, key, aliasClaims)
 	attestedSPKI, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	return &possessionFixture{
