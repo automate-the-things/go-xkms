@@ -2402,7 +2402,7 @@ func TestServer_InitializeUserStore_InvalidPath(t *testing.T) {
 
 // Test default keystore fallback when specified default doesn't exist
 
-func TestServer_InitializeKeyStore_DefaultFallback(t *testing.T) {
+func TestServer_InitializeKeyStore_UnloadedDefaultFailsClosed(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
@@ -2410,12 +2410,13 @@ func TestServer_InitializeKeyStore_DefaultFallback(t *testing.T) {
 	cfg.Default = config.DefaultConfig("nonexistent-backend")
 
 	server, err := New(cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// Should fall back to first available backend
-	assert.NotEmpty(t, server.backends)
+	if server != nil {
+		defer func() { _ = server.Shutdown() }()
+	}
+	// A configured default that did not load stops startup rather than
+	// falling back to another backend.
+	require.ErrorIs(t, err, xkms.ErrDefaultBackendNotFound)
+	assert.Contains(t, err.Error(), "nonexistent-backend")
 }
 
 // Test pemDecode with no dash after BEGIN
