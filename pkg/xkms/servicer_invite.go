@@ -358,13 +358,23 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, ErrInviteUnusable
 	}
 
+	// Bind and activate are ONE conditional commit: the account gets this
+	// certificate and becomes active only while it is still pending with no
+	// binding. Of concurrent redemptions exactly one commits, and an
+	// administrator's disable that lands first wins; every refusal answers
+	// ErrInviteUnusable, never the store's lifecycle detail.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	if _, err := s.users.AddCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
-		return nil, &ErrUserOperation{Operation: "bind piv certificate", Err: err}
-	}
-
-	if err := s.activateInviteUser(ctx, userID); err != nil {
-		return nil, err
+	if _, err := s.users.ActivateWithCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+		var notPending *qrdbtransport.AccountNotPendingError
+		if errors.As(err, &notPending) {
+			return nil, ErrInviteUnusable
+		}
+		// A lost response may hide a commit. Only this caller's own
+		// thumbprint on an active account proves the commit was ours; any
+		// other state fails closed.
+		if !s.activatedWithBinding(ctx, userID, thumbprint) {
+			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
+		}
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
@@ -392,6 +402,19 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) err
 		return &ErrUserOperation{Operation: "activate invited user", Err: err}
 	}
 	return nil
+}
+
+// activatedWithBinding reports whether userID is active and thumbprint
+// resolves to it: the state a committed ActivateWithCertBinding by this
+// caller leaves. It is the re-read after an activation error whose response
+// may have been lost; a loser reads a binding of another thumbprint (or
+// none) and is refused.
+func (s *XKMSService) activatedWithBinding(ctx context.Context, userID uint64, thumbprint string) bool {
+	u, err := s.users.GetUserByCertThumbprint(ctx, thumbprint)
+	if err != nil || u == nil {
+		return false
+	}
+	return u.ID == userID && u.Lifecycle == string(qrdbsdk.LifecycleActive)
 }
 
 // caRootPool builds the trust-root pool PIV invite activation verifies
