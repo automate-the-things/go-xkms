@@ -165,6 +165,11 @@ func walRebootTreeState(t testing.TB, root string) map[string]walRebootFileState
 	t.Helper()
 	state := make(map[string]walRebootFileState)
 	require.NoError(t, filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			// The node removes WAL segments while the test walks: a file
+			// gone between readdir and lstat is not part of the state.
+			return nil
+		}
 		if err != nil {
 			return err
 		}
