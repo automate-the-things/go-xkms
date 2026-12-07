@@ -645,6 +645,43 @@ func TestPass_SlowDeviceDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
+// TestPass_UnsetDeviceTimeoutTakesDefault: a Config without DeviceTimeout
+// still bounds each device, so one stalled device cannot hold a scheduled
+// pass. The default is shortened here so the test does not wait for it.
+func TestPass_UnsetDeviceTimeoutTakesDefault(t *testing.T) {
+	saved := defaultDeviceTimeout
+	// dev-b must finish inside it on a loaded machine, as in the test above.
+	defaultDeviceTimeout = 2 * time.Second
+	t.Cleanup(func() { defaultDeviceTimeout = saved })
+
+	w := newWorld(t)
+	store := newTestStore(t)
+	engine := newEngine(t, w, Config{
+		Source:    stallingSource{inner: w.source, stall: map[string]bool{"dev-a": true}},
+		Store:     store,
+		Inventory: staticInventory{"acme": {"dev-a", "dev-b"}},
+		Interval:  time.Minute,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := engine.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the pass ran until its caller's deadline; want the stalled device bounded by the default")
+	}
+	slow, err := store.LatestVerdict(ctx, "acme", "dev-a")
+	if err != nil || slow.Verified || slow.Cause != CauseTimeout {
+		t.Fatalf("dev-a = %+v, %v; want an unverified %q verdict", slow, err, CauseTimeout)
+	}
+	if fast, err := store.LatestVerdict(ctx, "acme", "dev-b"); err != nil || !fast.Verified {
+		t.Fatalf("dev-b = %+v, %v; want verified after the stalled device", fast, err)
+	}
+	if DefaultDeviceTimeout != 30*time.Second {
+		t.Fatalf("DefaultDeviceTimeout = %v, want 30s", DefaultDeviceTimeout)
+	}
+}
+
 func TestEngine_PassStopsOnAReattestError(t *testing.T) {
 	w := newWorld(t)
 	engine := newEngine(t, w, Config{Inventory: staticInventory{"acme": {"bad device"}}, Interval: time.Minute})
