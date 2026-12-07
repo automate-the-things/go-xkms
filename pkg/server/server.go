@@ -1292,19 +1292,23 @@ func (s *Server) initializeKeyStore() error {
 		return ErrNoKeystoresInitialized
 	}
 
-	// Determine the default backend by the one shared rule, so the same
-	// configuration resolves to the same store on every start. Ranging
-	// s.backends to take "the first" entry read Go's randomized map iteration
-	// order, so a config with no default_backend — or one naming a backend
-	// that is not compiled into this build — selected a different store on
-	// each start, and nothing said so (#171).
+	// A configured default that did not load (its hardware is absent or its
+	// keystore failed) stops startup: substituting another backend would put
+	// every key created without an explicit backend in that store, such as
+	// software.
 	configuredDefault := string(s.config.Default)
-	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
-	if configuredDefault != "" && defaultBackend != configuredDefault {
-		s.logger.Warn("configured default backend is not loaded, using resolved default",
-			"configured", configuredDefault,
-			"resolved", defaultBackend)
+	if configuredDefault != "" {
+		if _, ok := s.backends[configuredDefault]; !ok {
+			return fmt.Errorf("%w: %s", xkms.ErrDefaultBackendNotFound, configuredDefault)
+		}
 	}
+
+	// With no default configured, pick one by the one shared rule, so the
+	// same configuration resolves to the same store on every start. Ranging
+	// s.backends to take "the first" entry read Go's randomized map iteration
+	// order, so a config with no default_backend selected a different store
+	// on each start, and nothing said so (#171).
+	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
 	// Initialize the global xkms service with the keystores. The resolved
