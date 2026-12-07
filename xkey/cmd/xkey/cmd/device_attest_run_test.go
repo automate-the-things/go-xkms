@@ -25,10 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/android"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
@@ -180,7 +180,7 @@ func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 	configureTrustStorePath(t)
 	pairTestDevice(t, "Test Phone")
 
-	root, err := appraisaltest.NewAuthority("android root")
+	root, err := xkmstest.NewAttestationAuthority("android root")
 	require.NoError(t, err)
 	store, err := openTrustStore()
 	require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 	require.NoError(t, store.Close())
 
 	// The fixture signs a fixed challenge, never the nonce this run sends.
-	chain, err := appraisaltest.AndroidKeyAttestation(root, appraisaltest.LockedVerifiedBoot())
+	chain, err := xkmstest.AndroidKeyAttestation(root, xkmstest.AndroidLockedVerifiedBoot())
 	require.NoError(t, err)
 	transport := &echoNonceTransport{fakeDeviceTransport: &fakeDeviceTransport{}, chain: chain}
 	previous := dialPairedDevice
@@ -201,7 +201,7 @@ func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 		runErr = runDeviceAttest(deviceAttestTestCmd(), []string{"signing-key"})
 	})
 	require.ErrorIs(t, runErr, ErrDeviceAttestVerifyFailed)
-	require.ErrorIs(t, runErr, android.ErrNonceMismatch)
+	require.ErrorIs(t, runErr, xkms.ErrAndroidNonceMismatch)
 	assert.Contains(t, out, "Nonce Match:     true")
 	assert.Contains(t, out, "Chain Status:        FAILED")
 	assert.NotContains(t, out, "VERIFIED")
