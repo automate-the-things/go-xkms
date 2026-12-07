@@ -408,9 +408,10 @@ certificate chains to.
 
 A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
-publishes each verdict (docs/SPEC.md:81). The xkms service re-attests a
-device on request on REST, QUIC, gRPC, the Unix socket and MCP (below);
-reading stored verdicts back is a library call, not a wire verb.
+publishes each verdict (docs/SPEC.md:81). The composing product runs the
+engine in process; no transport serves a verdict verb. A remote re-attest
+verb is withheld pending a scope ruling, and reading stored verdicts back
+is a library call.
 
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
@@ -449,27 +450,6 @@ reading stored verdicts back is a library call, not a wire verb.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
-- **Served as a verb.** `XKMSService.SetContinuousAttestation`
-  (pkg/xkms/servicer_attestation_verdicts.go:34) wires an engine and its
-  store. `ReattestDevice` (pkg/xkms/servicer_attestation_verdicts.go:100)
-  always acts for `callerTenant(ctx)` (pkg/xkms/tenant_binding.go:64); the
-  request (pkg/api/transport/types_attestation_verdicts.go) names only the
-  device. With no store, or a store but no engine, it is
-  `ErrNotConfigured`.
-- **On the wire.** REST serves `POST /api/v1/attestation/verdicts` with
-  `{"device_id": ...}` (attestation_verdicts:create), gated at
-  pkg/api/rest/routes.go:485; QUIC serves the same route, HTTP/3 on the REST
-  port (pkg/server/qrdb_node.go:58). gRPC, and the Unix socket over the same
-  Service, serves `ReattestDevice`
-  (pkg/api/grpc/service_attestation_verdicts.go:59) on the same permission;
-  MCP serves `attestation.verdict.reattest` (pkg/api/mcp/server.go:544).
-  The REST, QUIC, gRPC, Unix and MCP client transports implement
-  `transport.AttestationVerdictService`.
-  `apierrors.VerdictClassOf` (pkg/api/apierrors/tables.go:360) maps an
-  `InputError` to 400 (InvalidArgument), a `VerdictPermissionError` to 403
-  (PermissionDenied; 401 without an identity), and
-  `ErrNotConfigured` or a `StoreError` to 503 (Unavailable) on every
-  transport. The permission is ScopeSelf (pkg/apimodule/module_scopes.go:162).
 
 ## What this feature deliberately does not do
 

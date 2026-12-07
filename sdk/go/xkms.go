@@ -656,16 +656,13 @@ type (
 	CredentialSubmitRequest    = transport.CredentialSubmitRequest
 	CredentialSubmitResponse   = transport.CredentialSubmitResponse
 	CredentialStrategyResponse = transport.CredentialStrategyResponse
-
-	// Attestation Verdict Operations
-	AttestationVerdictRequest = transport.AttestationVerdictRequest
-	AttestationVerdict        = transport.AttestationVerdict
 )
 
-// Continuous attestation engine seam (ruling 1003 (2)). The composing
-// product supplies the evidence fetcher and the device lister; go-xkms
-// neither reaches devices nor owns a device registry. Wire the engine and
-// its store on a service with (*XKMSService).SetContinuousAttestation.
+// Continuous attestation engine seam. The composing product supplies the
+// evidence fetcher and the device lister; go-xkms neither reaches devices
+// nor owns a device registry. The product runs the engine in process and
+// re-attests a device on demand with (*ContinuousAttestationEngine).Reattest;
+// no transport carries a re-attest verb.
 type (
 	// AttestationEvidenceFetcher collects a device's quote evidence.
 	AttestationEvidenceFetcher = continuous.EvidenceSource

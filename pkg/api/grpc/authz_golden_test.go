@@ -179,14 +179,11 @@ var goldenRPCPermissions = map[string]string{
 	// pkg/auth.ResourceAttestationSigningKeys, an xkms-owned resource family.
 	// Changing a binding is bind; reading one or resolving a repository's
 	// key is get.
-	"SetSigningKeyBinding":    "attestation_signing_keys:bind",
-	"GetSigningKeyBinding":    "attestation_signing_keys:get",
-	"ListSigningKeyBindings":  "attestation_signing_keys:list",
-	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
-	"ResolveSigningKey":       "attestation_signing_keys:get",
-	// Continuous attestation verdicts (go-xkms#2088), always the caller's
-	// tenant.
-	"ReattestDevice":           "attestation_verdicts:create",
+	"SetSigningKeyBinding":     "attestation_signing_keys:bind",
+	"GetSigningKeyBinding":     "attestation_signing_keys:get",
+	"ListSigningKeyBindings":   "attestation_signing_keys:list",
+	"DeleteSigningKeyBinding":  "attestation_signing_keys:bind",
+	"ResolveSigningKey":        "attestation_signing_keys:get",
 	"PeerAttestationChallenge": "peer_attestation:challenge",
 	"SubmitPeerAttestation":    "peer_attestation:submit",
 	// A tenant's TPM mode and vTPM (system scope only; tenants:set_tpm_mode

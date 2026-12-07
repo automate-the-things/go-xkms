@@ -1,1 +1,0 @@
-- **Continuous attestation re-attest on REST.** `POST /api/v1/attestation/verdicts` with `{"device_id": ...}` re-attests a device now and returns its verdict (`attestation_verdicts:create`). It is bound to the caller's tenant. A server without a verdict store or engine answers 503.
