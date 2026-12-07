@@ -147,19 +147,17 @@ func TestTrustDomain(t *testing.T) {
 	assert.Equal(t, "example.org", TrustDomain(cfg))
 }
 
-// go-qrdb v0.58.5 makes each tenant its own SPIFFE trust domain
-// (spiffe://<tenantID>/...) and its mTLS authenticator refuses a tenant equal
-// to the cluster trust domain, so the cluster trust domain is the one value
-// the embedded node pins.
+// go-qrdb pins one trust domain, ClusterTrustDomain, for node identities and
+// for the mTLS authenticator, so it must be the one go-xkms issues under.
 func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	qcfg := EmbeddedNodeStorageConfig(&config.Config{}, ResolvedNodeSeal{})
-	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.EffectiveClusterTrustDomain())
+	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.ClusterTrustDomain)
 
 	cfg := &config.Config{Cluster: config.ClusterConfig{
 		RaftEnrollment: config.RaftEnrollmentConfig{TrustDomain: "example.org"},
 	}}
 	qcfg = EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{})
-	assert.Equal(t, "example.org", qcfg.Auth.EffectiveClusterTrustDomain())
+	assert.Equal(t, "example.org", qcfg.Auth.ClusterTrustDomain)
 }
 
 // A relative datastore path (the webauthn-browser harness uses

@@ -23,7 +23,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
@@ -57,6 +56,14 @@ type BaseBackendFactory func(storageDir string) (xkms.StorageBackend, error)
 // BarrierService wraps the seal.Barrier for GUI integration, providing
 // cross-platform encrypted storage with automatic strategy selection.
 type BarrierService struct {
+	// txMu serializes Seal with a credential transaction that spans several
+	// barrier calls (PINService.ChangeUserPIN: re-seal, PIN update, rollback),
+	// so the barrier cannot seal between the re-seal and its rollback. Taken
+	// before mu.
+	txMu sync.Mutex
+	// sealWait, when set, runs when Seal waits for a credential transaction.
+	sealWait func()
+
 	mu      sync.Mutex
 	ctx     context.Context
 	log     *slog.Logger
@@ -366,7 +373,11 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 		s.log.Error("barrier: CredentialsFor failed", "error", credErr)
 		return errors.Join(credErr, closeErr)
 	}
-	defer func() { err = errors.Join(err, destroyCredentials(creds)) }()
+	defer func() {
+		if creds.Secret != nil {
+			err = errors.Join(err, creds.Secret.Destroy())
+		}
+	}()
 
 	if initErr := barrier.Initialize(ctx, creds); initErr != nil {
 		closeErr := base.Close()
@@ -437,7 +448,11 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 			s.mu.Unlock()
 			return s.barrierAuditErr(audit.OpBarrierUnsealed, false, credErr, map[string]any{"strategy": s.lastStrategy})
 		}
-		defer func() { err = errors.Join(err, destroyCredentials(creds)) }()
+		defer func() {
+			if creds.Secret != nil {
+				err = errors.Join(err, creds.Secret.Destroy())
+			}
+		}()
 
 		if err := s.barrier.Unseal(ctx, creds); err != nil {
 			s.mu.Unlock()
@@ -508,7 +523,11 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 		s.mu.Unlock()
 		return errors.Join(s.barrierAuditErr(audit.OpBarrierUnsealed, false, credErr, map[string]any{"strategy": strategyID}), closeErr)
 	}
-	defer func() { err = errors.Join(err, destroyCredentials(creds)) }()
+	defer func() {
+		if creds.Secret != nil {
+			err = errors.Join(err, creds.Secret.Destroy())
+		}
+	}()
 
 	if err := barrier.Unseal(ctx, creds); err != nil {
 		closeErr := base.Close()
@@ -543,6 +562,14 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 // encryption key. Returns ErrBarrierNotInitialized if the barrier has
 // not been created.
 func (s *BarrierService) Seal() error {
+	if !s.txMu.TryLock() {
+		if wait := s.sealWait; wait != nil {
+			wait()
+		}
+		s.txMu.Lock()
+	}
+	defer s.txMu.Unlock()
+
 	s.mu.Lock()
 	if s.barrier == nil {
 		s.mu.Unlock()
@@ -560,201 +587,67 @@ func (s *BarrierService) Seal() error {
 	return auditErr
 }
 
-// destroyCredentials releases the secret of c. The zero Credentials an empty
-// password yields has a nil Secret; under go-enclave v0.11.1 Secret is an
-// enclave.ByteAccess interface, so a nil one is skipped, never called.
-func destroyCredentials(c xkms.SealCredentials) error {
-	if c.Secret == nil {
-		return nil
-	}
-	return c.Secret.Destroy()
-}
-
-// barrierCommittedError reports a failure that happened after a barrier
-// password change was persisted (its audit record or credential cleanup).
-// The barrier is sealed with the new password: callers must not undo
-// the credential change that matches it.
-type barrierCommittedError struct {
-	Err error
-}
-
-func (e *barrierCommittedError) Error() string {
-	return "barrier_service: password changed, post-commit step failed: " + e.Err.Error()
-}
-
-func (e *barrierCommittedError) Unwrap() error { return e.Err }
-
 // ChangePassword re-seals the barrier root key with new credentials after
-// proving the current ones. The barrier must be initialized and unsealed.
-// For hardware-backed strategies this is a no-op because those strategies
-// do not use password-derived wrapping keys.
-func (s *BarrierService) ChangePassword(currentPassword, newPassword string) (err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.barrier == nil {
-		return ErrBarrierNotInitialized
-	}
-
-	// Registered first so it runs last: once the rewrite has committed,
-	// every later failure (audit, credential cleanup) is post-commit.
-	committed := false
-	defer func() {
-		if committed && err != nil {
-			err = &barrierCommittedError{Err: err}
-		}
-	}()
-
-	ctx := s.context()
-	// CredentialsFor: ChangePassword is a no-op for hardware-backed
-	// strategies, which are called with empty passwords by design (see
-	// the doc comment above); NewCredentials would reject that empty input.
-	// An empty password yields the zero Credentials, whose Secret is nil.
-	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
-	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
-	}
-	defer func() { err = errors.Join(err, destroyCredentials(current)) }()
-	next, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
-	if credErr != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
-	}
-	defer func() { err = errors.Join(err, destroyCredentials(next)) }()
-
-	// go-qrdb v0.58.5: the barrier proves current before re-sealing.
-	if err := s.barrier.ChangePassword(ctx, current, next); err != nil {
-		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
-	}
-	committed = true
-
-	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
-		return auditErr
-	}
-	s.log.Info("barrier password changed")
-	return nil
+// go-qrdb checks currentPassword. The barrier must be initialized and unsealed. For hardware-backed
+// strategies this is a no-op because those strategies do not use
+// password-derived wrapping keys.
+func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
+	_, err := s.changePassword(currentPassword, newPassword)
+	return err
 }
 
-// passwordBound reports whether password unseals the live barrier root key,
-// without changing any barrier state. Setup may give the barrier its own
-// password, independent of the user PIN; a PIN change uses this to decide
-// whether the barrier must be resealed with the new PIN.
-//
-// Returns ErrBarrierNotInitialized when no barrier is open and
-// ErrBarrierResealFailed when the barrier is sealed (there is no live key
-// to compare against). Any verification failure is returned, a credential
-// mismatch included: go-qrdb v0.58.5 reports a failure inside the sealing
-// strategy as the same ErrCredentialMismatch, so a mismatch cannot prove
-// the barrier has a password of its own and fails closed with
-// ErrBarrierCredentialUnverified.
-func (s *BarrierService) passwordBound(password string) (bound bool, err error) {
+// changePassword is ChangePassword that also reports whether the new
+// password was committed, so a caller can tell a failed re-wrap from an
+// audit or cleanup error that follows a committed one.
+func (s *BarrierService) changePassword(currentPassword, newPassword string) (committed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.barrier == nil {
 		return false, ErrBarrierNotInitialized
 	}
-	if s.barrier.IsSealed() {
-		return false, ErrBarrierResealFailed
-	}
 
 	ctx := s.context()
-	creds, credErr := xkms.CredentialsFor(ctx, []byte(password))
+	// CredentialsFor: ChangePassword is a no-op for hardware-backed
+	// strategies, which are called with empty passwords by design (see
+	// the doc comment above); NewCredentials would reject that empty input.
+	// go-qrdb checks the current credentials before it re-wraps the root key.
+	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
-		return false, credErr
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
 	}
-	defer func() { err = errors.Join(err, destroyCredentials(creds)) }()
+	defer func() {
+		if current.Secret != nil {
+			err = errors.Join(err, current.Secret.Destroy())
+		}
+	}()
+	creds, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
+	if credErr != nil {
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+	}
+	defer func() {
+		if creds.Secret != nil {
+			err = errors.Join(err, creds.Secret.Destroy())
+		}
+	}()
 
-	// go-qrdb v0.58.5: VerifyCredentials unseals a candidate key and
-	// compares it with the live one; it never alters barrier state. Its
-	// ErrCredentialMismatch also covers failures inside the strategy
-	// (protected memory, a malformed sealed payload), so it is no proof of
-	// an independent barrier password: every failure stops the caller.
-	verr := s.barrier.VerifyCredentials(ctx, creds)
-	switch {
-	case verr == nil:
-		return true, nil
-	case errors.Is(verr, qrdbseal.ErrCredentialMismatch):
-		return false, &SentinelCauseError{Sentinel: ErrBarrierCredentialUnverified, Cause: verr}
-	default:
-		return false, verr
+	if err := s.barrier.ChangePassword(ctx, current, creds); err != nil {
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
 	}
+
+	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
+		return true, auditErr
+	}
+	s.log.Info("barrier password changed")
+	return true, nil
 }
 
-// barrierPINBindingFile names the file, under storageDir(), that records
-// whether setup bound the barrier to the user PIN. It holds only the
-// flag, never a credential.
-const barrierPINBindingFile = "barrier_pin_binding"
-
-const (
-	pinBindingBound       = "bound\n"
-	pinBindingIndependent = "independent\n"
-)
-
-// errPINBinding marks a failure to record or read the barrier PIN binding.
-var errPINBinding = errors.New("barrier: PIN binding record")
-
-// recordPINBinding records whether setup bound the barrier to the user
-// PIN (true) or gave it a password of its own (false). The file is
-// written atomically (temp file + rename) with mode 0600.
-func (s *BarrierService) recordPINBinding(bound bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	dir := s.storageDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return errors.Join(errPINBinding, err)
-	}
-	content := pinBindingIndependent
-	if bound {
-		content = pinBindingBound
-	}
-	tmp, err := os.CreateTemp(dir, barrierPINBindingFile+".tmp-*")
-	if err != nil {
-		return errors.Join(errPINBinding, err)
-	}
-	tmpName := tmp.Name()
-	writeErr := tmp.Chmod(0o600)
-	if writeErr == nil {
-		_, writeErr = tmp.WriteString(content)
-	}
-	if writeErr == nil {
-		writeErr = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); writeErr == nil {
-		writeErr = closeErr
-	}
-	if writeErr == nil {
-		writeErr = os.Rename(tmpName, filepath.Join(dir, barrierPINBindingFile))
-	}
-	if writeErr != nil {
-		_ = os.Remove(tmpName)
-		return errors.Join(errPINBinding, writeErr)
-	}
-	return nil
-}
-
-// pinBinding reads the binding recordPINBinding wrote. A missing record
-// is known=false with a nil error; any other read failure, or content
-// that is neither flag, is returned as an error.
-func (s *BarrierService) pinBinding() (bound, known bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	data, err := os.ReadFile(filepath.Join(s.storageDir(), barrierPINBindingFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, errors.Join(errPINBinding, err)
-	}
-	switch string(data) {
-	case pinBindingBound:
-		return true, true, nil
-	case pinBindingIndependent:
-		return false, true, nil
-	default:
-		return false, false, errors.Join(errPINBinding, errors.New("unrecognized record"))
-	}
+// beginCredentialTx holds off Seal until the returned function runs, so a
+// caller can re-wrap the root key, update the credential it mirrors and roll
+// the re-wrap back without the barrier sealing in between.
+func (s *BarrierService) beginCredentialTx() (end func()) {
+	s.txMu.Lock()
+	return s.txMu.Unlock
 }
 
 // Status returns the current barrier status. If the barrier has not been

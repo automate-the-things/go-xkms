@@ -37,7 +37,7 @@ certificate rather than dropping it.
 | OID registries | this feature | `pkg/ca/tcg_oids.go`, `pkg/certstore/types.go` |
 | The ACME format tag | this feature | `pkg/acme/challenges/device-attest-01/` |
 | The possession request profile | this feature | `pkg/acme/challenges/device-attest-01/possession.go` |
-| Talking to the device | the device's backend, registered through the hook (below) | the backend's module (`pkg/backend/avr/` today) |
+| Talking to the device | the device's backend, registered through the hook (below) | the backend's module (the AVR's is trusted-firmware's `xkms/avr`, tag `xkms/v0.2.0-alpha`) |
 | The device's wire protocol and firmware | the firmware's own repository | not this repo |
 | The device-registry lookup contract (`DeviceResolver`) | this feature | `pkg/acme/challenges/device-attest-01/anchors.go` |
 | The device registry itself, and fleet policy | the platform that owns enrollment, which injects a `DeviceResolver` | not this repo |
@@ -149,7 +149,7 @@ DeviceID intermediate carrying no DICE extension of its own. There is then no
 certificate to check the algorithm on, and an alias signed with ECDSA-SHA384
 would verify. `VerifyOptions.RequireDeviceSignedLeaf` is how a profile that
 knows its leaf was signed by the element says so; a device backend whose
-element signs the leaf sets it (`pkg/backend/avr/attestation.go:207`).
+element signs the leaf sets it.
 
 ### Freshness is the verifier's nonce, always
 
@@ -181,8 +181,8 @@ a device that answered the wrong way from one that did not answer.
 ### The root of trust is hardware or software, and the chain says which
 
 A device keeps its Unique Device Secret either in a secure element (a
-**hardware** root) or in device storage, as an AVR device without a secure
-element does (a **software** root). The relying party needs to know which, and
+**hardware** root) or in device storage, as a constrained device without a
+secure element does (a **software** root). The relying party needs to know which, and
 the TCG `notSecure` flag alone does not tell it: it says the TCB is not secure,
 not where the UDS lives.
 
@@ -224,7 +224,7 @@ which handles the critical DiceTcbInfo that `crypto/x509` alone would refuse.
 `Evidence.RootType`, and every path that hands a DICE result to a caller
 carries it: `attestation.Result.RootType`, device-attest-01's
 `VerifiedAttestation.RootType` (persisted with the challenge, so finalize sees
-it), the AVR backend's `Attestation.RootType`, and `sdk/go`'s `DICERootType`.
+it), and `sdk/go`'s `DICERootType`.
 
 Rejected: a claim inside measurements (273). The possession set
 {10, 256, 273} and the ruled 273 shape belong to the application's evidence,
@@ -236,9 +236,8 @@ A software root is `notSecure`, so the operational-state policy refuses it
 unless `PermittedFlags.NotSecure` allows it, wherever in the chain it was
 declared — an embedded CA's declaration is held to the policy as the leaf's
 flags are (`verify.go:507`); accepting software roots is a fleet decision, not
-a default. Today's AVR alias certificates carry UCCS
-without DiceTcbInfo and report unreported until the firmware emits the
-declaration.
+a default. An alias certificate that carries UCCS without DiceTcbInfo
+reports unreported.
 
 ### One device identifier, two placements
 
