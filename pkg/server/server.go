@@ -243,6 +243,11 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
+	// initializedService is the xkms singleton initializeBackends created
+	// over s.backends, nil when it found one already there. closeBackends
+	// releases it, so the singleton never outlives the backends it serves.
+	initializedService *xkms.XKMSService
+
 	// webauthnService is the single WebAuthn relying-party service shared
 	// between the REST browser ceremony and the SDK ceremony (via
 	// XKMSService.SetWebAuthn). It is non-nil only when WebAuthn is enabled.
@@ -1278,8 +1283,13 @@ func (s *Server) initializeKeyStore() error {
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
+	_, noService := xkms.Get()
 	if err := xkms.Initialize(serviceConfig); err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
+	}
+	if noService != nil {
+		// No service before this call: the one Initialize built is ours.
+		s.initializedService, _ = xkms.Get()
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -3726,6 +3736,13 @@ func (s *Server) closeBackends() {
 	s.closePlatformStoreTPM()
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
+	}
+	// The singleton this server initialized serves the backends closed
+	// above: release it, so a failed New or a shutdown leaves no service
+	// pointing at closed backends.
+	if s.initializedService != nil {
+		xkms.Release(s.initializedService)
+		s.initializedService = nil
 	}
 }
 
