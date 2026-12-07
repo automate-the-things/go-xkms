@@ -373,14 +373,17 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 	}
 	// A tenant can outlive its deletion in go-qrdb while its local record
 	// is marked deleted; GetTenantDetail refuses it, so login must too.
-	if _, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info)); err != nil {
+	detail, err := tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
+	if err != nil {
 		var deleted *TenantDeletedError
 		if errors.As(err, &deleted) {
 			return false, nil
 		}
 		return false, err
 	}
-	return true, nil
+	// Only an active tenant admits login and refresh; a suspended (or any
+	// other non-active) record is refused like a deleted one.
+	return detail.Status() == transport.TenantStatusActive, nil
 }
 
 // webauthnFor returns the relying party of tenantID, applying the tenant host
