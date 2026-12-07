@@ -41,7 +41,7 @@ func singleUseRepositorySigner(t *testing.T, algorithm string) crypto.Signer {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
-	req := &transport.GenerateKeyRequest{KeyID: "app-key", Backend: "software", KeyType: "signing", Algorithm: algorithm, TenantID: "tenant-a"}
+	req := &transport.GenerateKeyRequest{KeyID: "app-key", Backend: "software", KeyType: "signing", Algorithm: algorithm}
 	if algorithm == "rsa" {
 		req.KeySize = 2048
 	} else {

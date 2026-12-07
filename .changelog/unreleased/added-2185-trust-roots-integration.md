@@ -1,0 +1,1 @@
+- **`make integration-test-trust-roots`** runs the trust-root store end to end on an on-disk datastore: import, list and get for every purpose the row names, quarantine stopping a chain from verifying, removal holding across a restart (config roots included), and every verb refusing a tenant caller.

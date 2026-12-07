@@ -292,10 +292,10 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureTPMPolicies:          "TPM2 backend",
 		compose.FeatureOIDCCredentials:      "barrier registry",
 		compose.FeatureKeyVersions:          "DAO factory",
-		compose.FeatureAttestationAppraisal: "DAO factory",
 		compose.FeatureKeyPolicies:          "DAO factory",
 		compose.FeatureTrustRoots:           "DAO factory",
 		compose.FeatureSSH:                  "DAO factory",
+		compose.FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
 
 	w = h.call(t, http.MethodGet, "/api/v1/ca/certificate", "/api/v1/ca/certificate", nil, nil)

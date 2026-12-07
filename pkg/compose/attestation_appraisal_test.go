@@ -30,7 +30,7 @@ import (
 // The daemon's composition, not a hand-installed Appraiser, serves the
 // signing-key verbs: with a DAO factory Build composes the attestation
 // appraiser over the Service's keys, and Wire installs it.
-func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
+func TestBuild_AppraiserResolvesTheReleaseKey(t *testing.T) {
 	f := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
 	svc := f.Service
 	svc.SetAttestationAppraiser(nil)
@@ -39,7 +39,7 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	assert.Contains(t, Databases(deps), appraisal.DatabaseName)
 	st, err := Build(context.Background(), deps)
 	require.NoError(t, err)
-	require.NotNil(t, st.Appraiser)
+	require.NotNil(t, st.AttestationAppraiser)
 	st.Wire(svc)
 
 	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
@@ -56,7 +56,7 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	// Without a DAO factory the feature is off, with its reason recorded.
 	off, err := Build(context.Background(), Deps{Service: svc})
 	require.NoError(t, err)
-	assert.Nil(t, off.Appraiser)
+	assert.Nil(t, off.AttestationAppraiser)
 	var disabled *FeatureDisabledError
 	found := false
 	for _, e := range off.Disabled {
@@ -78,7 +78,7 @@ func TestWire_KeepsAnExplicitlySetAppraiser(t *testing.T) {
 
 	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
-	require.NotNil(t, st.Appraiser)
+	require.NotNil(t, st.AttestationAppraiser)
 	st.Wire(svc)
 
 	assert.Same(t, installed, svc.AttestationAppraiser())

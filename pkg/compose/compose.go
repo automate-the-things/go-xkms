@@ -169,9 +169,8 @@ type Stores struct {
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
 
-	// Appraiser is the attestation appraiser, resolving signing keys
-	// through the Service.
-	Appraiser *appraisal.Appraiser
+	// AttestationAppraiser is the attestation Verifier's appraiser.
+	AttestationAppraiser *appraisal.Appraiser
 
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off.
@@ -278,11 +277,6 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildKeyVersionStore(d.DAOs)
 		})
 	}
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
-		st.Appraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service)
-		})
-	}
 
 	if b.need(FeatureKeyPolicies, d.DAOs != nil, "DAO factory") {
 		st.KeyPolicies = built(b, FeatureKeyPolicies, func() (*keypolicy.Store, error) {
@@ -293,6 +287,11 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if b.need(FeatureTrustRoots, d.DAOs != nil, "DAO factory") {
 		st.TrustRoots = built(b, FeatureTrustRoots, func() (*truststore.DAOStore, error) {
 			return BuildTrustRootStore(d.DAOs)
+		})
+	}
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
+			return BuildAttestationAppraiser(d.DAOs, d.Service)
 		})
 	}
 
@@ -348,6 +347,11 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
 	}
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if st.AttestationAppraiser != nil && svc.AttestationAppraiser() == nil {
+		svc.SetAttestationAppraiser(st.AttestationAppraiser)
+	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)
 	}
@@ -359,11 +363,6 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
-	}
-	// An appraiser the host installed itself (SetAttestationAppraiser)
-	// holds bindings the composed one has never seen: keep it.
-	if st.Appraiser != nil && svc.AttestationAppraiser() == nil {
-		svc.SetAttestationAppraiser(st.Appraiser)
 	}
 }
 

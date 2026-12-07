@@ -320,7 +320,7 @@ func TestRepositorySigner_KeepsItsKeyAcrossRotation(t *testing.T) {
 	digest := sha256.Sum256([]byte("release"))
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.NoError(t, err, "sign before the rotation")
-	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, TenantID: "tenant-a"})
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID})
 	require.NoError(t, err)
 	// A signer resolved after the rotation moves the usage counters to the
 	// new version.
@@ -353,19 +353,19 @@ func TestRepositorySigner_KeepsItsKeyAcrossRotation(t *testing.T) {
 func TestRepositorySigner_RefusesAnUnusableVersion(t *testing.T) {
 	digest := sha256.Sum256([]byte("release"))
 	version := func(n uint32) *transport.KeyVersionRequest {
-		return &transport.KeyVersionRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, Version: n, TenantID: "tenant-a"}
+		return &transport.KeyVersionRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, Version: n}
 	}
 	cases := map[string]func(t *testing.T, svc *XKMSService, ctx context.Context){
 		// The current version cannot be disabled or retired, so both follow a
 		// rotation.
 		"disabled after rotation": func(t *testing.T, svc *XKMSService, ctx context.Context) {
-			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, TenantID: "tenant-a"})
+			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID})
 			require.NoError(t, err)
 			_, err = svc.DisableKeyVersion(ctx, version(1))
 			require.NoError(t, err)
 		},
 		"retired after rotation": func(t *testing.T, svc *XKMSService, ctx context.Context) {
-			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, TenantID: "tenant-a"})
+			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID})
 			require.NoError(t, err)
 			_, err = svc.RetireKeyVersion(ctx, version(1))
 			require.NoError(t, err)
