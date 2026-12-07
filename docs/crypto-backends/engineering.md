@@ -573,8 +573,10 @@ path. `pkg/xkms.AutoInitialize` instead derives `KeyStorage` from
 `"key_storage"` factory key) the same way it does for every other backend; a
 caller that leaves `Datastore` nil and wants the tpm2 backend must set
 `key_storage` explicitly in `BackendConfigs`, or the backend factory returns
-an error and `AutoInitialize` skips it (logged, not fatal, matching every
-other backend that fails to initialize at run time, `pkg/xkms/auto.go:117-123`).
+an error. `AutoInitialize` skips it (logged, not fatal, like every other
+backend that fails to initialize at run time, `pkg/xkms/auto.go:150-158`)
+unless tpm2 is the configured `DefaultBackend`, in which case startup fails
+closed with `xkms.ErrDefaultBackendNotFound` as described above.
 
 `AutoInitialize` does **not** skip a backend whose key storage it cannot
 derive: when `storage.NewPrefixBackend` over `Datastore` fails, it returns
