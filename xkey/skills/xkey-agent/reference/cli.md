@@ -25,6 +25,8 @@ Inherited by subcommands:
 |---|---|---|---|
 | `--account-key` | string |  | PEM private key of the ACME account (required) |
 | `--directory` | string |  | ACME directory URL (required) |
+| `--eab-hmac-key-file` | string |  | file holding the base64url EAB HMAC key (with --eab-kid) |
+| `--eab-kid` | string |  | external account binding key ID, for a server that requires one |
 | `--system-roots` | bool | false | also trust the OS root certificates |
 | `--trusted-root` | stringArray | [] | PEM CA certificate file to trust (repeatable) |
 
