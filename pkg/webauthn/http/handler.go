@@ -82,6 +82,26 @@ func (h *Handler) enrolService(r *http.Request) (*webauthn.Service, error) {
 	return h.service, nil
 }
 
+// registrationService returns the relying party for public (unauthenticated)
+// registration. Public registration creates the account in the RP that
+// answers it, and only the installed (system) RP serves it: a request whose
+// host a tenant's hosts map, or that names another tenant in X-Tenant-Id, is
+// refused with ErrTenantNotRouted rather than creating the account in the
+// system tenant. A tenant's users join by invitation.
+func (h *Handler) registrationService(r *http.Request) (*webauthn.Service, error) {
+	if h.service == nil {
+		return nil, webauthn.ErrNotConfigured
+	}
+	system := h.service.TenantID()
+	if tenantID, ok := h.service.Config().TenantForHost(r.Host); ok && tenantID != system {
+		return nil, webauthn.ErrTenantNotRouted
+	}
+	if tenantID := r.Header.Get(HeaderTenantID); tenantID != "" && tenantID != system {
+		return nil, webauthn.ErrTenantNotRouted
+	}
+	return h.service, nil
+}
+
 // NewHandler creates a new WebAuthn HTTP handler.
 func NewHandler(service *webauthn.Service) *Handler {
 	return &Handler{
@@ -137,7 +157,12 @@ func (h *Handler) BeginRegistration(w http.ResponseWriter, r *http.Request) {
 		displayName = req.Email
 	}
 
-	options, sessionID, err := h.service.BeginRegistration(r.Context(), req.Email, displayName)
+	svc, err := h.registrationService(r)
+	if err != nil {
+		h.handleServiceError(w, err)
+		return
+	}
+	options, sessionID, err := svc.BeginRegistration(r.Context(), req.Email, displayName)
 	if err != nil {
 		h.handleServiceError(w, err)
 		return
