@@ -187,12 +187,18 @@ func xkmsdSupportedSchemes() string {
 // flag when the command declares one, then XKMSD_TLS_CA, then the config's
 // xkmsd.tls_ca_file. cmd may be nil for callers outside a cobra invocation.
 func resolveXKMSdEndpoint(cmd *cobra.Command) (XKMSdEndpoint, error) {
+	return resolveXKMSdEndpointContext(commandContext(cmd), cmd)
+}
+
+// resolveXKMSdEndpointContext is resolveXKMSdEndpoint under ctx: the saved
+// login lookup and its server identity probe end at ctx's deadline.
+func resolveXKMSdEndpointContext(ctx context.Context, cmd *cobra.Command) (XKMSdEndpoint, error) {
 	serverURL := resolveXKMSdURL()
 	if serverURL == "" {
 		return XKMSdEndpoint{}, ErrXKMSdURLRequired
 	}
 
-	return withXKMSdToken(commandContext(cmd), XKMSdEndpoint{
+	return withXKMSdToken(ctx, XKMSdEndpoint{
 		URL:         serverURL,
 		TLSCAFile:   resolveXKMSdTLSCAFile(cmd),
 		TLSCertFile: strings.TrimSpace(os.Getenv(envXKMSdTLSCert)),
@@ -489,7 +495,13 @@ func (e XKMSdEndpoint) Client() (transport.Client, error) {
 // newXKMSdClient resolves the endpoint for cmd and constructs an unconnected
 // transport client. cmd may be nil.
 func newXKMSdClient(cmd *cobra.Command) (transport.Client, error) {
-	endpoint, err := resolveXKMSdEndpoint(cmd)
+	return newXKMSdClientContext(commandContext(cmd), cmd)
+}
+
+// newXKMSdClientContext is newXKMSdClient with endpoint resolution (the
+// saved-login identity probe included) bounded by ctx.
+func newXKMSdClientContext(ctx context.Context, cmd *cobra.Command) (transport.Client, error) {
+	endpoint, err := resolveXKMSdEndpointContext(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -501,13 +513,20 @@ func newXKMSdClient(cmd *cobra.Command) (transport.Client, error) {
 // client is closed before returning an error, so a successful call always
 // hands back a client the caller must Close.
 func connectXKMSdClient(cmd *cobra.Command) (transport.Client, error) {
-	client, err := newXKMSdClient(cmd)
+	return connectXKMSdClientContext(commandContext(cmd), cmd)
+}
+
+// connectXKMSdClientContext is connectXKMSdClient under parent: the connect
+// deadline is the earlier of parent's and xkmsdConnectTimeout, so a caller's
+// own timeout (trust bootstrap --timeout) bounds client setup too.
+func connectXKMSdClientContext(parent context.Context, cmd *cobra.Command) (transport.Client, error) {
+	ctx, cancel := context.WithTimeout(parent, xkmsdConnectTimeout)
+	defer cancel()
+
+	client, err := newXKMSdClientContext(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), xkmsdConnectTimeout)
-	defer cancel()
 
 	if err := client.Connect(ctx); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrXKMSdConnectFailed, Cause: errors.Join(err, client.Close())}
