@@ -17,11 +17,13 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -54,6 +56,10 @@ type ACMEClientOptions struct {
 	TrustedRoots []string
 	SystemRoots  bool
 	Logger       *slog.Logger
+	// EABKeyID and EABHMACKey are the external account binding the server
+	// issued; registration sends it when both are set.
+	EABKeyID   string
+	EABHMACKey []byte
 }
 
 // acmeClientTimeout bounds each HTTP request to the ACME server.
@@ -76,6 +82,8 @@ func NewACMEClient(opts ACMEClientOptions) (ACMEClient, error) {
 		AccountSigner: opts.Signer,
 		Logger:        opts.Logger,
 		Storage:       accounts,
+		EABKeyID:      opts.EABKeyID,
+		EABHMACKey:    opts.EABHMACKey,
 		Config: &sdkacme.ACMEClientConfig{
 			DirectoryURL:   opts.DirectoryURL,
 			TrustedRoots:   opts.TrustedRoots,
@@ -188,6 +196,40 @@ func LoadACMECSR(path string) ([]byte, error) {
 		return nil, fmt.Errorf("acme: certificate request in %s: bad signature: %w", path, err)
 	}
 	return der, nil
+}
+
+// LoadACMEEABKey reads the HMAC key of an external account binding from
+// path: base64url, padded or not, as ACME servers hand it out. An error
+// names the file, never its content.
+func LoadACMEEABKey(path string) ([]byte, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-supplied path
+	if err != nil {
+		return nil, fmt.Errorf("acme: EAB HMAC key %s: %w", path, err)
+	}
+	text := strings.TrimRight(strings.TrimSpace(string(data)), "=")
+	key, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil || len(key) == 0 {
+		return nil, fmt.Errorf("acme: %s holds no base64url EAB HMAC key", path)
+	}
+	return key, nil
+}
+
+// LoadACMEEAB returns the external account binding named by a key ID and
+// the file of its HMAC key, or none when both are empty. One without the
+// other is an error naming both inputs (kidName, pathName: the flag or
+// field names the caller shows).
+func LoadACMEEAB(kid, path, kidName, pathName string) (string, []byte, error) {
+	if kid == "" && path == "" {
+		return "", nil, nil
+	}
+	if kid == "" || path == "" {
+		return "", nil, fmt.Errorf("acme: an external account binding needs both %s and %s", kidName, pathName)
+	}
+	key, err := LoadACMEEABKey(path)
+	if err != nil {
+		return "", nil, err
+	}
+	return kid, key, nil
 }
 
 // NewACMETPMSource returns a TPM source for ACMEService.SetTPMSource over the

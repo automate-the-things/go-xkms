@@ -45,6 +45,8 @@ type acmeFlags struct {
 	accountKey   string
 	trustedRoots []string
 	systemRoots  bool
+	eabKID       string
+	eabKeyFile   string
 }
 
 func newACMECmd() *cobra.Command {
@@ -63,6 +65,8 @@ is the source of truth, so no local account state is kept.`,
 	pf.StringVar(&flags.accountKey, "account-key", "", "PEM private key of the ACME account (required)")
 	pf.StringArrayVar(&flags.trustedRoots, "trusted-root", nil, "PEM CA certificate file to trust (repeatable)")
 	pf.BoolVar(&flags.systemRoots, "system-roots", false, "also trust the OS root certificates")
+	pf.StringVar(&flags.eabKID, "eab-kid", "", "external account binding key ID, for a server that requires one")
+	pf.StringVar(&flags.eabKeyFile, "eab-hmac-key-file", "", "file holding the base64url EAB HMAC key (with --eab-kid)")
 
 	c.AddCommand(newACMEAccountCmd(flags))
 	c.AddCommand(newACMERevokeCmd(flags))
@@ -85,6 +89,10 @@ func (f *acmeFlags) clientOptions(c *cobra.Command, contact string) (acmeClientO
 	if f.accountKey == "" {
 		return acmeClientOptions{}, errors.New("acme: --account-key is required")
 	}
+	eabKID, eabKey, err := services.LoadACMEEAB(f.eabKID, f.eabKeyFile, "--eab-kid", "--eab-hmac-key-file")
+	if err != nil {
+		return acmeClientOptions{}, err
+	}
 	signer, err := loadACMEAccountKey(f.accountKey)
 	if err != nil {
 		return acmeClientOptions{}, err
@@ -103,6 +111,8 @@ func (f *acmeFlags) clientOptions(c *cobra.Command, contact string) (acmeClientO
 		Signer:       signer,
 		TrustedRoots: roots,
 		SystemRoots:  f.systemRoots,
+		EABKeyID:     eabKID,
+		EABHMACKey:   eabKey,
 		Logger:       slog.New(slog.NewTextHandler(c.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}, nil
 }
