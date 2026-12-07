@@ -90,10 +90,9 @@ func (g *PermissionGate) guardRoute(gr grant, next http.HandlerFunc) http.Handle
 // guardReachRoute is the guardFunc of a host that authorizes every route
 // against its Permission before dispatch and mounts a tenant lifecycle
 // route identity-gated: only the tenant lifecycle routes are authorized
-// here, together with the role create and update routes: the host's grant
-// lets the built-in admin role through, and only the gate excludes it.
+// here; every other route carries the host's go-qrdb answer alone.
 func (g *PermissionGate) guardReachRoute(gr grant, next http.HandlerFunc) http.Handler {
-	if gr.self == "" && !adminRoleExcluded(qrdbsdk.PermissionResource(gr.perm), qrdbsdk.PermissionAction(gr.perm)) {
+	if gr.self == "" {
 		return next
 	}
 	return g.guardRoute(gr, next)
