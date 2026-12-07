@@ -549,19 +549,16 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.signing_key.sign_corim": handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySignCoRIM),
 	"attestation.signing_key.sign_image": handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySignImage),
 
-	// Attestation Verifier (go-xkms#1608) -- the xkms-owned
-	// attestation_endorsements, attestation_reference_values and
-	// attestation_verifier families, scoped in
-	// pkg/apimodule/module_scopes.go. Mirrors the gRPC Verifier RPCs'
-	// (qrdb.v1.permission) options one-for-one.
-	"attestation.endorsement.put":         handle(auth.ResourceAttestationEndorsements, auth.ActionCreate, (*Server).handleEndorsementPut),
-	"attestation.endorsement.list":        handle(auth.ResourceAttestationEndorsements, auth.ActionList, (*Server).handleEndorsementList),
-	"attestation.endorsement.delete":      handle(auth.ResourceAttestationEndorsements, auth.ActionDelete, (*Server).handleEndorsementDelete),
-	"attestation.reference_values.put":    handle(auth.ResourceAttestationReferenceValues, auth.ActionCreate, (*Server).handleReferenceValuesPut),
-	"attestation.reference_values.get":    handle(auth.ResourceAttestationReferenceValues, auth.ActionGet, (*Server).handleReferenceValuesGet),
-	"attestation.reference_values.list":   handle(auth.ResourceAttestationReferenceValues, auth.ActionList, (*Server).handleReferenceValuesList),
-	"attestation.reference_values.delete": handle(auth.ResourceAttestationReferenceValues, auth.ActionDelete, (*Server).handleReferenceValuesDelete),
-	"attestation.quote.appraise":          handle(auth.ResourceAttestationVerifier, auth.ActionVerify, (*Server).handleQuoteAppraise),
+	// Attestation Verifier appraisal (row 1660): the same resource:action
+	// pairs as the /api/v1/attestation/ REST routes.
+	"attestation.endorsement.put":         handle(auth.ResourceAttestationEndorsements, auth.ActionCreate, (*Server).handleAttestationEndorsementPut),
+	"attestation.endorsement.list":        handle(auth.ResourceAttestationEndorsements, auth.ActionList, (*Server).handleAttestationEndorsementList),
+	"attestation.endorsement.delete":      handle(auth.ResourceAttestationEndorsements, auth.ActionDelete, (*Server).handleAttestationEndorsementDelete),
+	"attestation.reference_values.put":    handle(auth.ResourceAttestationReferenceValues, auth.ActionCreate, (*Server).handleAttestationReferenceValuesPut),
+	"attestation.reference_values.get":    handle(auth.ResourceAttestationReferenceValues, auth.ActionGet, (*Server).handleAttestationReferenceValuesGet),
+	"attestation.reference_values.list":   handle(auth.ResourceAttestationReferenceValues, auth.ActionList, (*Server).handleAttestationReferenceValuesList),
+	"attestation.reference_values.delete": handle(auth.ResourceAttestationReferenceValues, auth.ActionDelete, (*Server).handleAttestationReferenceValuesDelete),
+	"attestation.appraise":                handle(auth.ResourceAttestationVerifier, auth.ActionVerify, (*Server).handleAttestationAppraise),
 
 	// Attested-caller evidence (pkg/attestation/peergate) --
 	// pkg/auth.ResourcePeerAttestation, an xkms-owned resource family scoped

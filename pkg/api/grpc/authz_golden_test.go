@@ -175,8 +175,20 @@ var goldenRPCPermissions = map[string]string{
 	"OIDCCredentialDeviceStart":    "oidc_credentials:update",
 	"OIDCCredentialDevicePoll":     "oidc_credentials:update",
 
-	// Attestation Verifier (go-xkms#1608) -- the trust anchors, signed
-	// CoRIM reference values and quote appraisal of pkg/attestation/appraisal.
+	// Repository signing keys (go-xkms#1697) --
+	// pkg/auth.ResourceAttestationSigningKeys, an xkms-owned resource family.
+	// Changing a binding is bind; reading one or resolving a repository's
+	// key is get.
+	"SetSigningKeyBinding":    "attestation_signing_keys:bind",
+	"GetSigningKeyBinding":    "attestation_signing_keys:get",
+	"ListSigningKeyBindings":  "attestation_signing_keys:list",
+	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
+	"ResolveSigningKey":       "attestation_signing_keys:get",
+	"SignCoRIM":               "attestation_signing_keys:sign",
+	"SignImage":               "attestation_signing_keys:sign",
+
+	// The attestation Verifier's appraisal verbs (go-xkms#1660), the pairs
+	// of their REST and MCP routes.
 	"PutAttestationEndorsement":        "attestation_endorsements:create",
 	"ListAttestationEndorsements":      "attestation_endorsements:list",
 	"DeleteAttestationEndorsement":     "attestation_endorsements:delete",
@@ -186,17 +198,6 @@ var goldenRPCPermissions = map[string]string{
 	"DeleteAttestationReferenceValues": "attestation_reference_values:delete",
 	"AppraiseAttestationQuote":         "attestation_verifier:verify",
 
-	// Repository signing keys (go-xkms#1697) --
-	// pkg/auth.ResourceAttestationSigningKeys, an xkms-owned resource family.
-	// Changing a binding is bind; reading one or resolving a repository's
-	// key is get.
-	"SetSigningKeyBinding":     "attestation_signing_keys:bind",
-	"GetSigningKeyBinding":     "attestation_signing_keys:get",
-	"ListSigningKeyBindings":   "attestation_signing_keys:list",
-	"DeleteSigningKeyBinding":  "attestation_signing_keys:bind",
-	"ResolveSigningKey":        "attestation_signing_keys:get",
-	"SignCoRIM":                "attestation_signing_keys:sign",
-	"SignImage":                "attestation_signing_keys:sign",
 	"PeerAttestationChallenge": "peer_attestation:challenge",
 	"SubmitPeerAttestation":    "peer_attestation:submit",
 	// A tenant's TPM mode and vTPM (system scope only; tenants:set_tpm_mode

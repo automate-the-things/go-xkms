@@ -178,6 +178,11 @@ func Routes() []RouteSpec {
 	permIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, Handler: h})
 	}
+	// permBulkIf is permIf for an optional route whose body carries caller
+	// data, so it gets BulkMaxBodyBytes.
+	permBulkIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, MaxBodyBytes: BulkMaxBodyBytes, Handler: h})
+	}
 
 	// --- Backends ---
 	perm("GET", "/backends", auth.ResourceBackends, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListBackendsHandler })
@@ -467,21 +472,6 @@ func Routes() []RouteSpec {
 	permIf("DELETE", "/trust-roots/{fingerprint}", auth.ResourceTrustRoots, auth.ActionDelete, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.RemoveHandler })
 	permIf("POST", "/trust-roots/{fingerprint}/quarantine", auth.ResourceTrustRoots, auth.ActionUpdate, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.QuarantineHandler })
 
-	// --- Attestation Verifier (go-xkms#1608). attestation_endorsements:*,
-	// attestation_reference_values:* and attestation_verifier:verify are
-	// xkms-owned permission families whose tenancy scope
-	// pkg/apimodule/module_scopes.go declares; the service binds each call to
-	// the caller's tenant. ---
-	hasAppraisal := func(s *Server) bool { return s.attestationAppraisalHandlers != nil }
-	permIf("PUT", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionCreate, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutEndorsementHandler })
-	permIf("GET", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionList, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListEndorsementsHandler })
-	permIf("DELETE", "/attestation/endorsements/{name}", auth.ResourceAttestationEndorsements, auth.ActionDelete, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteEndorsementHandler })
-	permIf("PUT", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionCreate, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutReferenceValuesHandler })
-	permIf("GET", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionList, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListReferenceValuesHandler })
-	permIf("GET", "/attestation/reference-values/{name}", auth.ResourceAttestationReferenceValues, auth.ActionGet, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.GetReferenceValuesHandler })
-	permIf("DELETE", "/attestation/reference-values/{name}", auth.ResourceAttestationReferenceValues, auth.ActionDelete, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteReferenceValuesHandler })
-	permIf("POST", "/attestation/appraise", auth.ResourceAttestationVerifier, auth.ActionVerify, hasAppraisal, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.AppraiseQuoteHandler })
-
 	// CA transparency log reads (docs/transparency-log).
 	hasTransparencyLog := func(s *Server) bool { return s.transparencyLogHandlers != nil }
 	permIf("GET", "/ca/transparency-log/head", auth.ResourceVlog, auth.ActionHead, hasTransparencyLog, func(s *Server) http.HandlerFunc { return s.transparencyLogHandlers.HeadHandler })
@@ -504,6 +494,19 @@ func Routes() []RouteSpec {
 	permIf("GET", "/attestation/signing-keys/resolve", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.ResolveHandler })
 	permIf("POST", "/attestation/signing-keys/sign-corim", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignCoRIMHandler })
 	permIf("POST", "/attestation/signing-keys/sign-image", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignImageHandler })
+	// The attestation Verifier (go-xkms#1660): a tenant's endorsements and
+	// reference values, and quote appraisal. Served only when the server
+	// wires the appraisal handlers.
+	hasAppraiser := func(s *Server) bool { return s.attestationAppraisalHandlers != nil }
+	permIf("PUT", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutEndorsementHandler })
+	permIf("GET", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListEndorsementsHandler })
+	permIf("DELETE", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteEndorsementHandler })
+	permIf("PUT", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionGet, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.GetReferenceValuesHandler })
+	permIf("DELETE", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteReferenceValuesHandler })
+	// Appraisal evidence carries a whole event log, so it takes the bulk bound.
+	permBulkIf("POST", "/attestation/appraise", auth.ResourceAttestationVerifier, auth.ActionVerify, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.AppraiseHandler })
 
 	// --- Server-side OIDC credentials (pkg/oidc/credential).
 	// oidc_credentials:* is an xkms-owned permission family

@@ -47,7 +47,7 @@ func TestSignCoRIMRPC_SignsWithTenantReleaseKey(t *testing.T) {
 
 	ctx := auth.WithIdentity(t.Context(), &auth.Identity{Subject: "release-manager", TenantID: "acme"})
 	key, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: "acme",
+		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(key.PublicKeyPEM))

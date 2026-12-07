@@ -54,7 +54,7 @@ func newReleaseKeyMCP(t *testing.T) (*Server, crypto.PublicKey) {
 	s := newSigningKeyMCP(t)
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	key, err := s.xkmsService.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: "acme",
+		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(key.PublicKeyPEM))

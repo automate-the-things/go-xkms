@@ -336,7 +336,6 @@ func (s *XKMSService) provisionReleaseKey(ctx context.Context, tenant, backendNa
 		KeyType:   "signing",
 		Algorithm: releaseKeyAlgorithm,
 		Curve:     releaseKeyCurve,
-		TenantID:  tenant,
 	})
 	if err == nil {
 		return nil

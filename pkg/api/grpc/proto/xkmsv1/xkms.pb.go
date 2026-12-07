@@ -3811,13 +3811,10 @@ func (x *RetireKeyVersionResponse) GetChanged() bool {
 	return false
 }
 
-// RotateScopeKeysRequest names the tenant whose keys to rotate
+// RotateScopeKeysRequest rotates the keys of the caller's own tenant, taken
+// from the authenticated identity.
 type RotateScopeKeysRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id is the tenant to rotate. A tenant caller may leave it empty or
-	// name its own tenant; only a system caller may name another, and a system
-	// caller naming none rotates the system tenant's own keys.
-	TenantId      string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3850,13 +3847,6 @@ func (x *RotateScopeKeysRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use RotateScopeKeysRequest.ProtoReflect.Descriptor instead.
 func (*RotateScopeKeysRequest) Descriptor() ([]byte, []int) {
 	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{53}
-}
-
-func (x *RotateScopeKeysRequest) GetTenantId() string {
-	if x != nil {
-		return x.TenantId
-	}
-	return ""
 }
 
 // KeyRotationResult is the outcome of rotating one key
@@ -24993,11 +24983,837 @@ func (*SubmitPeerAttestationResponse) Descriptor() ([]byte, []int) {
 	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{376}
 }
 
-// AttestationEndorsement is a trust anchor. kind is "reference-signer" or
-// "ak-root"; it carries a certificate, a public key, or both, in PEM.
+// SigningKeyBinding names the tenant key that signs a repository.
+type SigningKeyBinding struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	KeyId      string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	// backend is empty for the tenant's default backend.
+	Backend       string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SigningKeyBinding) Reset() {
+	*x = SigningKeyBinding{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SigningKeyBinding) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SigningKeyBinding) ProtoMessage() {}
+
+func (x *SigningKeyBinding) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SigningKeyBinding.ProtoReflect.Descriptor instead.
+func (*SigningKeyBinding) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
+}
+
+func (x *SigningKeyBinding) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *SigningKeyBinding) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *SigningKeyBinding) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
+}
+
+func (x *SigningKeyBinding) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+// SetSigningKeyBindingRequest binds a repository to a key.
+type SetSigningKeyBindingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	KeyId         string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Backend       string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetSigningKeyBindingRequest) Reset() {
+	*x = SetSigningKeyBindingRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetSigningKeyBindingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetSigningKeyBindingRequest) ProtoMessage() {}
+
+func (x *SetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
+func (*SetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
+}
+
+func (x *SetSigningKeyBindingRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *SetSigningKeyBindingRequest) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *SetSigningKeyBindingRequest) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
+}
+
+// GetSigningKeyBindingRequest names a repository's binding.
+type GetSigningKeyBindingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSigningKeyBindingRequest) Reset() {
+	*x = GetSigningKeyBindingRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSigningKeyBindingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSigningKeyBindingRequest) ProtoMessage() {}
+
+func (x *GetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
+func (*GetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
+}
+
+func (x *GetSigningKeyBindingRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+// ListSigningKeyBindingsRequest lists the caller's tenant's bindings.
+type ListSigningKeyBindingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSigningKeyBindingsRequest) Reset() {
+	*x = ListSigningKeyBindingsRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSigningKeyBindingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSigningKeyBindingsRequest) ProtoMessage() {}
+
+func (x *ListSigningKeyBindingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSigningKeyBindingsRequest.ProtoReflect.Descriptor instead.
+func (*ListSigningKeyBindingsRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
+}
+
+// ListSigningKeyBindingsResponse holds the tenant's bindings.
+type ListSigningKeyBindingsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bindings      []*SigningKeyBinding   `protobuf:"bytes,1,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListSigningKeyBindingsResponse) Reset() {
+	*x = ListSigningKeyBindingsResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListSigningKeyBindingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListSigningKeyBindingsResponse) ProtoMessage() {}
+
+func (x *ListSigningKeyBindingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListSigningKeyBindingsResponse.ProtoReflect.Descriptor instead.
+func (*ListSigningKeyBindingsResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
+}
+
+func (x *ListSigningKeyBindingsResponse) GetBindings() []*SigningKeyBinding {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
+// DeleteSigningKeyBindingRequest names the binding to remove.
+type DeleteSigningKeyBindingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSigningKeyBindingRequest) Reset() {
+	*x = DeleteSigningKeyBindingRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSigningKeyBindingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSigningKeyBindingRequest) ProtoMessage() {}
+
+func (x *DeleteSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
+func (*DeleteSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
+}
+
+func (x *DeleteSigningKeyBindingRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+// DeleteSigningKeyBindingResponse confirms a binding was removed.
+type DeleteSigningKeyBindingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSigningKeyBindingResponse) Reset() {
+	*x = DeleteSigningKeyBindingResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSigningKeyBindingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSigningKeyBindingResponse) ProtoMessage() {}
+
+func (x *DeleteSigningKeyBindingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSigningKeyBindingResponse.ProtoReflect.Descriptor instead.
+func (*DeleteSigningKeyBindingResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
+}
+
+// ResolveSigningKeyRequest names the repository to resolve.
+type ResolveSigningKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveSigningKeyRequest) Reset() {
+	*x = ResolveSigningKeyRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveSigningKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveSigningKeyRequest) ProtoMessage() {}
+
+func (x *ResolveSigningKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveSigningKeyRequest.ProtoReflect.Descriptor instead.
+func (*ResolveSigningKeyRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
+}
+
+func (x *ResolveSigningKeyRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+// SigningKeyResolution is the key that signs a repository.
+type SigningKeyResolution struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	KeyId      string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Backend    string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
+	// default is true when no binding names the repository, so the key is
+	// the tenant's release key.
+	Default       bool `protobuf:"varint,4,opt,name=default,proto3" json:"default,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SigningKeyResolution) Reset() {
+	*x = SigningKeyResolution{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SigningKeyResolution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SigningKeyResolution) ProtoMessage() {}
+
+func (x *SigningKeyResolution) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SigningKeyResolution.ProtoReflect.Descriptor instead.
+func (*SigningKeyResolution) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
+}
+
+func (x *SigningKeyResolution) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *SigningKeyResolution) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *SigningKeyResolution) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
+}
+
+func (x *SigningKeyResolution) GetDefault() bool {
+	if x != nil {
+		return x.Default
+	}
+	return false
+}
+
+// SignCoRIMRequest is a repository's unsigned CoRIM and the corim-meta of
+// its signature, draft-ietf-rats-corim-11 §4.2.3.
+type SignCoRIMRequest struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
+	// corim is the CBOR unsigned-corim-map, tagged #6.501 or not (§4.1).
+	Corim      []byte `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
+	SignerName string `protobuf:"bytes,3,opt,name=signer_name,json=signerName,proto3" json:"signer_name,omitempty"`
+	SignerUri  string `protobuf:"bytes,4,opt,name=signer_uri,json=signerUri,proto3" json:"signer_uri,omitempty"`
+	// not_before and not_after bound the signature validity (§7.3); an
+	// unset not_after omits it.
+	NotBefore     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignCoRIMRequest) Reset() {
+	*x = SignCoRIMRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignCoRIMRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignCoRIMRequest) ProtoMessage() {}
+
+func (x *SignCoRIMRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignCoRIMRequest.ProtoReflect.Descriptor instead.
+func (*SignCoRIMRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
+}
+
+func (x *SignCoRIMRequest) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *SignCoRIMRequest) GetCorim() []byte {
+	if x != nil {
+		return x.Corim
+	}
+	return nil
+}
+
+func (x *SignCoRIMRequest) GetSignerName() string {
+	if x != nil {
+		return x.SignerName
+	}
+	return ""
+}
+
+func (x *SignCoRIMRequest) GetSignerUri() string {
+	if x != nil {
+		return x.SignerUri
+	}
+	return ""
+}
+
+func (x *SignCoRIMRequest) GetNotBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotBefore
+	}
+	return nil
+}
+
+func (x *SignCoRIMRequest) GetNotAfter() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotAfter
+	}
+	return nil
+}
+
+// SignedCoRIM is the signed CoRIM and the key that signed it.
+type SignedCoRIM struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   *SigningKeyResolution  `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// corim is the COSE_Sign1 signed-corim (§4.2).
+	Corim         []byte `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignedCoRIM) Reset() {
+	*x = SignedCoRIM{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignedCoRIM) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignedCoRIM) ProtoMessage() {}
+
+func (x *SignedCoRIM) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignedCoRIM.ProtoReflect.Descriptor instead.
+func (*SignedCoRIM) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
+}
+
+func (x *SignedCoRIM) GetKey() *SigningKeyResolution {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *SignedCoRIM) GetCorim() []byte {
+	if x != nil {
+		return x.Corim
+	}
+	return nil
+}
+
+// SignImageRequest names the image to sign and the registry credentials to
+// push its attestation with; the credentials serve this call only.
+type SignImageRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// reference is the image reference, name[:tag][@digest]; its repository
+	// selects the signing key.
+	Reference string `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
+	// predicate_type is the in-toto predicate type; cosign's when empty.
+	PredicateType string `protobuf:"bytes,2,opt,name=predicate_type,json=predicateType,proto3" json:"predicate_type,omitempty"`
+	// predicate is the JSON predicate; empty only for cosign's type.
+	Predicate     []byte                    `protobuf:"bytes,3,opt,name=predicate,proto3" json:"predicate,omitempty"`
+	Registry      *ImageRegistryCredentials `protobuf:"bytes,4,opt,name=registry,proto3" json:"registry,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignImageRequest) Reset() {
+	*x = SignImageRequest{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignImageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignImageRequest) ProtoMessage() {}
+
+func (x *SignImageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignImageRequest.ProtoReflect.Descriptor instead.
+func (*SignImageRequest) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
+}
+
+func (x *SignImageRequest) GetReference() string {
+	if x != nil {
+		return x.Reference
+	}
+	return ""
+}
+
+func (x *SignImageRequest) GetPredicateType() string {
+	if x != nil {
+		return x.PredicateType
+	}
+	return ""
+}
+
+func (x *SignImageRequest) GetPredicate() []byte {
+	if x != nil {
+		return x.Predicate
+	}
+	return nil
+}
+
+func (x *SignImageRequest) GetRegistry() *ImageRegistryCredentials {
+	if x != nil {
+		return x.Registry
+	}
+	return nil
+}
+
+// ImageRegistryCredentials are the registry's basic credentials.
+type ImageRegistryCredentials struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	Password      []byte                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImageRegistryCredentials) Reset() {
+	*x = ImageRegistryCredentials{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImageRegistryCredentials) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImageRegistryCredentials) ProtoMessage() {}
+
+func (x *ImageRegistryCredentials) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImageRegistryCredentials.ProtoReflect.Descriptor instead.
+func (*ImageRegistryCredentials) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
+}
+
+func (x *ImageRegistryCredentials) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *ImageRegistryCredentials) GetPassword() []byte {
+	if x != nil {
+		return x.Password
+	}
+	return nil
+}
+
+// SignedImage is the signed image's attestation and where it was pushed.
+type SignedImage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   *SigningKeyResolution  `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// digest is the signed manifest digest.
+	Digest string `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	// envelope is the DSSE envelope JSON.
+	Envelope []byte `protobuf:"bytes,3,opt,name=envelope,proto3" json:"envelope,omitempty"`
+	// certificate is the PEM code-signing certificate the service CA issued.
+	Certificate []byte `protobuf:"bytes,4,opt,name=certificate,proto3" json:"certificate,omitempty"`
+	// referrer is the digest of the OCI 1.1 referrer manifest.
+	Referrer string `protobuf:"bytes,5,opt,name=referrer,proto3" json:"referrer,omitempty"`
+	// referrer_indexed reports whether the registry indexed the referrer.
+	ReferrerIndexed bool `protobuf:"varint,6,opt,name=referrer_indexed,json=referrerIndexed,proto3" json:"referrer_indexed,omitempty"`
+	// attestation_tag is the cosign ".att" tag the attestation was added to.
+	AttestationTag string `protobuf:"bytes,7,opt,name=attestation_tag,json=attestationTag,proto3" json:"attestation_tag,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SignedImage) Reset() {
+	*x = SignedImage{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignedImage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignedImage) ProtoMessage() {}
+
+func (x *SignedImage) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignedImage.ProtoReflect.Descriptor instead.
+func (*SignedImage) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
+}
+
+func (x *SignedImage) GetKey() *SigningKeyResolution {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *SignedImage) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *SignedImage) GetEnvelope() []byte {
+	if x != nil {
+		return x.Envelope
+	}
+	return nil
+}
+
+func (x *SignedImage) GetCertificate() []byte {
+	if x != nil {
+		return x.Certificate
+	}
+	return nil
+}
+
+func (x *SignedImage) GetReferrer() string {
+	if x != nil {
+		return x.Referrer
+	}
+	return ""
+}
+
+func (x *SignedImage) GetReferrerIndexed() bool {
+	if x != nil {
+		return x.ReferrerIndexed
+	}
+	return false
+}
+
+func (x *SignedImage) GetAttestationTag() string {
+	if x != nil {
+		return x.AttestationTag
+	}
+	return ""
+}
+
+// AttestationEndorsement is a Verifier trust anchor: an attestation-key root
+// or a reference-value signer, as a PEM certificate or a pinned PEM public key.
 type AttestationEndorsement struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Name           string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// kind is "reference-signer" or "ak-root".
 	Kind           string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	CertificatePem []byte                 `protobuf:"bytes,3,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
 	PublicKeyPem   []byte                 `protobuf:"bytes,4,opt,name=public_key_pem,json=publicKeyPem,proto3" json:"public_key_pem,omitempty"`
@@ -25008,7 +25824,7 @@ type AttestationEndorsement struct {
 
 func (x *AttestationEndorsement) Reset() {
 	*x = AttestationEndorsement{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25020,7 +25836,7 @@ func (x *AttestationEndorsement) String() string {
 func (*AttestationEndorsement) ProtoMessage() {}
 
 func (x *AttestationEndorsement) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25033,7 +25849,7 @@ func (x *AttestationEndorsement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationEndorsement.ProtoReflect.Descriptor instead.
 func (*AttestationEndorsement) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
 }
 
 func (x *AttestationEndorsement) GetName() string {
@@ -25071,6 +25887,7 @@ func (x *AttestationEndorsement) GetCreatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+// PutAttestationEndorsementRequest stores a trust anchor.
 type PutAttestationEndorsementRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Name           string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -25083,7 +25900,7 @@ type PutAttestationEndorsementRequest struct {
 
 func (x *PutAttestationEndorsementRequest) Reset() {
 	*x = PutAttestationEndorsementRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25095,7 +25912,7 @@ func (x *PutAttestationEndorsementRequest) String() string {
 func (*PutAttestationEndorsementRequest) ProtoMessage() {}
 
 func (x *PutAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25108,7 +25925,7 @@ func (x *PutAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
 func (*PutAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
 }
 
 func (x *PutAttestationEndorsementRequest) GetName() string {
@@ -25139,7 +25956,8 @@ func (x *PutAttestationEndorsementRequest) GetPublicKeyPem() []byte {
 	return nil
 }
 
-// ListAttestationEndorsementsRequest filters by kind; empty lists every kind.
+// ListAttestationEndorsementsRequest lists the trust anchors; an empty kind
+// lists every kind.
 type ListAttestationEndorsementsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
@@ -25149,7 +25967,7 @@ type ListAttestationEndorsementsRequest struct {
 
 func (x *ListAttestationEndorsementsRequest) Reset() {
 	*x = ListAttestationEndorsementsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25161,7 +25979,7 @@ func (x *ListAttestationEndorsementsRequest) String() string {
 func (*ListAttestationEndorsementsRequest) ProtoMessage() {}
 
 func (x *ListAttestationEndorsementsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25174,7 +25992,7 @@ func (x *ListAttestationEndorsementsRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ListAttestationEndorsementsRequest.ProtoReflect.Descriptor instead.
 func (*ListAttestationEndorsementsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
 }
 
 func (x *ListAttestationEndorsementsRequest) GetKind() string {
@@ -25184,6 +26002,7 @@ func (x *ListAttestationEndorsementsRequest) GetKind() string {
 	return ""
 }
 
+// ListAttestationEndorsementsResponse holds the trust anchors.
 type ListAttestationEndorsementsResponse struct {
 	state         protoimpl.MessageState    `protogen:"open.v1"`
 	Endorsements  []*AttestationEndorsement `protobuf:"bytes,1,rep,name=endorsements,proto3" json:"endorsements,omitempty"`
@@ -25193,7 +26012,7 @@ type ListAttestationEndorsementsResponse struct {
 
 func (x *ListAttestationEndorsementsResponse) Reset() {
 	*x = ListAttestationEndorsementsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25205,7 +26024,7 @@ func (x *ListAttestationEndorsementsResponse) String() string {
 func (*ListAttestationEndorsementsResponse) ProtoMessage() {}
 
 func (x *ListAttestationEndorsementsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25218,7 +26037,7 @@ func (x *ListAttestationEndorsementsResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use ListAttestationEndorsementsResponse.ProtoReflect.Descriptor instead.
 func (*ListAttestationEndorsementsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
 }
 
 func (x *ListAttestationEndorsementsResponse) GetEndorsements() []*AttestationEndorsement {
@@ -25228,6 +26047,7 @@ func (x *ListAttestationEndorsementsResponse) GetEndorsements() []*AttestationEn
 	return nil
 }
 
+// DeleteAttestationEndorsementRequest names the trust anchor to remove.
 type DeleteAttestationEndorsementRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -25237,7 +26057,7 @@ type DeleteAttestationEndorsementRequest struct {
 
 func (x *DeleteAttestationEndorsementRequest) Reset() {
 	*x = DeleteAttestationEndorsementRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25249,7 +26069,7 @@ func (x *DeleteAttestationEndorsementRequest) String() string {
 func (*DeleteAttestationEndorsementRequest) ProtoMessage() {}
 
 func (x *DeleteAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25262,7 +26082,7 @@ func (x *DeleteAttestationEndorsementRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use DeleteAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
 }
 
 func (x *DeleteAttestationEndorsementRequest) GetName() string {
@@ -25272,6 +26092,7 @@ func (x *DeleteAttestationEndorsementRequest) GetName() string {
 	return ""
 }
 
+// DeleteAttestationEndorsementResponse confirms a trust anchor was removed.
 type DeleteAttestationEndorsementResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -25280,7 +26101,7 @@ type DeleteAttestationEndorsementResponse struct {
 
 func (x *DeleteAttestationEndorsementResponse) Reset() {
 	*x = DeleteAttestationEndorsementResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25292,7 +26113,7 @@ func (x *DeleteAttestationEndorsementResponse) String() string {
 func (*DeleteAttestationEndorsementResponse) ProtoMessage() {}
 
 func (x *DeleteAttestationEndorsementResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25305,30 +26126,32 @@ func (x *DeleteAttestationEndorsementResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use DeleteAttestationEndorsementResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationEndorsementResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
 }
 
-// AttestationReferenceValues are verified CoRIM reference values as stored.
-// repository, when set, is the repository whose signing key verified them.
+// AttestationReferenceValues are stored reference values from a signed CoRIM.
 type AttestationReferenceValues struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	ManifestId    string                 `protobuf:"bytes,2,opt,name=manifest_id,json=manifestId,proto3" json:"manifest_id,omitempty"`
-	Profile       string                 `protobuf:"bytes,3,opt,name=profile,proto3" json:"profile,omitempty"`
-	Signer        string                 `protobuf:"bytes,4,opt,name=signer,proto3" json:"signer,omitempty"`
-	Repository    string                 `protobuf:"bytes,5,opt,name=repository,proto3" json:"repository,omitempty"`
-	NotBefore     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
-	NotAfter      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
-	PcrIndices    []uint32               `protobuf:"varint,8,rep,packed,name=pcr_indices,json=pcrIndices,proto3" json:"pcr_indices,omitempty"`
-	StoredAt      *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=stored_at,json=storedAt,proto3" json:"stored_at,omitempty"`
-	SignedCorim   []byte                 `protobuf:"bytes,10,opt,name=signed_corim,json=signedCorim,proto3" json:"signed_corim,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Name       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	ManifestId string                 `protobuf:"bytes,2,opt,name=manifest_id,json=manifestId,proto3" json:"manifest_id,omitempty"`
+	Profile    string                 `protobuf:"bytes,3,opt,name=profile,proto3" json:"profile,omitempty"`
+	Signer     string                 `protobuf:"bytes,4,opt,name=signer,proto3" json:"signer,omitempty"`
+	// repository, when set, is the repository the reference values belong to.
+	Repository string                 `protobuf:"bytes,5,opt,name=repository,proto3" json:"repository,omitempty"`
+	NotBefore  *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
+	// pcr_indices are the PCR indices the reference values cover, ascending.
+	PcrIndices []uint32               `protobuf:"varint,8,rep,packed,name=pcr_indices,json=pcrIndices,proto3" json:"pcr_indices,omitempty"`
+	StoredAt   *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=stored_at,json=storedAt,proto3" json:"stored_at,omitempty"`
+	// signed_corim is the COSE_Sign1 signed CoRIM as stored.
+	SignedCorim   []byte `protobuf:"bytes,10,opt,name=signed_corim,json=signedCorim,proto3" json:"signed_corim,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttestationReferenceValues) Reset() {
 	*x = AttestationReferenceValues{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25340,7 +26163,7 @@ func (x *AttestationReferenceValues) String() string {
 func (*AttestationReferenceValues) ProtoMessage() {}
 
 func (x *AttestationReferenceValues) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25353,7 +26176,7 @@ func (x *AttestationReferenceValues) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationReferenceValues.ProtoReflect.Descriptor instead.
 func (*AttestationReferenceValues) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
 }
 
 func (x *AttestationReferenceValues) GetName() string {
@@ -25426,9 +26249,7 @@ func (x *AttestationReferenceValues) GetSignedCorim() []byte {
 	return nil
 }
 
-// PutAttestationReferenceValuesRequest carries a COSE_Sign1 signed CoRIM.
-// With repository set it verifies under the repository's signing key;
-// otherwise against the tenant's reference-signer endorsements.
+// PutAttestationReferenceValuesRequest stores a signed CoRIM.
 type PutAttestationReferenceValuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -25440,7 +26261,7 @@ type PutAttestationReferenceValuesRequest struct {
 
 func (x *PutAttestationReferenceValuesRequest) Reset() {
 	*x = PutAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25452,7 +26273,7 @@ func (x *PutAttestationReferenceValuesRequest) String() string {
 func (*PutAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *PutAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25465,7 +26286,7 @@ func (x *PutAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use PutAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*PutAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
 }
 
 func (x *PutAttestationReferenceValuesRequest) GetName() string {
@@ -25489,6 +26310,7 @@ func (x *PutAttestationReferenceValuesRequest) GetRepository() string {
 	return ""
 }
 
+// GetAttestationReferenceValuesRequest names stored reference values.
 type GetAttestationReferenceValuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -25498,7 +26320,7 @@ type GetAttestationReferenceValuesRequest struct {
 
 func (x *GetAttestationReferenceValuesRequest) Reset() {
 	*x = GetAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25510,7 +26332,7 @@ func (x *GetAttestationReferenceValuesRequest) String() string {
 func (*GetAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *GetAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25523,7 +26345,7 @@ func (x *GetAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use GetAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*GetAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
 }
 
 func (x *GetAttestationReferenceValuesRequest) GetName() string {
@@ -25533,6 +26355,7 @@ func (x *GetAttestationReferenceValuesRequest) GetName() string {
 	return ""
 }
 
+// ListAttestationReferenceValuesRequest lists the stored reference values.
 type ListAttestationReferenceValuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -25541,7 +26364,7 @@ type ListAttestationReferenceValuesRequest struct {
 
 func (x *ListAttestationReferenceValuesRequest) Reset() {
 	*x = ListAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25553,7 +26376,7 @@ func (x *ListAttestationReferenceValuesRequest) String() string {
 func (*ListAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *ListAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25566,9 +26389,10 @@ func (x *ListAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use ListAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*ListAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
 }
 
+// ListAttestationReferenceValuesResponse holds the stored reference values.
 type ListAttestationReferenceValuesResponse struct {
 	state           protoimpl.MessageState        `protogen:"open.v1"`
 	ReferenceValues []*AttestationReferenceValues `protobuf:"bytes,1,rep,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
@@ -25578,7 +26402,7 @@ type ListAttestationReferenceValuesResponse struct {
 
 func (x *ListAttestationReferenceValuesResponse) Reset() {
 	*x = ListAttestationReferenceValuesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25590,7 +26414,7 @@ func (x *ListAttestationReferenceValuesResponse) String() string {
 func (*ListAttestationReferenceValuesResponse) ProtoMessage() {}
 
 func (x *ListAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25603,7 +26427,7 @@ func (x *ListAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use ListAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
 func (*ListAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
 }
 
 func (x *ListAttestationReferenceValuesResponse) GetReferenceValues() []*AttestationReferenceValues {
@@ -25613,6 +26437,7 @@ func (x *ListAttestationReferenceValuesResponse) GetReferenceValues() []*Attesta
 	return nil
 }
 
+// DeleteAttestationReferenceValuesRequest names the reference values to remove.
 type DeleteAttestationReferenceValuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -25622,7 +26447,7 @@ type DeleteAttestationReferenceValuesRequest struct {
 
 func (x *DeleteAttestationReferenceValuesRequest) Reset() {
 	*x = DeleteAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25634,7 +26459,7 @@ func (x *DeleteAttestationReferenceValuesRequest) String() string {
 func (*DeleteAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *DeleteAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25647,7 +26472,7 @@ func (x *DeleteAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Me
 
 // Deprecated: Use DeleteAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
 }
 
 func (x *DeleteAttestationReferenceValuesRequest) GetName() string {
@@ -25657,6 +26482,7 @@ func (x *DeleteAttestationReferenceValuesRequest) GetName() string {
 	return ""
 }
 
+// DeleteAttestationReferenceValuesResponse confirms reference values were removed.
 type DeleteAttestationReferenceValuesResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -25665,7 +26491,7 @@ type DeleteAttestationReferenceValuesResponse struct {
 
 func (x *DeleteAttestationReferenceValuesResponse) Reset() {
 	*x = DeleteAttestationReferenceValuesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25677,7 +26503,7 @@ func (x *DeleteAttestationReferenceValuesResponse) String() string {
 func (*DeleteAttestationReferenceValuesResponse) ProtoMessage() {}
 
 func (x *DeleteAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25690,29 +26516,30 @@ func (x *DeleteAttestationReferenceValuesResponse) ProtoReflect() protoreflect.M
 
 // Deprecated: Use DeleteAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
 }
 
-// AppraiseAttestationQuoteRequest is TPM quote evidence: the attestation
-// key's certificate chain in PEM (leaf first), the marshaled TPMS_ATTEST and
-// its signature, the verifier-issued nonce, the quoted PCR values by index,
-// an optional TCG event log, and the reference values to compare against.
+// AppraiseAttestationQuoteRequest carries a TPM quote to appraise.
 type AppraiseAttestationQuoteRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	AkCertificatePem []byte                 `protobuf:"bytes,1,opt,name=ak_certificate_pem,json=akCertificatePem,proto3" json:"ak_certificate_pem,omitempty"`
-	Quote            []byte                 `protobuf:"bytes,2,opt,name=quote,proto3" json:"quote,omitempty"`
-	Signature        []byte                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
-	Nonce            []byte                 `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`
-	Pcrs             map[uint32][]byte      `protobuf:"bytes,5,rep,name=pcrs,proto3" json:"pcrs,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	EventLog         []byte                 `protobuf:"bytes,6,opt,name=event_log,json=eventLog,proto3" json:"event_log,omitempty"`
-	ReferenceValues  string                 `protobuf:"bytes,7,opt,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ak_certificate_pem is the attestation-key certificate, leaf first.
+	AkCertificatePem []byte `protobuf:"bytes,1,opt,name=ak_certificate_pem,json=akCertificatePem,proto3" json:"ak_certificate_pem,omitempty"`
+	// quote is the marshaled TPMS_ATTEST.
+	Quote     []byte            `protobuf:"bytes,2,opt,name=quote,proto3" json:"quote,omitempty"`
+	Signature []byte            `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	Nonce     []byte            `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	Pcrs      map[uint32][]byte `protobuf:"bytes,5,rep,name=pcrs,proto3" json:"pcrs,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// event_log is the TCG crypto-agile event log. Optional.
+	EventLog []byte `protobuf:"bytes,6,opt,name=event_log,json=eventLog,proto3" json:"event_log,omitempty"`
+	// reference_values names the stored reference values to compare against.
+	ReferenceValues string `protobuf:"bytes,7,opt,name=reference_values,json=referenceValues,proto3" json:"reference_values,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AppraiseAttestationQuoteRequest) Reset() {
 	*x = AppraiseAttestationQuoteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25724,7 +26551,7 @@ func (x *AppraiseAttestationQuoteRequest) String() string {
 func (*AppraiseAttestationQuoteRequest) ProtoMessage() {}
 
 func (x *AppraiseAttestationQuoteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25737,7 +26564,7 @@ func (x *AppraiseAttestationQuoteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppraiseAttestationQuoteRequest.ProtoReflect.Descriptor instead.
 func (*AppraiseAttestationQuoteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
 }
 
 func (x *AppraiseAttestationQuoteRequest) GetAkCertificatePem() []byte {
@@ -25789,20 +26616,20 @@ func (x *AppraiseAttestationQuoteRequest) GetReferenceValues() string {
 	return ""
 }
 
-// AttestationAppraisalCheck is one check's outcome: "pass", "forged",
-// "absent" or "skipped".
+// AttestationAppraisalCheck is one check of an appraisal.
 type AttestationAppraisalCheck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Outcome       string                 `protobuf:"bytes,2,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// outcome is "pass", "forged", "absent" or "skipped".
+	Outcome       string `protobuf:"bytes,2,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttestationAppraisalCheck) Reset() {
 	*x = AttestationAppraisalCheck{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25814,7 +26641,7 @@ func (x *AttestationAppraisalCheck) String() string {
 func (*AttestationAppraisalCheck) ProtoMessage() {}
 
 func (x *AttestationAppraisalCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25827,7 +26654,7 @@ func (x *AttestationAppraisalCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationAppraisalCheck.ProtoReflect.Descriptor instead.
 func (*AttestationAppraisalCheck) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
 }
 
 func (x *AttestationAppraisalCheck) GetName() string {
@@ -25851,7 +26678,7 @@ func (x *AttestationAppraisalCheck) GetReason() string {
 	return ""
 }
 
-// AttestationResult is the appraisal's attestation result (RFC 9334 §3).
+// AttestationResult is the Verifier's attestation result for one appraisal.
 type AttestationResult struct {
 	state                protoimpl.MessageState       `protogen:"open.v1"`
 	Verified             bool                         `protobuf:"varint,1,opt,name=verified,proto3" json:"verified,omitempty"`
@@ -25862,13 +26689,19 @@ type AttestationResult struct {
 	Signer               string                       `protobuf:"bytes,6,opt,name=signer,proto3" json:"signer,omitempty"`
 	BaselineSource       string                       `protobuf:"bytes,7,opt,name=baseline_source,json=baselineSource,proto3" json:"baseline_source,omitempty"`
 	AppraisedAt          *timestamppb.Timestamp       `protobuf:"bytes,8,opt,name=appraised_at,json=appraisedAt,proto3" json:"appraised_at,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// trust_anchor names the stored endorsement a device chain anchored in.
+	TrustAnchor string `protobuf:"bytes,9,opt,name=trust_anchor,json=trustAnchor,proto3" json:"trust_anchor,omitempty"`
+	// boot_state is the verified boot state an Android key attestation claims.
+	BootState string `protobuf:"bytes,10,opt,name=boot_state,json=bootState,proto3" json:"boot_state,omitempty"`
+	// key_origin is where an Android attested key was created.
+	KeyOrigin     string `protobuf:"bytes,11,opt,name=key_origin,json=keyOrigin,proto3" json:"key_origin,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AttestationResult) Reset() {
 	*x = AttestationResult{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25880,7 +26713,7 @@ func (x *AttestationResult) String() string {
 func (*AttestationResult) ProtoMessage() {}
 
 func (x *AttestationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25893,7 +26726,7 @@ func (x *AttestationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationResult.ProtoReflect.Descriptor instead.
 func (*AttestationResult) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
 }
 
 func (x *AttestationResult) GetVerified() bool {
@@ -25952,827 +26785,23 @@ func (x *AttestationResult) GetAppraisedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-// SigningKeyBinding names the tenant key that signs a repository.
-type SigningKeyBinding struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	KeyId      string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	// backend is empty for the tenant's default backend.
-	Backend       string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SigningKeyBinding) Reset() {
-	*x = SigningKeyBinding{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SigningKeyBinding) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SigningKeyBinding) ProtoMessage() {}
-
-func (x *SigningKeyBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
+func (x *AttestationResult) GetTrustAnchor() string {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SigningKeyBinding.ProtoReflect.Descriptor instead.
-func (*SigningKeyBinding) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
-}
-
-func (x *SigningKeyBinding) GetRepository() string {
-	if x != nil {
-		return x.Repository
+		return x.TrustAnchor
 	}
 	return ""
 }
 
-func (x *SigningKeyBinding) GetKeyId() string {
+func (x *AttestationResult) GetBootState() string {
 	if x != nil {
-		return x.KeyId
+		return x.BootState
 	}
 	return ""
 }
 
-func (x *SigningKeyBinding) GetBackend() string {
+func (x *AttestationResult) GetKeyOrigin() string {
 	if x != nil {
-		return x.Backend
-	}
-	return ""
-}
-
-func (x *SigningKeyBinding) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-// SetSigningKeyBindingRequest binds a repository to a key.
-type SetSigningKeyBindingRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	KeyId         string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Backend       string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetSigningKeyBindingRequest) Reset() {
-	*x = SetSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetSigningKeyBindingRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetSigningKeyBindingRequest) ProtoMessage() {}
-
-func (x *SetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
-func (*SetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
-}
-
-func (x *SetSigningKeyBindingRequest) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-func (x *SetSigningKeyBindingRequest) GetKeyId() string {
-	if x != nil {
-		return x.KeyId
-	}
-	return ""
-}
-
-func (x *SetSigningKeyBindingRequest) GetBackend() string {
-	if x != nil {
-		return x.Backend
-	}
-	return ""
-}
-
-// GetSigningKeyBindingRequest names a repository's binding.
-type GetSigningKeyBindingRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetSigningKeyBindingRequest) Reset() {
-	*x = GetSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetSigningKeyBindingRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetSigningKeyBindingRequest) ProtoMessage() {}
-
-func (x *GetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
-func (*GetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
-}
-
-func (x *GetSigningKeyBindingRequest) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-// ListSigningKeyBindingsRequest lists the caller's tenant's bindings.
-type ListSigningKeyBindingsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListSigningKeyBindingsRequest) Reset() {
-	*x = ListSigningKeyBindingsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListSigningKeyBindingsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListSigningKeyBindingsRequest) ProtoMessage() {}
-
-func (x *ListSigningKeyBindingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListSigningKeyBindingsRequest.ProtoReflect.Descriptor instead.
-func (*ListSigningKeyBindingsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
-}
-
-// ListSigningKeyBindingsResponse holds the tenant's bindings.
-type ListSigningKeyBindingsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Bindings      []*SigningKeyBinding   `protobuf:"bytes,1,rep,name=bindings,proto3" json:"bindings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListSigningKeyBindingsResponse) Reset() {
-	*x = ListSigningKeyBindingsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListSigningKeyBindingsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListSigningKeyBindingsResponse) ProtoMessage() {}
-
-func (x *ListSigningKeyBindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListSigningKeyBindingsResponse.ProtoReflect.Descriptor instead.
-func (*ListSigningKeyBindingsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
-}
-
-func (x *ListSigningKeyBindingsResponse) GetBindings() []*SigningKeyBinding {
-	if x != nil {
-		return x.Bindings
-	}
-	return nil
-}
-
-// DeleteSigningKeyBindingRequest names the binding to remove.
-type DeleteSigningKeyBindingRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeleteSigningKeyBindingRequest) Reset() {
-	*x = DeleteSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeleteSigningKeyBindingRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeleteSigningKeyBindingRequest) ProtoMessage() {}
-
-func (x *DeleteSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeleteSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
-func (*DeleteSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
-}
-
-func (x *DeleteSigningKeyBindingRequest) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-// DeleteSigningKeyBindingResponse confirms a binding was removed.
-type DeleteSigningKeyBindingResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeleteSigningKeyBindingResponse) Reset() {
-	*x = DeleteSigningKeyBindingResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeleteSigningKeyBindingResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeleteSigningKeyBindingResponse) ProtoMessage() {}
-
-func (x *DeleteSigningKeyBindingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeleteSigningKeyBindingResponse.ProtoReflect.Descriptor instead.
-func (*DeleteSigningKeyBindingResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
-}
-
-// ResolveSigningKeyRequest names the repository to resolve.
-type ResolveSigningKeyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ResolveSigningKeyRequest) Reset() {
-	*x = ResolveSigningKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ResolveSigningKeyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ResolveSigningKeyRequest) ProtoMessage() {}
-
-func (x *ResolveSigningKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ResolveSigningKeyRequest.ProtoReflect.Descriptor instead.
-func (*ResolveSigningKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
-}
-
-func (x *ResolveSigningKeyRequest) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-// SigningKeyResolution is the key that signs a repository.
-type SigningKeyResolution struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	KeyId      string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Backend    string                 `protobuf:"bytes,3,opt,name=backend,proto3" json:"backend,omitempty"`
-	// default is true when no binding names the repository, so the key is
-	// the tenant's release key.
-	Default       bool `protobuf:"varint,4,opt,name=default,proto3" json:"default,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SigningKeyResolution) Reset() {
-	*x = SigningKeyResolution{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SigningKeyResolution) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SigningKeyResolution) ProtoMessage() {}
-
-func (x *SigningKeyResolution) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SigningKeyResolution.ProtoReflect.Descriptor instead.
-func (*SigningKeyResolution) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
-}
-
-func (x *SigningKeyResolution) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-func (x *SigningKeyResolution) GetKeyId() string {
-	if x != nil {
-		return x.KeyId
-	}
-	return ""
-}
-
-func (x *SigningKeyResolution) GetBackend() string {
-	if x != nil {
-		return x.Backend
-	}
-	return ""
-}
-
-func (x *SigningKeyResolution) GetDefault() bool {
-	if x != nil {
-		return x.Default
-	}
-	return false
-}
-
-// SignCoRIMRequest is a repository's unsigned CoRIM and the corim-meta of
-// its signature, draft-ietf-rats-corim-11 §4.2.3.
-type SignCoRIMRequest struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Repository string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"`
-	// corim is the CBOR unsigned-corim-map, tagged #6.501 or not (§4.1).
-	Corim      []byte `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
-	SignerName string `protobuf:"bytes,3,opt,name=signer_name,json=signerName,proto3" json:"signer_name,omitempty"`
-	SignerUri  string `protobuf:"bytes,4,opt,name=signer_uri,json=signerUri,proto3" json:"signer_uri,omitempty"`
-	// not_before and not_after bound the signature validity (§7.3); an
-	// unset not_after omits it.
-	NotBefore     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
-	NotAfter      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SignCoRIMRequest) Reset() {
-	*x = SignCoRIMRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SignCoRIMRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SignCoRIMRequest) ProtoMessage() {}
-
-func (x *SignCoRIMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SignCoRIMRequest.ProtoReflect.Descriptor instead.
-func (*SignCoRIMRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
-}
-
-func (x *SignCoRIMRequest) GetRepository() string {
-	if x != nil {
-		return x.Repository
-	}
-	return ""
-}
-
-func (x *SignCoRIMRequest) GetCorim() []byte {
-	if x != nil {
-		return x.Corim
-	}
-	return nil
-}
-
-func (x *SignCoRIMRequest) GetSignerName() string {
-	if x != nil {
-		return x.SignerName
-	}
-	return ""
-}
-
-func (x *SignCoRIMRequest) GetSignerUri() string {
-	if x != nil {
-		return x.SignerUri
-	}
-	return ""
-}
-
-func (x *SignCoRIMRequest) GetNotBefore() *timestamppb.Timestamp {
-	if x != nil {
-		return x.NotBefore
-	}
-	return nil
-}
-
-func (x *SignCoRIMRequest) GetNotAfter() *timestamppb.Timestamp {
-	if x != nil {
-		return x.NotAfter
-	}
-	return nil
-}
-
-// SignedCoRIM is the signed CoRIM and the key that signed it.
-type SignedCoRIM struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Key   *SigningKeyResolution  `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
-	// corim is the COSE_Sign1 signed-corim (§4.2).
-	Corim         []byte `protobuf:"bytes,2,opt,name=corim,proto3" json:"corim,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SignedCoRIM) Reset() {
-	*x = SignedCoRIM{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SignedCoRIM) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SignedCoRIM) ProtoMessage() {}
-
-func (x *SignedCoRIM) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SignedCoRIM.ProtoReflect.Descriptor instead.
-func (*SignedCoRIM) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
-}
-
-func (x *SignedCoRIM) GetKey() *SigningKeyResolution {
-	if x != nil {
-		return x.Key
-	}
-	return nil
-}
-
-func (x *SignedCoRIM) GetCorim() []byte {
-	if x != nil {
-		return x.Corim
-	}
-	return nil
-}
-
-// SignImageRequest names the image to sign and the registry credentials to
-// push its attestation with; the credentials serve this call only.
-type SignImageRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// reference is the image reference, name[:tag][@digest]; its repository
-	// selects the signing key.
-	Reference string `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
-	// predicate_type is the in-toto predicate type; cosign's when empty.
-	PredicateType string `protobuf:"bytes,2,opt,name=predicate_type,json=predicateType,proto3" json:"predicate_type,omitempty"`
-	// predicate is the JSON predicate; empty only for cosign's type.
-	Predicate     []byte                    `protobuf:"bytes,3,opt,name=predicate,proto3" json:"predicate,omitempty"`
-	Registry      *ImageRegistryCredentials `protobuf:"bytes,4,opt,name=registry,proto3" json:"registry,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SignImageRequest) Reset() {
-	*x = SignImageRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SignImageRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SignImageRequest) ProtoMessage() {}
-
-func (x *SignImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SignImageRequest.ProtoReflect.Descriptor instead.
-func (*SignImageRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
-}
-
-func (x *SignImageRequest) GetReference() string {
-	if x != nil {
-		return x.Reference
-	}
-	return ""
-}
-
-func (x *SignImageRequest) GetPredicateType() string {
-	if x != nil {
-		return x.PredicateType
-	}
-	return ""
-}
-
-func (x *SignImageRequest) GetPredicate() []byte {
-	if x != nil {
-		return x.Predicate
-	}
-	return nil
-}
-
-func (x *SignImageRequest) GetRegistry() *ImageRegistryCredentials {
-	if x != nil {
-		return x.Registry
-	}
-	return nil
-}
-
-// ImageRegistryCredentials are the registry's basic credentials.
-type ImageRegistryCredentials struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	Password      []byte                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ImageRegistryCredentials) Reset() {
-	*x = ImageRegistryCredentials{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ImageRegistryCredentials) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ImageRegistryCredentials) ProtoMessage() {}
-
-func (x *ImageRegistryCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ImageRegistryCredentials.ProtoReflect.Descriptor instead.
-func (*ImageRegistryCredentials) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
-}
-
-func (x *ImageRegistryCredentials) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-func (x *ImageRegistryCredentials) GetPassword() []byte {
-	if x != nil {
-		return x.Password
-	}
-	return nil
-}
-
-// SignedImage is the signed image's attestation and where it was pushed.
-type SignedImage struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Key   *SigningKeyResolution  `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
-	// digest is the signed manifest digest.
-	Digest string `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
-	// envelope is the DSSE envelope JSON.
-	Envelope []byte `protobuf:"bytes,3,opt,name=envelope,proto3" json:"envelope,omitempty"`
-	// certificate is the PEM code-signing certificate the service CA issued.
-	Certificate []byte `protobuf:"bytes,4,opt,name=certificate,proto3" json:"certificate,omitempty"`
-	// referrer is the digest of the OCI 1.1 referrer manifest.
-	Referrer string `protobuf:"bytes,5,opt,name=referrer,proto3" json:"referrer,omitempty"`
-	// referrer_indexed reports whether the registry indexed the referrer.
-	ReferrerIndexed bool `protobuf:"varint,6,opt,name=referrer_indexed,json=referrerIndexed,proto3" json:"referrer_indexed,omitempty"`
-	// attestation_tag is the cosign ".att" tag the attestation was added to.
-	AttestationTag string `protobuf:"bytes,7,opt,name=attestation_tag,json=attestationTag,proto3" json:"attestation_tag,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *SignedImage) Reset() {
-	*x = SignedImage{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SignedImage) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SignedImage) ProtoMessage() {}
-
-func (x *SignedImage) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SignedImage.ProtoReflect.Descriptor instead.
-func (*SignedImage) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
-}
-
-func (x *SignedImage) GetKey() *SigningKeyResolution {
-	if x != nil {
-		return x.Key
-	}
-	return nil
-}
-
-func (x *SignedImage) GetDigest() string {
-	if x != nil {
-		return x.Digest
-	}
-	return ""
-}
-
-func (x *SignedImage) GetEnvelope() []byte {
-	if x != nil {
-		return x.Envelope
-	}
-	return nil
-}
-
-func (x *SignedImage) GetCertificate() []byte {
-	if x != nil {
-		return x.Certificate
-	}
-	return nil
-}
-
-func (x *SignedImage) GetReferrer() string {
-	if x != nil {
-		return x.Referrer
-	}
-	return ""
-}
-
-func (x *SignedImage) GetReferrerIndexed() bool {
-	if x != nil {
-		return x.ReferrerIndexed
-	}
-	return false
-}
-
-func (x *SignedImage) GetAttestationTag() string {
-	if x != nil {
-		return x.AttestationTag
+		return x.KeyOrigin
 	}
 	return ""
 }
@@ -28252,6 +28281,7 @@ type SSHSignRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           *SSHKeyRef             `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	Digest        []byte                 `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	Algorithm     string                 `protobuf:"bytes,3,opt,name=algorithm,proto3" json:"algorithm,omitempty"` // optional SSH signature algorithm (rsa-sha2-256 | rsa-sha2-512); empty = key default
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -28298,6 +28328,13 @@ func (x *SSHSignRequest) GetDigest() []byte {
 		return x.Digest
 	}
 	return nil
+}
+
+func (x *SSHSignRequest) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
 }
 
 type SSHSignResponse struct {
@@ -29283,9 +29320,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x05R\aversion\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12\x18\n" +
-	"\achanged\x18\x04 \x01(\bR\achanged\"5\n" +
-	"\x16RotateScopeKeysRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\xa9\x01\n" +
+	"\achanged\x18\x04 \x01(\bR\achanged\")\n" +
+	"\x16RotateScopeKeysRequestJ\x04\b\x01\x10\x02R\ttenant_id\"\xa9\x01\n" +
 	"\x11KeyRotationResult\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x1f\n" +
@@ -30944,82 +30980,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\tPcrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\x1f\n" +
-	"\x1dSubmitPeerAttestationResponse\"\xca\x01\n" +
-	"\x16AttestationEndorsement\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
-	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
-	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
-	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\x129\n" +
-	"\n" +
-	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x99\x01\n" +
-	" PutAttestationEndorsementRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
-	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
-	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
-	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\"8\n" +
-	"\"ListAttestationEndorsementsRequest\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\"j\n" +
-	"#ListAttestationEndorsementsResponse\x12C\n" +
-	"\fendorsements\x18\x01 \x03(\v2\x1f.xkms.v1.AttestationEndorsementR\fendorsements\"9\n" +
-	"#DeleteAttestationEndorsementRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"&\n" +
-	"$DeleteAttestationEndorsementResponse\"\x94\x03\n" +
-	"\x1aAttestationReferenceValues\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
-	"\vmanifest_id\x18\x02 \x01(\tR\n" +
-	"manifestId\x12\x18\n" +
-	"\aprofile\x18\x03 \x01(\tR\aprofile\x12\x16\n" +
-	"\x06signer\x18\x04 \x01(\tR\x06signer\x12\x1e\n" +
-	"\n" +
-	"repository\x18\x05 \x01(\tR\n" +
-	"repository\x129\n" +
-	"\n" +
-	"not_before\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x127\n" +
-	"\tnot_after\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12\x1f\n" +
-	"\vpcr_indices\x18\b \x03(\rR\n" +
-	"pcrIndices\x127\n" +
-	"\tstored_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bstoredAt\x12!\n" +
-	"\fsigned_corim\x18\n" +
-	" \x01(\fR\vsignedCorim\"}\n" +
-	"$PutAttestationReferenceValuesRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
-	"\fsigned_corim\x18\x02 \x01(\fR\vsignedCorim\x12\x1e\n" +
-	"\n" +
-	"repository\x18\x03 \x01(\tR\n" +
-	"repository\":\n" +
-	"$GetAttestationReferenceValuesRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"'\n" +
-	"%ListAttestationReferenceValuesRequest\"x\n" +
-	"&ListAttestationReferenceValuesResponse\x12N\n" +
-	"\x10reference_values\x18\x01 \x03(\v2#.xkms.v1.AttestationReferenceValuesR\x0freferenceValues\"=\n" +
-	"'DeleteAttestationReferenceValuesRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"*\n" +
-	"(DeleteAttestationReferenceValuesResponse\"\xe2\x02\n" +
-	"\x1fAppraiseAttestationQuoteRequest\x12,\n" +
-	"\x12ak_certificate_pem\x18\x01 \x01(\fR\x10akCertificatePem\x12\x14\n" +
-	"\x05quote\x18\x02 \x01(\fR\x05quote\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\fR\tsignature\x12\x14\n" +
-	"\x05nonce\x18\x04 \x01(\fR\x05nonce\x12F\n" +
-	"\x04pcrs\x18\x05 \x03(\v22.xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntryR\x04pcrs\x12\x1b\n" +
-	"\tevent_log\x18\x06 \x01(\fR\beventLog\x12)\n" +
-	"\x10reference_values\x18\a \x01(\tR\x0freferenceValues\x1a7\n" +
-	"\tPcrsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"a\n" +
-	"\x19AttestationAppraisalCheck\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
-	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xec\x02\n" +
-	"\x11AttestationResult\x12\x1a\n" +
-	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
-	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
-	"\x06checks\x18\x03 \x03(\v2\".xkms.v1.AttestationAppraisalCheckR\x06checks\x12)\n" +
-	"\x10reference_values\x18\x04 \x01(\tR\x0freferenceValues\x12\x1f\n" +
-	"\vmanifest_id\x18\x05 \x01(\tR\n" +
-	"manifestId\x12\x16\n" +
-	"\x06signer\x18\x06 \x01(\tR\x06signer\x12'\n" +
-	"\x0fbaseline_source\x18\a \x01(\tR\x0ebaselineSource\x12=\n" +
-	"\fappraised_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vappraisedAt\"\x9f\x01\n" +
+	"\x1dSubmitPeerAttestationResponse\"\x9f\x01\n" +
 	"\x11SigningKeyBinding\x12\x1e\n" +
 	"\n" +
 	"repository\x18\x01 \x01(\tR\n" +
@@ -31087,7 +31048,88 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vcertificate\x18\x04 \x01(\fR\vcertificate\x12\x1a\n" +
 	"\breferrer\x18\x05 \x01(\tR\breferrer\x12)\n" +
 	"\x10referrer_indexed\x18\x06 \x01(\bR\x0freferrerIndexed\x12'\n" +
-	"\x0fattestation_tag\x18\a \x01(\tR\x0eattestationTag\"S\n" +
+	"\x0fattestation_tag\x18\a \x01(\tR\x0eattestationTag\"\xca\x01\n" +
+	"\x16AttestationEndorsement\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
+	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
+	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\x129\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x99\x01\n" +
+	" PutAttestationEndorsementRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +
+	"\x0fcertificate_pem\x18\x03 \x01(\fR\x0ecertificatePem\x12$\n" +
+	"\x0epublic_key_pem\x18\x04 \x01(\fR\fpublicKeyPem\"8\n" +
+	"\"ListAttestationEndorsementsRequest\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\"j\n" +
+	"#ListAttestationEndorsementsResponse\x12C\n" +
+	"\fendorsements\x18\x01 \x03(\v2\x1f.xkms.v1.AttestationEndorsementR\fendorsements\"9\n" +
+	"#DeleteAttestationEndorsementRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"&\n" +
+	"$DeleteAttestationEndorsementResponse\"\x94\x03\n" +
+	"\x1aAttestationReferenceValues\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
+	"\vmanifest_id\x18\x02 \x01(\tR\n" +
+	"manifestId\x12\x18\n" +
+	"\aprofile\x18\x03 \x01(\tR\aprofile\x12\x16\n" +
+	"\x06signer\x18\x04 \x01(\tR\x06signer\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x05 \x01(\tR\n" +
+	"repository\x129\n" +
+	"\n" +
+	"not_before\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x127\n" +
+	"\tnot_after\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12\x1f\n" +
+	"\vpcr_indices\x18\b \x03(\rR\n" +
+	"pcrIndices\x127\n" +
+	"\tstored_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bstoredAt\x12!\n" +
+	"\fsigned_corim\x18\n" +
+	" \x01(\fR\vsignedCorim\"}\n" +
+	"$PutAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
+	"\fsigned_corim\x18\x02 \x01(\fR\vsignedCorim\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x03 \x01(\tR\n" +
+	"repository\":\n" +
+	"$GetAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"'\n" +
+	"%ListAttestationReferenceValuesRequest\"x\n" +
+	"&ListAttestationReferenceValuesResponse\x12N\n" +
+	"\x10reference_values\x18\x01 \x03(\v2#.xkms.v1.AttestationReferenceValuesR\x0freferenceValues\"=\n" +
+	"'DeleteAttestationReferenceValuesRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"*\n" +
+	"(DeleteAttestationReferenceValuesResponse\"\xe2\x02\n" +
+	"\x1fAppraiseAttestationQuoteRequest\x12,\n" +
+	"\x12ak_certificate_pem\x18\x01 \x01(\fR\x10akCertificatePem\x12\x14\n" +
+	"\x05quote\x18\x02 \x01(\fR\x05quote\x12\x1c\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature\x12\x14\n" +
+	"\x05nonce\x18\x04 \x01(\fR\x05nonce\x12F\n" +
+	"\x04pcrs\x18\x05 \x03(\v22.xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntryR\x04pcrs\x12\x1b\n" +
+	"\tevent_log\x18\x06 \x01(\fR\beventLog\x12)\n" +
+	"\x10reference_values\x18\a \x01(\tR\x0freferenceValues\x1a7\n" +
+	"\tPcrsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"a\n" +
+	"\x19AttestationAppraisalCheck\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xcd\x03\n" +
+	"\x11AttestationResult\x12\x1a\n" +
+	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
+	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
+	"\x06checks\x18\x03 \x03(\v2\".xkms.v1.AttestationAppraisalCheckR\x06checks\x12)\n" +
+	"\x10reference_values\x18\x04 \x01(\tR\x0freferenceValues\x12\x1f\n" +
+	"\vmanifest_id\x18\x05 \x01(\tR\n" +
+	"manifestId\x12\x16\n" +
+	"\x06signer\x18\x06 \x01(\tR\x06signer\x12'\n" +
+	"\x0fbaseline_source\x18\a \x01(\tR\x0ebaselineSource\x12=\n" +
+	"\fappraised_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\vappraisedAt\x12!\n" +
+	"\ftrust_anchor\x18\t \x01(\tR\vtrustAnchor\x12\x1d\n" +
+	"\n" +
+	"boot_state\x18\n" +
+	" \x01(\tR\tbootState\x12\x1d\n" +
+	"\n" +
+	"key_origin\x18\v \x01(\tR\tkeyOrigin\"S\n" +
 	"\x18BeginRegistrationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"]\n" +
@@ -31193,10 +31235,11 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x14SSHPublicKeyResponse\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\tR\x04line\x12 \n" +
-	"\vfingerprint\x18\x03 \x01(\tR\vfingerprint\"N\n" +
+	"\vfingerprint\x18\x03 \x01(\tR\vfingerprint\"l\n" +
 	"\x0eSSHSignRequest\x12$\n" +
 	"\x03key\x18\x01 \x01(\v2\x12.xkms.v1.SSHKeyRefR\x03key\x12\x16\n" +
-	"\x06digest\x18\x02 \x01(\fR\x06digest\"=\n" +
+	"\x06digest\x18\x02 \x01(\fR\x06digest\x12\x1c\n" +
+	"\talgorithm\x18\x03 \x01(\tR\talgorithm\"=\n" +
 	"\x0fSSHSignResponse\x12\x16\n" +
 	"\x06format\x18\x01 \x01(\tR\x06format\x12\x12\n" +
 	"\x04blob\x18\x02 \x01(\fR\x04blob\"\xf6\x01\n" +
@@ -31496,7 +31539,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19OIDCCredentialDeviceStart\x12\x1a.xkms.v1.OIDCCredentialRef\x1a\x17.xkms.v1.OIDCCredential\"\x1b\xc2\xf3\x18\x17oidc_credentials:update\x12l\n" +
 	"\x18OIDCCredentialDevicePoll\x12\x1a.xkms.v1.OIDCCredentialRef\x1a\x17.xkms.v1.OIDCCredential\"\x1b\xc2\xf3\x18\x17oidc_credentials:update\x12\x8f\x01\n" +
 	"\x18PeerAttestationChallenge\x12(.xkms.v1.PeerAttestationChallengeRequest\x1a).xkms.v1.PeerAttestationChallengeResponse\"\x1e\xc2\xf3\x18\x1apeer_attestation:challenge\x12\x83\x01\n" +
-	"\x15SubmitPeerAttestation\x12%.xkms.v1.SubmitPeerAttestationRequest\x1a&.xkms.v1.SubmitPeerAttestationResponse\"\x1b\xc2\xf3\x18\x17peer_attestation:submit\x12\x8c\x01\n" +
+	"\x15SubmitPeerAttestation\x12%.xkms.v1.SubmitPeerAttestationRequest\x1a&.xkms.v1.SubmitPeerAttestationResponse\"\x1b\xc2\xf3\x18\x17peer_attestation:submit\x12{\n" +
+	"\x14SetSigningKeyBinding\x12$.xkms.v1.SetSigningKeyBindingRequest\x1a\x1a.xkms.v1.SigningKeyBinding\"!\xc2\xf3\x18\x1dattestation_signing_keys:bind\x12z\n" +
+	"\x14GetSigningKeyBinding\x12$.xkms.v1.GetSigningKeyBindingRequest\x1a\x1a.xkms.v1.SigningKeyBinding\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12\x8c\x01\n" +
+	"\x16ListSigningKeyBindings\x12&.xkms.v1.ListSigningKeyBindingsRequest\x1a'.xkms.v1.ListSigningKeyBindingsResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:list\x12\x8f\x01\n" +
+	"\x17DeleteSigningKeyBinding\x12'.xkms.v1.DeleteSigningKeyBindingRequest\x1a(.xkms.v1.DeleteSigningKeyBindingResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:bind\x12w\n" +
+	"\x11ResolveSigningKey\x12!.xkms.v1.ResolveSigningKeyRequest\x1a\x1d.xkms.v1.SigningKeyResolution\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12_\n" +
+	"\tSignCoRIM\x12\x19.xkms.v1.SignCoRIMRequest\x1a\x14.xkms.v1.SignedCoRIM\"!\xc2\xf3\x18\x1dattestation_signing_keys:sign\x12_\n" +
+	"\tSignImage\x12\x19.xkms.v1.SignImageRequest\x1a\x14.xkms.v1.SignedImage\"!\xc2\xf3\x18\x1dattestation_signing_keys:sign\x12\x8c\x01\n" +
 	"\x19PutAttestationEndorsement\x12).xkms.v1.PutAttestationEndorsementRequest\x1a\x1f.xkms.v1.AttestationEndorsement\"#\xc2\xf3\x18\x1fattestation_endorsements:create\x12\x9b\x01\n" +
 	"\x1bListAttestationEndorsements\x12+.xkms.v1.ListAttestationEndorsementsRequest\x1a,.xkms.v1.ListAttestationEndorsementsResponse\"!\xc2\xf3\x18\x1dattestation_endorsements:list\x12\xa0\x01\n" +
 	"\x1cDeleteAttestationEndorsement\x12,.xkms.v1.DeleteAttestationEndorsementRequest\x1a-.xkms.v1.DeleteAttestationEndorsementResponse\"#\xc2\xf3\x18\x1fattestation_endorsements:delete\x12\x9c\x01\n" +
@@ -31504,14 +31554,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x1dGetAttestationReferenceValues\x12-.xkms.v1.GetAttestationReferenceValuesRequest\x1a#.xkms.v1.AttestationReferenceValues\"$\xc2\xf3\x18 attestation_reference_values:get\x12\xa8\x01\n" +
 	"\x1eListAttestationReferenceValues\x12..xkms.v1.ListAttestationReferenceValuesRequest\x1a/.xkms.v1.ListAttestationReferenceValuesResponse\"%\xc2\xf3\x18!attestation_reference_values:list\x12\xb0\x01\n" +
 	" DeleteAttestationReferenceValues\x120.xkms.v1.DeleteAttestationReferenceValuesRequest\x1a1.xkms.v1.DeleteAttestationReferenceValuesResponse\"'\xc2\xf3\x18#attestation_reference_values:delete\x12\x81\x01\n" +
-	"\x18AppraiseAttestationQuote\x12(.xkms.v1.AppraiseAttestationQuoteRequest\x1a\x1a.xkms.v1.AttestationResult\"\x1f\xc2\xf3\x18\x1battestation_verifier:verify\x12{\n" +
-	"\x14SetSigningKeyBinding\x12$.xkms.v1.SetSigningKeyBindingRequest\x1a\x1a.xkms.v1.SigningKeyBinding\"!\xc2\xf3\x18\x1dattestation_signing_keys:bind\x12z\n" +
-	"\x14GetSigningKeyBinding\x12$.xkms.v1.GetSigningKeyBindingRequest\x1a\x1a.xkms.v1.SigningKeyBinding\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12\x8c\x01\n" +
-	"\x16ListSigningKeyBindings\x12&.xkms.v1.ListSigningKeyBindingsRequest\x1a'.xkms.v1.ListSigningKeyBindingsResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:list\x12\x8f\x01\n" +
-	"\x17DeleteSigningKeyBinding\x12'.xkms.v1.DeleteSigningKeyBindingRequest\x1a(.xkms.v1.DeleteSigningKeyBindingResponse\"!\xc2\xf3\x18\x1dattestation_signing_keys:bind\x12w\n" +
-	"\x11ResolveSigningKey\x12!.xkms.v1.ResolveSigningKeyRequest\x1a\x1d.xkms.v1.SigningKeyResolution\" \xc2\xf3\x18\x1cattestation_signing_keys:get\x12_\n" +
-	"\tSignCoRIM\x12\x19.xkms.v1.SignCoRIMRequest\x1a\x14.xkms.v1.SignedCoRIM\"!\xc2\xf3\x18\x1dattestation_signing_keys:sign\x12_\n" +
-	"\tSignImage\x12\x19.xkms.v1.SignImageRequest\x1a\x14.xkms.v1.SignedImage\"!\xc2\xf3\x18\x1dattestation_signing_keys:sign\x12b\n" +
+	"\x18AppraiseAttestationQuote\x12(.xkms.v1.AppraiseAttestationQuoteRequest\x1a\x1a.xkms.v1.AttestationResult\"\x1f\xc2\xf3\x18\x1battestation_verifier:verify\x12b\n" +
 	"\x0ePKCS11StatePut\x12\x1e.xkms.v1.PKCS11StatePutRequest\x1a\x1f.xkms.v1.PKCS11StatePutResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12z\n" +
 	"\x16PKCS11StatePutIfAbsent\x12&.xkms.v1.PKCS11StatePutIfAbsentRequest\x1a'.xkms.v1.PKCS11StatePutIfAbsentResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12b\n" +
 	"\x0ePKCS11StateCAS\x12\x1e.xkms.v1.PKCS11StateCASRequest\x1a\x1f.xkms.v1.PKCS11StateCASResponse\"\x0f\xc2\xf3\x18\vkeys:update\x12b\n" +
@@ -31961,36 +32004,36 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_goTypes = []any{
 	(*PeerAttestationChallengeResponse)(nil),           // 379: xkms.v1.PeerAttestationChallengeResponse
 	(*SubmitPeerAttestationRequest)(nil),               // 380: xkms.v1.SubmitPeerAttestationRequest
 	(*SubmitPeerAttestationResponse)(nil),              // 381: xkms.v1.SubmitPeerAttestationResponse
-	(*AttestationEndorsement)(nil),                     // 382: xkms.v1.AttestationEndorsement
-	(*PutAttestationEndorsementRequest)(nil),           // 383: xkms.v1.PutAttestationEndorsementRequest
-	(*ListAttestationEndorsementsRequest)(nil),         // 384: xkms.v1.ListAttestationEndorsementsRequest
-	(*ListAttestationEndorsementsResponse)(nil),        // 385: xkms.v1.ListAttestationEndorsementsResponse
-	(*DeleteAttestationEndorsementRequest)(nil),        // 386: xkms.v1.DeleteAttestationEndorsementRequest
-	(*DeleteAttestationEndorsementResponse)(nil),       // 387: xkms.v1.DeleteAttestationEndorsementResponse
-	(*AttestationReferenceValues)(nil),                 // 388: xkms.v1.AttestationReferenceValues
-	(*PutAttestationReferenceValuesRequest)(nil),       // 389: xkms.v1.PutAttestationReferenceValuesRequest
-	(*GetAttestationReferenceValuesRequest)(nil),       // 390: xkms.v1.GetAttestationReferenceValuesRequest
-	(*ListAttestationReferenceValuesRequest)(nil),      // 391: xkms.v1.ListAttestationReferenceValuesRequest
-	(*ListAttestationReferenceValuesResponse)(nil),     // 392: xkms.v1.ListAttestationReferenceValuesResponse
-	(*DeleteAttestationReferenceValuesRequest)(nil),    // 393: xkms.v1.DeleteAttestationReferenceValuesRequest
-	(*DeleteAttestationReferenceValuesResponse)(nil),   // 394: xkms.v1.DeleteAttestationReferenceValuesResponse
-	(*AppraiseAttestationQuoteRequest)(nil),            // 395: xkms.v1.AppraiseAttestationQuoteRequest
-	(*AttestationAppraisalCheck)(nil),                  // 396: xkms.v1.AttestationAppraisalCheck
-	(*AttestationResult)(nil),                          // 397: xkms.v1.AttestationResult
-	(*SigningKeyBinding)(nil),                          // 398: xkms.v1.SigningKeyBinding
-	(*SetSigningKeyBindingRequest)(nil),                // 399: xkms.v1.SetSigningKeyBindingRequest
-	(*GetSigningKeyBindingRequest)(nil),                // 400: xkms.v1.GetSigningKeyBindingRequest
-	(*ListSigningKeyBindingsRequest)(nil),              // 401: xkms.v1.ListSigningKeyBindingsRequest
-	(*ListSigningKeyBindingsResponse)(nil),             // 402: xkms.v1.ListSigningKeyBindingsResponse
-	(*DeleteSigningKeyBindingRequest)(nil),             // 403: xkms.v1.DeleteSigningKeyBindingRequest
-	(*DeleteSigningKeyBindingResponse)(nil),            // 404: xkms.v1.DeleteSigningKeyBindingResponse
-	(*ResolveSigningKeyRequest)(nil),                   // 405: xkms.v1.ResolveSigningKeyRequest
-	(*SigningKeyResolution)(nil),                       // 406: xkms.v1.SigningKeyResolution
-	(*SignCoRIMRequest)(nil),                           // 407: xkms.v1.SignCoRIMRequest
-	(*SignedCoRIM)(nil),                                // 408: xkms.v1.SignedCoRIM
-	(*SignImageRequest)(nil),                           // 409: xkms.v1.SignImageRequest
-	(*ImageRegistryCredentials)(nil),                   // 410: xkms.v1.ImageRegistryCredentials
-	(*SignedImage)(nil),                                // 411: xkms.v1.SignedImage
+	(*SigningKeyBinding)(nil),                          // 382: xkms.v1.SigningKeyBinding
+	(*SetSigningKeyBindingRequest)(nil),                // 383: xkms.v1.SetSigningKeyBindingRequest
+	(*GetSigningKeyBindingRequest)(nil),                // 384: xkms.v1.GetSigningKeyBindingRequest
+	(*ListSigningKeyBindingsRequest)(nil),              // 385: xkms.v1.ListSigningKeyBindingsRequest
+	(*ListSigningKeyBindingsResponse)(nil),             // 386: xkms.v1.ListSigningKeyBindingsResponse
+	(*DeleteSigningKeyBindingRequest)(nil),             // 387: xkms.v1.DeleteSigningKeyBindingRequest
+	(*DeleteSigningKeyBindingResponse)(nil),            // 388: xkms.v1.DeleteSigningKeyBindingResponse
+	(*ResolveSigningKeyRequest)(nil),                   // 389: xkms.v1.ResolveSigningKeyRequest
+	(*SigningKeyResolution)(nil),                       // 390: xkms.v1.SigningKeyResolution
+	(*SignCoRIMRequest)(nil),                           // 391: xkms.v1.SignCoRIMRequest
+	(*SignedCoRIM)(nil),                                // 392: xkms.v1.SignedCoRIM
+	(*SignImageRequest)(nil),                           // 393: xkms.v1.SignImageRequest
+	(*ImageRegistryCredentials)(nil),                   // 394: xkms.v1.ImageRegistryCredentials
+	(*SignedImage)(nil),                                // 395: xkms.v1.SignedImage
+	(*AttestationEndorsement)(nil),                     // 396: xkms.v1.AttestationEndorsement
+	(*PutAttestationEndorsementRequest)(nil),           // 397: xkms.v1.PutAttestationEndorsementRequest
+	(*ListAttestationEndorsementsRequest)(nil),         // 398: xkms.v1.ListAttestationEndorsementsRequest
+	(*ListAttestationEndorsementsResponse)(nil),        // 399: xkms.v1.ListAttestationEndorsementsResponse
+	(*DeleteAttestationEndorsementRequest)(nil),        // 400: xkms.v1.DeleteAttestationEndorsementRequest
+	(*DeleteAttestationEndorsementResponse)(nil),       // 401: xkms.v1.DeleteAttestationEndorsementResponse
+	(*AttestationReferenceValues)(nil),                 // 402: xkms.v1.AttestationReferenceValues
+	(*PutAttestationReferenceValuesRequest)(nil),       // 403: xkms.v1.PutAttestationReferenceValuesRequest
+	(*GetAttestationReferenceValuesRequest)(nil),       // 404: xkms.v1.GetAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesRequest)(nil),      // 405: xkms.v1.ListAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesResponse)(nil),     // 406: xkms.v1.ListAttestationReferenceValuesResponse
+	(*DeleteAttestationReferenceValuesRequest)(nil),    // 407: xkms.v1.DeleteAttestationReferenceValuesRequest
+	(*DeleteAttestationReferenceValuesResponse)(nil),   // 408: xkms.v1.DeleteAttestationReferenceValuesResponse
+	(*AppraiseAttestationQuoteRequest)(nil),            // 409: xkms.v1.AppraiseAttestationQuoteRequest
+	(*AttestationAppraisalCheck)(nil),                  // 410: xkms.v1.AttestationAppraisalCheck
+	(*AttestationResult)(nil),                          // 411: xkms.v1.AttestationResult
 	(*BeginRegistrationRequest)(nil),                   // 412: xkms.v1.BeginRegistrationRequest
 	(*BeginRegistrationResponse)(nil),                  // 413: xkms.v1.BeginRegistrationResponse
 	(*FinishRegistrationRequest)(nil),                  // 414: xkms.v1.FinishRegistrationRequest
@@ -32169,22 +32212,22 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	461, // 122: xkms.v1.OIDCAccessToken.expires_at:type_name -> google.protobuf.Timestamp
 	461, // 123: xkms.v1.PeerAttestationChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
 	459, // 124: xkms.v1.SubmitPeerAttestationRequest.pcrs:type_name -> xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
-	461, // 125: xkms.v1.AttestationEndorsement.created_at:type_name -> google.protobuf.Timestamp
-	382, // 126: xkms.v1.ListAttestationEndorsementsResponse.endorsements:type_name -> xkms.v1.AttestationEndorsement
-	461, // 127: xkms.v1.AttestationReferenceValues.not_before:type_name -> google.protobuf.Timestamp
-	461, // 128: xkms.v1.AttestationReferenceValues.not_after:type_name -> google.protobuf.Timestamp
-	461, // 129: xkms.v1.AttestationReferenceValues.stored_at:type_name -> google.protobuf.Timestamp
-	388, // 130: xkms.v1.ListAttestationReferenceValuesResponse.reference_values:type_name -> xkms.v1.AttestationReferenceValues
-	460, // 131: xkms.v1.AppraiseAttestationQuoteRequest.pcrs:type_name -> xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
-	396, // 132: xkms.v1.AttestationResult.checks:type_name -> xkms.v1.AttestationAppraisalCheck
-	461, // 133: xkms.v1.AttestationResult.appraised_at:type_name -> google.protobuf.Timestamp
-	461, // 134: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
-	398, // 135: xkms.v1.ListSigningKeyBindingsResponse.bindings:type_name -> xkms.v1.SigningKeyBinding
-	461, // 136: xkms.v1.SignCoRIMRequest.not_before:type_name -> google.protobuf.Timestamp
-	461, // 137: xkms.v1.SignCoRIMRequest.not_after:type_name -> google.protobuf.Timestamp
-	406, // 138: xkms.v1.SignedCoRIM.key:type_name -> xkms.v1.SigningKeyResolution
-	410, // 139: xkms.v1.SignImageRequest.registry:type_name -> xkms.v1.ImageRegistryCredentials
-	406, // 140: xkms.v1.SignedImage.key:type_name -> xkms.v1.SigningKeyResolution
+	461, // 125: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
+	382, // 126: xkms.v1.ListSigningKeyBindingsResponse.bindings:type_name -> xkms.v1.SigningKeyBinding
+	461, // 127: xkms.v1.SignCoRIMRequest.not_before:type_name -> google.protobuf.Timestamp
+	461, // 128: xkms.v1.SignCoRIMRequest.not_after:type_name -> google.protobuf.Timestamp
+	390, // 129: xkms.v1.SignedCoRIM.key:type_name -> xkms.v1.SigningKeyResolution
+	394, // 130: xkms.v1.SignImageRequest.registry:type_name -> xkms.v1.ImageRegistryCredentials
+	390, // 131: xkms.v1.SignedImage.key:type_name -> xkms.v1.SigningKeyResolution
+	461, // 132: xkms.v1.AttestationEndorsement.created_at:type_name -> google.protobuf.Timestamp
+	396, // 133: xkms.v1.ListAttestationEndorsementsResponse.endorsements:type_name -> xkms.v1.AttestationEndorsement
+	461, // 134: xkms.v1.AttestationReferenceValues.not_before:type_name -> google.protobuf.Timestamp
+	461, // 135: xkms.v1.AttestationReferenceValues.not_after:type_name -> google.protobuf.Timestamp
+	461, // 136: xkms.v1.AttestationReferenceValues.stored_at:type_name -> google.protobuf.Timestamp
+	402, // 137: xkms.v1.ListAttestationReferenceValuesResponse.reference_values:type_name -> xkms.v1.AttestationReferenceValues
+	460, // 138: xkms.v1.AppraiseAttestationQuoteRequest.pcrs:type_name -> xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
+	410, // 139: xkms.v1.AttestationResult.checks:type_name -> xkms.v1.AttestationAppraisalCheck
+	461, // 140: xkms.v1.AttestationResult.appraised_at:type_name -> google.protobuf.Timestamp
 	461, // 141: xkms.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
 	461, // 142: xkms.v1.SSHKeyInfo.created_at:type_name -> google.protobuf.Timestamp
 	429, // 143: xkms.v1.SSHKeyResponse.key:type_name -> xkms.v1.SSHKeyInfo
@@ -32369,21 +32412,21 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	367, // 322: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:input_type -> xkms.v1.OIDCCredentialRef
 	378, // 323: xkms.v1.KeystoreService.PeerAttestationChallenge:input_type -> xkms.v1.PeerAttestationChallengeRequest
 	380, // 324: xkms.v1.KeystoreService.SubmitPeerAttestation:input_type -> xkms.v1.SubmitPeerAttestationRequest
-	383, // 325: xkms.v1.KeystoreService.PutAttestationEndorsement:input_type -> xkms.v1.PutAttestationEndorsementRequest
-	384, // 326: xkms.v1.KeystoreService.ListAttestationEndorsements:input_type -> xkms.v1.ListAttestationEndorsementsRequest
-	386, // 327: xkms.v1.KeystoreService.DeleteAttestationEndorsement:input_type -> xkms.v1.DeleteAttestationEndorsementRequest
-	389, // 328: xkms.v1.KeystoreService.PutAttestationReferenceValues:input_type -> xkms.v1.PutAttestationReferenceValuesRequest
-	390, // 329: xkms.v1.KeystoreService.GetAttestationReferenceValues:input_type -> xkms.v1.GetAttestationReferenceValuesRequest
-	391, // 330: xkms.v1.KeystoreService.ListAttestationReferenceValues:input_type -> xkms.v1.ListAttestationReferenceValuesRequest
-	393, // 331: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:input_type -> xkms.v1.DeleteAttestationReferenceValuesRequest
-	395, // 332: xkms.v1.KeystoreService.AppraiseAttestationQuote:input_type -> xkms.v1.AppraiseAttestationQuoteRequest
-	399, // 333: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
-	400, // 334: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
-	401, // 335: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
-	403, // 336: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
-	405, // 337: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
-	407, // 338: xkms.v1.KeystoreService.SignCoRIM:input_type -> xkms.v1.SignCoRIMRequest
-	409, // 339: xkms.v1.KeystoreService.SignImage:input_type -> xkms.v1.SignImageRequest
+	383, // 325: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
+	384, // 326: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
+	385, // 327: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
+	387, // 328: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
+	389, // 329: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
+	391, // 330: xkms.v1.KeystoreService.SignCoRIM:input_type -> xkms.v1.SignCoRIMRequest
+	393, // 331: xkms.v1.KeystoreService.SignImage:input_type -> xkms.v1.SignImageRequest
+	397, // 332: xkms.v1.KeystoreService.PutAttestationEndorsement:input_type -> xkms.v1.PutAttestationEndorsementRequest
+	398, // 333: xkms.v1.KeystoreService.ListAttestationEndorsements:input_type -> xkms.v1.ListAttestationEndorsementsRequest
+	400, // 334: xkms.v1.KeystoreService.DeleteAttestationEndorsement:input_type -> xkms.v1.DeleteAttestationEndorsementRequest
+	403, // 335: xkms.v1.KeystoreService.PutAttestationReferenceValues:input_type -> xkms.v1.PutAttestationReferenceValuesRequest
+	404, // 336: xkms.v1.KeystoreService.GetAttestationReferenceValues:input_type -> xkms.v1.GetAttestationReferenceValuesRequest
+	405, // 337: xkms.v1.KeystoreService.ListAttestationReferenceValues:input_type -> xkms.v1.ListAttestationReferenceValuesRequest
+	407, // 338: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:input_type -> xkms.v1.DeleteAttestationReferenceValuesRequest
+	409, // 339: xkms.v1.KeystoreService.AppraiseAttestationQuote:input_type -> xkms.v1.AppraiseAttestationQuoteRequest
 	290, // 340: xkms.v1.KeystoreService.PKCS11StatePut:input_type -> xkms.v1.PKCS11StatePutRequest
 	292, // 341: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:input_type -> xkms.v1.PKCS11StatePutIfAbsentRequest
 	294, // 342: xkms.v1.KeystoreService.PKCS11StateCAS:input_type -> xkms.v1.PKCS11StateCASRequest
@@ -32602,21 +32645,21 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	376, // 555: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:output_type -> xkms.v1.OIDCCredential
 	379, // 556: xkms.v1.KeystoreService.PeerAttestationChallenge:output_type -> xkms.v1.PeerAttestationChallengeResponse
 	381, // 557: xkms.v1.KeystoreService.SubmitPeerAttestation:output_type -> xkms.v1.SubmitPeerAttestationResponse
-	382, // 558: xkms.v1.KeystoreService.PutAttestationEndorsement:output_type -> xkms.v1.AttestationEndorsement
-	385, // 559: xkms.v1.KeystoreService.ListAttestationEndorsements:output_type -> xkms.v1.ListAttestationEndorsementsResponse
-	387, // 560: xkms.v1.KeystoreService.DeleteAttestationEndorsement:output_type -> xkms.v1.DeleteAttestationEndorsementResponse
-	388, // 561: xkms.v1.KeystoreService.PutAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
-	388, // 562: xkms.v1.KeystoreService.GetAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
-	392, // 563: xkms.v1.KeystoreService.ListAttestationReferenceValues:output_type -> xkms.v1.ListAttestationReferenceValuesResponse
-	394, // 564: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:output_type -> xkms.v1.DeleteAttestationReferenceValuesResponse
-	397, // 565: xkms.v1.KeystoreService.AppraiseAttestationQuote:output_type -> xkms.v1.AttestationResult
-	398, // 566: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	398, // 567: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	402, // 568: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
-	404, // 569: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
-	406, // 570: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
-	408, // 571: xkms.v1.KeystoreService.SignCoRIM:output_type -> xkms.v1.SignedCoRIM
-	411, // 572: xkms.v1.KeystoreService.SignImage:output_type -> xkms.v1.SignedImage
+	382, // 558: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	382, // 559: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	386, // 560: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
+	388, // 561: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
+	390, // 562: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
+	392, // 563: xkms.v1.KeystoreService.SignCoRIM:output_type -> xkms.v1.SignedCoRIM
+	395, // 564: xkms.v1.KeystoreService.SignImage:output_type -> xkms.v1.SignedImage
+	396, // 565: xkms.v1.KeystoreService.PutAttestationEndorsement:output_type -> xkms.v1.AttestationEndorsement
+	399, // 566: xkms.v1.KeystoreService.ListAttestationEndorsements:output_type -> xkms.v1.ListAttestationEndorsementsResponse
+	401, // 567: xkms.v1.KeystoreService.DeleteAttestationEndorsement:output_type -> xkms.v1.DeleteAttestationEndorsementResponse
+	402, // 568: xkms.v1.KeystoreService.PutAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	402, // 569: xkms.v1.KeystoreService.GetAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	406, // 570: xkms.v1.KeystoreService.ListAttestationReferenceValues:output_type -> xkms.v1.ListAttestationReferenceValuesResponse
+	408, // 571: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:output_type -> xkms.v1.DeleteAttestationReferenceValuesResponse
+	411, // 572: xkms.v1.KeystoreService.AppraiseAttestationQuote:output_type -> xkms.v1.AttestationResult
 	291, // 573: xkms.v1.KeystoreService.PKCS11StatePut:output_type -> xkms.v1.PKCS11StatePutResponse
 	293, // 574: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:output_type -> xkms.v1.PKCS11StatePutIfAbsentResponse
 	295, // 575: xkms.v1.KeystoreService.PKCS11StateCAS:output_type -> xkms.v1.PKCS11StateCASResponse

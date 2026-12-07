@@ -16,31 +16,37 @@ package wire
 import (
 	"context"
 	"net/http"
-	"net/url"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// The attestation Verifier routes (go-xkms#1608). Endorsements and
-// reference values are collections of the caller's tenant's named records;
-// AttestationAppraisePath appraises quote evidence.
+// The attestation Verifier routes (go-xkms#1660). Endorsements and reference
+// values are collections of the caller's tenant; a record is named by the
+// AttestationNameParam query parameter.
 const (
-	AttestationEndorsementsPath    = "/api/v1/attestation/endorsements"
-	AttestationReferenceValuesPath = "/api/v1/attestation/reference-values"
-	AttestationAppraisePath        = "/api/v1/attestation/appraise"
+	AttestationEndorsementsPath         = "/api/v1/attestation/endorsements"
+	AttestationReferenceValuesPath      = "/api/v1/attestation/reference-values"
+	AttestationReferenceValuesEntryPath = AttestationReferenceValuesPath + "/entry"
+	AttestationAppraisePath             = "/api/v1/attestation/appraise"
 )
 
-// AttestationEndorsementKindParam filters the endorsement list by kind.
-const AttestationEndorsementKindParam = "kind"
+// AttestationNameParam names a record; AttestationKindParam filters the
+// endorsement list by kind.
+const (
+	AttestationNameParam = "name"
+	AttestationKindParam = "kind"
+)
 
-// Compile-time check that the client serves the whole Verifier API.
+// attestationNamed returns path naming the record name.
+func attestationNamed(path, name string) string {
+	return withQuery(path, map[string]string{AttestationNameParam: name})
+}
+
 var _ transport.AttestationAppraisalService = AttestationAppraisalClient{}
 
 // AttestationAppraisalClient serves transport.AttestationAppraisalService
-// over the REST routes. The REST and QUIC transports (QUIC serves the same
-// router over HTTP/3) delegate to it with their own Requester.
+// over the REST routes.
 type AttestationAppraisalClient struct {
-	// Do performs the requests.
 	Do Requester
 }
 
@@ -56,12 +62,16 @@ func (c AttestationAppraisalClient) PutAttestationEndorsement(ctx context.Contex
 	return &resp, nil
 }
 
-// ListAttestationEndorsements lists trust anchors, optionally by kind.
+// ListAttestationEndorsements lists the trust anchors, optionally by kind.
 func (c AttestationAppraisalClient) ListAttestationEndorsements(ctx context.Context, req *transport.ListAttestationEndorsementsRequest) (*transport.ListAttestationEndorsementsResponse, error) {
 	if req == nil {
-		return nil, ErrNilRequest
+		// A nil filter is the empty filter, as for the embedded servicer.
+		req = &transport.ListAttestationEndorsementsRequest{}
 	}
-	path := withQuery(AttestationEndorsementsPath, map[string]string{AttestationEndorsementKindParam: string(req.Kind)})
+	path := AttestationEndorsementsPath
+	if req.Kind != "" {
+		path = withQuery(path, map[string]string{AttestationKindParam: string(req.Kind)})
+	}
 	var resp transport.ListAttestationEndorsementsResponse
 	if err := callJSON(ctx, c.Do, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, err
@@ -74,10 +84,11 @@ func (c AttestationAppraisalClient) DeleteAttestationEndorsement(ctx context.Con
 	if req == nil {
 		return ErrNilRequest
 	}
-	return callJSON(ctx, c.Do, http.MethodDelete, AttestationEndorsementsPath+"/"+url.PathEscape(req.Name), nil, nil)
+	return callJSON(ctx, c.Do, http.MethodDelete, attestationNamed(AttestationEndorsementsPath, req.Name), nil, nil)
 }
 
-// PutAttestationReferenceValues verifies and stores a signed CoRIM.
+// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+// reference values.
 func (c AttestationAppraisalClient) PutAttestationReferenceValues(ctx context.Context, req *transport.PutAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -95,13 +106,13 @@ func (c AttestationAppraisalClient) GetAttestationReferenceValues(ctx context.Co
 		return nil, ErrNilRequest
 	}
 	var resp transport.AttestationReferenceValues
-	if err := callJSON(ctx, c.Do, http.MethodGet, AttestationReferenceValuesPath+"/"+url.PathEscape(req.Name), nil, &resp); err != nil {
+	if err := callJSON(ctx, c.Do, http.MethodGet, attestationNamed(AttestationReferenceValuesEntryPath, req.Name), nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
 }
 
-// ListAttestationReferenceValues lists stored reference values.
+// ListAttestationReferenceValues lists the stored reference values.
 func (c AttestationAppraisalClient) ListAttestationReferenceValues(ctx context.Context) (*transport.ListAttestationReferenceValuesResponse, error) {
 	var resp transport.ListAttestationReferenceValuesResponse
 	if err := callJSON(ctx, c.Do, http.MethodGet, AttestationReferenceValuesPath, nil, &resp); err != nil {
@@ -115,10 +126,10 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	if req == nil {
 		return ErrNilRequest
 	}
-	return callJSON(ctx, c.Do, http.MethodDelete, AttestationReferenceValuesPath+"/"+url.PathEscape(req.Name), nil, nil)
+	return callJSON(ctx, c.Do, http.MethodDelete, attestationNamed(AttestationReferenceValuesEntryPath, req.Name), nil, nil)
 }
 
-// AppraiseAttestationQuote appraises TPM quote evidence.
+// AppraiseAttestationQuote appraises a TPM quote.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest

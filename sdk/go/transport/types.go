@@ -374,7 +374,6 @@ type OIDCCredentialListRequest = pkgtransport.OIDCCredentialListRequest
 type OIDCCredentialListResponse = pkgtransport.OIDCCredentialListResponse
 
 // Attestation Verifier types (go-xkms#1608).
-type AttestationEndorsementKind = pkgtransport.AttestationEndorsementKind
 type AttestationEndorsement = pkgtransport.AttestationEndorsement
 type PutAttestationEndorsementRequest = pkgtransport.PutAttestationEndorsementRequest
 type ListAttestationEndorsementsRequest = pkgtransport.ListAttestationEndorsementsRequest
@@ -387,8 +386,6 @@ type ListAttestationReferenceValuesResponse = pkgtransport.ListAttestationRefere
 type DeleteAttestationReferenceValuesRequest = pkgtransport.DeleteAttestationReferenceValuesRequest
 type AppraiseAttestationQuoteRequest = pkgtransport.AppraiseAttestationQuoteRequest
 type AttestationResult = pkgtransport.AttestationResult
-type AttestationAppraisalCheck = pkgtransport.AttestationAppraisalCheck
-type AttestationAppraisalOutcome = pkgtransport.AttestationAppraisalOutcome
 
 // Repository signing-key binding types (go-xkms#1697).
 type SigningKeyBinding = pkgtransport.SigningKeyBinding

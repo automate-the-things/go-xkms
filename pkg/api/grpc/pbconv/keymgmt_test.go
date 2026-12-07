@@ -141,9 +141,6 @@ func TestKeyManagementConversions_NilAndTenant(t *testing.T) {
 	meta.RotationPolicy = nil
 	assert.Nil(t, KeyMetadataFromProto(KeyMetadataToProto(meta)).RotationPolicy)
 
-	// The tenant never crosses the wire: the server scopes to the caller.
-	update := &transport.UpdateKeyMetadataRequest{KeyID: "k1", TenantID: "acme"}
-	assert.Empty(t, UpdateKeyMetadataRequestFromProto(UpdateKeyMetadataRequestToProto(update)).TenantID)
 	assert.Equal(t, &transport.BackendStatusResponse{}, BackendStatusResponseFromProto(nil))
 	assert.Equal(t, &transport.SafetyReportResponse{AllItems: []transport.SafetyWarning{}}, SafetyReportResponseFromProto(nil))
 }

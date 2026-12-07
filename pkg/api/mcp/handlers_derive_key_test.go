@@ -108,16 +108,15 @@ func TestHandleDeriveKey_KeyLengthExceedsMaximum(t *testing.T) {
 // TestHandleDeriveKey_TenantIDNotAccepted proves a caller-supplied tenant_id
 // is refused: the tenant a derivation runs under is always the authenticated
 // caller's own, matching every other tenant-scoped key operation on this
-// transport (see tenantForRequest).
+// transport (see rejectSuppliedTenant).
 func TestHandleDeriveKey_TenantIDNotAccepted(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
-	_, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, transport.DeriveKeyRequest{
+	_, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, withTenantID(t, transport.DeriveKeyRequest{
 		Algorithm:        "HKDF",
 		InputKeyMaterial: []byte("a-32-byte-or-longer-base-secret"),
 		KeyLength:        32,
-		TenantID:         "someone-elses-tenant",
-	}))
+	}, "someone-elses-tenant")))
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrTenantIDNotAccepted))

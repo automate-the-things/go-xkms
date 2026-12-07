@@ -20,9 +20,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// appraisal returns the attestation Verifier client (go-xkms#1608) over the
-// REST routes, once the transport is connected.
-func (t *Transport) appraisal() (wire.AttestationAppraisalClient, error) {
+var _ transport.AttestationAppraisalService = (*Transport)(nil)
+
+// appraisalClient returns the attestation Verifier client (go-xkms#1660)
+// over the transport's connection.
+func (t *Transport) appraisalClient() (wire.AttestationAppraisalClient, error) {
 	if !t.connected {
 		return wire.AttestationAppraisalClient{}, ErrNotConnected
 	}
@@ -31,16 +33,16 @@ func (t *Transport) appraisal() (wire.AttestationAppraisalClient, error) {
 
 // PutAttestationEndorsement stores a trust anchor.
 func (t *Transport) PutAttestationEndorsement(ctx context.Context, req *transport.PutAttestationEndorsementRequest) (*transport.AttestationEndorsement, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}
 	return c.PutAttestationEndorsement(ctx, req)
 }
 
-// ListAttestationEndorsements lists trust anchors, optionally by kind.
+// ListAttestationEndorsements lists the trust anchors, optionally by kind.
 func (t *Transport) ListAttestationEndorsements(ctx context.Context, req *transport.ListAttestationEndorsementsRequest) (*transport.ListAttestationEndorsementsResponse, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}
@@ -49,16 +51,17 @@ func (t *Transport) ListAttestationEndorsements(ctx context.Context, req *transp
 
 // DeleteAttestationEndorsement removes a trust anchor.
 func (t *Transport) DeleteAttestationEndorsement(ctx context.Context, req *transport.DeleteAttestationEndorsementRequest) error {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return err
 	}
 	return c.DeleteAttestationEndorsement(ctx, req)
 }
 
-// PutAttestationReferenceValues verifies and stores a signed CoRIM.
+// PutAttestationReferenceValues verifies a signed CoRIM and stores its
+// reference values.
 func (t *Transport) PutAttestationReferenceValues(ctx context.Context, req *transport.PutAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}
@@ -67,16 +70,16 @@ func (t *Transport) PutAttestationReferenceValues(ctx context.Context, req *tran
 
 // GetAttestationReferenceValues returns stored reference values.
 func (t *Transport) GetAttestationReferenceValues(ctx context.Context, req *transport.GetAttestationReferenceValuesRequest) (*transport.AttestationReferenceValues, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}
 	return c.GetAttestationReferenceValues(ctx, req)
 }
 
-// ListAttestationReferenceValues lists stored reference values.
+// ListAttestationReferenceValues lists the stored reference values.
 func (t *Transport) ListAttestationReferenceValues(ctx context.Context) (*transport.ListAttestationReferenceValuesResponse, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}
@@ -85,16 +88,16 @@ func (t *Transport) ListAttestationReferenceValues(ctx context.Context) (*transp
 
 // DeleteAttestationReferenceValues removes stored reference values.
 func (t *Transport) DeleteAttestationReferenceValues(ctx context.Context, req *transport.DeleteAttestationReferenceValuesRequest) error {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return err
 	}
 	return c.DeleteAttestationReferenceValues(ctx, req)
 }
 
-// AppraiseAttestationQuote appraises TPM quote evidence.
+// AppraiseAttestationQuote appraises a TPM quote.
 func (t *Transport) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
-	c, err := t.appraisal()
+	c, err := t.appraisalClient()
 	if err != nil {
 		return nil, err
 	}

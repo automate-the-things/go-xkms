@@ -19,9 +19,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// The attestation Verifier (go-xkms#1608) holds a tenant's endorsements and
-// reference values on a server and appraises evidence there; a USB device
-// holds none, so it is not available over USB.
+// The attestation appraisal API (go-xkms#1660) appraises evidence against a
+// tenant's endorsements and reference values on a server; a USB device holds
+// no tenant endorsements or reference values, so it is not available over
+// USB.
+
+var _ transport.AttestationAppraisalService = (*Transport)(nil)
 
 // PutAttestationEndorsement is not available over USB.
 func (t *Transport) PutAttestationEndorsement(_ context.Context, _ *transport.PutAttestationEndorsementRequest) (*transport.AttestationEndorsement, error) {

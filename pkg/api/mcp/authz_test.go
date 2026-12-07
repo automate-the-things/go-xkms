@@ -771,7 +771,7 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.reference_values.get":    "attestation_reference_values:get",
 	"attestation.reference_values.list":   "attestation_reference_values:list",
 	"attestation.reference_values.delete": "attestation_reference_values:delete",
-	"attestation.quote.appraise":          "attestation_verifier:verify",
+	"attestation.appraise":                "attestation_verifier:verify",
 
 	// Attested-caller evidence.
 	"peer.attestation.challenge": "peer_attestation:challenge",

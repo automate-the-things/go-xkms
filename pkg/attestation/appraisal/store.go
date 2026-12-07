@@ -17,6 +17,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"unicode"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -72,7 +73,8 @@ func ValidateName(name string) error {
 // refuses for a write, so a record stored under one of them before that rule
 // can still be read and deleted. It returns a *NameError.
 func validateStoredName(name string) error {
-	if name == "" || len(name) > maxNameLen || strings.ContainsRune(name, '/') {
+	if name == "" || len(name) > maxNameLen || strings.ContainsRune(name, '/') ||
+		strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return &NameError{Name: name}
 	}
 	return nil

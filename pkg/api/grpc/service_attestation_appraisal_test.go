@@ -15,252 +15,258 @@ package grpc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
 	"testing"
+	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// appraisalGRPC is a gRPC service over an XKMSService wired with an
-// Appraiser on an in-memory store.
-type appraisalGRPC struct {
-	s *Service
-}
-
-func newAppraisalGRPC(t *testing.T, authorizer *auth.Authorizer) *appraisalGRPC {
+// appraisalAKRootPEM returns a self-signed CA certificate usable as an AK
+// root endorsement.
+func appraisalAKRootPEM(t *testing.T) []byte {
 	t.Helper()
-	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	appraiser, err := appraisal.NewAppraiser(store)
-	require.NoError(t, err)
-	svc := &xkms.XKMSService{}
-	svc.SetAttestationAppraiser(appraiser)
-	return &appraisalGRPC{s: NewService(authorizer, nil, svc)}
-}
-
-// appraisalTenant is a caller of the tenant named.
-func appraisalTenant(tenantID string) context.Context {
-	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: "verifier@" + tenantID, TenantID: tenantID})
-}
-
-// appraisalEvidence is a tenant's trust anchors, signed reference values and
-// a genuine quote over the PCRs they bind.
-type appraisalEvidence struct {
-	akCA, rvCA *appraisaltest.Authority
-	corim      []byte
-	quote      *pb.AppraiseAttestationQuoteRequest
-}
-
-func newAppraisalEvidence(t *testing.T) *appraisalEvidence {
-	t.Helper()
-	pcrs := appraisaltest.PCRValues(0, 4, 7)
-	akCA, err := appraisaltest.NewAuthority("AK CA")
-	require.NoError(t, err)
-	rvCA, err := appraisaltest.NewAuthority("Reference Value CA")
-	require.NoError(t, err)
-	ak, err := appraisaltest.IssueAttestationKey(akCA, true)
-	require.NoError(t, err)
-	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
-	require.NoError(t, err)
-	corim, err := appraisaltest.SignCoRIM(pcrs, signerKey, []*x509.Certificate{signerCert})
-	require.NoError(t, err)
-	nonce := []byte("grpc-verifier-nonce-000000000000")
-	quote, err := appraisaltest.SignQuote(ak, pcrs, nonce)
-	require.NoError(t, err)
-	return &appraisalEvidence{
-		akCA: akCA, rvCA: rvCA, corim: corim,
-		quote: &pb.AppraiseAttestationQuoteRequest{
-			AkCertificatePem: ak.CertificatePEM(),
-			Quote:            quote.Attest,
-			Signature:        quote.Signature,
-			Nonce:            nonce,
-			Pcrs:             pcrs,
-			ReferenceValues:  "golden",
-		},
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test AK root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
 	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// endorse stores the evidence's trust anchors and "golden" reference values
-// for the tenant ctx carries.
-func (g *appraisalGRPC) endorse(t *testing.T, ctx context.Context, e *appraisalEvidence) {
-	t.Helper()
-	_, err := g.s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{
-		Name: "ak-ca", Kind: string(appraisal.EndorsementAKRoot), CertificatePem: e.akCA.CertificatePEM(),
+// TestAttestationAppraisalRPCs_Endorsements puts, lists and deletes an
+// endorsement over gRPC; a removed endorsement is NotFound.
+func TestAttestationAppraisalRPCs_Endorsements(t *testing.T) {
+	authorizer, _ := allowAuthorizer()
+	s, ctx := newSigningKeyGRPC(t, authorizer)
+
+	put, err := s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{
+		Name: "fleet-root", Kind: string(appraisal.EndorsementAKRoot), CertificatePem: appraisalAKRootPEM(t),
 	})
 	require.NoError(t, err)
-	_, err = g.s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{
-		Name: "rv-ca", Kind: string(appraisal.EndorsementReferenceSigner), CertificatePem: e.rvCA.CertificatePEM(),
+	assert.Equal(t, "fleet-root", put.GetName())
+	assert.Equal(t, string(appraisal.EndorsementAKRoot), put.GetKind())
+
+	list, err := s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{Kind: string(appraisal.EndorsementAKRoot)})
+	require.NoError(t, err)
+	require.Len(t, list.GetEndorsements(), 1)
+	assert.Equal(t, "fleet-root", list.GetEndorsements()[0].GetName())
+
+	_, err = s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "fleet-root"})
+	require.NoError(t, err)
+	list, err = s.ListAttestationEndorsements(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, list.GetEndorsements())
+	_, err = s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "fleet-root"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+// TestAttestationAppraisalRPCs_ReferenceValuesAndAppraise lists reference
+// values, refuses an unsigned CoRIM, maps an unknown name to NotFound and
+// appraises a quote.
+func TestAttestationAppraisalRPCs_ReferenceValuesAndAppraise(t *testing.T) {
+	authorizer, _ := allowAuthorizer()
+	s, ctx := newSigningKeyGRPC(t, authorizer)
+
+	list, err := s.ListAttestationReferenceValues(ctx, &pb.ListAttestationReferenceValuesRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, list.GetReferenceValues())
+
+	_, err = s.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{Name: "golden", SignedCorim: []byte("not a corim")})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = s.GetAttestationReferenceValues(ctx, &pb.GetAttestationReferenceValuesRequest{Name: "missing"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	_, err = s.DeleteAttestationReferenceValues(ctx, &pb.DeleteAttestationReferenceValuesRequest{Name: "missing"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+
+	result, err := s.AppraiseAttestationQuote(ctx, &pb.AppraiseAttestationQuoteRequest{
+		AkCertificatePem: appraisalAKRootPEM(t), Quote: []byte{1}, Signature: []byte{1}, Nonce: []byte{1},
+		Pcrs: map[uint32][]byte{0: make([]byte, 32)}, ReferenceValues: "golden",
 	})
 	require.NoError(t, err)
-	_, err = g.s.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{Name: "golden", SignedCorim: e.corim})
-	require.NoError(t, err)
+	assert.False(t, result.GetVerified())
+	assert.NotEmpty(t, result.GetChecks())
+	assert.NotNil(t, result.GetAppraisedAt())
 }
 
-// TestAttestationAppraisalGRPC_Lifecycle drives every Verifier RPC: the
-// trust anchors and reference values a tenant stores appraise its genuine
-// quote, and each delete removes what it names.
-func TestAttestationAppraisalGRPC_Lifecycle(t *testing.T) {
+// TestAttestationAppraisalRPCs_WithoutAnAppraiser proves a server with no
+// service is Unavailable, and one with no appraiser wired fails with the
+// not-configured code, Unavailable.
+func TestAttestationAppraisalRPCs_WithoutAnAppraiser(t *testing.T) {
 	authorizer, _ := allowAuthorizer()
-	g := newAppraisalGRPC(t, authorizer)
-	e := newAppraisalEvidence(t)
-	ctx := appraisalTenant("acme")
-	g.endorse(t, ctx, e)
+	_, ctx := newSigningKeyGRPC(t, authorizer)
 
-	all, err := g.s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
-	require.NoError(t, err)
-	assert.Len(t, all.GetEndorsements(), 2)
-	roots, err := g.s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{Kind: string(appraisal.EndorsementAKRoot)})
-	require.NoError(t, err)
-	require.Len(t, roots.GetEndorsements(), 1)
-	assert.Equal(t, "ak-ca", roots.GetEndorsements()[0].GetName())
+	empty := NewService(authorizer, nil, nil)
+	_, err := empty.ListAttestationReferenceValues(ctx, &pb.ListAttestationReferenceValuesRequest{})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 
-	golden, err := g.s.GetAttestationReferenceValues(ctx, &pb.GetAttestationReferenceValuesRequest{Name: "golden"})
-	require.NoError(t, err)
-	assert.Equal(t, "golden", golden.GetName())
-	listed, err := g.s.ListAttestationReferenceValues(ctx, &pb.ListAttestationReferenceValuesRequest{})
-	require.NoError(t, err)
-	assert.Len(t, listed.GetReferenceValues(), 1)
-
-	result, err := g.s.AppraiseAttestationQuote(ctx, e.quote)
-	require.NoError(t, err)
-	assert.True(t, result.GetVerified(), "genuine evidence must verify: %+v", result.GetChecks())
-	assert.Equal(t, "golden", result.GetReferenceValues())
-
-	_, err = g.s.DeleteAttestationReferenceValues(ctx, &pb.DeleteAttestationReferenceValuesRequest{Name: "golden"})
-	require.NoError(t, err)
-	_, err = g.s.GetAttestationReferenceValues(ctx, &pb.GetAttestationReferenceValuesRequest{Name: "golden"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-	_, err = g.s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "ak-ca"})
-	require.NoError(t, err)
-	all, err = g.s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
-	require.NoError(t, err)
-	assert.Len(t, all.GetEndorsements(), 1)
+	unconfigured := NewService(authorizer, nil, &xkms.XKMSService{})
+	_, err = unconfigured.AppraiseAttestationQuote(ctx, &pb.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	_, err = unconfigured.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
-// TestAttestationAppraisalGRPC_TenantIsolation proves another tenant sees
-// none of a tenant's records and cannot appraise against them.
-func TestAttestationAppraisalGRPC_TenantIsolation(t *testing.T) {
-	authorizer, _ := allowAuthorizer()
-	g := newAppraisalGRPC(t, authorizer)
-	e := newAppraisalEvidence(t)
-	g.endorse(t, appraisalTenant("acme"), e)
-	other := appraisalTenant("globex")
-
-	endorsements, err := g.s.ListAttestationEndorsements(other, &pb.ListAttestationEndorsementsRequest{})
-	require.NoError(t, err)
-	assert.Empty(t, endorsements.GetEndorsements())
-	values, err := g.s.ListAttestationReferenceValues(other, &pb.ListAttestationReferenceValuesRequest{})
-	require.NoError(t, err)
-	assert.Empty(t, values.GetReferenceValues())
-	_, err = g.s.GetAttestationReferenceValues(other, &pb.GetAttestationReferenceValuesRequest{Name: "golden"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-	result, err := g.s.AppraiseAttestationQuote(other, e.quote)
-	require.NoError(t, err)
-	assert.False(t, result.GetVerified(), "another tenant's baseline must not verify")
-}
-
-// TestAttestationAppraisalGRPC_BadRequests proves a malformed request is
-// InvalidArgument and a missing record NotFound.
-func TestAttestationAppraisalGRPC_BadRequests(t *testing.T) {
-	authorizer, _ := allowAuthorizer()
-	g := newAppraisalGRPC(t, authorizer)
-	ctx := appraisalTenant("acme")
-
-	_, err := g.s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{Name: "bad/name", Kind: string(appraisal.EndorsementAKRoot)})
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	_, err = g.s.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{Name: "golden", SignedCorim: []byte("not a corim")})
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	_, err = g.s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "absent"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-}
-
-// appraisalRPCs calls each Verifier RPC once, keyed by the resource and
-// action it must authorize.
-func appraisalRPCs(ctx context.Context, s *Service) map[string]struct {
-	resource, action string
-	call             func() error
-} {
-	return map[string]struct {
+// TestAttestationAppraisalRPCs_GateEachPermission proves each RPC asks the
+// authorizer for the resource:action pair of its REST and MCP route, and a
+// caller without it is refused.
+func TestAttestationAppraisalRPCs_GateEachPermission(t *testing.T) {
+	authorizer, rbac := denyAuthorizer("denied")
+	s, ctx := newSigningKeyGRPC(t, authorizer)
+	calls := map[string]struct {
 		resource, action string
 		call             func() error
 	}{
-		"put endorsement": {auth.ResourceAttestationEndorsements, auth.ActionCreate, func() error {
-			_, err := s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{Name: "ak-ca"})
+		"endorsement put": {auth.ResourceAttestationEndorsements, auth.ActionCreate, func() error {
+			_, err := s.PutAttestationEndorsement(ctx, &pb.PutAttestationEndorsementRequest{Name: "r"})
 			return err
 		}},
-		"list endorsements": {auth.ResourceAttestationEndorsements, auth.ActionList, func() error {
+		"endorsement list": {auth.ResourceAttestationEndorsements, auth.ActionList, func() error {
 			_, err := s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
 			return err
 		}},
-		"delete endorsement": {auth.ResourceAttestationEndorsements, auth.ActionDelete, func() error {
-			_, err := s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "ak-ca"})
+		"endorsement delete": {auth.ResourceAttestationEndorsements, auth.ActionDelete, func() error {
+			_, err := s.DeleteAttestationEndorsement(ctx, &pb.DeleteAttestationEndorsementRequest{Name: "r"})
 			return err
 		}},
-		"put reference values": {auth.ResourceAttestationReferenceValues, auth.ActionCreate, func() error {
-			_, err := s.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{Name: "golden"})
+		"reference values put": {auth.ResourceAttestationReferenceValues, auth.ActionCreate, func() error {
+			_, err := s.PutAttestationReferenceValues(ctx, &pb.PutAttestationReferenceValuesRequest{Name: "g"})
 			return err
 		}},
-		"get reference values": {auth.ResourceAttestationReferenceValues, auth.ActionGet, func() error {
-			_, err := s.GetAttestationReferenceValues(ctx, &pb.GetAttestationReferenceValuesRequest{Name: "golden"})
+		"reference values get": {auth.ResourceAttestationReferenceValues, auth.ActionGet, func() error {
+			_, err := s.GetAttestationReferenceValues(ctx, &pb.GetAttestationReferenceValuesRequest{Name: "g"})
 			return err
 		}},
-		"list reference values": {auth.ResourceAttestationReferenceValues, auth.ActionList, func() error {
+		"reference values list": {auth.ResourceAttestationReferenceValues, auth.ActionList, func() error {
 			_, err := s.ListAttestationReferenceValues(ctx, &pb.ListAttestationReferenceValuesRequest{})
 			return err
 		}},
-		"delete reference values": {auth.ResourceAttestationReferenceValues, auth.ActionDelete, func() error {
-			_, err := s.DeleteAttestationReferenceValues(ctx, &pb.DeleteAttestationReferenceValuesRequest{Name: "golden"})
+		"reference values delete": {auth.ResourceAttestationReferenceValues, auth.ActionDelete, func() error {
+			_, err := s.DeleteAttestationReferenceValues(ctx, &pb.DeleteAttestationReferenceValuesRequest{Name: "g"})
 			return err
 		}},
 		"appraise": {auth.ResourceAttestationVerifier, auth.ActionVerify, func() error {
-			_, err := s.AppraiseAttestationQuote(ctx, &pb.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
+			_, err := s.AppraiseAttestationQuote(ctx, &pb.AppraiseAttestationQuoteRequest{ReferenceValues: "g"})
 			return err
 		}},
 	}
-}
-
-// TestAttestationAppraisalGRPC_GateEachPermission proves each RPC asks the
-// authorizer for its own permission and refuses when it is denied.
-func TestAttestationAppraisalGRPC_GateEachPermission(t *testing.T) {
-	authorizer, rbac := denyAuthorizer("denied")
-	g := newAppraisalGRPC(t, authorizer)
-	for name, rpc := range appraisalRPCs(appraisalTenant("acme"), g.s) {
-		assert.Equal(t, codes.PermissionDenied, status.Code(rpc.call()), name)
+	for name, c := range calls {
+		err := c.call()
+		assert.Equal(t, codes.PermissionDenied, status.Code(err), name)
 		_, resource, action, seen := rbac.Last()
 		require.True(t, seen, name)
-		assert.Equal(t, rpc.resource, resource, name)
-		assert.Equal(t, rpc.action, action, name)
+		assert.Equal(t, c.resource, resource, name)
+		assert.Equal(t, c.action, action, name)
 	}
 }
 
-// TestAttestationAppraisalGRPC_Unavailable proves a server without an
-// XKMSService, or whose service has no Appraiser, answers Unavailable.
-func TestAttestationAppraisalGRPC_Unavailable(t *testing.T) {
-	authorizer, _ := allowAuthorizer()
-	ctx := appraisalTenant("acme")
-	servers := map[string]*Service{
-		"no service":   NewService(authorizer, nil, nil),
-		"no appraiser": NewService(authorizer, nil, &xkms.XKMSService{}),
+// TestAttestationAppraisalRPCs_ServiceDenial covers a refusal the service's
+// own authorization check returns after the transport gate admitted the
+// call: an authenticated caller without the permission is PermissionDenied,
+// a caller the service finds unauthenticated is Unauthenticated, and neither
+// message carries the authorizer's reason.
+func TestAttestationAppraisalRPCs_ServiceDenial(t *testing.T) {
+	const reason = "no grant for tenant acme-secret-detail"
+	cases := map[string]struct {
+		refusal error
+		code    codes.Code
+	}{
+		"permission denied": {&qrdbsdk.PermissionDeniedError{Resource: auth.ResourceAttestationEndorsements, Action: auth.ActionList, Reason: reason}, codes.PermissionDenied},
+		"unauthenticated":   {fmt.Errorf("%s: %w", reason, auth.ErrUnauthenticated), codes.Unauthenticated},
 	}
-	for server, s := range servers {
-		for name, rpc := range appraisalRPCs(ctx, s) {
-			assert.Equal(t, codes.Unavailable, status.Code(rpc.call()), server+": "+name)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			gate, _ := allowAuthorizer()
+			s, ctx := newSigningKeyGRPC(t, gate)
+			s.xkmsService.SetAuthorizer(auth.NewAuthorizer(&fakeRBACClient{err: c.refusal}))
+			_, err := s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
+			st := status.Convert(err)
+			assert.Equal(t, c.code, st.Code())
+			assert.NotEmpty(t, st.Message())
+			assert.NotContains(t, st.Message(), reason)
+		})
+	}
+}
+
+// TestMapAttestationAppraisalError_Unclassified proves an error the table
+// does not classify is an internal fault.
+func TestMapAttestationAppraisalError_Unclassified(t *testing.T) {
+	assert.Equal(t, codes.Internal, status.Code(mapAttestationAppraisalError(errOIDCUnclassified)))
+	assert.Equal(t, codes.NotFound, status.Code(mapAttestationAppraisalError(appraisal.ErrRecordNotFound)))
+}
+
+// TestMapAttestationAppraisalError_StoreWithheld proves a store failure keeps
+// its retryable Unavailable code but never shows the client the record key
+// or the backend's text.
+func TestMapAttestationAppraisalError_StoreWithheld(t *testing.T) {
+	err := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/secret-name", Err: errDAOBackend}
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.Unavailable, st.Code())
+	assert.NotContains(t, st.Message(), "secret-name")
+	assert.NotContains(t, st.Message(), errDAOBackend.Error())
+	assert.Equal(t, appraisal.ErrStoreUnavailable.Error(), st.Message())
+}
+
+func TestMapAttestationAppraisalError_SignerRefusalHidesKeyID(t *testing.T) {
+	refused := &appraisal.SignerRefusedError{Repository: "acme/app", KeyID: "app-signing-key", Cause: errors.New("signature does not verify")}
+	err := &appraisal.ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused}
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.InvalidArgument, st.Code())
+	assert.NotContains(t, st.Message(), "app-signing-key")
+	assert.Contains(t, st.Message(), "acme/app")
+}
+
+func TestMapAttestationAppraisalError_UnclassifiedIsInternal(t *testing.T) {
+	err := fmt.Errorf("sign appraisal result: %w", errors.New("signer: key app-signing-key on backend pkcs11 is unavailable"))
+	st := status.Convert(mapAttestationAppraisalError(err))
+	assert.Equal(t, codes.Internal, st.Code())
+	assert.NotContains(t, st.Message(), "app-signing-key")
+	assert.NotContains(t, st.Message(), "pkcs11")
+}
+
+func TestAttestationAppraisalCallError_FollowerWriteRedirects(t *testing.T) {
+	notLeader := &appraisal.StoreError{Op: "put", Key: "acme/endorsements/root", Err: &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}}
+	err := attestationAppraisalCallError(context.Background(), nil, notLeader)
+	st := status.Convert(err)
+	assert.Equal(t, codes.FailedPrecondition, st.Code())
+	var info *errdetails.ErrorInfo
+	for _, d := range st.Details() {
+		if ei, ok := d.(*errdetails.ErrorInfo); ok {
+			info = ei
 		}
 	}
+	require.NotNil(t, info, "no leader redirect detail")
+	assert.Equal(t, notLeaderReason, info.GetReason())
+	assert.Equal(t, "10.0.0.2:63001", info.GetMetadata()["leader_address"])
 }
 
-// TestMapAppraisalError_Unclassified proves an error outside the Verifier
-// model is an internal fault.
-func TestMapAppraisalError_Unclassified(t *testing.T) {
-	assert.Equal(t, codes.Internal, status.Code(mapAppraisalError(errOIDCUnclassified)))
-}
+// errDAOBackend stands for a storage backend's own failure text.
+var errDAOBackend = errors.New("dao: bucket page 4711 checksum mismatch")

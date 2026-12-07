@@ -15,49 +15,69 @@ package quic
 
 import (
 	"context"
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// TestAttestationAppraisal_RefusesANilRequest proves a connected transport
-// hands its calls to the wire client, which refuses a nil request.
+// TestAttestationAppraisal_RefusesANilRequest refuses a nil request before
+// any round trip.
 func TestAttestationAppraisal_RefusesANilRequest(t *testing.T) {
 	tr, cleanup := newMockTransport(t)
 	defer cleanup()
-	for name, call := range appraisaltest.NilRequestCalls(context.Background(), tr) {
-		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), wire.ErrNilRequest) })
-	}
+	ctx := context.Background()
+	_, err := tr.PutAttestationEndorsement(ctx, nil)
+	assert.ErrorIs(t, err, wire.ErrNilRequest)
+	assert.ErrorIs(t, tr.DeleteAttestationEndorsement(ctx, nil), wire.ErrNilRequest)
+	_, err = tr.PutAttestationReferenceValues(ctx, nil)
+	assert.ErrorIs(t, err, wire.ErrNilRequest)
+	_, err = tr.GetAttestationReferenceValues(ctx, nil)
+	assert.ErrorIs(t, err, wire.ErrNilRequest)
+	assert.ErrorIs(t, tr.DeleteAttestationReferenceValues(ctx, nil), wire.ErrNilRequest)
+	_, err = tr.AppraiseAttestationQuote(ctx, nil)
+	assert.ErrorIs(t, err, wire.ErrNilRequest)
 }
 
-// TestAttestationAppraisal_NotConnected proves every Verifier method refuses
-// before the transport is connected.
+// TestAttestationAppraisal_NotConnected refuses every method before dialing.
 func TestAttestationAppraisal_NotConnected(t *testing.T) {
-	for name, call := range appraisaltest.Calls(context.Background(), newDisconnected(t)) {
+	tr := newDisconnected(t)
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"put endorsement": func() error {
+			_, err := tr.PutAttestationEndorsement(ctx, &transport.PutAttestationEndorsementRequest{Name: "root"})
+			return err
+		},
+		"list endorsements": func() error {
+			_, err := tr.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
+			return err
+		},
+		"delete endorsement": func() error {
+			return tr.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{Name: "root"})
+		},
+		"put reference values": func() error {
+			_, err := tr.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{Name: "golden"})
+			return err
+		},
+		"get reference values": func() error {
+			_, err := tr.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{Name: "golden"})
+			return err
+		},
+		"list reference values": func() error {
+			_, err := tr.ListAttestationReferenceValues(ctx)
+			return err
+		},
+		"delete reference values": func() error {
+			return tr.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{Name: "golden"})
+		},
+		"appraise": func() error {
+			_, err := tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
+			return err
+		},
+	}
+	for name, call := range calls {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotConnected) })
 	}
-}
-
-// TestAttestationAppraisal_ListReferenceValues checks the connected transport
-// lists stored reference values from the server and surfaces a server failure.
-func TestAttestationAppraisal_ListReferenceValues(t *testing.T) {
-	tr, rec := newWireTransport(t, http.StatusOK, `{"reference_values":[{"name":"fw","manifest_id":"m1"}]}`)
-	resp, err := tr.ListAttestationReferenceValues(context.Background())
-	require.NoError(t, err)
-	got := rec.take()
-	require.Len(t, got, 1)
-	assert.Equal(t, http.MethodGet, got[0].Method)
-	assert.Equal(t, "/api/v1/attestation/reference-values", got[0].Path)
-	require.Len(t, resp.ReferenceValues, 1)
-	assert.Equal(t, "fw", resp.ReferenceValues[0].Name)
-	assert.Equal(t, "m1", resp.ReferenceValues[0].ManifestID)
-
-	failing, _ := newWireTransport(t, http.StatusInternalServerError, `{"error":"store unavailable"}`)
-	_, err = failing.ListAttestationReferenceValues(context.Background())
-	assert.Error(t, err)
 }

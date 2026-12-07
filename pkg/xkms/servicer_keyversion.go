@@ -37,7 +37,7 @@ func (s *XKMSService) ListKeyVersions(ctx context.Context, req *transport.ListKe
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	k, err := s.resolveKeyIn(ctx, "ListKeyVersions", req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (s *XKMSService) setKeyVersionState(ctx context.Context, req *transport.Key
 		return nil, ErrNilRequest
 	}
 	var changed bool
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersions(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		var err error
 		changed, err = k.record.SetState(req.Version, state)
 		return changed, err
@@ -114,7 +114,7 @@ func (s *XKMSService) RetireKeyVersion(ctx context.Context, req *transport.KeyVe
 	// The delete runs under the same key lock as the write, so a DeleteKey
 	// and regeneration of this key ID cannot land between them.
 	finishing := false
-	k, err := s.updateVersionsThen(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersionsThen(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		err := k.record.Retire(req.Version)
 		if _, left := k.present[req.Version]; left && errors.As(err, new(*keyversion.RetiredVersionError)) {
 			finishing = true
@@ -156,7 +156,7 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 		return nil, ErrNilRequest
 	}
 	var changed []uint32
-	k, err := s.updateVersions(ctx, req.Backend, req.TenantID, req.KeyID, func(k *versionedKey) (bool, error) {
+	k, err := s.updateVersions(ctx, req.Backend, req.KeyID, func(k *versionedKey) (bool, error) {
 		changed = k.record.SetAll(state)
 		return len(changed) > 0, nil
 	})
@@ -173,18 +173,15 @@ func (s *XKMSService) setAllKeyVersions(ctx context.Context, req *transport.AllK
 // the key's lock, and stores the record when change reports a change. The
 // store is required, so a change the caller cannot persist is never
 // reported as made.
-func (s *XKMSService) updateVersions(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
-	return s.updateVersionsThen(ctx, backendName, tenantID, keyID, change, nil)
+func (s *XKMSService) updateVersions(ctx context.Context, backendName, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
+	return s.updateVersionsThen(ctx, backendName, keyID, change, nil)
 }
 
 // updateVersionsThen is updateVersions with a step, then, run after the
-// record write and still under the key lock (nil for none).
-func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, tenantID, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
-	tenant, err := ownTenant(ctx, "UpdateKeyVersions", tenantID)
-	if err != nil {
-		return nil, err
-	}
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
+// record write and still under the key lock (nil for none). The tenant is
+// the caller's, from the ctx identity.
+func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +244,7 @@ func (s *XKMSService) RotateScopeKeys(ctx context.Context, req *transport.Rotate
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	tenant, err := ownTenant(ctx, "rotate scope keys", req.TenantID)
+	tenant, err := ownTenant(ctx, "rotate scope keys", "")
 	if err != nil {
 		return nil, err
 	}
