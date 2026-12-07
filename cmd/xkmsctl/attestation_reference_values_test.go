@@ -14,11 +14,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -187,6 +189,36 @@ func TestAttestationReferenceValuesListCmd(t *testing.T) {
 	require.Len(t, got.ReferenceValues, 2)
 	assert.Equal(t, "rv1", got.ReferenceValues[0].Name)
 	assert.Equal(t, "rv2", got.ReferenceValues[1].Name)
+}
+
+// TestAttestationTextOutput_EscapesControlCharacters covers a record stored
+// before names refused control characters: its text output prints them
+// escaped, never raw on the operator's terminal.
+func TestAttestationTextOutput_EscapesControlCharacters(t *testing.T) {
+	const name = "evil\x1b[2J\nname\u009b\x7f"
+	rv := referenceValuesRecord(name)
+	endorsement := &client.AttestationEndorsement{Name: name, Kind: "ak-root"}
+	printers := map[string]func(*Printer){
+		"endorsement put": func(p *Printer) { printEndorsementPut(p, endorsement) },
+		"endorsement list": func(p *Printer) {
+			printEndorsementList(p, &client.ListAttestationEndorsementsResponse{Endorsements: []*client.AttestationEndorsement{endorsement}})
+		},
+		"reference put": func(p *Printer) { printReferenceValuesPut(p, rv) },
+		"reference get": func(p *Printer) { printReferenceValues(p, rv) },
+		"reference list": func(p *Printer) {
+			printReferenceValuesList(p, &client.ListAttestationReferenceValuesResponse{ReferenceValues: []*client.AttestationReferenceValues{rv}})
+		},
+	}
+	for which, print := range printers {
+		var buf bytes.Buffer
+		print(NewPrinter("text", &buf))
+		out := strings.TrimRight(buf.String(), "\n")
+		assert.NotEmpty(t, out, which)
+		for _, raw := range []string{"\x1b", "\n", "\u009b", "\x7f"} {
+			assert.NotContains(t, out, raw, which)
+		}
+		assert.Contains(t, out, `evil\x1b[2J\nname\u009b\x7f`, which)
+	}
 }
 
 func TestAttestationReferenceValuesDeleteCmd(t *testing.T) {
