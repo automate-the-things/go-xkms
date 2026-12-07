@@ -12,19 +12,21 @@ import (
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
-// cliPendingCA answers ChallengeSetup and then polls a pending authorization
-// until the context ends.
+// cliPendingCA serves the http-01 token on req.HTTP01Addr, as the client
+// does, and then polls a pending authorization until the context ends.
 type cliPendingCA struct {
 	*fakeACMEClient
 }
 
 func (c *cliPendingCA) RenewCertificate(ctx context.Context, _ *x509.Certificate, req *sdkacme.ACMECertificateRequest) (*x509.Certificate, error) {
-	if req.ChallengeSetup == nil {
-		return nil, errors.New("no challenge setup")
+	if req.ChallengeSetup != nil || req.HTTP01Addr == "" {
+		return nil, errors.New("want only a listen address; the client runs the http-01 lifecycle")
 	}
-	if err := req.ChallengeSetup(req.ChallengeType, "pending-token", "pending-token.thumbprint"); err != nil {
+	responder, err := sdkacme.NewHTTP01Responder(sdkacme.HTTP01ResponderConfig{Addr: req.HTTP01Addr, KeyAuth: "pending-token.thumbprint"})
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = responder.Close() }()
 	<-ctx.Done()
 	return nil, ctx.Err()
 }

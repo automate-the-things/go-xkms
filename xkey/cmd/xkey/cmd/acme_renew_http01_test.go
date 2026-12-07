@@ -17,11 +17,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
-// cliHTTP01CA stands in for the ACME CA behind a pending http-01
-// authorization: like pkg/acme/client.RequestCertificate it hands the token
-// and key authorization to req.ChallengeSetup, then, as the CA, fetches the
-// token from the address xkey serves it on, and issues only when the served
-// key authorization matches.
+// cliHTTP01CA stands in for the ACME client and CA behind a pending http-01
+// authorization. The client owns the challenge lifecycle: xkey passes only
+// the challenge type and req.HTTP01Addr, and, like
+// pkg/acme/client.RequestCertificate, the fake serves the key authorization
+// there itself; then, as the CA, it fetches the token and issues only when
+// the served key authorization matches.
 type cliHTTP01CA struct {
 	*fakeACMEClient
 	addr    string
@@ -32,17 +33,19 @@ type cliHTTP01CA struct {
 func (c *cliHTTP01CA) RenewCertificate(ctx context.Context, old *x509.Certificate, req *sdkacme.ACMECertificateRequest) (*x509.Certificate, error) {
 	const token = "pending-http01-token"
 	keyAuth := token + ".account-thumbprint"
-	if req.ChallengeSetup == nil {
-		return nil, errors.New("no challenge setup: the CA cannot fetch the http-01 token")
+	if req.ChallengeSetup != nil || req.ChallengeCleanup != nil {
+		return nil, errors.New("xkey wired its own challenge solver; the client runs the http-01 lifecycle")
 	}
-	if err := req.ChallengeSetup(req.ChallengeType, token, keyAuth); err != nil {
+	if req.HTTP01Addr != c.addr {
+		return nil, fmt.Errorf("http-01 listen address %q, want %q", req.HTTP01Addr, c.addr)
+	}
+	responder, err := sdkacme.NewHTTP01Responder(sdkacme.HTTP01ResponderConfig{Addr: req.HTTP01Addr, KeyAuth: keyAuth})
+	if err != nil {
 		return nil, err
 	}
 	body, err := cliFetchHTTP01Token(c.addr, token)
-	if req.ChallengeCleanup != nil {
-		req.ChallengeCleanup(req.ChallengeType)
-		c.cleaned = true
-	}
+	_ = responder.Close()
+	c.cleaned = true
 	if err != nil {
 		return nil, err
 	}
