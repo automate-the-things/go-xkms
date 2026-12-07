@@ -197,8 +197,9 @@ func (m *restMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrd
 	return nil, errRestMockUnused
 }
 
-func (m *restMockRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
-	return nil, errRestMockUnused
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
+func (m *restMockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
+	return nil, errors.New("not used")
 }
 
 // restSingleStoreResolver resolves every tenant to the same backing

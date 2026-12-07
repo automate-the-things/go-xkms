@@ -219,6 +219,7 @@ func (f *grpcFakeRoleClient) ReconcileBuiltInRoles(context.Context, *qrdbtranspo
 	return nil, errors.New("not used")
 }
 
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
 func (f *grpcFakeRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
 	return nil, errors.New("not used")
 }

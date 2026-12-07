@@ -320,10 +320,7 @@ func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qr
 	qcfg := &qrdbsdk.DaemonConfig{}
 
 	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(cfg.Auth.Enabled)
-	// go-qrdb v0.58.5 makes each tenant its own SPIFFE trust domain
-	// (spiffe://<tenantID>/...), the form the CA's SVID profile issues, and
-	// refuses a tenant equal to the cluster trust domain. That domain names
-	// go-qrdb's cluster-peer identities: qrdb stamps it
+	// The same domain names go-qrdb's cluster-peer identities: qrdb stamps it
 	// into node certificates (spiffe://<domain>/node/<raftAddress>) and pins
 	// it in clusterkeys. Left empty, qrdb would fall back to its own
 	// "qrdb.cluster" while go-xkms issues node names under this one.

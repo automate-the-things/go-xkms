@@ -28,7 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
 
@@ -678,108 +677,57 @@ func TestPINService_ChangeUserPIN_BarrierResealFails(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBarrierResealFailed)
 }
 
-// recordingPINBackend records the PIN changes the backend commits.
-type recordingPINBackend struct {
-	*mockPINBackend
-	changes []string
-}
-
-func (r *recordingPINBackend) ChangeUserPIN(current, next string) error {
-	if err := r.mockPINBackend.ChangeUserPIN(current, next); err != nil {
-		return err
+// TestPINService_ChangeUserPIN_SeparateBarrierPassword: setup sealed the
+// barrier under its own password (UseUserPinAsMaster false), not the PIN. The
+// PIN change succeeds, and the barrier still unseals with its own password,
+// not with either PIN.
+func TestPINService_ChangeUserPIN_SeparateBarrierPassword(t *testing.T) {
+	backend := &mockPINBackend{
+		strategy:   qrdbsdk.PINStrategySoftware,
+		userPINSet: true,
 	}
-	r.changes = append(r.changes, next)
-	return nil
-}
-
-func TestPINService_ChangeUserPIN_UnrecordedBindingFailsClosed(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}}
 	svc := newTestPINService(backend)
 
-	// Setup chose an explicit barrier password different from the PIN.
 	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
 	require.NoError(t, barrierSvc.Initialize("barrier-password", "passphrase"))
-	svc.SetBarrierService(barrierSvc)
-
-	// go-qrdb v0.58.5 cannot prove the barrier's password is its own (a
-	// strategy failure reads as the same mismatch): the change fails closed.
-	require.ErrorIs(t, svc.ChangeUserPIN("old-pin", "new-pin"), ErrBarrierResealFailed)
-	assert.Empty(t, backend.changes)
-
-	// The barrier keeps its own password: the PIN change must not touch it.
-	require.NoError(t, barrierSvc.Seal())
-	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
-	require.NoError(t, svc2.Unseal("barrier-password", "passphrase"))
-	assert.True(t, svc2.IsUnsealed())
-}
-
-func TestPINService_ChangeUserPIN_RecordedIndependentPasswordKeepsBarrier(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}}
-	svc := newTestPINService(backend)
-
-	// Setup gave the barrier its own password and recorded it as not
-	// bound to the PIN.
-	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
-	require.NoError(t, barrierSvc.Initialize("barrier-password", "passphrase"))
-	require.NoError(t, barrierSvc.recordPINBinding(false))
 	svc.SetBarrierService(barrierSvc)
 
 	require.NoError(t, svc.ChangeUserPIN("old-pin", "new-pin"))
-	assert.Len(t, backend.changes, 1)
 
-	// The barrier was not resealed: it still opens with its own password.
 	require.NoError(t, barrierSvc.Seal())
-	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
-	require.NoError(t, svc2.Unseal("barrier-password", "passphrase"))
-	assert.True(t, svc2.IsUnsealed())
+	for _, pin := range []string{"old-pin", "new-pin"} {
+		reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+		require.Error(t, reopened.Unseal(pin, "passphrase"), "barrier must not unseal with %q", pin)
+	}
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("barrier-password", "passphrase"))
+	assert.True(t, reopened.IsUnsealed())
 }
 
-func TestPINService_ChangeUserPIN_RecordedBoundBarrierMismatchFailsClosed(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}}
-	svc := newTestPINService(backend)
-
-	// The record says the barrier is on the PIN, but the current PIN does
-	// not open it: the change must not go through.
-	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
-	require.NoError(t, barrierSvc.Initialize("barrier-password", "passphrase"))
-	require.NoError(t, barrierSvc.recordPINBinding(true))
-	svc.SetBarrierService(barrierSvc)
-
-	require.ErrorIs(t, svc.ChangeUserPIN("old-pin", "new-pin"), ErrBarrierResealFailed)
-	assert.Empty(t, backend.changes)
+func TestIsBarrierCredentialMismatch(t *testing.T) {
+	mismatch := errors.New(barrierCredentialMismatchMsg)
+	assert.True(t, isBarrierCredentialMismatch(mismatch))
+	assert.True(t, isBarrierCredentialMismatch(&wrappedTestErr{err: mismatch}))
+	assert.True(t, isBarrierCredentialMismatch(errors.Join(errors.New("other"), mismatch)))
+	assert.True(t, isBarrierCredentialMismatch(qrdbsdk.ErrInvalidCredentials))
+	assert.False(t, isBarrierCredentialMismatch(nil))
+	assert.False(t, isBarrierCredentialMismatch(errors.New("disk full")))
 }
 
-func TestPINService_ChangeUserPIN_BarrierFailureLeavesPINUnchanged(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}}
-	svc := newTestPINService(backend)
+type wrappedTestErr struct{ err error }
 
-	// Barrier not initialized: the reseal cannot succeed, so the PIN
-	// change must not be committed either.
-	svc.SetBarrierService(NewBarrierService(t.TempDir(), slog.Default()))
+func (e *wrappedTestErr) Error() string { return "audit: " + e.err.Error() }
+func (e *wrappedTestErr) Unwrap() error { return e.err }
 
-	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, ErrBarrierResealFailed)
-	assert.Empty(t, backend.changes)
-}
-
-func TestPINService_ChangeUserPIN_PINFailureRestoresBarrier(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
+// TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier: a barrier sealed
+// under the PIN is re-sealed before the PIN changes; when the PIN change then
+// fails, the barrier goes back to the current PIN.
+func TestPINService_ChangeUserPIN_PINFailureRollsBackBarrier(t *testing.T) {
+	backend := &mockPINBackend{
 		strategy:      qrdbsdk.PINStrategySoftware,
 		userPINSet:    true,
-		changeUserErr: errors.New("wrong current PIN"),
-	}}
+		changeUserErr: errors.New("pin change refused"),
+	}
 	svc := newTestPINService(backend)
 
 	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
@@ -787,50 +735,205 @@ func TestPINService_ChangeUserPIN_PINFailureRestoresBarrier(t *testing.T) {
 	svc.SetBarrierService(barrierSvc)
 
 	require.Error(t, svc.ChangeUserPIN("old-pin", "new-pin"))
-	assert.Empty(t, backend.changes)
 
-	// The barrier still opens with the PIN the backend kept.
 	require.NoError(t, barrierSvc.Seal())
-	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
-	require.NoError(t, svc2.Unseal("old-pin", "passphrase"))
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("old-pin", "passphrase"))
 }
 
-// committedAuditFailLogger fails the audit write that follows a
-// committed barrier password change; every other entry is accepted.
-type committedAuditFailLogger struct {
-	audit.Logger
+// trackingPINBackend keeps the current user PIN so a test can compare it
+// with the barrier's credential after a change.
+type trackingPINBackend struct {
+	mockPINBackend
+	mu  sync.Mutex
+	pin string
+	// beforeChange, when set, runs before a change is applied.
+	beforeChange func(current, next string)
+	// fail, when set, is returned by every change.
+	fail error
+	// failAfterChange, when set, is returned after a change was applied,
+	// as a backend does when a step after its commit fails.
+	failAfterChange error
 }
 
-var errCommittedAudit = errors.New("audit store unavailable")
+// committedPINChangeError is what a backend returns when its PIN change
+// committed and a later step failed: the new PIN is in force.
+type committedPINChangeError struct{ err error }
 
-func (committedAuditFailLogger) Log(e audit.Entry) error {
-	if e.Operation == audit.OpBarrierPasswordChanged && e.Success {
-		return errCommittedAudit
+func (e *committedPINChangeError) Error() string            { return "PIN changed, then: " + e.err.Error() }
+func (e *committedPINChangeError) Unwrap() error            { return e.err }
+func (e *committedPINChangeError) PINChangeCommitted() bool { return true }
+
+func (m *trackingPINBackend) ChangeUserPIN(current, next string) error {
+	if h := m.beforeChange; h != nil {
+		h(current, next)
 	}
-	return nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail != nil {
+		return m.fail
+	}
+	if current != m.pin {
+		return errors.New("current PIN mismatch")
+	}
+	m.pin = next
+	return m.failAfterChange
 }
 
-func TestPINService_ChangeUserPIN_CommittedResealAuditFailureKeepsNewPIN(t *testing.T) {
-	backend := &recordingPINBackend{mockPINBackend: &mockPINBackend{
-		strategy:   qrdbsdk.PINStrategySoftware,
-		userPINSet: true,
-	}}
+func (m *trackingPINBackend) currentPIN() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pin
+}
+
+// barrierAcceptsPIN seals the barrier and reports whether a fresh barrier
+// service on the same directory unseals with pin.
+func barrierAcceptsPIN(t *testing.T, b *BarrierService, pin string) bool {
+	t.Helper()
+	b.SetAuditLogger(&failingBarrierAuditLogger{err: nil})
+	require.NoError(t, b.Seal())
+	reopened := NewBarrierService(b.configDir, slog.Default())
+	return reopened.Unseal(pin, "passphrase") == nil
+}
+
+func TestPINService_ChangeUserPIN_BarrierAuditFailureKeepsCredentialsInSync(t *testing.T) {
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "old-pin",
+	}
 	svc := newTestPINService(backend)
 
 	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
 	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
-	barrierSvc.SetAuditLogger(committedAuditFailLogger{})
+	auditErr := errors.New("audit sink down")
+	barrierSvc.SetAuditLogger(&failingBarrierAuditLogger{err: auditErr})
 	svc.SetBarrierService(barrierSvc)
 
-	// The barrier rewrite commits; only its audit record fails. The PIN
-	// must stay at the new value, matching the barrier.
 	err := svc.ChangeUserPIN("old-pin", "new-pin")
-	require.ErrorIs(t, err, errCommittedAudit)
-	assert.Equal(t, []string{"new-pin"}, backend.changes)
+	assert.ErrorIs(t, err, auditErr)
 
-	require.NoError(t, barrierSvc.Seal())
-	svc2 := NewBarrierService(barrierSvc.configDir, slog.Default())
-	require.NoError(t, svc2.Unseal("new-pin", "passphrase"))
+	pin := backend.currentPIN()
+	assert.Equal(t, "new-pin", pin)
+	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds")
+}
+
+func TestPINService_ChangeUserPIN_ConcurrentChangesKeepCredentialsInSync(t *testing.T) {
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "pin-aaaa",
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("pin-aaaa", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	firstEntered := make(chan struct{})
+	secondWaiting := make(chan struct{})
+	secondDone := make(chan struct{})
+	var waitOnce sync.Once
+	// The first change pauses before its PIN update until the second change
+	// has either finished or is waiting for the first one.
+	backend.beforeChange = func(_, next string) {
+		if next == "pin-bbbb" {
+			close(firstEntered)
+			select {
+			case <-secondDone:
+			case <-secondWaiting:
+			}
+		}
+	}
+	svc.changeWait = func() { waitOnce.Do(func() { close(secondWaiting) }) }
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		_ = svc.ChangeUserPIN("pin-aaaa", "pin-bbbb")
+	}()
+	<-firstEntered
+	go func() {
+		defer close(secondDone)
+		_ = svc.ChangeUserPIN("pin-aaaa", "pin-cccc")
+	}()
+	<-firstDone
+	<-secondDone
+
+	pin := backend.currentPIN()
+	assert.True(t, barrierAcceptsPIN(t, barrierSvc, pin), "barrier must accept the PIN the backend holds (%s)", pin)
+}
+
+func TestPINService_ChangeUserPIN_SealDuringRejectedChangeKeepsBarrierOnOldPIN(t *testing.T) {
+	rejected := errors.New("PIN backend refuses the change")
+	backend := &trackingPINBackend{
+		mockPINBackend: mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:            "old-pin",
+		fail:           rejected,
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	backendEntered := make(chan struct{})
+	sealWaiting := make(chan struct{})
+	sealDone := make(chan struct{})
+	var waitOnce sync.Once
+	// The PIN backend pauses before it refuses the change until the app lock
+	// has either sealed the barrier or is waiting for the change.
+	backend.beforeChange = func(_, _ string) {
+		close(backendEntered)
+		select {
+		case <-sealDone:
+		case <-sealWaiting:
+		}
+	}
+	barrierSvc.sealWait = func() { waitOnce.Do(func() { close(sealWaiting) }) }
+
+	changeDone := make(chan error, 1)
+	go func() { changeDone <- svc.ChangeUserPIN("old-pin", "new-pin") }()
+	<-backendEntered
+	var sealErr error
+	go func() {
+		defer close(sealDone)
+		sealErr = barrierSvc.Seal()
+	}()
+	changeErr := <-changeDone
+	<-sealDone
+
+	require.ErrorIs(t, changeErr, rejected)
+	assert.NotErrorIs(t, changeErr, ErrBarrierResealFailed, "the rollback must run on an unsealed barrier")
+	require.NoError(t, sealErr)
+	assert.Equal(t, "old-pin", backend.currentPIN())
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("old-pin", "passphrase"), "barrier must still accept the PIN the backend kept")
+}
+
+// A backend that commits the new PIN and then fails a later step (the
+// TPM backend's FIDO2 hash cache) has moved the PIN: the barrier must stay
+// on the new PIN, and the error must still reach the caller.
+func TestPINService_ChangeUserPIN_CommittedChangeWithErrorKeepsBarrierOnNewPIN(t *testing.T) {
+	cacheFailed := errors.New("could not cache the FIDO2 PIN hash")
+	backend := &trackingPINBackend{
+		mockPINBackend:  mockPINBackend{strategy: qrdbsdk.PINStrategySoftware, userPINSet: true},
+		pin:             "old-pin",
+		failAfterChange: &committedPINChangeError{err: cacheFailed},
+	}
+	svc := newTestPINService(backend)
+
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, barrierSvc.Initialize("old-pin", "passphrase"))
+	svc.SetBarrierService(barrierSvc)
+
+	err := svc.ChangeUserPIN("old-pin", "new-pin")
+	require.ErrorIs(t, err, cacheFailed, "the post-commit error must surface")
+	assert.NotErrorIs(t, err, ErrBarrierResealFailed)
+	assert.Equal(t, "new-pin", backend.currentPIN())
+
+	reopened := NewBarrierService(barrierSvc.configDir, slog.Default())
+	assert.Error(t, reopened.Unseal("old-pin", "passphrase"), "barrier must not open with the PIN the backend replaced")
+	reopened = NewBarrierService(barrierSvc.configDir, slog.Default())
+	require.NoError(t, reopened.Unseal("new-pin", "passphrase"), "barrier must open with the PIN the backend committed")
 }
 
 func TestPINService_ChangeUserPIN_NoBarrierService(t *testing.T) {
