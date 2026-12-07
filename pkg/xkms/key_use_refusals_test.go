@@ -169,3 +169,25 @@ func TestKeyUseAudit_BatchDenialAuditFailureIsTheBatchError(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyUseAudit_MaterialExportOfAMissingCurrentVersionIsOneDenial pins
+// that a material export and a wrap resolve the key's current version inside
+// the decision: one whose material is gone is one deny event, never an
+// unaudited error.
+func TestKeyUseAudit_MaterialExportOfAMissingCurrentVersionIsOneDenial(t *testing.T) {
+	svc := admissionService(t)
+	storeSymmetricKey(t, svc, "gone-material")
+	storeSymmetricKey(t, svc, "kek")
+	storeSymmetricKey(t, svc, "gone-target")
+	dropCurrentVersion(t, svc, "gone-material")
+	dropCurrentVersion(t, svc, "gone-target")
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	_, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "gone-material"})
+	require.Error(t, err)
+	require.Error(t, wrapTarget(svc, "gone-target"))
+
+	requireOneDenial(t, rec, "gone-material", KeyUseReasonVersionUnavailable)
+	requireOneDenial(t, rec, "gone-target", KeyUseReasonVersionUnavailable)
+}
