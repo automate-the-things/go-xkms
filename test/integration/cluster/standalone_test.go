@@ -112,13 +112,15 @@ func TestStandalone_KeyGenSignVerify(t *testing.T) {
 				t.Fatalf("tampered signature for %q unexpectedly verified as valid", keyID)
 			}
 
-			// Delete and confirm removal.
+			// Delete schedules deletion (kms-key-state): the key stays
+			// readable, pending deletion, until purge.
+			deletedAt := time.Now()
 			code, body, err = deleteKey(ctx, url, keyID)
 			if err != nil || (code != http.StatusOK && code != http.StatusNoContent) {
 				t.Fatalf("delete %q: status=%d err=%v body=%s", keyID, code, err, body)
 			}
-			if keyExists(ctx, url, keyID) {
-				t.Fatalf("key %q still present after delete on the standalone server", keyID)
+			if ok, why := keyPendingDeletion(ctx, url, keyID, deletedAt); !ok {
+				t.Fatalf("standalone server: %s", why)
 			}
 			t.Logf("%s: full gen→sign→verify→delete lifecycle passed on the standalone server", spec.name)
 		})
