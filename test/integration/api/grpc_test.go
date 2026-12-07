@@ -451,7 +451,8 @@ func TestGRPCDeleteKey(t *testing.T) {
 	})
 	assertNoError(t, err, "Failed to create test key")
 
-	// Delete the key
+	// Delete the key: it schedules deletion after the deletion window
+	deletedAt := time.Now()
 	delResp, err := client.client.DeleteKey(ctx, &pb.DeleteKeyRequest{
 		KeyId:   keyID,
 		Backend: "software",
@@ -464,27 +465,50 @@ func TestGRPCDeleteKey(t *testing.T) {
 
 	t.Logf("Deleted key successfully")
 
-	// Verify key is gone
+	// Delete schedules deletion (kms-key-state): the key stays readable
+	// until it is purged after the deletion window.
 	_, err = client.client.GetKey(ctx, &pb.GetKeyRequest{
 		KeyId:   keyID,
 		Backend: "software",
 	})
+	assertNoError(t, err, "A key pending deletion stays readable until purge")
 
-	if err == nil {
-		t.Fatal("Key still exists after deletion")
+	metaResp, err := client.client.GetKeyMetadata(ctx, &pb.GetKeyMetadataRequest{
+		KeyId:   keyID,
+		Backend: "software",
+	})
+	assertNoError(t, err, "GetKeyMetadata after delete failed")
+	meta := metaResp.GetMetadata()
+	if meta == nil {
+		t.Fatal("GetKeyMetadata response missing metadata")
+	}
+	if meta.GetStatus() != pb.KeyStatus_KEY_STATUS_PENDING_DELETION {
+		t.Fatalf("Expected status pending deletion, got: %v", meta.GetStatus())
+	}
+	const window = 30 * 24 * time.Hour
+	earliest := deletedAt.Add(window).Add(-time.Minute).Unix()
+	latest := time.Now().Add(window).Add(time.Minute).Unix()
+	if d := meta.GetDeletionDate(); d < earliest || d > latest {
+		t.Fatalf("Deletion date %d is not one deletion window after the delete (want %d..%d)", d, earliest, latest)
 	}
 
-	// Should get NotFound error
+	// A second delete of a key pending deletion is refused.
+	_, err = client.client.DeleteKey(ctx, &pb.DeleteKeyRequest{
+		KeyId:   keyID,
+		Backend: "software",
+	})
+	if err == nil {
+		t.Fatal("A second delete of a key pending deletion must be refused")
+	}
 	st, ok := status.FromError(err)
 	if !ok {
 		t.Fatalf("Expected gRPC status error, got: %v", err)
 	}
-
-	if st.Code() != codes.NotFound {
-		t.Fatalf("Expected NotFound error, got: %v", st.Code())
+	if st.Code() != codes.FailedPrecondition {
+		t.Fatalf("Expected FailedPrecondition error, got: %v", st.Code())
 	}
 
-	t.Logf("Confirmed key deletion")
+	t.Logf("Confirmed key pending deletion")
 }
 
 // TestGRPCErrorHandling tests error handling in gRPC API

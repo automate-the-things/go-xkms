@@ -398,7 +398,8 @@ func TestRESTDeleteKey(t *testing.T) {
 	assertNoError(t, err, "Failed to create test key")
 	resp.Body.Close()
 
-	// Delete the key
+	// Delete the key: it schedules deletion after the deletion window
+	deletedAt := time.Now()
 	resp, err = client.doRequest("DELETE", fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
 	assertNoError(t, err, "Delete request failed")
 	defer resp.Body.Close()
@@ -420,14 +421,54 @@ func TestRESTDeleteKey(t *testing.T) {
 
 	t.Logf("Deleted key successfully")
 
-	// Verify key is gone
-	resp, err = client.doRequest("GET", fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			t.Fatal("Key still exists after deletion")
-		}
+	assertKeyPendingDeletionHTTP(t, client.doRequest, keyID, deletedAt)
+}
+
+// httpDo is the request call of the REST and QUIC test clients.
+type httpDo func(method, path string, body interface{}) (*http.Response, error)
+
+// assertKeyPendingDeletionHTTP checks the delete semantics of the
+// kms-key-state SPEC row over HTTP: DeleteKey schedules deletion, so the key
+// stays readable until purge, its metadata reports pending_deletion with a
+// deletion date one default window (30 days) after the delete, and a second
+// delete is refused as a conflict.
+func assertKeyPendingDeletionHTTP(t *testing.T, do httpDo, keyID string, deletedAt time.Time) {
+	t.Helper()
+	const window = 30 * 24 * time.Hour
+
+	resp, err := do("GET", fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
+	assertNoError(t, err, "Get request after delete failed")
+	resp.Body.Close()
+	assertEqual(t, http.StatusOK, resp.StatusCode, "A key pending deletion stays readable until purge")
+
+	resp, err = do("GET", fmt.Sprintf("/api/v1/keys/%s/metadata?backend=software", keyID), nil)
+	assertNoError(t, err, "Metadata request after delete failed")
+	defer resp.Body.Close()
+	assertEqual(t, http.StatusOK, resp.StatusCode, "Unexpected metadata status code")
+
+	var meta struct {
+		Metadata *struct {
+			KeyID        string `json:"key_id"`
+			Status       string `json:"status"`
+			DeletionDate int64  `json:"deletion_date"`
+		} `json:"metadata"`
 	}
+	assertNoError(t, json.NewDecoder(resp.Body).Decode(&meta), "Failed to decode metadata response")
+	if meta.Metadata == nil {
+		t.Fatal("Metadata response missing metadata")
+	}
+	assertEqual(t, "pending_deletion", meta.Metadata.Status, "Deleted key status")
+	earliest := deletedAt.Add(window).Add(-time.Minute).Unix()
+	latest := time.Now().Add(window).Add(time.Minute).Unix()
+	if meta.Metadata.DeletionDate < earliest || meta.Metadata.DeletionDate > latest {
+		t.Fatalf("Deletion date %d is not one deletion window after the delete (want %d..%d)",
+			meta.Metadata.DeletionDate, earliest, latest)
+	}
+
+	resp2, err := do("DELETE", fmt.Sprintf("/api/v1/keys/%s?backend=software", keyID), nil)
+	assertNoError(t, err, "Second delete request failed")
+	resp2.Body.Close()
+	assertEqual(t, http.StatusConflict, resp2.StatusCode, "A second delete of a key pending deletion is a conflict")
 }
 
 // TestRESTErrorHandling tests error handling in REST API
