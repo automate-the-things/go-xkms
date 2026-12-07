@@ -1,7 +1,2 @@
 # Gitleaks findings that are public test vectors, not secrets.
 # Format: <file>:<rule>:<line> (commit-free, so bot copies of a commit match too).
-#
-# RFC 6979 A.2.5 P-256 private key x, the published deterministic-ECDSA test
-# vector (row #1667, sdk/go/acme/possession_test.go; first added in a row
-# commit that cannot be rewritten).
-sdk/go/acme/possession_test.go:generic-api-key:37
