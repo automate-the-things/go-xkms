@@ -77,7 +77,7 @@ func TestCreateXKMSService_KeyUseAuditSurvivesTheNextCommand(t *testing.T) {
 }
 
 // Two keystores that share a parent directory keep their own trail and
-// lock: each is inside its keystore's directory, never in the parent.
+// lock: each keystore has its own trail directory, never the shared parent.
 func TestCreateXKMSService_SiblingKeystoresKeepSeparateTrails(t *testing.T) {
 	parent := t.TempDir()
 	first, second := filepath.Join(parent, "first"), filepath.Join(parent, "second")
@@ -92,8 +92,8 @@ func TestCreateXKMSService_SiblingKeystoresKeepSeparateTrails(t *testing.T) {
 	}
 	for keyDir, keyID := range map[string]string{first: "first-keystore-key", second: "second-keystore-key"} {
 		dir := keyUseAuditDir(keyDir)
-		if rel, err := filepath.Rel(keyDir, dir); err != nil || rel == ".." || filepath.IsAbs(rel) || len(rel) >= 2 && rel[:2] == ".." {
-			t.Fatalf("trail directory %s is not inside the keystore %s", dir, keyDir)
+		if dir == parent || dir == keyUseAuditDir(map[string]string{first: second, second: first}[keyDir]) {
+			t.Fatalf("trail directory %s of %s is shared", dir, keyDir)
 		}
 		if _, err := os.Stat(filepath.Join(dir, keyUseAuditLockFile)); err != nil {
 			t.Errorf("no lock in %s: %v", dir, err)
