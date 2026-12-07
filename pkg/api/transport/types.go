@@ -89,8 +89,6 @@ type GenerateKeyRequest struct {
 	// bound to. Empty binds it to the built-in "platform" policy; any other
 	// backend refuses a non-empty value.
 	TPMPolicy string `json:"tpm_policy,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // GenerateKeyResponse contains the result of key generation.
@@ -192,8 +190,6 @@ type SignRequest struct {
 	// Selects Ed25519ctx/Ed25519ph when non-empty or when PreHash is set;
 	// ignored for every non-EdDSA key algorithm.
 	Context []byte `json:"context,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // SignResponse contains the signature.
@@ -237,8 +233,6 @@ type VerifyRequest struct {
 	// Context is the optional EdDSA context string (CK_EDDSA_PARAMS.
 	// pContextData). See SignRequest.Context.
 	Context []byte `json:"context,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 	// KeyVersion optionally names the key version to verify with; it must be
 	// enabled. Zero tries every enabled version, newest first.
 	KeyVersion uint32 `json:"key_version,omitempty"`
@@ -294,8 +288,6 @@ type EncryptRequest struct {
 	// asked for a short tag and got a long one, or the reverse, has a
 	// ciphertext its peer cannot authenticate.
 	TagSize int `json:"tag_size,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // EncryptResponse contains the encrypted data.
@@ -361,8 +353,6 @@ type DecryptRequest struct {
 	// section 5.2.2, step 5), so a decrypt that assumes the full length
 	// rejects every short tag as a forgery.
 	TagSize int `json:"tag_size,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 	// KeyVersion optionally names the key version to decrypt with; it must be
 	// enabled. Zero tries every enabled version, newest first, for AEAD and
 	// RSA-OAEP ciphertext, and requires exactly one enabled version for
@@ -394,8 +384,6 @@ type EncryptAsymRequest struct {
 	// could not close, and against an external peer the ciphertext was simply
 	// undecryptable, with nothing anywhere reporting the substitution.
 	Label []byte `json:"label,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // EncryptAsymResponse contains the encrypted data from asymmetric encryption.
@@ -519,8 +507,6 @@ type AttestKeyRequest struct {
 	Backend string `json:"backend"`
 	KeyID   string `json:"key_id"`
 	Nonce   []byte `json:"nonce"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // AttestKeyResponse contains the attestation statement from the backend.
@@ -592,8 +578,6 @@ type ImportKeyRequest struct {
 	// independent of Exportable; a sensitive key may still be wrapped out, but
 	// ExportKeyMaterial refuses it.
 	Sensitive bool `json:"sensitive,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ImportKeyResponse contains the result of key import.
@@ -609,8 +593,6 @@ type ExportKeyRequest struct {
 	Backend   string `json:"backend"`
 	KeyID     string `json:"key_id"`
 	Algorithm string `json:"algorithm"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ExportKeyResponse contains the exported key.
@@ -635,8 +617,6 @@ type RotateKeyRequest struct {
 	KeyType string `json:"key_type,omitempty"`
 	KeySize int    `json:"key_size,omitempty"`
 	Curve   string `json:"curve,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // OTAImageKeyRequest names the OTA image-signing key of one trusted-firmware
@@ -646,8 +626,6 @@ type OTAImageKeyRequest struct {
 	BoardID string `json:"board_id"`
 	// Algorithm must be ES256; empty selects it.
 	Algorithm string `json:"algorithm,omitempty"`
-	// TenantID optionally scopes the key to a tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // OTAImagePublicKeyResponse is the public half of a board's current OTA
@@ -670,8 +648,6 @@ type OTAImageSignRequest struct {
 	Data    []byte `json:"data"`
 	// DataIsDigest states that Data is already the image's SHA-256 digest.
 	DataIsDigest bool `json:"data_is_digest,omitempty"`
-	// TenantID optionally scopes the key to a tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // RotateKeyResponse contains the result of key rotation.
@@ -699,8 +675,6 @@ type GetImportParametersRequest struct {
 	KeyType   string `json:"key_type,omitempty"`
 	KeySize   int    `json:"key_size,omitempty"`
 	Curve     string `json:"curve,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // GetImportParametersResponse contains the import parameters.
@@ -727,8 +701,6 @@ type WrapKeyRequest struct {
 	// import ceremony is key-spec aware -- AWS KMS most visibly -- need it back
 	// to wrap for the right target key kind.
 	KeySpec string `json:"key_spec,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // WrapKeyResponse contains the wrapped key.
@@ -761,8 +733,6 @@ type UnwrapKeyRequest struct {
 	// Metadata is the backend-specific description that accompanied the
 	// wrapped material, as returned by WrapKeyResponse.
 	Metadata map[string]string `json:"metadata,omitempty"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // UnwrapKeyResponse contains the unwrapped key.
@@ -784,8 +754,6 @@ type CopyKeyRequest struct {
 	DestBackend   string `json:"dest_backend"`
 	DestKeyID     string `json:"dest_key_id"`
 	Algorithm     string `json:"algorithm"`
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // CopyKeyResponse contains the result of key copy.
@@ -1180,9 +1148,6 @@ type DeriveKeyECDHRequest struct {
 	// Common values: 16 (AES-128), 32 (AES-256). Defaults to 32
 	KeyLength int `json:"key_length,omitempty"`
 
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
-
 	// KeyVersion optionally names the version of the local key to agree
 	// with; it must be enabled. Zero uses the current version.
 	KeyVersion uint32 `json:"key_version,omitempty"`
@@ -1255,9 +1220,6 @@ type WrapKeyByIDRequest struct {
 	// ciphertext, so UnwrapKeyByIDRequest.OAEPLabel must repeat it exactly or
 	// the unwrap fails. Empty means no label.
 	OAEPLabel []byte `json:"oaep_label,omitempty"`
-
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // WrapKeyByIDResponse contains the wrapped key material from server-side wrap.
@@ -1329,9 +1291,6 @@ type UnwrapKeyByIDRequest struct {
 	// TargetExportable indicates whether the new key can be exported
 	TargetExportable bool `json:"target_exportable,omitempty"`
 
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
-
 	// UnwrappingKeyVersion optionally names the unwrapping key's version; it
 	// must be enabled. Zero tries every enabled version, newest first, for
 	// AES-KW, AES-KWP, AES-GCM and RSA-OAEP, and requires exactly one enabled
@@ -1364,9 +1323,6 @@ type ExportKeyMaterialRequest struct {
 
 	// Backend is the backend containing the key
 	Backend string `json:"backend"`
-
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // ExportKeyMaterialResponse contains the raw key material.
@@ -1441,8 +1397,6 @@ type DeriveKeyRequest struct {
 	// DerivedKeyType is the type of the derived key (e.g., "AES", "HMAC")
 	DerivedKeyType string `json:"derived_key_type,omitempty"`
 
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
 	// KeyVersion optionally names the version of the stored base key to
 	// derive from; it must be enabled. Zero derives from the current
 	// version. A derivation is only reproducible under the same version.

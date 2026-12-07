@@ -31,29 +31,6 @@ type tenantIDSpec struct {
 // allTenantAwareRequestTypes returns all request types that should have TenantID.
 func allTenantAwareRequestTypes() []tenantIDSpec {
 	return []tenantIDSpec{
-		// Key operations
-		{"GenerateKeyRequest", GenerateKeyRequest{}},
-		{"ImportKeyRequest", ImportKeyRequest{}},
-		{"ExportKeyRequest", ExportKeyRequest{}},
-		{"RotateKeyRequest", RotateKeyRequest{}},
-		{"GetImportParametersRequest", GetImportParametersRequest{}},
-		{"CopyKeyRequest", CopyKeyRequest{}},
-		{"WrapKeyRequest", WrapKeyRequest{}},
-		{"UnwrapKeyRequest", UnwrapKeyRequest{}},
-		{"WrapKeyByIDRequest", WrapKeyByIDRequest{}},
-		{"UnwrapKeyByIDRequest", UnwrapKeyByIDRequest{}},
-		{"ExportKeyMaterialRequest", ExportKeyMaterialRequest{}},
-
-		// Crypto operations
-		{"SignRequest", SignRequest{}},
-		{"VerifyRequest", VerifyRequest{}},
-		{"EncryptRequest", EncryptRequest{}},
-		{"DecryptRequest", DecryptRequest{}},
-		{"EncryptAsymRequest", EncryptAsymRequest{}},
-		{"DeriveKeyRequest", DeriveKeyRequest{}},
-		{"DeriveKeyECDHRequest", DeriveKeyECDHRequest{}},
-		{"AttestKeyRequest", AttestKeyRequest{}},
-
 		// Certificate operations
 		{"SaveCertificateRequest", SaveCertificateRequest{}},
 		{"SaveCertificateChainRequest", SaveCertificateChainRequest{}},
@@ -85,6 +62,48 @@ func allTenantAwareRequestTypes() []tenantIDSpec {
 	}
 }
 
+// callerScopedRequestTypes lists the key and crypto requests that carry no
+// tenant: the server acts on the authenticated caller's own tenant.
+func callerScopedRequestTypes() []tenantIDSpec {
+	return []tenantIDSpec{
+		{"GenerateKeyRequest", GenerateKeyRequest{}},
+		{"ImportKeyRequest", ImportKeyRequest{}},
+		{"ExportKeyRequest", ExportKeyRequest{}},
+		{"RotateKeyRequest", RotateKeyRequest{}},
+		{"GetImportParametersRequest", GetImportParametersRequest{}},
+		{"CopyKeyRequest", CopyKeyRequest{}},
+		{"WrapKeyRequest", WrapKeyRequest{}},
+		{"UnwrapKeyRequest", UnwrapKeyRequest{}},
+		{"WrapKeyByIDRequest", WrapKeyByIDRequest{}},
+		{"UnwrapKeyByIDRequest", UnwrapKeyByIDRequest{}},
+		{"ExportKeyMaterialRequest", ExportKeyMaterialRequest{}},
+		{"SignRequest", SignRequest{}},
+		{"VerifyRequest", VerifyRequest{}},
+		{"EncryptRequest", EncryptRequest{}},
+		{"DecryptRequest", DecryptRequest{}},
+		{"EncryptAsymRequest", EncryptAsymRequest{}},
+		{"DeriveKeyRequest", DeriveKeyRequest{}},
+		{"DeriveKeyECDHRequest", DeriveKeyECDHRequest{}},
+		{"AttestKeyRequest", AttestKeyRequest{}},
+	}
+}
+
+func TestTenantID_CallerScopedTypesCarryNoTenant(t *testing.T) {
+	for _, spec := range callerScopedRequestTypes() {
+		t.Run(spec.typeName, func(t *testing.T) {
+			_, ok := reflect.TypeOf(spec.instance).FieldByName("TenantID")
+			assert.False(t, ok, "%s must not carry a TenantID field", spec.typeName)
+
+			data, err := json.Marshal(spec.instance)
+			require.NoError(t, err)
+			var decoded map[string]interface{}
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			_, present := decoded["tenant_id"]
+			assert.False(t, present, "%s must not encode tenant_id", spec.typeName)
+		})
+	}
+}
+
 func TestTenantID_FieldExists(t *testing.T) {
 	for _, spec := range allTenantAwareRequestTypes() {
 		t.Run(spec.typeName, func(t *testing.T) {
@@ -113,11 +132,11 @@ func TestTenantID_JSONTag(t *testing.T) {
 }
 
 func TestTenantID_JSONMarshal_IncludedWhenSet(t *testing.T) {
-	req := GenerateKeyRequest{
-		KeyID:   "test-key",
-		Backend: "pkcs8",
-		KeyType: "ecdsa", Algorithm: "ecdsa",
-		TenantID: "acme-corp",
+	req := SaveCertificateRequest{
+		KeyID:          "test-key",
+		Backend:        "pkcs8",
+		CertificatePEM: "-----BEGIN CERTIFICATE-----",
+		TenantID:       "acme-corp",
 	}
 
 	data, err := json.Marshal(req)
@@ -151,20 +170,28 @@ func TestTenantID_JSONMarshal_OmittedWhenEmpty(t *testing.T) {
 }
 
 func TestTenantID_JSONUnmarshal(t *testing.T) {
-	jsonData := `{"key_id":"test","backend":"pkcs8","key_type":"ecdsa","tenant_id":"tenant-42"}`
+	jsonData := `{"key_id":"test","backend":"pkcs8","certificate_pem":"pem","tenant_id":"tenant-42"}`
 
-	var req GenerateKeyRequest
+	var req SaveCertificateRequest
 	err := json.Unmarshal([]byte(jsonData), &req)
 	require.NoError(t, err)
 
 	assert.Equal(t, "tenant-42", req.TenantID)
 	assert.Equal(t, "test", req.KeyID)
+
+	// A tenant_id sent with a caller-scoped request has no field to land in.
+	var gen GenerateKeyRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"key_id":"test","backend":"pkcs8","key_type":"ecdsa","tenant_id":"tenant-42"}`), &gen))
+	assert.Equal(t, "test", gen.KeyID)
+	data, err := json.Marshal(gen)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "tenant-42")
 }
 
 func TestTenantID_JSONUnmarshal_MissingField(t *testing.T) {
-	jsonData := `{"key_id":"test","backend":"pkcs8","key_type":"ecdsa"}`
+	jsonData := `{"key_id":"test","backend":"pkcs8","certificate_pem":"pem"}`
 
-	var req GenerateKeyRequest
+	var req SaveCertificateRequest
 	err := json.Unmarshal([]byte(jsonData), &req)
 	require.NoError(t, err)
 
@@ -206,38 +233,6 @@ func TestTenantID_MultipleRequestTypes_RoundTrip(t *testing.T) {
 		marshal func(tenantID string) ([]byte, error)
 		checkFn func(t *testing.T, data []byte)
 	}{
-		{
-			name: "SignRequest",
-			marshal: func(tenantID string) ([]byte, error) {
-				return json.Marshal(SignRequest{
-					Backend:  "pkcs8",
-					KeyID:    "sign-key",
-					Data:     []byte("hello"),
-					TenantID: tenantID,
-				})
-			},
-			checkFn: func(t *testing.T, data []byte) {
-				var req SignRequest
-				require.NoError(t, json.Unmarshal(data, &req))
-				assert.Equal(t, "tenant-x", req.TenantID)
-			},
-		},
-		{
-			name: "EncryptRequest",
-			marshal: func(tenantID string) ([]byte, error) {
-				return json.Marshal(EncryptRequest{
-					Backend:   "pkcs8",
-					KeyID:     "enc-key",
-					Plaintext: []byte("secret"),
-					TenantID:  tenantID,
-				})
-			},
-			checkFn: func(t *testing.T, data []byte) {
-				var req EncryptRequest
-				require.NoError(t, json.Unmarshal(data, &req))
-				assert.Equal(t, "tenant-x", req.TenantID)
-			},
-		},
 		{
 			name: "SaveCertificateRequest",
 			marshal: func(tenantID string) ([]byte, error) {
