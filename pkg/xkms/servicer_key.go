@@ -934,11 +934,9 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	cur, err := k.current()
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := cur.attrs
+	// attrs are the exported version's, resolved inside the decision: a
+	// current version whose material is gone is a denial.
+	var attrs *types.KeyAttributes
 
 	// A sensitive key's plaintext is never released, whatever the caller says.
 	//
@@ -1284,17 +1282,13 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 	if err != nil {
 		return nil, roleLookupError("target key", req.TargetKeyID, err)
 	}
-	targetVersion, err := targetKey.current()
-	if err != nil {
-		return nil, roleLookupError("target key", req.TargetKeyID, err)
-	}
-
 	// Only symmetric keys created with Exportable=true can be released here.
-	// The target's current version is the material wrapped. The kind is
-	// checked here, before the backend is asked, so every backend refuses a
-	// target that is not symmetric with the same error, and that error names
-	// the keys this call does wrap.
-	if !targetVersion.attrs.IsSymmetric() {
+	// The target's current version is the material wrapped, resolved inside
+	// the decision so a version whose material is gone is a denial. The kind
+	// is checked here, before the backend is asked, so every backend refuses
+	// a target that is not symmetric with the same error, and that error
+	// names the keys this call does wrap.
+	if a := targetKey.representative(); a != nil && !a.IsSymmetric() {
 		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
 	}
 	// The wrapped key's material leaves the keystore under the wrapping key:
