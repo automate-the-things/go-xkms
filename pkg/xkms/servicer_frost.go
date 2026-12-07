@@ -614,7 +614,16 @@ func (s *XKMSService) admitFrostSign(ctx context.Context, req *FrostSignRoundReq
 	if base, _, ok := keyversion.Parse(keyID); ok {
 		keyID = base
 	}
-	k, err := s.resolveKeyIn(ctx, "FrostSignRound", name, "", keyID)
+	tenantID, err := frostTenant(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.RLock()
+	b := s.backends[name]
+	s.mu.RUnlock()
+	// FrostSignRound: the key is resolved inside the caller's tenant, the
+	// one its shares are stored under.
+	k, err := s.resolveKeyOf(ctx, b, name, keyID, recordTenant(tenantID))
 	if err != nil {
 		return err
 	}
