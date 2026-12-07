@@ -294,7 +294,7 @@ func TestGetPinUvAuthTokenUsingUv_OverlongRPIDSpendsNoRetry(t *testing.T) {
 func TestGetPinUvAuthTokenUsingUv_LongDomainRPIDMintsToken(t *testing.T) {
 	backend := &verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}}
 	auth := newVerifyingAuthenticator(t, backend)
-	rpID := "login." + strings.Repeat("a", 60) + ".example.com"
+	rpID := strings.Repeat("a", 40) + "." + strings.Repeat("b", 20) + ".example.com"
 	require.Greater(t, len(rpID), pairingproto.VerifyUserRPNameMaxLen)
 
 	reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionGetAssertion, rpID)
@@ -303,12 +303,30 @@ func TestGetPinUvAuthTokenUsingUv_LongDomainRPIDMintsToken(t *testing.T) {
 	require.Equal(t, byte(StatusOK), resp[0])
 	require.Equal(t, 1, backend.calls)
 	require.NoError(t, pairingproto.ValidateVerifyUserRPName(backend.rpID))
-	require.True(t, strings.HasSuffix(backend.rpID, ".example.com"), "the prompt keeps the registrable domain")
+	require.True(t, strings.HasSuffix(backend.rpID, "."+strings.Repeat("b", 20)+".example.com"), "the prompt keeps the registrable domain")
 
 	auth.mu.RLock()
 	tokenRPID := auth.pinState.protocol.tokenRPID
 	auth.mu.RUnlock()
 	require.Equal(t, rpID, tokenRPID, "the token binds the full RP ID")
+}
+
+// TestGetPinUvAuthTokenUsingUv_RegistrableDomainTooLongIsRefused pins that an
+// RP ID whose registrable domain alone does not fit the prompt is refused
+// before the user is asked: shortening it would show the same prompt for
+// distinct domains while the token binds the full RP ID.
+func TestGetPinUvAuthTokenUsingUv_RegistrableDomainTooLongIsRefused(t *testing.T) {
+	backend := &verifyingKeyBackend{mockUVKeyBackend: mockUVKeyBackend{handlesUV: true}}
+	auth := newVerifyingAuthenticator(t, backend)
+	rpID := strings.Repeat("a", 63) + ".com"
+
+	reqBytes, _ := uvTokenRequest(t, auth, PINProtocol2, PINPermissionGetAssertion, rpID)
+	resp, err := auth.ProcessCBOR(CmdClientPIN, reqBytes)
+	require.ErrorIs(t, err, ErrInvalidParameter)
+	require.Equal(t, []byte{byte(StatusInvalidParameter)}, resp)
+	require.Zero(t, backend.calls, "the user is never shown a prompt without the registrable domain")
+	require.Nil(t, auth.GetPinUvAuthToken())
+	require.Equal(t, DefaultUVRetries, auth.state.UVRetries())
 }
 
 // TestGetPinUvAuthTokenUsingUv_VerifierRefusalBlocksMinting pins that a
