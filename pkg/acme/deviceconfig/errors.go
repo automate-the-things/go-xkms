@@ -22,6 +22,10 @@ var (
 	// ErrTenantRequired is returned when a configuration names no tenant.
 	ErrTenantRequired = errors.New("deviceconfig: tenant ID is required")
 
+	// ErrTenantAmbiguous is returned when an enrolling device's subject
+	// carries more than one OU, so it names no single tenant.
+	ErrTenantAmbiguous = errors.New("deviceconfig: subject names more than one tenant (OU)")
+
 	// ErrInvalidMAC is returned when the MAC is not a 48-bit hardware address.
 	ErrInvalidMAC = errors.New("deviceconfig: invalid MAC address")
 
