@@ -171,6 +171,8 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `ErrEvidenceRefused` | InvalidArgument | 400, with `reason` `EVIDENCE_REFUSED` |
 | `ErrRecordNotFound` | NotFound | 404 |
 | `xkms.ErrKeyNotFound` (a repository-signed CoRIM and no release signing key) | FailedPrecondition | 409, under a fixed message without the key ID |
+| `auth.ErrUnauthenticated` (the service's own authorization check) | Unauthenticated | 401, under a fixed message |
+| `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
 (`pkg/api/apierrors/tables.go:355-371`); REST, MCP and gRPC all classify

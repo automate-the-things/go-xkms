@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
@@ -355,6 +356,13 @@ func SigningKeyClassOf(err error) (Class, bool) {
 // (pkg/api/grpc/service_attestation_appraisal.go) all read this one table.
 var AttestationAppraisalSentinelClasses = []SentinelClass{
 	{xkms.ErrNotConfigured, ClassUnavailable},
+	// The service's own authorization check refuses below the transport
+	// gate: a caller it finds unauthenticated, or one without the
+	// permission, is the caller's fault, never a server fault.
+	// AttestationAppraisalClientError shows go-qrdb's typed refusal as
+	// errAppraisalPermissionDenied.
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{errAppraisalPermissionDenied, ClassPermissionDenied},
 	{appraisal.ErrNilRequest, ClassInvalidArgument},
 	{appraisal.ErrInvalidName, ClassInvalidArgument},
 	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
@@ -384,6 +392,15 @@ func AttestationAppraisalClassOf(err error) (Class, bool) {
 // shown without the key ID the repository is bound to. withheld reports that
 // err was replaced, so the caller logs the cause.
 func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
+	// An authorization refusal can carry the authorizer's reason (the
+	// grant, the tenant): the caller is shown a fixed message. A refusal is
+	// the caller's fault, not a server fault worth an error log.
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return auth.ErrUnauthenticated, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return errAppraisalPermissionDenied, false
+	}
 	if errors.Is(err, appraisal.ErrStoreUnavailable) {
 		return appraisal.ErrStoreUnavailable, true
 	}
@@ -401,6 +418,10 @@ func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
 	}
 	return err, false
 }
+
+// errAppraisalPermissionDenied is the fixed client message of a caller the
+// service's authorization check refuses the permission.
+var errAppraisalPermissionDenied = errors.New("attestation appraisal: permission denied")
 
 // errAppraisalSigningKeyMissing is the fixed client message of a repository
 // whose release signing key, or the version it is bound to, is missing. It
