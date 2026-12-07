@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -70,4 +71,35 @@ func TestPackageSeal_KeyedUsesGoThroughTheKeyGate(t *testing.T) {
 	plain, err = Unseal(ctx, sealed, unsealOpts())
 	assert.Error(t, err, "a backend-matched unseal whose use cannot be recorded fails")
 	assert.Nil(t, plain)
+}
+
+// TestPackageSeal_UsesAreRecordedForTheLocalCaller pins that a package-level
+// seal or unseal is an in-process use: its event names the local service as
+// the subject, as every other package helper's does, never an empty one.
+func TestPackageSeal_UsesAreRecordedForTheLocalCaller(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	defaults := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	require.NoError(t, ensureSealingKey(ctx, b, defaults))
+	cn := defaults.CN
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	data := []byte("package secret")
+	sealed, err := SealWithBackend(ctx, "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: cn}})
+	require.NoError(t, err)
+	viaDefault, err := Seal(ctx, data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: cn}})
+	require.NoError(t, err)
+	_, err = UnsealWithBackend(ctx, "software", sealed, &types.UnsealOptions{KeyAttributes: &types.KeyAttributes{CN: cn}})
+	require.NoError(t, err)
+	_, err = Unseal(ctx, viaDefault, &types.UnsealOptions{KeyAttributes: &types.KeyAttributes{CN: cn}})
+	require.NoError(t, err)
+
+	events := keyUseEvents(rec, cn)
+	require.Len(t, events, 4)
+	for _, e := range events {
+		assert.Equal(t, auth.LocalServiceSubject, e.Subject, e.Details["operation"])
+	}
 }
