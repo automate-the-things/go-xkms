@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"io"
 	"testing"
@@ -131,6 +132,41 @@ func TestSign_TaggedInputAndRSAStrength(t *testing.T) {
 		t.Fatalf("validity = %v..%v, want none", m.NotBefore, m.NotAfter)
 	}
 	checkProtectedHeader(t, data, cose.AlgorithmPS384)
+}
+
+// fixedAlgorithmSigner is a signer whose key version fixes its signature
+// algorithm, as a KMS key version does.
+type fixedAlgorithmSigner struct {
+	crypto.Signer
+	alg x509.SignatureAlgorithm
+}
+
+func (s fixedAlgorithmSigner) SignatureAlgorithm() x509.SignatureAlgorithm { return s.alg }
+
+// TestSign_KeyVersionAlgorithmChoosesTheCOSEAlgorithm pins that a signer
+// whose key version fixes its algorithm is labelled by that algorithm, not
+// by its modulus size, and that a binding COSE cannot label is refused
+// before anything is signed.
+func TestSign_KeyVersionAlgorithmChoosesTheCOSEAlgorithm(t *testing.T) {
+	key := newRSAKey(t, 3072)
+	unsigned := buildUnsigned(t, buildCoMID(t), nil)
+
+	pss := fixedAlgorithmSigner{Signer: key, alg: x509.SHA256WithRSAPSS}
+	data, err := Sign(unsigned, signMeta(), pss)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if _, err := VerifySigned(data, VerifyOptions{PublicKey: key.Public(), Now: fixedNow}); err != nil {
+		t.Fatalf("VerifySigned: %v", err)
+	}
+	checkProtectedHeader(t, data, cose.AlgorithmPS256)
+
+	for _, alg := range []x509.SignatureAlgorithm{x509.SHA256WithRSA, x509.ECDSAWithSHA256, x509.PureEd25519} {
+		_, err := Sign(unsigned, signMeta(), fixedAlgorithmSigner{Signer: key, alg: alg})
+		if !errors.Is(err, ErrSignerKey) {
+			t.Fatalf("Sign with an RSA key bound to %v: err = %v, want ErrSignerKey", alg, err)
+		}
+	}
 }
 
 // TestSign_PreservesExtensionEntries signs a corim-map holding a
