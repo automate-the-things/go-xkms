@@ -217,11 +217,11 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 	}
 	signer, err := client.Keys().Signer(setupCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
 	if err != nil {
-		release.all()
+		releaseWithin(setupCtx, &release)
 		return nil, err
 	}
 	if err := checkConsoleRemoteSigner(signer); err != nil {
-		release.all()
+		releaseWithin(setupCtx, &release)
 		return nil, err
 	}
 	// The remote signer outlives setupCtx; its handshake signatures are
@@ -236,10 +236,32 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 	// can open it while this shell runs.
 	release.releaseHostKeys()
 	if err != nil {
-		release.all()
+		releaseWithin(setupCtx, &release)
 		return nil, err
 	}
 	return &closingConsole{ConsoleSession: cons, release: release.all}, nil
+}
+
+// releaseWithin releases what a failed console setup opened without waiting
+// past ctx: the local pin store at once, then the client, whose session
+// DELETE to a stalled server is left to finish on its own bounded timeout
+// once ctx is done.
+func releaseWithin(ctx context.Context, release *sshConnectRelease) {
+	release.releaseHostKeys()
+	closeClient := release.client
+	release.client = nil
+	if closeClient == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		closeClient()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // contextSigner is a remote signer whose signatures can run under a
