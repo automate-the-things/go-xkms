@@ -531,6 +531,49 @@ func TestKeyRotatorTick_LeavesKeysThatAreNotEnabled(t *testing.T) {
 	}
 }
 
+func TestSettleRotation_KeepsPolicyChangedByAnotherNode(t *testing.T) {
+	ctx := context.Background()
+	daos := testutil.NewMemoryDAOFactory()
+	local, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	other, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+
+	now := time.Unix(1_900_000_000, 0)
+	rec := keypolicy.Implicit("k", "software")
+	rot := autoRotate(now.Unix())
+	rec.Rotation = &rot
+	require.NoError(t, local.Put(ctx, "", rec))
+	claim, _, err := claimRotation(ctx, local, "", rec, now)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+
+	changed := false
+	settleRotationLoaded = func() {
+		if changed {
+			return
+		}
+		changed = true
+		upd, _, err := other.Load(ctx, "", "software", "k")
+		require.NoError(t, err)
+		upd.Policy = &keypolicy.Policy{RotationRequired: true}
+		upd.Rotation.IntervalSeconds = 7200
+		require.NoError(t, other.Put(ctx, "", upd))
+	}
+	t.Cleanup(func() { settleRotationLoaded = nil })
+
+	require.NoError(t, settleRotation(ctx, local, "", rec, claim, now))
+	require.True(t, changed)
+	got, found, err := local.Load(ctx, "", "software", "k")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, got.Policy, "the policy another node set survives")
+	assert.True(t, got.Policy.RotationRequired)
+	require.NotNil(t, got.Rotation)
+	assert.Equal(t, int64(7200), got.Rotation.IntervalSeconds)
+	assert.Equal(t, now.Unix()+7200, got.Rotation.NextRotation, "the deadline moves by the new interval")
+}
+
 // TestKeyRotatorTick_NeedsPolicyStore proves a tick without a key policy
 // store is refused.
 func TestKeyRotatorTick_NeedsPolicyStore(t *testing.T) {
