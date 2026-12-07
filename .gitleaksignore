@@ -1,7 +1,0 @@
-# Reviewed gitleaks false positives: one fingerprint per line
-# (<commit>:<file>:<rule>:<line>). Each line names a finding that git
-# history keeps after the source was fixed; never add a real secret here.
-
-# PR #2387: fake HS256 test JWT (sub alice, signature "signature") in the
-# xkey tenant login test; later commits build it in tenantLoginJWT().
-192ae2bc4a094214805507858fc16975e7f5d251:xkey/cmd/xkey/cmd/auth_test.go:generic-api-key:1609
