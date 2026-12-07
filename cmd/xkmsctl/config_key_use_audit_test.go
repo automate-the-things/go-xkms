@@ -54,7 +54,7 @@ func TestCreateXKMSService_KeyUseAuditSurvivesTheNextCommand(t *testing.T) {
 	signInCommand(t, keyDir, "second-command-key")
 	closeKeyUseAudit()
 
-	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dataDir, "key-use-audit.log"))
+	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(keyUseAuditDir(keyDir), keyUseAuditFile))
 	if err != nil {
 		t.Fatalf("open key-use trail: %v", err)
 	}
@@ -72,6 +72,49 @@ func TestCreateXKMSService_KeyUseAuditSurvivesTheNextCommand(t *testing.T) {
 	for _, keyID := range []string{"first-command-key", "second-command-key"} {
 		if seen[keyID] == 0 {
 			t.Errorf("no key-use event for %s in the trail (events by key %v)", keyID, seen)
+		}
+	}
+}
+
+// Two keystores that share a parent directory keep their own trail and
+// lock: each is inside its keystore's directory, never in the parent.
+func TestCreateXKMSService_SiblingKeystoresKeepSeparateTrails(t *testing.T) {
+	parent := t.TempDir()
+	first, second := filepath.Join(parent, "first"), filepath.Join(parent, "second")
+	signInCommand(t, first, "first-keystore-key")
+	signInCommand(t, second, "second-keystore-key")
+	closeKeyUseAudit()
+
+	for _, name := range []string{keyUseAuditFile, keyUseAuditLockFile} {
+		if _, err := os.Stat(filepath.Join(parent, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is in the keystores' shared parent (stat: %v)", name, err)
+		}
+	}
+	for keyDir, keyID := range map[string]string{first: "first-keystore-key", second: "second-keystore-key"} {
+		dir := keyUseAuditDir(keyDir)
+		if rel, err := filepath.Rel(keyDir, dir); err != nil || rel == ".." || filepath.IsAbs(rel) || len(rel) >= 2 && rel[:2] == ".." {
+			t.Fatalf("trail directory %s is not inside the keystore %s", dir, keyDir)
+		}
+		if _, err := os.Stat(filepath.Join(dir, keyUseAuditLockFile)); err != nil {
+			t.Errorf("no lock in %s: %v", dir, err)
+		}
+		trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dir, keyUseAuditFile))
+		if err != nil {
+			t.Fatalf("open key-use trail in %s: %v", dir, err)
+		}
+		page, err := trail.Query(context.Background(), qrdbsdk.NodeAuditFilter{Action: "key_use", Limit: 1000})
+		_ = trail.Close()
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		seen := map[string]int{}
+		for _, e := range page.Events {
+			if id, ok := e.Attributes["key_id"].(string); ok {
+				seen[id]++
+			}
+		}
+		if seen[keyID] == 0 || len(seen) != 1 {
+			t.Errorf("trail of %s has events by key %v, want only %s", keyDir, seen, keyID)
 		}
 	}
 }

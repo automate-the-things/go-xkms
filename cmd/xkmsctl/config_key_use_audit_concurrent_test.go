@@ -70,7 +70,7 @@ func TestCreateXKMSService_KeyUseAuditUnderConcurrentCommands(t *testing.T) {
 		}
 	}
 
-	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(dataDir, keyUseAuditFile))
+	trail, err := qrdbsdk.NewAuditFileLogger(filepath.Join(keyUseAuditDir(filepath.Join(dataDir, "keys")), keyUseAuditFile))
 	if err != nil {
 		t.Fatalf("open key-use trail: %v", err)
 	}
