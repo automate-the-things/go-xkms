@@ -266,7 +266,13 @@ func (a *authorizedKeysClient) Add(ctx context.Context, req sdkssh.AddAuthorized
 func (a *authorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*sdkssh.AuthorizedEntry, error) {
 	// A lookup by name needs an explicit owner: the REST and QUIC clients
 	// carry it as a path segment, so the caller default (ownerOf) could
-	// not cross them.
+	// not cross them. An empty owner is refused before any partition is
+	// bound, so it never resolves to the platform's own entries.
+	if owner == "" {
+		_, miss := a.c.empty.AuthorizedKeys().Get(ctx, scope, owner, name)
+		return nil, newOwnerBindingError(ctx, "authorizedKeys.get", scope, owner,
+			&sdkssh.InvalidRequestError{Message: "owner is required to look up an authorized key by name"}, miss)
+	}
 	p, err := a.c.serve(ctx, scope, owner)
 	if err != nil {
 		return nil, err
