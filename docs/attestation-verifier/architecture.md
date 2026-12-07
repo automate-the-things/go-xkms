@@ -444,9 +444,9 @@ is a library call.
   `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
   `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
   device of one tenant only; the latest is the newest appraisal by `At`,
-  not the last write. A host opens that database apart from the other
-  DAO databases (`compose.VerdictDatabases`), so a failure to open it turns
-  off only the verdict store.
+  not the last write. The composing product builds the store on its
+  own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host
+  opens it.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
