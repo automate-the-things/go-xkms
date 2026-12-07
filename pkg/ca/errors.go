@@ -431,6 +431,11 @@ var (
 	// the CA had verified less than it did. Issuance refuses instead.
 	ErrTCGMandatoryExtension = errors.New("ca: mandatory tcg certificate extension could not be built")
 
+	// ErrTCGDuplicateExtension indicates a request extension carries the OID
+	// of an extension the CA writes itself. Issuance refuses rather than put
+	// two values under one OID in the certificate.
+	ErrTCGDuplicateExtension = errors.New("ca: request extension duplicates a tcg certificate extension")
+
 	// ErrTCGEKCertUntrusted indicates the endorsement key certificate could
 	// not be chained to a configured TPM-manufacturer trust anchor, or does
 	// not carry the tcg-kp-EKCertificate extended key usage (or the
