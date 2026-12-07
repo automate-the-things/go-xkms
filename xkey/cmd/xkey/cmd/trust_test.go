@@ -1946,7 +1946,7 @@ func TestTrustUninstall_VerifiesFullFingerprint(t *testing.T) {
 		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
 		require.Len(t, fake.installed, 1)
 
-		for _, arg := range []string{fingerprint[:16], wrong} {
+		for _, arg := range []string{fingerprint[:16], wrong, wrongSuffix(t, fingerprint)} {
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
 			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
@@ -1973,11 +1973,22 @@ func TestTrustUninstall_VerifiesFullFingerprint(t *testing.T) {
 		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
 		require.Len(t, fake.installed, 1)
 
-		for _, arg := range []string{fingerprint[:16], wrong} {
+		for _, arg := range []string{fingerprint[:16], wrong, wrongSuffix(t, fingerprint)} {
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
 			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
 			require.Len(t, fake.installed, 1, "uninstall %q removed the OS entry", arg)
 		}
 	})
+}
+
+// wrongSuffix keeps the first 16 hex digits of fingerprint, which name the
+// OS store entry, and replaces the other 48.
+func wrongSuffix(t *testing.T, fingerprint string) string {
+	t.Helper()
+	suffix := strings.Repeat("0", 48)
+	if fingerprint[16:] == suffix {
+		suffix = strings.Repeat("1", 48)
+	}
+	return fingerprint[:16] + suffix
 }
