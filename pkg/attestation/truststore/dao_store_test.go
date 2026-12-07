@@ -535,6 +535,58 @@ func TestDAOStore_RemovedFingerprints(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreClosed)
 }
 
+func TestDAOStore_ImportPEM_NoCertificates(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+
+	_, err := store.ImportPEM(context.Background(), []byte("not pem"), nil)
+	require.Error(t, err)
+}
+
+func TestDAOStore_Anchors_InvalidPurpose(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+
+	_, err := store.Anchors(context.Background(), "bogus")
+	require.ErrorIs(t, err, ErrNotAnchorPurpose)
+}
+
+func TestDAOStore_Get_NotFound(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+
+	fp := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	cert, meta, err := store.Get(ctx, fp)
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+	assert.Nil(t, cert)
+	assert.Nil(t, meta)
+}
+
+func TestDAOStore_GetByPurpose_MultipleSamePurpose(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+
+	cert1 := generateTestCert(t, "User CA 1")
+	cert2 := generateTestCert(t, "User CA 2")
+	cert3 := generateTestCert(t, "User CA 3")
+
+	require.NoError(t, store.Add(ctx, cert1, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, cert2, purposeOpts(PurposeUserCA)))
+	require.NoError(t, store.Add(ctx, cert3, purposeOpts(PurposeUserCA)))
+
+	certs, err := store.GetByPurpose(ctx, PurposeUserCA)
+	require.NoError(t, err)
+	assert.Len(t, certs, 3)
+}
+
+func TestDAOStore_List_Empty(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+
+	certs, metas, err := store.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, certs)
+	assert.Empty(t, metas)
+}
+
 func TestDAOStore_Page(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
