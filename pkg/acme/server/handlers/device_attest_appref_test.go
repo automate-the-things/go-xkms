@@ -118,3 +118,26 @@ func TestBindDeviceAttestationKey_ApplicationReference(t *testing.T) {
 func setReference(setup *deviceBindSetup, reference []byte) {
 	setup.registry.registry[hex.EncodeToString(setup.ueid)].ApplicationReference = bytes.Clone(reference)
 }
+
+// refusingReference is an injected verifier whose application-reference
+// decision refuses every device, whatever the provisioning record holds.
+type refusingReference struct {
+	*registeredDevices
+}
+
+func (refusingReference) RegisteredApplicationReference(context.Context, string) ([]byte, error) {
+	return nil, deviceattest01.ErrDeviceNotAuthorized
+}
+
+// Finalization takes the application reference from the injected verifier:
+// a verifier that refuses the device's reference refuses issuance, even when
+// the raw record's reference matches the possession request and the leaf.
+func TestBindDeviceAttestationKey_VerifierDecidesTheReference(t *testing.T) {
+	setup := newDeviceBindSetup(t)
+	setReference(setup, possessionApplicationEvidence)
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(refusingReference{setup.registry})
+	csr := deviceAttestCSR(t, setup.key, setup.rec)
+
+	problem := setup.service.bindDeviceAttestationKey(context.Background(), setup.rec, deviceAttestOrder(setup.rec), csr)
+	requireProblem(t, problem, common.ErrTypeUnauthorized)
+}
