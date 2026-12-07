@@ -228,7 +228,7 @@ func (ca *CA) IssueSubordinateCA(ctx context.Context, req *SubordinateCARequest)
 	if err := ca.appendCertIssued(ctx, cert, caProfile, ""); err != nil {
 		return nil, err
 	}
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificate(cert); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, ""); err != nil {

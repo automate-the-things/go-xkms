@@ -300,6 +300,13 @@ type CA struct {
 	// removal of their pending-append records.
 	revocationAppendMu sync.Mutex
 
+	// issuedMu serializes a revocation cleanup's check-then-delete of the
+	// revoked key and certificate with issuance's key read-or-generate and
+	// certificate store under the same name. Neither store offers a
+	// compare-and-delete, so without it a reissuance landing between the
+	// check and the delete loses its new key or certificate.
+	issuedMu sync.Mutex
+
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
 	// back to time.Now(); tests inject a fixed/advancing clock to make
@@ -1569,7 +1576,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificate(cert); err != nil {
 		return &errs.Wrapped{Msg: "failed to store root certificate", Err: err}
 	}
 
@@ -1648,7 +1655,7 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		}
 
 		// Store the certificate
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificate(cert); err != nil {
 			return &errs.Wrapped{Msg: "failed to store intermediate certificate", Err: err}
 		}
 
@@ -2293,7 +2300,7 @@ func (ca *CA) issueSignedSpec(
 	// caller only: its common name is the caller's to choose, so storing it
 	// would replace whatever certificate of any tenant carries that name.
 	if !isUnstoredIssuance(ctx) && (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificate(cert); err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 		}
 	}
