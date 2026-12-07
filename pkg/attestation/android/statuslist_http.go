@@ -331,7 +331,7 @@ func freshnessLifetime(header http.Header, received time.Time) (_ time.Duration,
 	maxAge, hasMaxAge := int64(0), false
 	reusable = true
 	for _, field := range header.Values("Cache-Control") {
-		for _, directive := range strings.Split(field, ",") {
+		for _, directive := range splitCacheControl(field) {
 			name, value, _ := strings.Cut(strings.TrimSpace(directive), "=")
 			switch strings.ToLower(strings.TrimSpace(name)) {
 			case "no-store", "no-cache":
@@ -370,6 +370,30 @@ func freshnessLifetime(header http.Header, received time.Time) (_ time.Duration,
 		date = parsed
 	}
 	return expires.Sub(date), true, reusable
+}
+
+// splitCacheControl splits a Cache-Control field value into its directives
+// at the commas that separate them (RFC 9111 §5.2). A comma inside a
+// quoted-string value (RFC 9110 §5.6.4), where a backslash escapes the next
+// character, belongs to that value and never starts a directive.
+func splitCacheControl(field string) []string {
+	var directives []string
+	start, quoted, escaped := 0, false, false
+	for i := 0; i < len(field); i++ {
+		c := field[i]
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case c == ',' && !quoted:
+			directives = append(directives, field[start:i])
+			start = i + 1
+		}
+	}
+	return append(directives, field[start:])
 }
 
 // initialAge implements the corrected_initial_age of RFC 9111 §4.2.3: the
