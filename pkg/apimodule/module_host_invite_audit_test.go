@@ -88,7 +88,10 @@ func TestModule_HostMount_TenantDenialStaysInTheTenantTrail(t *testing.T) {
 	client := newHostNodeClient(t)
 	ctx := context.Background()
 	tenantAdmin := qrdbsdk.ContextWithTenant(auth.WithIdentity(ctx, &auth.Identity{Subject: "acme-admin", TenantID: tenantID}), tenantID)
-	_, err := client.Roles().CreateRole(tenantAdmin, &qrdbtransport.CreateRoleRequest{
+	// The role is seeded the way the other fixtures here seed theirs (no
+	// grantor identity): go-qrdb v0.58.5 lets a grantor grant only the
+	// permissions it holds, and acme-admin holds none.
+	_, err := client.Roles().CreateRole(qrdbsdk.ContextWithTenant(ctx, tenantID), &qrdbtransport.CreateRoleRequest{
 		ID:          "acme-creator",
 		Name:        "acme-creator",
 		TenantID:    tenantID,

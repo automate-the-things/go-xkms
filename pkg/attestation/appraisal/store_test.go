@@ -127,7 +127,14 @@ func TestValidateName(t *testing.T) {
 			t.Errorf("ValidateName(%q) = %v", name, err)
 		}
 	}
-	for _, name := range []string{"", "a/b", "/", strings.Repeat("n", maxNameLen+1)} {
+	refused := []string{"", "a/b", "/", strings.Repeat("n", maxNameLen+1)}
+	// Every Unicode control character (C0, DEL, C1): a stored name is
+	// printed on an operator's terminal.
+	for _, r := range []rune{0x00, '\t', '\n', '\r', 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9b, 0x9f} {
+		refused = append(refused, "golden"+string(r)+"x")
+	}
+	refused = append(refused, "\x1b[2J\x1b[31mgolden")
+	for _, name := range refused {
 		err := ValidateName(name)
 		var invalid *NameError
 		if !errors.As(err, &invalid) || invalid.Name != name || !errors.Is(err, ErrInvalidName) {
