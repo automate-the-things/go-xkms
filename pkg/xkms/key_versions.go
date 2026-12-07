@@ -225,6 +225,15 @@ func selects(sel, attrs *types.KeyAttributes) bool {
 	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != sel.SymmetricAlgorithm {
 		return false
 	}
+	// A key the listing reports as the other family is never selected: a
+	// symmetric selector refuses an asymmetric key of the same name, and an
+	// asymmetric selector a symmetric one.
+	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm == "" && attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
+		return false
+	}
+	if sel.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.SymmetricAlgorithm != "" {
+		return false
+	}
 	return true
 }
 
