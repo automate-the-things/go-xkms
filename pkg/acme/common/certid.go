@@ -57,6 +57,11 @@ func ParseCertID(s string) (CertID, error) {
 	if akiText == "" || serialText == "" {
 		return CertID{}, fmt.Errorf("%w: empty AKI or serial", ErrMalformedCertID)
 	}
+	// The strict decoder skips CR and LF, so a component holding them
+	// would decode to a value its text does not spell, or to nothing.
+	if strings.ContainsAny(s, "\r\n") {
+		return CertID{}, fmt.Errorf("%w: line break in the AKI or serial", ErrMalformedCertID)
+	}
 	aki, err := base64.RawURLEncoding.Strict().DecodeString(akiText)
 	if err != nil {
 		return CertID{}, fmt.Errorf("%w: AKI is not unpadded base64url: %v", ErrMalformedCertID, err)
@@ -64,6 +69,9 @@ func ParseCertID(s string) (CertID, error) {
 	der, err := base64.RawURLEncoding.Strict().DecodeString(serialText)
 	if err != nil {
 		return CertID{}, fmt.Errorf("%w: serial is not unpadded base64url: %v", ErrMalformedCertID, err)
+	}
+	if len(aki) == 0 || len(der) == 0 {
+		return CertID{}, fmt.Errorf("%w: empty AKI or serial", ErrMalformedCertID)
 	}
 	if der[0]&0x80 != 0 {
 		return CertID{}, fmt.Errorf("%w: serial is negative", ErrMalformedCertID)
