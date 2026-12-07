@@ -21,6 +21,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -137,5 +138,63 @@ func TestRun_SignalWhileSealedWithReleaseFailureExitsNonZero(t *testing.T) {
 	done, pidFile := startSealedRun(t)
 	if code := signalAndAwaitExit(t, syscall.SIGTERM, done, pidFile); code == 0 {
 		t.Fatal("run() = 0 after a signal while sealed whose release failed, want non-zero")
+	}
+}
+
+// TestRun_SignalAfterUnsealExitsZero: once the operator unseals, the boot
+// context has done its job. The server must come up and stay up (the boot
+// context ending construction early would make run() return before any
+// signal), and a later SIGTERM is an ordinary graceful shutdown: run()
+// returns 0 and its PID file is gone.
+func TestRun_SignalAfterUnsealExitsZero(t *testing.T) {
+	restoreFlags := swapFlagCommandLine(t)
+	defer restoreFlags()
+
+	cfgPath, storage, port := writeWALDaemonConfig(t)
+	walDaemonProvision(t, cfgPath)
+	pidFile := filepath.Join(t.TempDir(), "xkmsd.pid")
+	setRunArgs(t, "--config", cfgPath, "--pid-file", pidFile)
+
+	// adminRouterState is package-level; clear any value an earlier test left
+	// so the serving wait below observes THIS run() reaching it.
+	adminRouterState.Store(nil)
+
+	done := make(chan int, 1)
+	go func() { done <- run() }()
+	t.Cleanup(func() { walDaemonStop(t, done) })
+
+	walDaemonUnseal(t, storage, fmt.Sprintf("https://127.0.0.1:%d", port), done)
+
+	// serve() publishes adminRouterState immediately before it blocks on the
+	// shutdown context, so a non-nil value proves the server is serving.
+	deadline := time.Now().Add(60 * time.Second)
+	for adminRouterState.Load() == nil {
+		select {
+		case code := <-done:
+			done <- code
+			t.Fatalf("run() returned %d after the unseal, before serving", code)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run() did not start serving within 60s of the unseal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// No signal yet: the running server must not end on its own.
+	select {
+	case code := <-done:
+		done <- code
+		t.Fatalf("run() returned %d while serving, before any signal", code)
+	case <-time.After(time.Second):
+	}
+
+	code := signalAndAwaitExit(t, syscall.SIGTERM, done, pidFile)
+	done <- code // let the cleanup see run() has already returned
+	if code != 0 {
+		t.Fatalf("run() = %d, want 0 for SIGTERM after the unseal", code)
+	}
+	if n := liveReloaders.Load(); n != 0 {
+		t.Fatalf("%d config-reload goroutine(s) still running after run() returned, want 0", n)
 	}
 }
