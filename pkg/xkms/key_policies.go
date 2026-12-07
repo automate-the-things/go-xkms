@@ -18,7 +18,7 @@ import (
 	crand "crypto/rand"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	"math/big"
 	"slices"
 	"time"
 
@@ -623,10 +623,7 @@ func policyRetryWait(ctx context.Context, attempt int, k *versionedKey) error {
 	if attempt == 0 {
 		return nil
 	}
-	ceiling := min(time.Millisecond<<min(attempt-1, 6), maxPolicyRetryBackoff)
-	// #nosec G404 -- backoff jitter, not a secret.
-	wait := ceiling/2 + rand.N(ceiling/2+1)
-	timer := time.NewTimer(wait)
+	timer := time.NewTimer(policyRetryJitter(attempt))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -634,6 +631,24 @@ func policyRetryWait(ctx context.Context, attempt int, k *versionedKey) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// policyRetryJitter returns the wait before retry attempt: zero for the
+// first attempt, otherwise a uniform draw from [ceiling/2, ceiling], where
+// the ceiling doubles from 1 ms per attempt and is capped at
+// maxPolicyRetryBackoff. The draw comes from crypto/rand; should it fail,
+// the wait is the full ceiling.
+func policyRetryJitter(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	ceiling := min(time.Millisecond<<min(attempt-1, 6), maxPolicyRetryBackoff)
+	half := ceiling / 2
+	n, err := crand.Int(crand.Reader, big.NewInt(int64(ceiling-half)+1))
+	if err != nil {
+		return ceiling
+	}
+	return half + time.Duration(n.Int64())
 }
 
 // policyRetryEnded reports a guarded save given up because its request
