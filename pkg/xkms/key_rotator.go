@@ -150,12 +150,31 @@ func protectedKeyReason(ctx context.Context, b Backend, backendName, keyID strin
 	return "", nil
 }
 
+// SkipReasonNotEnabled starts the reason of a key the rotator leaves alone
+// because it is disabled or revoked; the key's status follows it. A revoked
+// key keeps its material for recovery, so none of its versions is rotated or
+// retired.
+const SkipReasonNotEnabled = "key is not enabled: "
+
+// notEnabledReason returns the skip reason of a key whose status is not
+// enabled, or "" for an enabled key.
+func notEnabledReason(rec *keypolicy.Record) string {
+	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
+		return SkipReasonNotEnabled + string(status)
+	}
+	return ""
+}
+
 // rotateDue rotates the due key rec names in tenant. certified caches, per
 // backend, the keys holding a certificate.
 func (r *KeyRotator) rotateDue(ctx context.Context, store *keypolicy.Store, tenant string, rec *keypolicy.Record, now time.Time, certified map[string]map[string]struct{}) KeyRotatorResult {
 	result := KeyRotatorResult{TenantID: tenant, KeyRotationResult: transport.KeyRotationResult{Backend: rec.Backend, KeyID: rec.KeyID}}
 	fail := func(err error) KeyRotatorResult {
 		result.State, result.Error = transport.KeyRotationFailed, err.Error()
+		return result
+	}
+	if reason := notEnabledReason(rec); reason != "" {
+		result.State, result.Reason = transport.KeyRotationSkipped, reason
 		return result
 	}
 	b, backendName, err := r.svc.resolveTenantBackendWithName(rec.Backend, tenant)
@@ -220,7 +239,7 @@ func claimRotation(ctx context.Context, store *keypolicy.Store, tenant string, d
 		return nil, 0, err
 	}
 	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
-	if err == nil && found && rotationDue(rec.Rotation, now) && rec.Rotation.NextRotation == claim.deadline {
+	if err == nil && found && notEnabledReason(rec) == "" && rotationDue(rec.Rotation, now) && rec.Rotation.NextRotation == claim.deadline {
 		return claim, rec.Rotation.RetainVersions, nil
 	}
 	// Another node finished this rotation, or the policy changed, since the listing.
@@ -322,8 +341,8 @@ func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolic
 			return KeyRotatorResult{}, false
 		}
 	}
-	var reason string
-	if err == nil {
+	reason := notEnabledReason(rec)
+	if err == nil && reason == "" {
 		reason, err = protectedKeyReason(ctx, b, backendName, rec.KeyID, certified)
 	}
 	if err == nil && reason != "" {
