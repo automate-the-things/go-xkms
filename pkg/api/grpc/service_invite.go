@@ -51,6 +51,10 @@ func invitationErrorStatus(err error) error {
 	switch {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		return status.Error(codes.NotFound, xkms.ErrInviteUnusable.Error())
+	case errors.Is(err, xkms.ErrInviteTenantNotServed):
+		// REST answers 403: a valid invitation outside the relying
+		// party's tenant is a refusal, not a server failure.
+		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.As(err, &certDecode):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.As(err, &certRejected):
