@@ -111,3 +111,41 @@ func TestClaimAfterManyExpiredHolders(t *testing.T) {
 	}
 	release()
 }
+
+func TestClaimCollapsesAnExpiredChain(t *testing.T) {
+	store, err := NewStore(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	at := time.Now()
+	name, err := recordName("", "software", "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Earlier releases took an expired claim over by storing a successor
+	// under name@<token of the claim taken over>; seed such a chain, every
+	// holder stopped.
+	expired := at.Add(-time.Minute).Unix()
+	at0, tokens := name, []string{"t0", "t1", "t2", "t3"}
+	for _, token := range tokens {
+		stored, err := store.claims.SaveIfAbsent(ctx, &claimEntity{Name: at0, Token: token, ExpiresAt: expired})
+		if err != nil || !stored {
+			t.Fatalf("seed %s: stored=%v err=%v", at0, stored, err)
+		}
+		at0 = name + "@" + token
+	}
+
+	release, err := store.Claim(ctx, "", "software", "k1", at)
+	if err != nil {
+		t.Fatalf("claim over an expired chain: %v", err)
+	}
+	if n, err := store.claims.Count(ctx); err != nil || n != 1 {
+		t.Fatalf("claim records held = %d (err %v), want 1", n, err)
+	}
+	release()
+	if n, err := store.claims.Count(ctx); err != nil || n != 0 {
+		t.Fatalf("claim records after release = %d (err %v), want 0", n, err)
+	}
+}
