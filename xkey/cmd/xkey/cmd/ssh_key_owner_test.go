@@ -255,6 +255,52 @@ func TestResolveSSH_KeyOwnerFlagOverridesProfile(t *testing.T) {
 	}
 }
 
+// TestResolveSSH_KeyFlagKeepsProfileOwner: --key picks another key name but
+// keeps the profile's owner; only an explicit --key-owner changes it.
+func TestResolveSSH_KeyFlagKeepsProfileOwner(t *testing.T) {
+	withCLIHome(t)
+	withSSHServer(t)
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "owned-bob", Host: "bob.example.com",
+		KeyScope: "user", KeyOwner: "bob", KeyName: "laptop",
+	})
+
+	connect := newSSHConnectCmd(t)
+	if err := connect.Flags().Set("key", "other"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := resolveSSHConnect(connect, []string{"owned-bob"})
+	if err != nil {
+		t.Fatalf("resolveSSHConnect: %v", err)
+	}
+	if r.Name != "other" || r.KeyOwner != "bob" {
+		t.Fatalf("connect key = %q owner = %q, want other/bob", r.Name, r.KeyOwner)
+	}
+
+	console := sshConsoleTestCmd()
+	if err := console.Flags().Set("key", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if c := resolveSSHConsole(console, "owned-bob"); c.keyName != "other" || c.keyOwner != "bob" {
+		t.Fatalf("console key = %q owner = %q, want other/bob", c.keyName, c.keyOwner)
+	}
+
+	withOwner := newSSHConnectCmd(t)
+	if err := withOwner.Flags().Set("key", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := withOwner.Flags().Set("key-owner", "carol"); err != nil {
+		t.Fatal(err)
+	}
+	r, err = resolveSSHConnect(withOwner, []string{"owned-bob"})
+	if err != nil {
+		t.Fatalf("resolveSSHConnect: %v", err)
+	}
+	if r.KeyOwner != "carol" {
+		t.Fatalf("connect owner = %q, want carol", r.KeyOwner)
+	}
+}
+
 // With no xkmsd server configured, a profile saved without --key-owner
 // stores the local store's default owner, so profile get shows it.
 func TestRunSSHProfileAdd_NoServerStoresLocalOwner(t *testing.T) {
