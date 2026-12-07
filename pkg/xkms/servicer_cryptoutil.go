@@ -220,6 +220,12 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	if err := s.gateKeyUses(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
 		// Only the run's own denial, returned by the gate as is, is kept.
 		if firstDenial == nil || err != firstDenial {
+			// The batch fails as a whole: the plaintexts its earlier items
+			// opened are never returned, so none is left in memory.
+			for i := range results {
+				clear(results[i].Plaintext)
+				results[i].Plaintext = nil
+			}
 			return nil, err
 		}
 		// Every item was refused and audited: the refusals are the items'
