@@ -41,14 +41,14 @@ import (
 // The returned Session owns no local key enclave — the signer is a
 // stateless proxy — so it carries no closers; Close only tears down the
 // TCP/SSH connection.
-// resolveHostKeyOwner returns the pin store a session dial reads host
+// ResolveHostKeyOwner returns the pin store a session dial reads host
 // keys from. Scopes are normalised as the scope parser accepts them; an
 // omitted host scope is the key's. An explicit host-key owner wins.
 // Otherwise the key owner is reused, as SessionDialRequest documents, in
 // any scope pairing. With both owners omitted, user-scope pins resolve to
 // the caller. Any other pin scope without an owner is refused, because an
 // ownerless read would list every visible owner's pins.
-func resolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope, owner string, err error) {
+func ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner string) (scope, owner string, err error) {
 	ks, err := parseSuppliedScope(keyScope)
 	if err != nil {
 		return "", "", err
@@ -88,7 +88,7 @@ func parseSuppliedScope(s string) (string, error) {
 }
 
 func dialNetworkSession(ctx context.Context, keys KeysClient, hosts KnownHostsClient, req SessionDialRequest) (Session, error) {
-	hostScope, hostOwner, err := resolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
+	hostScope, hostOwner, err := ResolveHostKeyOwner(req.KeyScope, req.KeyOwner, req.HostKeyScope, req.HostKeyOwner)
 	if err != nil {
 		return nil, err
 	}

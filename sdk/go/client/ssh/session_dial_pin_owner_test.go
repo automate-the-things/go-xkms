@@ -104,7 +104,7 @@ func TestResolveHostKeyOwner(t *testing.T) {
 		{"user", "", "service", "", "", "", true},
 	}
 	for _, tc := range cases {
-		scope, owner, err := resolveHostKeyOwner(tc.keyScope, tc.keyOwner, tc.hostScope, tc.hostOwner)
+		scope, owner, err := ResolveHostKeyOwner(tc.keyScope, tc.keyOwner, tc.hostScope, tc.hostOwner)
 		if (err != nil) != tc.wantErr {
 			t.Fatalf("%+v: err = %v, wantErr %v", tc, err, tc.wantErr)
 		}
@@ -119,15 +119,15 @@ func TestResolveHostKeyOwner(t *testing.T) {
 // key scope.
 func TestResolveHostKeyOwner_SuppliedScopeParsed(t *testing.T) {
 	for _, hs := range []string{" ", "\t", "galaxy"} {
-		_, _, err := resolveHostKeyOwner("user", "alice", hs, "")
+		_, _, err := ResolveHostKeyOwner("user", "alice", hs, "")
 		var scopeErr *InvalidScopeError
 		if !errors.As(err, &scopeErr) {
-			t.Fatalf("resolveHostKeyOwner(host scope %q) = %v, want InvalidScopeError", hs, err)
+			t.Fatalf("ResolveHostKeyOwner(host scope %q) = %v, want InvalidScopeError", hs, err)
 		}
 	}
-	_, _, err := resolveHostKeyOwner("galaxy", "alice", "", "")
+	_, _, err := ResolveHostKeyOwner("galaxy", "alice", "", "")
 	var scopeErr *InvalidScopeError
 	if !errors.As(err, &scopeErr) {
-		t.Fatalf("resolveHostKeyOwner(key scope galaxy) = %v, want InvalidScopeError", err)
+		t.Fatalf("ResolveHostKeyOwner(key scope galaxy) = %v, want InvalidScopeError", err)
 	}
 }
