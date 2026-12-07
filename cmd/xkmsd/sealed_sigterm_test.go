@@ -103,6 +103,18 @@ func TestRun_SIGTERMWhileSealedExitsZero(t *testing.T) {
 	}
 }
 
+// TestRun_SIGINTWhileSealedExitsZero: SIGINT (an interactive Ctrl-C) during
+// the sealed wait ends it the same way SIGTERM does.
+func TestRun_SIGINTWhileSealedExitsZero(t *testing.T) {
+	restoreFlags := swapFlagCommandLine(t)
+	defer restoreFlags()
+
+	done, pidFile := startSealedRun(t)
+	if code := signalAndAwaitExit(t, syscall.SIGINT, done, pidFile); code != 0 {
+		t.Fatalf("run() = %d, want 0 for SIGINT while sealed", code)
+	}
+}
+
 // TestRun_SignalWhileSealedWithReleaseFailureExitsNonZero: a signal ends the
 // sealed wait, but releasing what construction built fails (a storage close
 // or flush error, joined into the error New returns). That is not a clean
