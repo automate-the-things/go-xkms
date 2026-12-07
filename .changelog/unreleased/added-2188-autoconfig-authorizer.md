@@ -1,0 +1,1 @@
+- **AutoConfig authorizer (#2188)** — `AutoConfig.Authorizer` (and `ServiceConfig.Authorizer`) takes the qrdb-backed authorizer the service decides with, the same one the transports use; nil leaves RBAC off.
