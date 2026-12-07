@@ -163,6 +163,27 @@ func TestOrderFinalize_DeviceAttest01_BindsTheKeyOfTheDeviceNamed(t *testing.T) 
 	})
 }
 
+// An alias certificate without claim 273 attests no application evidence, so
+// the possession CSR's evidence has nothing to match and finalization refuses
+// it (docs/SPEC.md: claim 273 in the alias).
+func TestOrderFinalize_DeviceAttest01_RefusesAnAliasWithoutMeasurements(t *testing.T) {
+	setup := newDeviceFinalizeSetup(t, nil)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	setup.deviceKeys[deviceA] = key
+	setup.order.Identifiers = append(setup.order.Identifiers, entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: deviceA})
+	attachDeviceAttestationMeasured(t, setup.service, setup.order, setup.accountID, deviceA, key, nil)
+	orderDAO, err := setup.service.storageFactory.OrderDAO(setup.accountID)
+	require.NoError(t, err)
+	require.NoError(t, orderDAO.Save(context.Background(), setup.order))
+
+	resp := setup.finalize(t, deviceA, key)
+	body := resp.Body.String()
+	assertErrorType(t, resp, common.ErrTypeBadCSR, http.StatusBadRequest)
+	require.Contains(t, body, "application evidence")
+	require.Nil(t, setup.mockCA.lastSignOptions, "nothing was signed")
+}
+
 func TestFindDeviceAttestation_SelectsTheRecordOfTheNamedDevice(t *testing.T) {
 	setup := newDeviceFinalizeSetup(t, nil, deviceA, deviceB)
 	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.accountID)
