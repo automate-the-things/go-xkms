@@ -3411,6 +3411,9 @@ func TestRequestCertificate_FinalizeFailed(t *testing.T) {
 
 // TestRequestCertificate_SuccessWithStorageAndCleanup tests successful request with storage and cleanup
 func TestRequestCertificate_SuccessWithStorageAndCleanup(t *testing.T) {
+	// The authorization is pending on the first fetch, so the client solves
+	// its challenge; an already-valid authorization would skip the challenge.
+	authzStatus := pendingThenValid()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -3478,7 +3481,7 @@ func TestRequestCertificate_SuccessWithStorageAndCleanup(t *testing.T) {
 		case "/authz/1":
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":     "valid",
+				"status":     authzStatus(),
 				"identifier": map[string]string{"type": "dns", "value": "example.com"},
 				"challenges": []map[string]interface{}{
 					{
@@ -4364,6 +4367,9 @@ func TestRenewCertificate_RequestFails(t *testing.T) {
 // TestRequestCertificate_ChallengeCleanupCalled tests that the cleanup function
 // is called after successful certificate request (covers cleanup callback path)
 func TestRequestCertificate_ChallengeCleanupCalled(t *testing.T) {
+	// The authorization is pending on the first fetch, so the client solves
+	// its challenge; an already-valid authorization would skip the challenge.
+	authzStatus := pendingThenValid()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -4430,7 +4436,7 @@ func TestRequestCertificate_ChallengeCleanupCalled(t *testing.T) {
 		case "/authz/1":
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":     "valid",
+				"status":     authzStatus(),
 				"identifier": map[string]string{"type": "dns", "value": "example.com"},
 				"challenges": []map[string]interface{}{
 					{
@@ -4920,6 +4926,9 @@ func TestClient_RequestCertificate_MissingCSR(t *testing.T) {
 
 // TestClient_RequestCertificate_WithChallengeCleanup tests challenge cleanup is called
 func TestClient_RequestCertificate_WithChallengeCleanup(t *testing.T) {
+	// The authorization is pending on the first fetch, so the client solves
+	// its challenge; an already-valid authorization would skip the challenge.
+	authzStatus := pendingThenValid()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -4982,7 +4991,7 @@ func TestClient_RequestCertificate_WithChallengeCleanup(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"identifier": map[string]string{"type": "dns", "value": "example.com"},
-				"status":     "valid",
+				"status":     authzStatus(),
 				"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 				"challenges": []map[string]interface{}{
 					{

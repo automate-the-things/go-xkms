@@ -36,6 +36,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
+	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
@@ -65,6 +66,7 @@ var (
 	ErrInvalidAuthorizationURL   = errors.New("acme-client: invalid authorization URL")
 	ErrNoOrdersURL               = errors.New("acme-client: account has no orders URL")
 	ErrRenewalMismatch           = errors.New("acme-client: renewal does not match the certificate it renews")
+	ErrNoChallengeSolver         = errors.New("acme-client: no solver for the challenge type")
 
 	mailTo = "mailto:"
 )
@@ -877,6 +879,9 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 	if err := req.Validate(); err != nil {
 		return nil, caerrors.MalformedError("invalid certificate request: %v", err)
 	}
+	if req.ChallengeSetup == nil && req.HTTP01Addr != "" && req.ChallengeType != "http-01" {
+		return nil, fmt.Errorf("%w %q: a listen address solves only http-01", ErrNoChallengeSolver, req.ChallengeType)
+	}
 
 	// Create an order for the certificate
 	order, err := c.authorizeOrder(ctx, []acme.AuthzID{
@@ -891,56 +896,8 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 
 	// Process each authorization
 	for _, authzURL := range order.AuthzURLs {
-		authz, err := c.client.GetAuthorization(ctx, authzURL)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to get authorization: %v", err)
-		}
-
-		// Find and accept the requested challenge type
-		var acceptedChallenge *acme.Challenge
-		for _, challenge := range authz.Challenges {
-			if challenge.Type == req.ChallengeType {
-				// Generate key authorization
-				keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
-				if err != nil {
-					return nil, caerrors.InternalServerError("failed to generate key authorization: %v", err)
-				}
-
-				// Setup challenge (implementation-specific)
-				if req.ChallengeSetup != nil {
-					if err := req.ChallengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
-						return nil, caerrors.InternalServerError("challenge setup failed: %v", err)
-					}
-				}
-
-				acceptedChallenge = challenge
-				break
-			}
-		}
-
-		if acceptedChallenge == nil {
-			return nil, caerrors.MalformedError("challenge type %s not offered by server", req.ChallengeType)
-		}
-
-		// Notify the ACME server that the challenge is ready
-		_, err = c.client.Accept(ctx, acceptedChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to accept challenge: %v", err)
-		}
-
-		// Wait for authorization to complete
-		authz, err = c.client.WaitAuthorization(ctx, authz.URI)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to wait for authorization: %v", err)
-		}
-
-		if authz.Status != acme.StatusValid {
-			return nil, caerrors.InternalServerError("authorization status is not valid: %s", authz.Status)
-		}
-
-		// Cleanup challenge if needed
-		if req.ChallengeCleanup != nil {
-			req.ChallengeCleanup(acceptedChallenge.Type)
+		if err := c.solveAuthorization(ctx, req, authzURL); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1003,6 +960,85 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 		slog.Time("not_after", cert.NotAfter))
 
 	return cert, nil
+}
+
+// solveAuthorization brings the authorization at authzURL to valid. One the
+// server already holds as valid needs no challenge and is left alone.
+// Otherwise the challenge of req.ChallengeType is set up, by
+// req.ChallengeSetup or, failing that, by an http-01 responder the client
+// runs on req.HTTP01Addr, then accepted and waited on. Once set up, the
+// challenge is cleaned up however the authorization ends.
+func (c *Client) solveAuthorization(ctx context.Context, req *CertificateRequest, authzURL string) error {
+	authz, err := c.client.GetAuthorization(ctx, authzURL)
+	if err != nil {
+		return caerrors.InternalServerError("failed to get authorization: %v", err)
+	}
+	if authz.Status == acme.StatusValid {
+		c.logger.Info("authorization already valid; no challenge needed", slog.String("authzURL", authzURL))
+		return nil
+	}
+
+	var challenge *acme.Challenge
+	for _, ch := range authz.Challenges {
+		if ch.Type == req.ChallengeType {
+			challenge = ch
+			break
+		}
+	}
+	if challenge == nil {
+		return caerrors.MalformedError("challenge type %s not offered by server", req.ChallengeType)
+	}
+
+	keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
+	if err != nil {
+		return caerrors.InternalServerError("failed to generate key authorization: %v", err)
+	}
+	cleanup, err := setUpChallenge(req, challenge, keyAuth)
+	if err != nil {
+		return caerrors.InternalServerError("challenge setup failed: %v", err)
+	}
+	defer cleanup()
+
+	// Notify the ACME server that the challenge is ready
+	if _, err := c.client.Accept(ctx, challenge); err != nil {
+		return caerrors.InternalServerError("failed to accept challenge: %v", err)
+	}
+
+	// Wait for authorization to complete
+	authz, err = c.client.WaitAuthorization(ctx, authz.URI)
+	if err != nil {
+		return caerrors.InternalServerError("failed to wait for authorization: %v", err)
+	}
+	if authz.Status != acme.StatusValid {
+		return caerrors.InternalServerError("authorization status is not valid: %s", authz.Status)
+	}
+	return nil
+}
+
+// setUpChallenge readies challenge to be validated and returns what undoes
+// it. A caller-supplied ChallengeSetup does the work, with ChallengeCleanup
+// as the undo; without one, an HTTP01Addr makes the client serve the http-01
+// key authorization there until the undo closes the responder.
+func setUpChallenge(req *CertificateRequest, challenge *acme.Challenge, keyAuth string) (func(), error) {
+	cleanup := func() {
+		if req.ChallengeCleanup != nil {
+			req.ChallengeCleanup(challenge.Type)
+		}
+	}
+	if req.ChallengeSetup != nil {
+		if err := req.ChallengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
+			return nil, err
+		}
+		return cleanup, nil
+	}
+	if req.HTTP01Addr == "" {
+		return cleanup, nil
+	}
+	responder, err := http01.NewResponder(http01.ResponderConfig{Addr: req.HTTP01Addr, KeyAuth: keyAuth})
+	if err != nil {
+		return nil, fmt.Errorf("http-01 responder on %s: %w", req.HTTP01Addr, err)
+	}
+	return func() { _ = responder.Close() }, nil
 }
 
 // RenewCertificate renews an existing certificate
