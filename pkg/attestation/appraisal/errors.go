@@ -223,7 +223,7 @@ type NameError struct {
 // Error returns a human-readable description.
 func (e *NameError) Error() string {
 	return "attestation: name " + strconv.Quote(e.Name) + " must be 1-" +
-		strconv.Itoa(maxNameLen) + " bytes without '/'"
+		strconv.Itoa(maxNameLen) + " bytes without '/' or control characters"
 }
 
 // Unwrap returns ErrInvalidName.

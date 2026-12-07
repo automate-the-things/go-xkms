@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -139,7 +140,17 @@ func referenceValuesLine(rv *client.AttestationReferenceValues) string {
 		pcrs = append(pcrs, strconv.FormatUint(uint64(i), 10))
 	}
 	return fmt.Sprintf("%s\tmanifest=%s\tprofile=%s\tpcrs=%s\tnot-after=%s",
-		rv.Name, rv.ManifestID, rv.Profile, strings.Join(pcrs, ","), formatReferenceValuesTime(rv.NotAfter))
+		escapeControl(rv.Name), escapeControl(rv.ManifestID), escapeControl(rv.Profile), strings.Join(pcrs, ","), formatReferenceValuesTime(rv.NotAfter))
+}
+
+// escapeControl returns s quoted Go-style when it holds a control
+// character, so a stored name cannot drive the terminal, and s
+// unchanged otherwise.
+func escapeControl(s string) string {
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 func formatReferenceValuesTime(t time.Time) string {
@@ -154,7 +165,7 @@ func printReferenceValuesPut(p *Printer, result any) {
 	if !ok || printJSONResult(p, result) {
 		return
 	}
-	printCallSuccess(p, fmt.Sprintf("Successfully put attestation reference values: %s (manifest %s)", rv.Name, rv.ManifestID))
+	printCallSuccess(p, fmt.Sprintf("Successfully put attestation reference values: %s (manifest %s)", escapeControl(rv.Name), escapeControl(rv.ManifestID)))
 }
 
 func printReferenceValues(p *Printer, result any) {

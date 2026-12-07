@@ -164,7 +164,7 @@ func printEndorsementPut(p *Printer, result any) {
 	if !ok || printJSONResult(p, result) {
 		return
 	}
-	printCallSuccess(p, fmt.Sprintf("Successfully put attestation endorsement: %s (%s)", resp.Name, resp.Kind))
+	printCallSuccess(p, fmt.Sprintf("Successfully put attestation endorsement: %s (%s)", escapeControl(resp.Name), resp.Kind))
 }
 
 func printEndorsementList(p *Printer, result any) {
@@ -177,7 +177,7 @@ func printEndorsementList(p *Printer, result any) {
 		return
 	}
 	for _, e := range resp.Endorsements {
-		if err := p.PrintMessage(fmt.Sprintf("%s\t%s", e.Name, e.Kind)); err != nil {
+		if err := p.PrintMessage(fmt.Sprintf("%s\t%s", escapeControl(e.Name), e.Kind)); err != nil {
 			handleError(err)
 			return
 		}
