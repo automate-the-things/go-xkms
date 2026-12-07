@@ -239,7 +239,10 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.inviteStore == nil || s.webAuthn() == nil || s.inviteUserClient() == nil {
+	// One load per request: the tenant check and the ceremony use the
+	// same relying party even if SetWebAuthn swaps it concurrently.
+	wa := s.webAuthn()
+	if s.inviteStore == nil || wa == nil || s.inviteUserClient() == nil {
 		return nil, ErrNotConfigured
 	}
 	entity, err := s.inviteStore.Lookup(inviteStoreContext(ctx), req.TenantID, req.Token)
@@ -248,7 +251,7 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	}
 	// After the lookup: an unknown invite answers the same for any tenant,
 	// so the refusal does not reveal the served tenant (ruling 1041 (2)).
-	if err := s.ensureInviteTenantServed(req.TenantID); err != nil {
+	if err := ensureInviteTenantServed(wa, req.TenantID); err != nil {
 		return nil, err
 	}
 	ctx = bindInviteTenant(ctx, req.TenantID)
@@ -271,12 +274,12 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	// through FinishInviteRegistration.
 	var options any
 	ceremony := transport.InviteCeremonyGet
-	assertion, sessionID, err := s.webAuthn().BeginInviteResume(ctx, invitedHandle, entity.CreatedAt)
+	assertion, sessionID, err := wa.BeginInviteResume(ctx, invitedHandle, entity.CreatedAt)
 	switch {
 	case err == nil:
 		options = assertion
 	case errors.Is(err, xkmswebauthn.ErrInviteNotResumable):
-		creation, regSessionID, regErr := s.webAuthn().BeginInviteRegistrationForUser(ctx, invitedHandle)
+		creation, regSessionID, regErr := wa.BeginInviteRegistrationForUser(ctx, invitedHandle)
 		if regErr != nil {
 			if errors.Is(regErr, xkmswebauthn.ErrRegistrationRefused) {
 				return nil, ErrInviteUnusable
@@ -302,7 +305,10 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.inviteStore == nil || s.webAuthn() == nil || s.inviteUserClient() == nil {
+	// One load per request: the tenant check and the ceremony use the
+	// same relying party even if SetWebAuthn swaps it concurrently.
+	wa := s.webAuthn()
+	if s.inviteStore == nil || wa == nil || s.inviteUserClient() == nil {
 		return nil, ErrNotConfigured
 	}
 	// Looked up (not redeemed) BEFORE the ceremony is validated: the
@@ -322,7 +328,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, err
 	}
 	// After the lookup, as in BeginInviteRegistration (ruling 1041 (2)).
-	if err := s.ensureInviteTenantServed(req.TenantID); err != nil {
+	if err := ensureInviteTenantServed(wa, req.TenantID); err != nil {
 		return nil, err
 	}
 	ctx = bindInviteTenant(ctx, req.TenantID)
@@ -337,13 +343,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	invitedHandle := xkmswebauthn.HandleFromUserID(inviteeID)
 	var user xkmswebauthn.User
 	if parsed, perr := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON)); perr == nil {
-		user, err = s.webAuthn().FinishInviteRegistration(ctx, req.SessionID, invitedHandle, parsed)
+		user, err = wa.FinishInviteRegistration(ctx, req.SessionID, invitedHandle, parsed)
 	} else if asserted, aerr := protocol.ParseCredentialRequestResponseBody(strings.NewReader(req.AttestationJSON)); aerr == nil {
-		user, err = s.webAuthn().FinishInviteResume(ctx, req.SessionID, invitedHandle, entity.CreatedAt, asserted)
+		user, err = wa.FinishInviteResume(ctx, req.SessionID, invitedHandle, entity.CreatedAt, asserted)
 	} else {
 		// No assertion: the session is still claimed, so a refused
 		// answer leaves no challenge to sign later.
-		_, _ = s.webAuthn().FinishInviteResume(ctx, req.SessionID, invitedHandle, entity.CreatedAt, nil)
+		_, _ = wa.FinishInviteResume(ctx, req.SessionID, invitedHandle, entity.CreatedAt, nil)
 		return nil, &ErrWebAuthnCeremony{Operation: "parse attestation", Err: perr}
 	}
 	if err != nil {
@@ -653,10 +659,10 @@ func inviteStoreContext(ctx context.Context) context.Context {
 // login ceremony resolves accounts in that one tenant, so a passkey enrolled
 // elsewhere could never sign in. An empty tenant on either side is the
 // system tenant.
-func (s *XKMSService) ensureInviteTenantServed(inviteTenant string) error {
+func ensureInviteTenantServed(wa *xkmswebauthn.Service, inviteTenant string) error {
 	// A user store that names no tenant fails closed: it is never read as
-	// the system tenant (ruling 1041 (1)).
-	served, err := s.webAuthn().UserStoreTenant()
+	// the system tenant.
+	served, err := wa.UserStoreTenant()
 	if err != nil {
 		return errors.Join(ErrInviteTenantNotServed, err)
 	}
