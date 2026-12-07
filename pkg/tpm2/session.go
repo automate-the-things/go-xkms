@@ -1230,6 +1230,14 @@ func (tpm *TPM2) SaveKeyPair(
 	// finds a private blob without a public blob meets either an incomplete
 	// earlier save (a storage fault or crash between the two writes) or a
 	// live writer between its two writes; recoverKeyPair takes it over.
+	// An overwrite on a conditional backend takes part in the same fence
+	// protocol (overwriteKeyPair), so a recovery racing it cannot publish
+	// half of one pair beside half of the other.
+	if overwrite {
+		if cas, ok := backend.(store.ConditionalKeyBackend); ok {
+			return tpm.overwriteKeyPair(keyAttrs, outPrivate, outPublic, cas)
+		}
+	}
 	err := backend.Save(keyAttrs, outPrivate.Buffer, store.FSEXT_PRIVATE_BLOB, overwrite)
 	if err != nil && !overwrite && errors.Is(err, store.ErrBlobExists) {
 		return tpm.recoverKeyPair(keyAttrs, outPrivate, outPublic, backend, err)
@@ -1242,6 +1250,74 @@ func (tpm *TPM2) SaveKeyPair(
 		return err
 	}
 	return nil
+}
+
+// ErrKeyPairOverwriteLost is returned by an overwriting SaveKeyPair whose
+// fence another writer took over before it published: the stored pair is
+// that writer's, complete or still fenced, never half of each.
+var ErrKeyPairOverwriteLost = errors.New("tpm: key pair overwrite lost to a concurrent writer")
+
+// overwriteKeyPair replaces a key pair on a conditional backend. It first
+// fences the public slot whatever it holds (a published pair, a fence, or
+// nothing), so a create-only save that meets the pair mid-overwrite recovers
+// it through recoverKeyPair instead of finding a published public blob
+// beside a foreign private one. Every later write is conditional on this
+// overwrite still holding its fence; the public blob is published last.
+func (tpm *TPM2) overwriteKeyPair(
+	keyAttrs *types.KeyAttributes,
+	outPrivate tpm2.TPM2BPrivate,
+	outPublic tpm2.TPM2B[tpm2.TPMTPublic, *tpm2.TPMTPublic],
+	cas store.ConditionalKeyBackend) error {
+
+	nonce := make([]byte, keyPairFenceNonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	fence := append(append([]byte{}, keyPairRecoveryFence...), nonce...)
+	lost := ErrKeyPairOverwriteLost
+
+	pub, err := cas.Get(keyAttrs, store.FSEXT_PUBLIC_BLOB)
+	switch {
+	case errors.Is(err, store.ErrBlobNotFound):
+		err = cas.Save(keyAttrs, fence, store.FSEXT_PUBLIC_BLOB, false)
+		if errors.Is(err, store.ErrBlobExists) {
+			err = lost
+		}
+	case err == nil:
+		err = swapBlob(keyAttrs, cas, store.FSEXT_PUBLIC_BLOB, pub, fence, lost)
+	}
+	if err != nil {
+		return err
+	}
+
+	current, err := cas.Get(keyAttrs, store.FSEXT_PRIVATE_BLOB)
+	switch {
+	case errors.Is(err, store.ErrBlobNotFound):
+		err = cas.Save(keyAttrs, outPrivate.Buffer, store.FSEXT_PRIVATE_BLOB, false)
+		if errors.Is(err, store.ErrBlobExists) {
+			err = lost
+		}
+		if err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		// As in recoverKeyPair, the private slot first takes a fence record
+		// that keeps the bytes it replaces, so a stale writer that stored
+		// the same bytes again is told apart from them.
+		privateFence := append(append([]byte{}, fence...), current...)
+		if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, current, privateFence, lost); err != nil {
+			return err
+		}
+		if err := ownKeyPairFence(keyAttrs, cas, fence, lost); err != nil {
+			return errors.Join(err, swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, privateFence, current, nil))
+		}
+		if err := swapBlob(keyAttrs, cas, store.FSEXT_PRIVATE_BLOB, privateFence, outPrivate.Buffer, lost); err != nil {
+			return err
+		}
+	}
+	return swapBlob(keyAttrs, cas, store.FSEXT_PUBLIC_BLOB, fence, outPublic.Bytes(), lost)
 }
 
 // keyPairRecoveryFence prefixes the placeholder a recovering create-only save
