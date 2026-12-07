@@ -724,7 +724,7 @@ build-desktop: build-web
 		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth, and SPA
+## test-web: Type-check and unit-test the SDK, svelte-auth, SPA, and xKey GUI frontend
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -738,7 +738,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
 	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing the xKey GUI frontend...$(RESET)"
-	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm test
+	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
