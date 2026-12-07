@@ -333,6 +333,17 @@ func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
 }
 
+// EnabledAuthorizer returns the service's qrdb-backed Authorizer for
+// embedders, or the nil interface when none is wired or RBAC is disabled. A
+// disabled *auth.Authorizer allows every request, so it is never returned: a
+// caller that refuses when the result is nil keeps refusing.
+func (s *XKMSService) EnabledAuthorizer() qrdbsdk.Authorizer {
+	if s == nil || !s.authorizer.Enabled() {
+		return nil
+	}
+	return s.authorizer
+}
+
 // Authorizer returns the authorizer SetAuthorizer set, nil when none was.
 func (s *XKMSService) Authorizer() *auth.Authorizer {
 	return s.authorizer
