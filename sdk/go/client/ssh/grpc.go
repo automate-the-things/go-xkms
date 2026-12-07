@@ -375,6 +375,11 @@ func (a *grpcAuthorizedKeysClient) Add(ctx context.Context, req AddAuthorizedKey
 }
 
 func (a *grpcAuthorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*AuthorizedEntry, error) {
+	// A lookup by name needs an explicit owner: an owner-less List spans
+	// every visible owner, so its first name match could be anyone's entry.
+	if owner == "" {
+		return nil, &InvalidRequestError{Message: "owner is required to look up an authorized key by name"}
+	}
 	entries, err := a.List(ctx, ListAuthorizedKeysRequest{Scope: scope, Owner: owner})
 	if err != nil {
 		return nil, err
