@@ -14,11 +14,13 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // initializeTokenIssuer provisions the session-token signing key and builds
@@ -66,6 +68,14 @@ func (s *Server) initializeTokenIssuer() error {
 		Retry:        retryNotLeader,
 		SystemTenant: webAuthnSystemTenant,
 		TenantUsers:  s.ceremonyUsers,
+		// Refresh re-checks tenant admission (active record) as login does.
+		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
+			x := s.XKMSService()
+			if x == nil {
+				return false, xkms.ErrTenantServiceNotConfigured
+			}
+			return x.WebAuthnTenantExists(ctx, tenantID)
+		},
 	})
 	if err != nil {
 		// A signing-key backend failure (provisioning or signer
