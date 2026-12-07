@@ -82,6 +82,7 @@ type Client struct {
 	storage            qrdbsdk.GenericDAO[*entities.ACMEAccount]
 	certificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	orderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	eab                *acme.ExternalAccountBinding
 }
 
 // Params defines the parameters for creating a new ACME client
@@ -93,6 +94,12 @@ type Params struct {
 	Storage            qrdbsdk.GenericDAO[*entities.ACMEAccount]
 	CertificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	OrderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
+
+	// EABKeyID and EABHMACKey are the external account binding the server
+	// issued (RFC 8555 §7.3.4); registration sends it when both are set.
+	// Neither is ever logged.
+	EABKeyID   string
+	EABHMACKey []byte
 }
 
 // NewClient creates a new ACME client with the provided parameters
@@ -122,6 +129,12 @@ func NewClient(params *Params) (*Client, error) {
 		certificateStorage: params.CertificateStorage,
 		orderStorage:       params.OrderStorage,
 		mutex:              sync.RWMutex{},
+	}
+	if (params.EABKeyID == "") != (len(params.EABHMACKey) == 0) {
+		return nil, fmt.Errorf("%w: an external account binding needs both a key ID and an HMAC key", ErrInvalidConfiguration)
+	}
+	if params.EABKeyID != "" {
+		client.eab = &acme.ExternalAccountBinding{KID: params.EABKeyID, Key: params.EABHMACKey}
 	}
 
 	// Create HTTP client with custom transport
@@ -470,7 +483,7 @@ func (c *Client) registerAccount(ctx context.Context) (*acme.Account, error) {
 		slog.String("email", c.accountEmail),
 		slog.String("directory_url", c.config.DirectoryURL))
 
-	account := &acme.Account{}
+	account := &acme.Account{ExternalAccountBinding: c.eab}
 	// Contact is optional per RFC 8555 §7.3; omit it rather than send a
 	// bare "mailto:" when no account email was configured (e.g. the
 	// ephemeral accounts pkg/trust/clusterca generates per enrollment).
