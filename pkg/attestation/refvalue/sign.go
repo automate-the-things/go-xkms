@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -75,6 +76,11 @@ func Sign(unsigned []byte, meta Meta, signer crypto.Signer) ([]byte, error) {
 	alg, err := signatureAlgorithm(signer.Public())
 	if err != nil {
 		return nil, err
+	}
+	if fixed, ok := signer.(FixedAlgorithmSigner); ok {
+		if alg, err = keyVersionAlgorithm(signer.Public(), fixed.SignatureAlgorithm()); err != nil {
+			return nil, err
+		}
 	}
 	payload, err := taggedUnsignedCorim(unsigned)
 	if err != nil {
@@ -132,6 +138,54 @@ func rsaAlgorithm(bits int) (cose.Algorithm, error) {
 	default:
 		return cose.AlgorithmPS512, nil
 	}
+}
+
+// FixedAlgorithmSigner is a signer whose key version fixes the signature
+// algorithm it produces, as a KMS key version does: the padding and digest
+// are the key's, whatever options the caller passes. Sign labels the COSE
+// message with that algorithm, never one derived from the key size alone.
+type FixedAlgorithmSigner interface {
+	crypto.Signer
+	SignatureAlgorithm() x509.SignatureAlgorithm
+}
+
+// keyVersionAlgorithms maps the fixed algorithms COSE can label to theirs.
+// PKCS#1 v1.5 RSA has no COSE algorithm a CoRIM verifier accepts, so a key
+// version fixed to it is refused.
+var keyVersionAlgorithms = map[x509.SignatureAlgorithm]cose.Algorithm{
+	x509.SHA256WithRSAPSS: cose.AlgorithmPS256,
+	x509.SHA384WithRSAPSS: cose.AlgorithmPS384,
+	x509.SHA512WithRSAPSS: cose.AlgorithmPS512,
+	x509.ECDSAWithSHA256:  cose.AlgorithmES256,
+	x509.ECDSAWithSHA384:  cose.AlgorithmES384,
+	x509.ECDSAWithSHA512:  cose.AlgorithmES512,
+	x509.PureEd25519:      cose.AlgorithmEdDSA,
+}
+
+// keyVersionAlgorithm returns the COSE algorithm for a key version fixed to
+// fixed, refusing a fixed algorithm COSE cannot label or one that does not
+// match the public key: an RSA key must be fixed to PSS of an admitted
+// size, an ECDSA key to the digest of its curve, an Ed25519 key to EdDSA.
+func keyVersionAlgorithm(pub crypto.PublicKey, fixed x509.SignatureAlgorithm) (cose.Algorithm, error) {
+	alg, ok := keyVersionAlgorithms[fixed]
+	if !ok {
+		return 0, ErrSignerKey
+	}
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if k.N.BitLen() >= minRSABits && (alg == cose.AlgorithmPS256 || alg == cose.AlgorithmPS384 || alg == cose.AlgorithmPS512) {
+			return alg, nil
+		}
+	case *ecdsa.PublicKey:
+		if ecdsaAlgorithms[k.Curve] == alg {
+			return alg, nil
+		}
+	case ed25519.PublicKey:
+		if alg == cose.AlgorithmEdDSA {
+			return alg, nil
+		}
+	}
+	return 0, ErrSignerKey
 }
 
 // cborMajorMap is the CBOR major type of a map, RFC 8949 §3.1.
