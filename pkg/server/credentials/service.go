@@ -129,7 +129,17 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	if strategy == StrategyBarrier && barrier == nil {
 		return nil, ErrNilBarrier
 	}
-	store, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+	// The versioned service takes its record store as an interface and
+	// refuses a typed-nil pointer, so the manual strategy, which keeps no
+	// records, passes an untyped nil rather than a nil *seal.Barrier.
+	var versioned *qrdbsdk.VersionedCredentialService
+	var err error
+	if barrier == nil {
+		versioned, err = qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, nil, logger)
+	} else {
+		versioned, err = qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+	}
+	store := versioned
 	if err != nil {
 		return nil, err
 	}
