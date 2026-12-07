@@ -64,6 +64,7 @@ var (
 	ErrInvalidOrderURL           = errors.New("acme-client: invalid order URL")
 	ErrInvalidAuthorizationURL   = errors.New("acme-client: invalid authorization URL")
 	ErrNoOrdersURL               = errors.New("acme-client: account has no orders URL")
+	ErrRenewalMismatch           = errors.New("acme-client: renewal does not match the certificate it renews")
 
 	mailTo = "mailto:"
 )
@@ -993,6 +994,9 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 
 // RenewCertificate renews an existing certificate
 func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate, req *CertificateRequest) (*x509.Certificate, error) {
+	if err := checkRenewalBinding(oldCert, req); err != nil {
+		return nil, fmt.Errorf("failed to renew certificate: %w", err)
+	}
 	c.logger.Info("renewing certificate", slog.String("subject", oldCert.Subject.CommonName))
 
 	// Request a new certificate with the same parameters
@@ -1002,6 +1006,74 @@ func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate
 	}
 
 	return newCert, nil
+}
+
+// checkRenewalBinding refuses a renewal that is not for the certificate it
+// renews: the request's identifier and every identifier of the CSR must be
+// identifiers of oldCert, and the CSR must be over oldCert's public key.
+func checkRenewalBinding(oldCert *x509.Certificate, req *CertificateRequest) error {
+	if oldCert == nil {
+		return fmt.Errorf("%w: no certificate to renew", ErrRenewalMismatch)
+	}
+	if req == nil {
+		return fmt.Errorf("%w: no certificate request", ErrRenewalMismatch)
+	}
+	known := certificateIdentifiers(oldCert)
+	if !known[req.AuthzValue] {
+		return fmt.Errorf("%w: identifier %q is not in the certificate", ErrRenewalMismatch, req.AuthzValue)
+	}
+	csr, err := x509.ParseCertificateRequest(req.CSR)
+	if err != nil {
+		return fmt.Errorf("%w: parse CSR: %v", ErrRenewalMismatch, err)
+	}
+	for id := range csrIdentifiers(csr) {
+		if !known[id] {
+			return fmt.Errorf("%w: CSR names %q, which the certificate does not", ErrRenewalMismatch, id)
+		}
+	}
+	oldKey, ok := oldCert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !oldKey.Equal(csr.PublicKey) {
+		return fmt.Errorf("%w: CSR public key is not the certificate's", ErrRenewalMismatch)
+	}
+	return nil
+}
+
+// certificateIdentifiers returns the identifiers a certificate names: its
+// DNS, IP and URI subject alternative names and its common name.
+func certificateIdentifiers(cert *x509.Certificate) map[string]bool {
+	ids := make(map[string]bool)
+	if cert.Subject.CommonName != "" {
+		ids[cert.Subject.CommonName] = true
+	}
+	for _, n := range cert.DNSNames {
+		ids[n] = true
+	}
+	for _, ip := range cert.IPAddresses {
+		ids[ip.String()] = true
+	}
+	for _, u := range cert.URIs {
+		ids[u.String()] = true
+	}
+	return ids
+}
+
+// csrIdentifiers returns the identifiers a CSR asks for, as
+// certificateIdentifiers does for a certificate.
+func csrIdentifiers(csr *x509.CertificateRequest) map[string]bool {
+	ids := make(map[string]bool)
+	if csr.Subject.CommonName != "" {
+		ids[csr.Subject.CommonName] = true
+	}
+	for _, n := range csr.DNSNames {
+		ids[n] = true
+	}
+	for _, ip := range csr.IPAddresses {
+		ids[ip.String()] = true
+	}
+	for _, u := range csr.URIs {
+		ids[u.String()] = true
+	}
+	return ids
 }
 
 // RevokeCertificate revokes a certificate

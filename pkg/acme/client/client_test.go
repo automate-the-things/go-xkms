@@ -4275,7 +4275,7 @@ func TestRenewCertificate_RequestFails(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	oldCert, _ := generateTestCertificate(t, "example.com")
+	oldCert, certKey := generateTestCertificate(t, "example.com")
 
 	var server *httptest.Server
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4342,7 +4342,9 @@ func TestRenewCertificate_RequestFails(t *testing.T) {
 		},
 		DNSNames: []string{"example.com"},
 	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, csrTemplate, privateKey)
+	// The CSR is over the renewed certificate's key, so the renewal
+	// reaches the server and fails at its order.
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, csrTemplate, certKey)
 	require.NoError(t, err)
 
 	req := &CertificateRequest{
