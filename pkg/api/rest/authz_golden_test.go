@@ -35,6 +35,7 @@ var authzSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
@@ -263,13 +264,21 @@ var goldenRESTPermissions = map[string]string{
 
 	// Repository signing keys (go-xkms#1697); a repository travels in the
 	// repository query parameter.
-	"PUT /api/v1/attestation/signing-keys":            "attestation_signing_keys:bind",
-	"GET /api/v1/attestation/signing-keys":            "attestation_signing_keys:list",
-	"GET /api/v1/attestation/signing-keys/binding":    "attestation_signing_keys:get",
-	"DELETE /api/v1/attestation/signing-keys/binding": "attestation_signing_keys:bind",
-	"GET /api/v1/attestation/signing-keys/resolve":    "attestation_signing_keys:get",
-	"POST /api/v1/peer-attestation/challenge":         "peer_attestation:challenge",
-	"POST /api/v1/peer-attestation/evidence":          "peer_attestation:submit",
+	"PUT /api/v1/attestation/signing-keys":              "attestation_signing_keys:bind",
+	"GET /api/v1/attestation/signing-keys":              "attestation_signing_keys:list",
+	"GET /api/v1/attestation/signing-keys/binding":      "attestation_signing_keys:get",
+	"DELETE /api/v1/attestation/signing-keys/binding":   "attestation_signing_keys:bind",
+	"GET /api/v1/attestation/signing-keys/resolve":      "attestation_signing_keys:get",
+	"PUT /api/v1/attestation/endorsements":              "attestation_endorsements:create",
+	"GET /api/v1/attestation/endorsements":              "attestation_endorsements:list",
+	"DELETE /api/v1/attestation/endorsements":           "attestation_endorsements:delete",
+	"PUT /api/v1/attestation/reference-values":          "attestation_reference_values:create",
+	"GET /api/v1/attestation/reference-values":          "attestation_reference_values:list",
+	"GET /api/v1/attestation/reference-values/entry":    "attestation_reference_values:get",
+	"DELETE /api/v1/attestation/reference-values/entry": "attestation_reference_values:delete",
+	"POST /api/v1/attestation/appraise":                 "attestation_verifier:verify",
+	"POST /api/v1/peer-attestation/challenge":           "peer_attestation:challenge",
+	"POST /api/v1/peer-attestation/evidence":            "peer_attestation:submit",
 }
 
 // TestRESTPermissions_MatchWireContract pins the resource:action pair of
