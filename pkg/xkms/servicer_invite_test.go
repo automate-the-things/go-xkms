@@ -1063,6 +1063,22 @@ type claimHookStore struct {
 	onClaim func()
 }
 
+// pivClaimHookStore is claimHookStore that keeps the wrapped store's PIV
+// fence adoption, so a PIV activation can adopt a committed fence.
+type pivClaimHookStore struct {
+	claimHookStore
+}
+
+func (s pivClaimHookStore) ClaimPIVFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
+	piv, ok := s.CredentialStore.(interface {
+		ClaimPIVFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error)
+	})
+	if !ok {
+		return nil, errors.New("wrapped credential store has no PIV fence adoption")
+	}
+	return piv.ClaimPIVFirstCredential(ctx, userID)
+}
+
 func (s claimHookStore) ClaimFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error) {
 	s.onClaim()
 	return s.CredentialStore.ClaimFirstCredential(ctx, userID)
@@ -1119,6 +1135,84 @@ func TestActivateInvitePIV_AmbiguousActivationKeepsFenceFromWebAuthnFinish(t *te
 	require.NoError(t, err)
 	assert.Empty(t, creds, "no passkey may be stored")
 	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1, "only the certificate is bound")
+}
+
+// TestActivateInvitePIV_LosingAdopterKeepsWinnersFence pins that a PIV
+// activation which adopted the same committed fence as a concurrent winner,
+// and then lost the conditional activation to it, does not release the
+// winner's fence: a WebAuthn finish in flight must not enrol a passkey
+// beside the bound certificate.
+func TestActivateInvitePIV_LosingAdopterKeepsWinnersFence(t *testing.T) {
+	f := newInviteFixture(t)
+	token := f.mintInvite(t)
+
+	ca1, leaf1, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	ca2, leaf2, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: append(pemEncodeCert(ca1), pemEncodeCert(ca2)...)})
+
+	// The winner commits its fence and reaches its activation; the loser
+	// then adopts that fence, the winner's activation commits, and the
+	// loser's activation is refused as no longer pending.
+	type activation struct {
+		userID       uint64
+		thumbprint   string
+		notAfterUnix int64
+	}
+	var winner activation
+	var winnerUser *qrdbtransport.User
+	var winnerActErr, loserErr error
+	activate := f.users.activateWithCertBinding
+	calls := 0
+	f.users.activateWithCertBinding = func(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+		calls++
+		switch calls {
+		case 1:
+			winner = activation{userID, thumbprint, notAfterUnix}
+			_, loserErr = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leaf2))
+			return winnerUser, winnerActErr
+		case 2:
+			winnerUser, winnerActErr = activate(ctx, winner.userID, winner.thumbprint, winner.notAfterUnix)
+		}
+		return activate(ctx, userID, thumbprint, notAfterUnix)
+	}
+
+	stores := webauthntest.NewStoresFor(t, f.users)
+	hooked := false
+	var winnerErr error
+	cfg := &webauthn.Config{RPID: "example.com", RPDisplayName: "xkms test", RPOrigins: []string{"https://example.com"}}
+	waSvc, err := webauthn.NewService(webauthn.ServiceParams{
+		Config:       cfg,
+		UserStore:    stores.Users,
+		SessionStore: webauthn.NewMemorySessionStore(),
+		CredentialStore: pivClaimHookStore{claimHookStore{CredentialStore: stores.Credentials, onClaim: func() {
+			if hooked {
+				return
+			}
+			hooked = true
+			_, winnerErr = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leaf1))
+		}}},
+	})
+	require.NoError(t, err)
+	f.svc.SetWebAuthn(waSvc)
+
+	begin, err := f.beginRegistration(inviteFixtureTenant, token)
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+	_, finishErr := f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+
+	require.True(t, hooked, "the PIV activations must run between the finish's pending check and its claim")
+	require.Equal(t, 2, calls, "both PIV activations must reach the conditional activation")
+	require.NoError(t, winnerErr, "the winning PIV activation must succeed")
+	require.ErrorIs(t, loserErr, ErrInviteUnusable, "the losing PIV activation must be refused")
+	require.Error(t, finishErr, "the WebAuthn finish must not enrol beside the bound certificate")
+	creds, err := stores.Credentials.GetByUserID(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	require.NoError(t, err)
+	assert.Empty(t, creds, "no passkey may be stored")
+	assert.Len(t, f.certBindings(inviteFixtureQRDBUserID), 1, "only the winner's certificate is bound")
+	_, err = stores.Credentials.ClaimFirstCredential(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
+	assert.ErrorIs(t, err, webauthn.ErrFirstCredentialClaimed, "the winner's first-credential fence must still be held")
 }
 
 // A PIV activation that crashed after committing its claim, before its
