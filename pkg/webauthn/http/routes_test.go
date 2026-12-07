@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/stretchr/testify/assert"
@@ -85,53 +86,104 @@ func TestMountChi(t *testing.T) {
 	}
 }
 
-// mockMuxRouter implements MuxRouter for testing
-type mockMuxRouter struct {
-	routes map[string]mockMuxRoute
+// TestMountMux mounts the ceremony routes on a real gorilla/mux router: the
+// mount helper must accept *mux.Router itself, register each ceremony path
+// for POST only, and dispatch to the handler.
+// recordingMuxRouter is a router adapter that satisfies MuxRouter, as a
+// caller wrapping its own router does.
+type recordingMuxRouter struct {
+	routes []*recordingMuxRoute
 }
 
-func newMockMuxRouter() *mockMuxRouter {
-	return &mockMuxRouter{routes: make(map[string]mockMuxRoute)}
-}
-
-func (m *mockMuxRouter) HandleFunc(path string, f func(http.ResponseWriter, *http.Request)) MuxRoute {
-	route := mockMuxRoute{path: path, handler: f}
-	m.routes[path] = route
-	return &route
-}
-
-type mockMuxRoute struct {
+type recordingMuxRoute struct {
 	path    string
 	methods []string
-	handler func(http.ResponseWriter, *http.Request)
 }
 
-func (m *mockMuxRoute) Methods(methods ...string) MuxRoute {
-	m.methods = methods
-	return m
+func (r *recordingMuxRouter) HandleFunc(path string, _ func(http.ResponseWriter, *http.Request)) MuxRoute {
+	route := &recordingMuxRoute{path: path}
+	r.routes = append(r.routes, route)
+	return route
 }
 
-func TestMountMux(t *testing.T) {
+func (r *recordingMuxRoute) Methods(methods ...string) MuxRoute {
+	r.methods = append(r.methods, methods...)
+	return r
+}
+
+// MountMux keeps accepting a MuxRouter adapter and registers exactly the
+// four public ceremony routes.
+func TestMountMux_Adapter(t *testing.T) {
+	h := NewHandler(newTestService(t))
+	var router MuxRouter = &recordingMuxRouter{}
+	MountMux(router, h)
+
+	got := router.(*recordingMuxRouter).routes
+	want := h.Routes()
+	require.Len(t, got, len(want))
+	for i, route := range want {
+		assert.Equal(t, route.Path, got[i].path)
+		assert.Equal(t, []string{route.Method}, got[i].methods)
+	}
+}
+
+func TestMountGorillaMux(t *testing.T) {
 	svc := newTestService(t)
 	h := NewHandler(svc)
 
-	r := newMockMuxRouter()
-	MountMux(r, h)
+	r := mux.NewRouter()
+	MountGorillaMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), h)
 
-	// Verify all routes are registered
 	expectedRoutes := []string{
-		"/registration/begin",
-		"/registration/finish",
-		"/login/begin",
-		"/login/finish",
+		"/api/v1/webauthn/registration/begin",
+		"/api/v1/webauthn/registration/finish",
+		"/api/v1/webauthn/login/begin",
+		"/api/v1/webauthn/login/finish",
+	}
+	for _, path := range expectedRoutes {
+		var match mux.RouteMatch
+		post := httptest.NewRequest(http.MethodPost, path, nil)
+		assert.True(t, r.Match(post, &match), "POST %s should match", path)
+		assert.NoError(t, match.MatchErr, "POST %s", path)
+
+		get := httptest.NewRequest(http.MethodGet, path, nil)
+		match = mux.RouteMatch{}
+		matched := r.Match(get, &match)
+		assert.False(t, matched && match.MatchErr == nil, "GET %s should not dispatch", path)
 	}
 
-	assert.Len(t, r.routes, len(expectedRoutes))
+	// The mounted set is exactly the four public ceremony routes: walk
+	// every route the router holds, not just the ones expected.
+	var registered []string
+	require.NoError(t, r.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		path, err := route.GetPathTemplate()
+		if err != nil {
+			return err
+		}
+		methods, err := route.GetMethods()
+		if err != nil {
+			// The PathPrefix subrouter route carries no methods.
+			return nil
+		}
+		registered = append(registered, strings.Join(methods, ",")+" "+path)
+		return nil
+	}))
+	want := make([]string, 0, len(expectedRoutes))
 	for _, path := range expectedRoutes {
-		route, ok := r.routes[path]
-		assert.True(t, ok, "route %s should be registered", path)
-		assert.NotNil(t, route.handler, "route %s should have handler", path)
+		want = append(want, http.MethodPost+" "+path)
 	}
+	assert.ElementsMatch(t, want, registered)
+
+	// The authenticated-only add-credential route is not mounted.
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/credentials/begin", strings.NewReader("{}")))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// A POST reaches the handler: an empty body is a client error, not 404/405.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/registration/begin", strings.NewReader("{}")))
+	assert.NotEqual(t, http.StatusNotFound, rec.Code)
+	assert.NotEqual(t, http.StatusMethodNotAllowed, rec.Code)
 }
 
 func TestMountStdlib(t *testing.T) {
