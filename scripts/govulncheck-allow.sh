@@ -15,25 +15,61 @@
 # Blank lines and lines starting with # are ignored. An entry holds through
 # its expiry day.
 #
-# Usage: scripts/govulncheck-allow.sh [govulncheck flags] [packages]
+# Usage: scripts/govulncheck-allow.sh [--allow-file PATH] [--today YYYY-MM-DD]
+#                                     [govulncheck flags] [packages]
 #   (default packages: ./...)
+# --allow-file and --today exist for the script's own tests only: make vuln
+# passes neither, so the gate reads the checked-in allowlist and the current
+# UTC date. No environment variable can replace either.
 # Environment:
 #   GOVULNCHECK_BIN        govulncheck binary (default: govulncheck on PATH,
 #                          else $HOME/go/bin/govulncheck)
-#   GOVULNCHECK_ALLOW_FILE allowlist path (default: <repo>/.govulncheck-allow)
-#   GOVULNCHECK_TODAY      today's date YYYY-MM-DD (default: UTC today; tests)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-allow_file="${GOVULNCHECK_ALLOW_FILE:-$root/.govulncheck-allow}"
-today="${GOVULNCHECK_TODAY:-$(date -u +%F)}"
+allow_file="$root/.govulncheck-allow"
+today="$(date -u +%F)"
 bin="${GOVULNCHECK_BIN:-$(command -v govulncheck 2>/dev/null || echo "$HOME/go/bin/govulncheck")}"
 
 die() { echo "govulncheck-allow: $*" >&2; exit 1; }
 
+# is_date YYYY-MM-DD: true only for a real calendar date.
+is_date() {
+	[[ "$1" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+	local y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]})) days
+	((m >= 1 && m <= 12)) || return 1
+	case $m in
+	2) if ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))); then days=29; else days=28; fi ;;
+	4 | 6 | 9 | 11) days=30 ;;
+	*) days=31 ;;
+	esac
+	((d >= 1 && d <= days))
+}
+
+# is_issue_url URL: an https URL with a dotted host and a nonempty path.
+is_issue_url() {
+	[[ "$1" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}(:[0-9]+)?/[^[:space:]/][^[:space:]]*$ ]]
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--allow-file)
+		[ "$#" -ge 2 ] || die "--allow-file needs a path"
+		allow_file="$2"
+		shift 2
+		;;
+	--today)
+		[ "$#" -ge 2 ] || die "--today needs a date"
+		today="$2"
+		shift 2
+		;;
+	*) break ;;
+	esac
+done
+
 command -v jq >/dev/null 2>&1 || die "jq is required to read govulncheck JSON"
 [ -x "$bin" ] || command -v "$bin" >/dev/null 2>&1 || die "govulncheck not found ($bin)"
-[[ "$today" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "GOVULNCHECK_TODAY '$today' is not YYYY-MM-DD"
+is_date "$today" || die "today '$today' is not a calendar date (YYYY-MM-DD)"
 [ -f "$allow_file" ] || die "allowlist $allow_file not found"
 
 # Read the allowlist.
@@ -46,8 +82,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 	read -r id date url extra <<<"$line"
 	if [ -z "${url:-}" ] || [ -n "${extra:-}" ] ||
 		! [[ "$id" =~ ^[A-Z]+-[0-9]{4}-[0-9]+$ ]] ||
-		! [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
-		! [[ "$url" =~ ^https:// ]]; then
+		! is_date "$date" || ! is_issue_url "$url"; then
 		die "$allow_file:$lineno: malformed entry (want '<OSV id> <YYYY-MM-DD> <issue URL>'): $line"
 	fi
 	[ -z "${expiry[$id]:-}" ] || die "$allow_file:$lineno: duplicate entry $id"
