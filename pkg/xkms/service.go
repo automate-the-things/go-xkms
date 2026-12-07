@@ -268,6 +268,17 @@ type ServiceConfig struct {
 	// until a sink is set with SetKeyUseAuditLogger.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
 
+	// KeyVersions is the key-version store, installed in the same
+	// construction as the backends so no key use runs before it is in
+	// place. When nil, it can be set later with SetKeyVersionStore.
+	KeyVersions *keyversion.Store
+
+	// KeyPolicies is the key-policy store, installed in the same
+	// construction as the backends so no key use runs before its policy
+	// (a revocation included) is enforced. When nil, it can be set later
+	// with SetKeyPolicyStore.
+	KeyPolicies *keypolicy.Store
+
 	// LocalService marks a service only in-process callers reach (an
 	// embedded host): a key use whose context binds no identity is audited
 	// under auth.LocalServiceSubject. It names the audit actor only; it
@@ -723,6 +734,12 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	}
 	if config.KeyUseAudit != nil {
 		svc.keyUseAudit.store(config.KeyUseAudit)
+	}
+	if config.KeyVersions != nil {
+		svc.keyVersions.store(config.KeyVersions)
+	}
+	if config.KeyPolicies != nil {
+		svc.keyPolicies.store(config.KeyPolicies)
 	}
 	return svc, nil
 }
