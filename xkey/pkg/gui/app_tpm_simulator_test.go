@@ -134,7 +134,7 @@ func TestApp_StartupReturningUser_AuditFailureAfterAutoUnsealStaysLocked(t *test
 
 	assert.True(t, app.appLockService.IsLocked(), "a failed audit start must leave the app locked")
 	assert.False(t, app.barrierService.IsUnsealed(), "a failed audit start must seal the barrier again")
-	assert.Error(t, app.barrierService.ChangePassword("new-password"), "a sealed barrier must refuse ChangePassword")
+	assert.Error(t, app.barrierService.ChangePassword("", "new-password"), "a sealed barrier must refuse ChangePassword")
 	assert.NotContains(t, window.Events(), string(events.EventBarrierUnlocked))
 
 	// A manual unlock (the barrier unseal AppLockService.Unlock makes)
