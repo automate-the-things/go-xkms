@@ -81,3 +81,33 @@ func TestClaimExpiredIsTakenOver(t *testing.T) {
 	}
 	releaseB()
 }
+
+func TestClaimAfterManyExpiredHolders(t *testing.T) {
+	store, err := NewStore(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	at := time.Now()
+
+	// Each holder stops without releasing; the next takes its claim over.
+	for holder := 0; holder < 17; holder++ {
+		if _, err := store.Claim(ctx, "", "software", "k1", at); err != nil {
+			t.Fatalf("holder %d: %v", holder, err)
+		}
+		at = at.Add(ClaimTTL + time.Second)
+	}
+	release, err := store.Claim(ctx, "", "software", "k1", at)
+	if err != nil {
+		t.Fatalf("claim after 17 stopped holders: %v", err)
+	}
+	if _, err := store.Claim(ctx, "", "software", "k1", at); !errors.Is(err, ErrDeletionInProgress) {
+		t.Fatalf("the claim taken over is held: err = %v", err)
+	}
+	release()
+	release, err = store.Claim(ctx, "", "software", "k1", at)
+	if err != nil {
+		t.Fatalf("claim after release: %v", err)
+	}
+	release()
+}
