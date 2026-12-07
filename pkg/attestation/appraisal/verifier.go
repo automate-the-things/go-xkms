@@ -245,8 +245,9 @@ type Appraiser struct {
 	now         func() time.Time
 	signingKeys SigningKeySource
 	// platformRoots is the platform trust-root store; an ak-root it holds
-	// in quarantine anchors no attestation key. Nil consults no store.
-	platformRoots truststore.PurposeLister
+	// in quarantine or has removed anchors no attestation key. Nil
+	// consults no store.
+	platformRoots truststore.PlatformRootLister
 }
 
 // Option configures an Appraiser.
@@ -254,10 +255,10 @@ type Option func(*Appraiser)
 
 // WithPlatformRoots makes the platform trust-root store authoritative over
 // the tenant's ak-root endorsements: an endorsed root the store holds in
-// quarantine (the synced purpose) anchors no attestation key, and a store
-// error fails the appraisal. A root removed from the store is a tombstone
-// the store no longer lists, so only quarantine withdraws an endorsement.
-func WithPlatformRoots(roots truststore.PurposeLister) Option {
+// quarantine (the synced purpose) or has removed (a tombstone that keeps its
+// fingerprint) anchors no attestation key, and a store error fails the
+// appraisal.
+func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
 	}
@@ -618,7 +619,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), nil
 	}
-	withdrawn, err := a.quarantinedPlatformRoots()
+	withdrawn, err := a.withdrawnPlatformRoots()
 	if err != nil {
 		return nil, AppraisalCheck{}, err
 	}
@@ -631,7 +632,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		if err != nil {
 			continue
 		}
-		if _, quarantined := withdrawn[truststore.Fingerprint(cert)]; quarantined {
+		if _, isWithdrawn := withdrawn[truststore.Fingerprint(cert)]; isWithdrawn {
 			skipped++
 			continue
 		}
@@ -639,7 +640,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 		anchored++
 	}
 	if anchored == 0 && skipped > 0 {
-		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine"), nil
+		return nil, absentCheck(AppraisalCheckAKCertificate, "every ak-root endorsement is withdrawn: the platform trust-root store holds it in quarantine or has removed it"), nil
 	}
 	leaf, extra, err := evidence.ParseCertificatesPEM(chainPEM)
 	if err != nil {
@@ -652,10 +653,11 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, nil
 }
 
-// quarantinedPlatformRoots returns the fingerprints the platform trust-root
-// store holds in quarantine, read afresh on each appraisal so a withdrawal
-// takes effect at once. With no store configured it returns none.
-func (a *Appraiser) quarantinedPlatformRoots() (map[string]struct{}, error) {
+// withdrawnPlatformRoots returns the fingerprints the platform trust-root
+// store holds in quarantine or has removed, read afresh on each appraisal
+// so a withdrawal takes effect at once. With no store configured it
+// returns none.
+func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, error) {
 	if a.platformRoots == nil {
 		return nil, nil
 	}
@@ -663,9 +665,16 @@ func (a *Appraiser) quarantinedPlatformRoots() (map[string]struct{}, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 	}
-	withdrawn := make(map[string]struct{}, len(certs))
+	removed, err := a.platformRoots.RemovedFingerprints()
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+	}
+	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
 	for _, cert := range certs {
 		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
+	}
+	for _, fingerprint := range removed {
+		withdrawn[fingerprint] = struct{}{}
 	}
 	return withdrawn, nil
 }

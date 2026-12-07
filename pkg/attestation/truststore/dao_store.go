@@ -435,6 +435,28 @@ func (s *DAOStore) CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certifica
 	return s.GetByPurpose(context.Background(), purpose)
 }
 
+// RemovedFingerprints returns the fingerprints of the roots removed from
+// the store: Delete keeps each as a tombstone, so a reader that holds the
+// root from another source (a tenant endorsement) can see it is withdrawn.
+func (s *DAOStore) RemovedFingerprints() ([]string, error) {
+	if s.closed.Load() {
+		return nil, ErrStoreClosed
+	}
+	var removed []string
+	err := s.dao.ForEachPage(context.Background(), qrdbsdk.PageQuery{Page: 1, PageSize: 1000}, func(result qrdbsdk.PageResult[*TrustCertEntity]) error {
+		for _, entity := range result.Entities {
+			if isTombstone(entity) {
+				removed = append(removed, entity.Fingerprint)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
 // List returns all trusted certificates sorted by subject name.
 func (s *DAOStore) List(ctx context.Context) ([]*x509.Certificate, []*CertMetadata, error) {
 	if s.closed.Load() {

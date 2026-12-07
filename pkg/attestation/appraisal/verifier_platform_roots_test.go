@@ -25,14 +25,15 @@ import (
 
 // platformRoots is a PurposeLister holding certificates by purpose.
 type platformRoots struct {
-	byPurpose map[truststore.CertPurpose][]*x509.Certificate
-	removed   []string
-	err       error
+	byPurpose  map[truststore.CertPurpose][]*x509.Certificate
+	removed    []string
+	err        error
+	removedErr error
 }
 
 func (p *platformRoots) RemovedFingerprints() ([]string, error) {
-	if p.err != nil {
-		return nil, p.err
+	if p.removedErr != nil {
+		return nil, p.removedErr
 	}
 	return p.removed, nil
 }
@@ -46,7 +47,7 @@ func (p *platformRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([
 
 // withPlatformRoots rebuilds the world's appraiser over the same tenant
 // state, consulting roots as the platform trust-root store.
-func (w *verifierWorld) withPlatformRoots(t *testing.T, roots truststore.PurposeLister) {
+func (w *verifierWorld) withPlatformRoots(t *testing.T, roots truststore.PlatformRootLister) {
 	t.Helper()
 	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(w.kv)})
 	if err != nil {
@@ -92,18 +93,25 @@ func TestVerifier_PlatformRootsWithoutQuarantineKeepTenantEndorsement(t *testing
 }
 
 func TestVerifier_PlatformRootsErrorFailsAppraisal(t *testing.T) {
-	w := newVerifierWorld(t)
-	w.endorse(t)
-	w.withPlatformRoots(t, &platformRoots{err: errors.New("store down")})
-	quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, []byte("n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
-		AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
-		Nonce: []byte("n"), PCRs: w.pcrs, ReferenceValues: "golden",
-	})
-	if err == nil {
-		t.Fatalf("a failing platform store was ignored: %+v", result)
+	for name, roots := range map[string]*platformRoots{
+		"purpose list": {err: errors.New("store down")},
+		"removed list": {removedErr: errors.New("store down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newVerifierWorld(t)
+			w.endorse(t)
+			w.withPlatformRoots(t, roots)
+			quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, []byte("n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+				AKCertificatePEM: w.ak.CertificatePEM(), Quote: quote.Attest, Signature: quote.Signature,
+				Nonce: []byte("n"), PCRs: w.pcrs, ReferenceValues: "golden",
+			})
+			if err == nil {
+				t.Fatalf("a failing platform store was ignored: %+v", result)
+			}
+		})
 	}
 }

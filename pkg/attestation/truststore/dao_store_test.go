@@ -512,6 +512,29 @@ func TestDAOStore_Delete_Closed(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreClosed)
 }
 
+func TestDAOStore_RemovedFingerprints(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+
+	kept := generateTestCert(t, "Kept CA")
+	removed := generateTestCert(t, "Removed CA")
+	require.NoError(t, store.Add(ctx, kept, purposeOpts(PurposeGeneral)))
+	require.NoError(t, store.Add(ctx, removed, purposeOpts(PurposeGeneral)))
+
+	got, err := store.RemovedFingerprints()
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	require.NoError(t, store.Delete(ctx, Fingerprint(removed)))
+	got, err = store.RemovedFingerprints()
+	require.NoError(t, err)
+	require.Equal(t, []string{Fingerprint(removed)}, got)
+
+	require.NoError(t, store.Close())
+	_, err = store.RemovedFingerprints()
+	require.ErrorIs(t, err, ErrStoreClosed)
+}
+
 func TestDAOStore_Page(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()

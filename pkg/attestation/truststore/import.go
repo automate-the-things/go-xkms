@@ -112,6 +112,14 @@ type PurposeLister interface {
 	CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error)
 }
 
+// PlatformRootLister is the platform trust-root store as an appraiser reads
+// it: the roots by purpose and the fingerprints of the roots removed from
+// it, which a removal keeps as tombstones.
+type PlatformRootLister interface {
+	PurposeLister
+	RemovedFingerprints() ([]string, error)
+}
+
 // tlsAnchorPurposes are the purposes whose certificates may anchor a TLS
 // server chain: the CAs an operator added for a deployment.
 //
