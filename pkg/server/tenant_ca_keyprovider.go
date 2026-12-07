@@ -25,6 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -1915,7 +1916,7 @@ func tenantLoginCADeleting(ctx context.Context, claims storage.Backend, tenantID
 // deleteTenantLoginCAKey deletes the tenant's login CA key and saves the
 // retired marker, recording the deletion first so a crash or error between
 // the backend delete and the marker is resumable. A resumed deletion whose
-// key the backend reports already destroyed (backend.ErrKeyDestroyed) is
+// key the backend reports already destroyed (backenderr.ErrKeyDestroyed) is
 // finished, not failed; any other delete error is returned as is.
 func deleteTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xkms.Backend, tenantID string, attrs *types.KeyAttributes) error {
 	resumed, err := tenantLoginCADeleting(ctx, claims, tenantID, attrs.CN)
@@ -1927,7 +1928,7 @@ func deleteTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xk
 			return fmt.Errorf("tenant login CA key factory: record deletion of tenant %q: %w", tenantID, err)
 		}
 	}
-	if err := base.DeleteKey(ctx, attrs); err != nil && (!resumed || !errors.Is(err, backend.ErrKeyDestroyed)) {
+	if err := base.DeleteKey(ctx, attrs); err != nil && (!resumed || !errors.Is(err, backenderr.ErrKeyDestroyed)) {
 		return err
 	}
 	if err := retireListedTenantLoginCAKey(ctx, claims, base, tenantID); err != nil {

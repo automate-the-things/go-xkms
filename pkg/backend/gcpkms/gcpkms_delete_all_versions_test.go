@@ -24,6 +24,7 @@ import (
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 )
 
@@ -67,7 +68,7 @@ func rotatedKeyFake() *MockKMSClient {
 // isKeyMissing reports whether err says the logical key can no longer be
 // resolved to a usable version.
 func isKeyMissing(err error) bool {
-	return errors.Is(err, backend.ErrKeyDestroyed) ||
+	return errors.Is(err, backenderr.ErrKeyDestroyed) ||
 		errors.Is(err, backend.ErrKeyNotFound) ||
 		errors.Is(err, ErrNoUsableVersion)
 }

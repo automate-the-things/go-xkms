@@ -110,7 +110,7 @@ func TestBackend_PausedDeleteOnAnotherNodeKeepsReplacement(t *testing.T) {
 
 // TestBackend_ExpiredLeaseHolderKeepsReplacement pauses node A's Delete past
 // its lease's expiry; node B takes the expired lease, deletes the CN and
-// creates a replacement. A must then refuse with ErrLifecycleLeaseLost and
+// creates a replacement. A must then refuse with errLifecycleLeaseLost and
 // leave the replacement's alias and metadata in place.
 func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
 	ctx := context.Background()
@@ -150,15 +150,15 @@ func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
 		t.Fatalf("node B replacement CreateKey: %v", err)
 	}
 	close(resume)
-	if err := <-firstDone; !errors.Is(err, ErrLifecycleLeaseLost) {
-		t.Fatalf("expired holder's DeleteKey = %v, want ErrLifecycleLeaseLost", err)
+	if err := <-firstDone; !errors.Is(err, errLifecycleLeaseLost) {
+		t.Fatalf("expired holder's DeleteKey = %v, want errLifecycleLeaseLost", err)
 	}
 	assertReplacementKept(t, fake, keys, b, attrs, newID)
 }
 
 // TestBackend_LiveLeaseOnAnotherNodeBlocksDelete holds a live lease for the
 // CN as another node would; Delete waits for it, then fails with
-// ErrLifecycleBusy without scheduling the key's deletion.
+// errLifecycleBusy without scheduling the key's deletion.
 func TestBackend_LiveLeaseOnAnotherNodeBlocksDelete(t *testing.T) {
 	ctx := context.Background()
 	fake := newAliasKMS(t)
@@ -177,8 +177,8 @@ func TestBackend_LiveLeaseOnAnotherNodeBlocksDelete(t *testing.T) {
 	if err := keys.Put(ctx, lifecycleLeasePrefix+attrs.CN, live); err != nil {
 		t.Fatalf("Put lease: %v", err)
 	}
-	if err := b.DeleteKey(ctx, attrs); !errors.Is(err, ErrLifecycleBusy) {
-		t.Fatalf("DeleteKey = %v, want ErrLifecycleBusy", err)
+	if err := b.DeleteKey(ctx, attrs); !errors.Is(err, errLifecycleBusy) {
+		t.Fatalf("DeleteKey = %v, want errLifecycleBusy", err)
 	}
 	fake.mu.Lock()
 	pending := fake.pending[keyID]

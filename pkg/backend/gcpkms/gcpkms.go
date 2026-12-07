@@ -37,6 +37,7 @@ import (
 
 	kms "cloud.google.com/go/kms/apiv1"
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -398,7 +399,7 @@ func (b *Backend) destroyRemainingVersions(ctx context.Context, keyID, destroyed
 // Cloud KMS retains the CryptoKey resource after its versions are
 // destroyed, so a repeated delete finds the name but no version to destroy.
 // Only when every listed version is confirmed destroyed or scheduled for
-// destruction is backend.ErrKeyDestroyed returned; a key holding a disabled
+// destruction is backenderr.ErrKeyDestroyed returned; a key holding a disabled
 // (restorable) version, or a failed listing, keeps the original error.
 func (b *Backend) destroyedKeyError(ctx context.Context, keyID string, cause error) error {
 	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{
@@ -414,7 +415,7 @@ func (b *Backend) destroyedKeyError(ctx context.Context, keyID string, cause err
 			return cause
 		}
 	}
-	return &errs.Detail{Err: backend.ErrKeyDestroyed, Detail: keyID}
+	return &errs.Detail{Err: backenderr.ErrKeyDestroyed, Detail: keyID}
 }
 
 // Close releases resources held by the backend.

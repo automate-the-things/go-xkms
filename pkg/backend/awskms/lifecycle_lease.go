@@ -35,13 +35,13 @@ var (
 	lifecycleLeasePoll        = 20 * time.Millisecond
 )
 
-// ErrLifecycleBusy is returned when another node holds a CN's lifecycle
+// errLifecycleBusy is returned when another node holds a CN's lifecycle
 // lease for longer than the backend waits for it.
-var ErrLifecycleBusy = errors.New("awskms: key lifecycle is held by another node")
+var errLifecycleBusy = errors.New("awskms: key lifecycle is held by another node")
 
-// ErrLifecycleLeaseLost is returned when a lifecycle lease expired and was
+// errLifecycleLeaseLost is returned when a lifecycle lease expired and was
 // taken over before the holder's next alias or metadata change.
-var ErrLifecycleLeaseLost = errors.New("awskms: key lifecycle lease lost")
+var errLifecycleLeaseLost = errors.New("awskms: key lifecycle lease lost")
 
 type lifecycleLeaseRecord struct {
 	Holder  string `json:"holder"`
@@ -158,7 +158,7 @@ func (b *Backend) lockLifecycle(ctx context.Context, cn string) (*lifecycleLease
 		}
 		if time.Now().After(deadline) {
 			l.local()
-			return nil, fmt.Errorf("%w: %q", ErrLifecycleBusy, cn)
+			return nil, fmt.Errorf("%w: %q", errLifecycleBusy, cn)
 		}
 		select {
 		case <-ctx.Done():
@@ -169,7 +169,7 @@ func (b *Backend) lockLifecycle(ctx context.Context, cn string) (*lifecycleLease
 	}
 }
 
-// check reports ErrLifecycleLeaseLost unless the shared lease still holds
+// check reports errLifecycleLeaseLost unless the shared lease still holds
 // the value this holder wrote and has not expired.
 func (l *lifecycleLease) check(ctx context.Context) error {
 	if l.store == nil {
@@ -177,14 +177,14 @@ func (l *lifecycleLease) check(ctx context.Context) error {
 	}
 	held, err := l.store.Get(ctx, l.key)
 	if errors.Is(err, storage.ErrNotFound) || (err == nil && !bytes.Equal(held, l.value)) {
-		return ErrLifecycleLeaseLost
+		return errLifecycleLeaseLost
 	}
 	if err != nil {
 		return fmt.Errorf("awskms: lifecycle lease: %w", err)
 	}
 	var rec lifecycleLeaseRecord
 	if json.Unmarshal(held, &rec) != nil || time.Now().UnixNano() > rec.Expires {
-		return ErrLifecycleLeaseLost
+		return errLifecycleLeaseLost
 	}
 	return nil
 }
@@ -195,7 +195,7 @@ func (l *lifecycleLease) check(ctx context.Context) error {
 // another node reclaim the lease and replace the key, and the stalled call
 // would then act on the replacement. The lease is renewed before fn starts
 // and every third of the TTL while it runs; when a renewal fails, fn's
-// context is cancelled and hold reports ErrLifecycleLeaseLost (or the
+// context is cancelled and hold reports errLifecycleLeaseLost (or the
 // storage error) even if fn returned nil.
 func (l *lifecycleLease) hold(ctx context.Context, fn func(context.Context) error) error {
 	if l.store == nil {
@@ -247,7 +247,7 @@ func (l *lifecycleLease) hold(ctx context.Context, fn func(context.Context) erro
 func (l *lifecycleLease) renew(ctx context.Context, swapper storage.CompareAndSwapper) error {
 	var rec lifecycleLeaseRecord
 	if json.Unmarshal(l.value, &rec) != nil || time.Now().UnixNano() > rec.Expires {
-		return ErrLifecycleLeaseLost
+		return errLifecycleLeaseLost
 	}
 	value, err := json.Marshal(lifecycleLeaseRecord{Holder: rec.Holder, Expires: time.Now().Add(l.ttl).UnixNano()})
 	if err != nil {
@@ -258,7 +258,7 @@ func (l *lifecycleLease) renew(ctx context.Context, swapper storage.CompareAndSw
 		return fmt.Errorf("awskms: lifecycle lease: %w", err)
 	}
 	if !swapped {
-		return ErrLifecycleLeaseLost
+		return errLifecycleLeaseLost
 	}
 	l.value = value
 	return nil

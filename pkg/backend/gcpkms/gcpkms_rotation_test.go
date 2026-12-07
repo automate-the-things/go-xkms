@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -192,7 +193,7 @@ func TestBackend_RotateKey_AsymmetricNoPrimaryUpdate(t *testing.T) {
 }
 
 // TestBackend_Delete_RetainedKeyClassification proves a repeated delete of a
-// retained asymmetric CryptoKey reports backend.ErrKeyDestroyed only when
+// retained asymmetric CryptoKey reports backenderr.ErrKeyDestroyed only when
 // every version is confirmed destroyed or scheduled for destruction; a
 // disabled (restorable) version keeps ErrNoUsableVersion.
 func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
@@ -201,7 +202,7 @@ func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
 		states []kmspb.CryptoKeyVersion_CryptoKeyVersionState
 		want   error
 	}{
-		{name: "all destroyed", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED}, want: backend.ErrKeyDestroyed},
+		{name: "all destroyed", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED}, want: backenderr.ErrKeyDestroyed},
 		{name: "disabled version", states: []kmspb.CryptoKeyVersion_CryptoKeyVersionState{kmspb.CryptoKeyVersion_DESTROY_SCHEDULED, kmspb.CryptoKeyVersion_DISABLED}, want: ErrNoUsableVersion},
 	}
 	for _, tc := range cases {
