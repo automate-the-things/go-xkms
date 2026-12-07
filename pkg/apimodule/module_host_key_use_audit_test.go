@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -106,4 +107,42 @@ func TestModule_HostStores_KeyUseAuditFailureReachesCaller(t *testing.T) {
 	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
 	require.Error(t, err, "a sink failure reaches the caller")
 	require.Nil(t, resp, "no signature without an audit record")
+}
+
+// TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable pins that a
+// host datastore that fails to open leaves key use unavailable: no key-use
+// sink is live while the key-policy store it gates on is missing, so a use is
+// refused instead of admitted unchecked.
+func TestModule_HostStores_PolicyStoreFailureKeepsKeyUseUnavailable(t *testing.T) {
+	sink := qrdbsdk.NewAuditRingBuffer(64)
+	node, err := testutil.NewFirstBootNode(t, qrdbserver.WithAuditLogger(sink))
+	require.NoError(t, err)
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc },
+		WithQRDBClient(node.Client))
+	require.NoError(t, err)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa", TenantID: "acme",
+	})
+	require.NoError(t, err)
+
+	open := hostStorageOpen
+	hostStorageOpen = func(*Module, *qrdbsdk.Client, []string) (compose.StorageFactory, *qrdbsdk.DAOFactory, error) {
+		return nil, nil, errors.New("datastore down")
+	}
+	t.Cleanup(func() { hostStorageOpen = open })
+
+	st := m.hostStores(svc)
+	require.Nil(t, st.KeyPolicies)
+	require.Nil(t, st.KeyUseAudit, "no key-use sink without the policy store")
+
+	resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: hostdeps.BackendName, KeyID: "signer", Data: []byte("data"), TenantID: "acme"})
+	require.ErrorIs(t, err, xkms.ErrKeyUseAuditNotConfigured, "key use stays unavailable")
+	require.Nil(t, resp)
+
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
+	require.NoError(t, err)
+	require.Empty(t, page.Events, "no use was admitted")
 }
