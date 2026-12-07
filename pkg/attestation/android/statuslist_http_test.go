@@ -349,6 +349,25 @@ func TestFreshUntil_FirstMaxAgeWins(t *testing.T) {
 	}
 }
 
+// TestFreshUntil_QuotedExtensionCannotSupplyMaxAge pins that a comma inside a
+// quoted extension value does not split the directive: text inside the
+// quotes is never read as a max-age that precedes the origin's real one.
+func TestFreshUntil_QuotedExtensionCannotSupplyMaxAge(t *testing.T) {
+	received := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	cases := map[string][]string{
+		"comma in quotes":         {`ext="a, max-age=86400", max-age=60`},
+		"escaped quote in quotes": {`ext="a\", max-age=86400", max-age=60`},
+	}
+	for name, cacheControl := range cases {
+		t.Run(name, func(t *testing.T) {
+			header := http.Header{"Cache-Control": cacheControl, "Age": {"120"}}
+			got, stale := freshUntil(header, received, received)
+			assert.True(t, stale, "the real max-age, 60, is outlived by Age 120")
+			assert.False(t, got.After(received))
+		})
+	}
+}
+
 // TestFreshUntil_NoStoreKeepsTheExpiryCheck checks that no-store and
 // no-cache only stop the list being reused: a response that has outlived
 // its max-age or Expires is still stale.
