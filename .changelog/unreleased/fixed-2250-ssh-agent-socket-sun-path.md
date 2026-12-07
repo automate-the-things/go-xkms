@@ -1,0 +1,1 @@
+- **SSH connect agent socket under a long `TMPDIR`.** `pkg/ssh/connect` failed with `bind: invalid argument` when `<TMPDIR>/xkey-ssh-<rand>/agent.sock` overflowed AF_UNIX's sun_path; the default work dir now falls back to a private `$XDG_RUNTIME_DIR` or `/tmp` when the socket would not fit. The xkey CLI tests keep their socket paths short the same way.

@@ -327,6 +327,42 @@ func TestKeySafety_SetReportAndClear(t *testing.T) {
 	assert.Empty(t, report.AllItems)
 }
 
+// TestKeySafety_ReportsOnlyTheCallersTenant: SafetyCheck and SafetyReport
+// take the policy-store partition from the caller's identity. Each tenant has
+// its own warning record; each caller sees only its own, never the system's
+// key names or usage counters.
+func TestKeySafety_ReportsOnlyTheCallersTenant(t *testing.T) {
+	svc := keyManagementService(t)
+	store := svc.keyPolicies.load()
+	require.NotNil(t, store)
+	seed := map[string]string{"": "sys-key", "acme": "acme-key", "globex": "globex-key"}
+	for tenant, keyID := range seed {
+		require.NoError(t, store.Put(t.Context(), recordTenant(tenant), &keypolicy.Record{
+			KeyID:   keyID,
+			Backend: "software",
+			Safety:  &keypolicy.Safety{MaxOperations: 100, WarningPercent: 80},
+			Usage:   keypolicy.Usage{Operations: 90},
+		}))
+	}
+
+	for tenant, keyID := range seed {
+		ctx := ctxFor(tenant)
+		want := "software/" + keyID
+
+		report, err := svc.SafetyReport(ctx, &transport.SafetyReportRequest{Format: "json"})
+		require.NoError(t, err, tenant)
+		require.Len(t, report.AllItems, 1, "tenant %q sees only its own records: %+v", tenant, report.AllItems)
+		assert.Equal(t, want, report.AllItems[0].Path, tenant)
+		assert.Equal(t, uint64(90), report.AllItems[0].OperationsUsed, tenant)
+		assert.Equal(t, int32(1), report.KeysAtWarning, tenant)
+
+		check, err := svc.SafetyCheck(ctx, &transport.SafetyCheckRequest{})
+		require.NoError(t, err, tenant)
+		require.Len(t, check.Warnings, 1, "tenant %q is warned only about its own keys: %+v", tenant, check.Warnings)
+		assert.Equal(t, want, check.Warnings[0].Path, tenant)
+	}
+}
+
 // TestKeySafety_RotationKeepsThePerVersionLimit rotates a usage-limited key
 // while encryptions run against it. Every encryption is charged to the
 // version it encrypts under, so no version's material is used past the limit
