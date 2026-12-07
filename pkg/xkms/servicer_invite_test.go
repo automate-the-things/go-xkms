@@ -33,7 +33,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -433,7 +432,7 @@ func TestGetInvite_NotConfigured(t *testing.T) {
 // context rather than the anonymous request context.
 func (f *inviteFixture) requireCallerIdentity() {
 	refuse := func(ctx context.Context) error {
-		if qrdbauth.IdentityFromContext(ctx) == nil {
+		if qrdbsdk.IdentityFromContext(ctx) == nil {
 			return qrdbsdk.ErrUnauthenticated
 		}
 		return nil
@@ -464,7 +463,10 @@ func (f *inviteFixture) requireCallerIdentity() {
 		return addCert(ctx, userID, thumbprint, notAfterUnix)
 	}
 	f.svc.SetInviteCallContext(func(ctx context.Context) (context.Context, error) {
-		return qrdbauth.WithIdentity(ctx, qrdbauth.NewServicePrincipal("xkms-test", inviteFixtureTenant, nil)), nil
+		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
+			Subject:  qrdbsdk.ServicePrincipalSubjectPrefix + "xkms-test",
+			TenantID: inviteFixtureTenant,
+		}), nil
 	})
 }
 
