@@ -761,11 +761,6 @@ func cleanupDir(remove func(string) error, owns bool, dir string) error {
 	return nil
 }
 
-// mirrorKnownHosts appends host-key lines present in src but not in dst,
-// deduplicating by host + fingerprint. Used to write first-contact host keys
-// the native client accepted into an external file (e.g. ~/.ssh/known_hosts).
-// The line-parsing/dedup logic lives in known_hosts.AppendMissing — this is a
-// thin call-through that reads src and delegates.
 // identityFileName is the fixed name, inside the session's WorkDir, of the
 // public key the ssh IdentityFile option names.
 const identityFileName = "identity.pub"
@@ -797,6 +792,11 @@ func writeIdentityFile(workDir string, data []byte) (path string, err error) {
 	return filepath.Join(root.Name(), identityFileName), nil
 }
 
+// mirrorKnownHosts appends host-key lines present in src but not in dst,
+// deduplicating by host + fingerprint. Used to write first-contact host keys
+// the native client accepted into an external file (e.g. ~/.ssh/known_hosts).
+// The line-parsing/dedup logic lives in known_hosts.AppendMissing — this is a
+// thin call-through that reads src and delegates.
 func mirrorKnownHosts(src, dst string) error {
 	// src is this session's own temp known_hosts, built above from operator
 	// config -- never a remote or request-derived path.

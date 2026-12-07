@@ -244,11 +244,8 @@ type partition struct {
 	refusal  error
 }
 
-// serve binds a request addressing (rawScope, owner) to the caller and opens
-// the partition that serves it. An unrecognized scope is answered as the SDK
-// answers it for every caller.
 // ownerOf returns the owner a request addresses. An omitted user-scope owner
-// is the authenticated caller's own subject (rulings 937, 938), so a client
+// is the authenticated caller's own subject, so a client
 // that sends no owner reaches the caller's keys and pins; it is resolved
 // before authorization and storage access. Any other scope, an invalid
 // scope, or a caller with no identity keeps the owner as given.
@@ -267,6 +264,9 @@ func (c *client) ownerOf(ctx context.Context, rawScope, owner string) string {
 	return who.principal.Subject
 }
 
+// serve binds a request addressing (rawScope, owner) to the caller and opens
+// the partition that serves it. An unrecognized scope is answered as the SDK
+// answers it for every caller.
 func (c *client) serve(ctx context.Context, rawScope, owner string) (partition, error) {
 	sc, err := pkgscope.Parse(rawScope)
 	if err != nil {
