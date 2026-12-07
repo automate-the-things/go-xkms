@@ -166,6 +166,18 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		extraExtensions = append(extraExtensions, issuerKeyStoreExt)
 	}
 
+	// The caller's own extensions (an endorsement record, say) ride after the
+	// CA's. One that reuses an OID the CA wrote above is refused: the
+	// certificate would carry two values under one OID.
+	for _, ext := range request.ExtraExtensions {
+		for _, own := range extraExtensions {
+			if ext.Id.Equal(own.Id) {
+				return nil, &errs.Detail{Err: ErrTCGDuplicateExtension, Detail: ext.Id.String()}
+			}
+		}
+	}
+	extraExtensions = append(extraExtensions, request.ExtraExtensions...)
+
 	// Issue the EK certificate per the TCG EK Credential Profile. The profile
 	// owns the key usage (KeyEncipherment: an endorsement key is an encryption
 	// key) and the extended key usage; the TCG device attributes assembled
