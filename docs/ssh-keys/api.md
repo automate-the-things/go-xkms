@@ -104,16 +104,75 @@ backend-backed one (`sdk/go/client/ssh/types.go:52-62`).
 
 ### Sign request body
 
-Both the REST sign route and the MCP `ssh.keys.sign` method take a single
-`digest` field (`{"digest": "<base64 bytes>"}`, `[]byte` over JSON): the raw
-bytes handed to the resolved `ssh.Signer`'s `Sign` call
-(`pkg/api/rest/handlers_ssh.go:483`: "Digest is the raw bytes to sign"; the
-MCP handler additionally documents it as "a pre-hashed value; no additional
-hashing is performed server-side" — `pkg/api/mcp/handlers_ssh.go:152-154`).
-Neither endpoint hashes the input itself; a caller signing a message rather
-than a pre-computed digest must hash (or not, matching what `xkmsctl ssh
-keys sign --data` does — it passes the raw string through unhashed) before
-calling.
+Both the REST sign route and the MCP `ssh.keys.sign` method take a `digest`
+field and an optional `algorithm` field
+(`{"digest": "<base64 bytes>", "algorithm": "rsa-sha2-256"}`; `digest` is
+`[]byte` over JSON): despite its name, `digest` holds the exact message
+bytes the peer will pass to `ssh.PublicKey.Verify`
+(`pkg/api/rest/handlers_ssh.go:496`: "Digest is the raw bytes to sign";
+`pkg/api/mcp/handlers_ssh.go:195-199`). Both endpoints hand those bytes to
+`sdkssh.SignWithAlgorithm` (`sdk/go/client/ssh`), and the SSH signer hashes them itself — SHA-256 for
+`rsa-sha2-256`, SHA-512 for `rsa-sha2-512`, the curve's hash for ECDSA — so a
+caller must **not** prehash them: a prehashed SSH authentication payload is
+signed as a double hash the peer cannot verify. `xkmsctl ssh keys sign
+--data` passes the raw string through unhashed in the same way.
+
+`algorithm` is the SSH signature algorithm to sign with
+(`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
+When it is omitted or empty, the key signs with its type's default
+algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:82-84`).
+When it is set, the key must be able to sign with it: an RSA key accepts
+`rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
+own type, for example `ssh-ed25519` (`signatureAlgorithms`,
+`sdk/go/client/ssh/algorithm.go:46-54`). `ssh-rsa` signs over SHA-1, so it is
+refused when the FIPS 140-3 module is enabled and, outside FIPS mode, unless
+`crypto.allow_weak_hashes` is true (`CheckSignatureAlgorithm`,
+`sdk/go/client/ssh/algorithm.go:59-75`). A set algorithm is never replaced
+by the default: a request the key or its backend cannot honour fails instead
+(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-109`).
+
+#### Recognising an algorithm refusal
+
+In Go, a refused algorithm is the typed
+`*ssh.UnsupportedSignatureAlgorithmError` (`sdk/go/client/ssh/errors.go:50-69`),
+on every transport; test for it with `errors.As`. Its `Algorithm` and
+`KeyType` fields name the request and the key; a remote caller (REST, gRPC,
+MCP) reads those two fields and nothing more. `Unwrap` returns the backend's
+own refusal (for example `backend.ErrInvalidAlgorithm`) only in process, with
+the embedded or local client: the backend cause does not cross the wire, so
+a remote caller cannot match it with `errors.Is`. Its message is
+`sdk/ssh: signature algorithm <algorithm> is not usable with a <key type> key`.
+
+On the wire:
+
+- **REST**: HTTP `400` with the SSH error envelope carrying
+  `"code": "unsupported_signature_algorithm"` and the `algorithm` and
+  `key_type` fields (`pkg/api/rest/handlers_ssh.go:547-561` and `596-601`;
+  the code is `sshwire.UnsupportedSignatureAlgorithmCode`,
+  `internal/sshwire/sshwire.go:23`):
+
+  ```jsonc
+  {"error": "sdk/ssh: signature algorithm rsa-sha2-256 is not usable with a ssh-ed25519 key",
+   "code": "unsupported_signature_algorithm",
+   "algorithm": "rsa-sha2-256", "key_type": "ssh-ed25519"}
+  ```
+
+  The SDK REST client rebuilds the typed error from `code` alone
+  (`sdk/go/client/ssh/rest.go:196-198`).
+- **gRPC**: an invalid-argument status with the refusal text above and a
+  `google.rpc.ErrorInfo` detail: reason `unsupported_signature_algorithm`,
+  domain `xkms.ssh`, metadata `algorithm` and `key_type`
+  (`sshStatus`, `pkg/api/grpc/service_ssh.go:360-379`;
+  `internal/sshwire/sshwire.go`). The SDK rebuilds the typed error from that
+  detail when its algorithm is the one it asked for, with the key type the
+  server reports (`grpcSignRefusal`, `sdk/go/client/ssh/algorithm_wire.go:18-28`).
+- **MCP**: the error envelope carries only a code and a message, so the
+  refusal is an invalid-argument error whose whole message is the refusal
+  text above. The SDK reads the key type from that message when the
+  algorithm is the one it asked for (`mcpSignRefusal`,
+  `sdk/go/client/ssh/algorithm_wire.go:36-52`).
+
+  Any other invalid-argument reply stays an `*ssh.InvalidRequestError`.
 
 ### `Pin` (known-hosts)
 

@@ -245,19 +245,37 @@ func (s *grpcSigner) PublicKey() gossh.PublicKey { return s.pub }
 
 // Sign forwards the digest to the server.
 func (s *grpcSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignContext(context.Background(), rand, data)
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, "")
 }
 
 // SignContext is Sign under ctx.
-func (s *grpcSigner) SignContext(ctx context.Context, _ io.Reader, data []byte) (*gossh.Signature, error) {
+func (s *grpcSigner) SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(ctx, rand, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *grpcSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return s.SignContextWithAlgorithm(context.Background(), rand, data, algorithm)
+}
+
+// SignContextWithAlgorithm is SignWithAlgorithm under ctx.
+func (s *grpcSigner) SignContextWithAlgorithm(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
+		return nil, err
+	}
 	resp, err := s.svc.SSHSign(ctx, &pb.SSHSignRequest{
-		Key:    &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
-		Digest: data,
+		Key:       &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
+		Digest:    data,
+		Algorithm: algorithm,
 	})
 	if err != nil {
+		if refusal, ok := grpcSignRefusal(err, algorithm); ok {
+			return nil, refusal
+		}
 		return nil, mapGRPCError(err)
 	}
-	return &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()}, nil
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()})
 }
 
 // ----------------------------------------------------------------------------

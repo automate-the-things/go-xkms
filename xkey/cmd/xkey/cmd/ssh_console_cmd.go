@@ -265,13 +265,21 @@ type contextSigner interface {
 
 // setupBoundSigner runs every signature of a remote signer under ctx, so a
 // cancelled or expired console setup ends a signature in flight. A local
-// signer is returned unchanged.
+// signer is returned unchanged. A remote signer that picks the signature
+// algorithm keeps that ability, so an RSA key still signs rsa-sha2-*.
 func setupBoundSigner(ctx context.Context, s gossh.Signer) gossh.Signer {
 	cs, ok := s.(contextSigner)
 	if !ok {
 		return s
 	}
+	if as, ok := s.(contextAlgorithmSigner); ok {
+		return &ctxAlgorithmSigner{ctxSigner: ctxSigner{ctx: ctx, s: cs}, as: as}
+	}
 	return &ctxSigner{ctx: ctx, s: cs}
+}
+
+type contextAlgorithmSigner interface {
+	SignContextWithAlgorithm(ctx context.Context, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error)
 }
 
 type ctxSigner struct {
@@ -283,6 +291,16 @@ func (b *ctxSigner) PublicKey() gossh.PublicKey { return b.s.PublicKey() }
 
 func (b *ctxSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
 	return b.s.SignContext(b.ctx, rand, data)
+}
+
+// ctxAlgorithmSigner is a ctxSigner that also implements ssh.AlgorithmSigner.
+type ctxAlgorithmSigner struct {
+	ctxSigner
+	as contextAlgorithmSigner
+}
+
+func (b *ctxAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return b.as.SignContextWithAlgorithm(b.ctx, rand, data, algorithm)
 }
 
 // closingConsole runs release once after the wrapped session closes, so the
