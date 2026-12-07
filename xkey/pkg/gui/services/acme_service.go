@@ -457,6 +457,9 @@ func (s *ACMEService) RenewCertificate(conn ACMEConnection, req ACMERenewRequest
 		if err != nil {
 			return fmt.Errorf("acme: renew certificate: %w", err)
 		}
+		if cert == nil {
+			return errors.New("acme: renew certificate: server returned no certificate")
+		}
 		out = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 		return nil
 	})
