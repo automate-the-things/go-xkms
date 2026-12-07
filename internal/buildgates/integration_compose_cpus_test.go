@@ -118,6 +118,7 @@ func TestIntegrationComposeFilesIncludesNestedStacks(t *testing.T) {
 		"a/docker-compose.yml",
 		"a/b/docker-compose.extra.yml",
 		"a/b/c/docker-compose.yml",
+		"a/compose.suite.yml",
 		"a/compose.yaml",
 	} {
 		path := filepath.Join(root, rel)
@@ -132,8 +133,8 @@ func TestIntegrationComposeFilesIncludesNestedStacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("integrationComposeFiles: %v", err)
 	}
-	if len(files) != 3 {
-		t.Fatalf("want the three docker-compose*.yml files at every depth, got %q", files)
+	if len(files) != 4 {
+		t.Fatalf("want the four docker-compose*.yml and compose*.yml files at every depth, got %q", files)
 	}
 }
 
@@ -175,6 +176,36 @@ func TestComposeCPUProblemsOldAndCappedValue(t *testing.T) {
 		}
 		if len(problems) != tc.want {
 			t.Errorf("cpus %s: want %d problems, got %q", tc.cpus, tc.want, problems)
+		}
+	}
+}
+
+// TestComposeCPUProblemsDeployLimitsAndGOMAXPROCS feeds the gate the other
+// places a service can ask for CPUs: deploy.resources.limits.cpus (number or
+// string) and a GOMAXPROCS default above the cap, as a list or a map entry.
+func TestComposeCPUProblemsDeployLimitsAndGOMAXPROCS(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		service string
+		want    int
+	}{
+		{"deploy string 8", "    deploy:\n      resources:\n        limits:\n          cpus: \"8\"\n", 1},
+		{"deploy number 8", "    deploy:\n      resources:\n        limits:\n          cpus: 8\n", 1},
+		{"deploy string 4", "    deploy:\n      resources:\n        limits:\n          cpus: \"4\"\n", 0},
+		{"top-level 8", "    cpus: 8\n", 1},
+		{"top-level 4", "    cpus: 4\n", 0},
+		{"GOMAXPROCS list 8", "    environment:\n      - GOMAXPROCS=${GOMAXPROCS:-8}\n", 1},
+		{"GOMAXPROCS map 8", "    environment:\n      GOMAXPROCS: ${GOMAXPROCS:-8}\n", 1},
+		{"GOMAXPROCS list 4", "    environment:\n      - GOMAXPROCS=${GOMAXPROCS:-4}\n", 0},
+		{"GOMAXPROCS map 4", "    environment:\n      GOMAXPROCS: ${GOMAXPROCS:-4}\n", 0},
+	} {
+		compose := "services:\n  svc:\n" + tc.service
+		problems, err := composeCPUProblems("docker-compose.yml", []byte(compose))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", tc.name, err)
+		}
+		if len(problems) != tc.want {
+			t.Errorf("%s: want %d problems, got %q", tc.name, tc.want, problems)
 		}
 	}
 }
