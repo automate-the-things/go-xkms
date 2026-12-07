@@ -128,6 +128,7 @@ func newUnixCATestServer(t *testing.T) *Server {
 
 	server, err := newServerWithCleanup(t, cfg)
 	require.NoError(t, err)
+	bindTestSessionUser(t, server)
 	return server
 }
 

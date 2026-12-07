@@ -973,6 +973,10 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 	}
 }
 
+// testSessionSubject is the subject of the session JWT mintTestSessionJWT
+// signs; bindTestSessionUser creates its go-qrdb user record.
+const testSessionSubject = "e2e-operator"
+
 // mintTestSessionJWT returns a short-lived session token the authenticator
 // testJWTAuthConfig configures accepts: RS256 over the package test key, with
 // the configured issuer and audience, holding the system tenant's built-in
@@ -984,7 +988,7 @@ func mintTestSessionJWT(t *testing.T) string {
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
+		"sub":   testSessionSubject,
 		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 		"iss":   "test-issuer",
 		"aud":   []string{"test-audience"},
@@ -994,6 +998,28 @@ func mintTestSessionJWT(t *testing.T) string {
 	signed, err := token.SignedString(key)
 	require.NoError(t, err)
 	return signed
+}
+
+// bindTestSessionUser gives the session JWT's subject the go-qrdb user
+// record its roles come from: go-qrdb takes a caller's roles only from the
+// user record its subject binds to and discards the token's role claim
+// (SPEC authz-claim-roles), so the subject is a system administrator only
+// once such a record exists.
+func bindTestSessionUser(t *testing.T, s *Server) {
+	t.Helper()
+	require.NotNil(t, s.qrdbNode, "the session user lives in the embedded node's user store")
+	var users qrdbsdk.UserServicer
+	require.Eventually(t, func() bool {
+		users = s.qrdbNode.UserService()
+		return users != nil
+	}, 10*time.Second, 50*time.Millisecond, "the embedded node never published its user service")
+	_, err := users.CreateUser(context.Background(), &qrdbsdk.CreateUserRequest{
+		Username:             testSessionSubject,
+		WithoutEmailLoginKey: true,
+		TenantID:             qrdbsdk.SystemTenantID,
+		RoleIDs:              []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+	})
+	require.NoError(t, err, "create the session JWT's user record")
 }
 
 // testFirstBootCAConfig is a minimal root CA. Authentication is always on, so
