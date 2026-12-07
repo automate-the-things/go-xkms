@@ -3516,6 +3516,11 @@ integration-test-crypto-wrapping:
 integration-test-clusterca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration tpm_simulator $(BUILD_TAGS))' ./test/integration/clusterca/... -timeout 10m,integration-test-clusterca)
 
+.PHONY: integration-test-trust-roots
+## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
+integration-test-trust-roots:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
 integration-test-utils: integration-test-signing integration-test-opaque integration-test-metrics integration-test-health integration-test-ratelimit integration-test-crypto-rand integration-test-crypto-wrapping
