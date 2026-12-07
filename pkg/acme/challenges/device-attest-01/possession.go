@@ -26,6 +26,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -127,7 +128,40 @@ var (
 	// application evidence is not the reference registered for the device,
 	// or a device registered without one.
 	ErrPossessionApplicationEvidenceMismatch = errors.New("device-attest-01: the possession request application evidence is not the device's registered reference")
+
+	// errPossessionEvidenceMismatch is returned by VerifyPossessionCSR when
+	// the request's application evidence is not the evidence of the alias
+	// certificate the challenge verified: finalization holds the alias's
+	// evidence to the registered reference, so the request must carry the
+	// same evidence.
+	errPossessionEvidenceMismatch = errors.New("device-attest-01: the possession request's application evidence is not the verified alias certificate's")
 )
+
+// matchAliasEvidence refuses a possession request whose application evidence
+// differs from the verified alias certificate's. ConfirmRegistration holds the
+// alias's evidence to the registered application reference (docs/SPEC.md,
+// acme-issuance), so a request accepted here carries evidence that met the
+// reference. An alias without a measurements claim carries no evidence: with
+// a registered reference ConfirmRegistration refuses it; without one there is
+// nothing to match.
+func matchAliasEvidence(leaf *x509.Certificate, requested []byte) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's claims set does not parse", Cause: err}
+	}
+	measurements := claims.Other[dice.ClaimMeasurements]
+	if measurements == nil {
+		return fmt.Errorf("%w: the alias certificate attests no measurements (claim 273)", errPossessionEvidenceMismatch)
+	}
+	evidence, err := dice.ApplicationEvidence(measurements)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's measurements are not the application evidence shape", Cause: err}
+	}
+	if subtle.ConstantTimeCompare(evidence, requested) != 1 {
+		return errPossessionEvidenceMismatch
+	}
+	return nil
+}
 
 // PossessionRequest is what a possession certificate request states.
 type PossessionRequest struct {
@@ -423,6 +457,9 @@ func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, 
 	}
 	if subtle.ConstantTimeCompare(request.Claims.Nonce, DICENonce(v.KeyAuthorization)) != 1 {
 		return ErrPossessionNonceMismatch
+	}
+	if err := matchAliasEvidence(leaf, request.ApplicationEvidence); err != nil {
+		return err
 	}
 	if len(orderIdentifiers) != 1 || orderIdentifiers[0] != request.Identifier() {
 		return &errs.Detail{

@@ -16,7 +16,6 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -66,19 +65,20 @@ func newDICEAliasDeviceKey(t *testing.T) *ecdsa.PrivateKey {
 // a device identity in this evidence.
 func newDICEAliasCert(t *testing.T, key *ecdsa.PrivateKey, keyAuth string, ueid []byte) []byte {
 	t.Helper()
-	return newDICEAliasCertMeasuring(t, key, keyAuth, ueid, possessionMeasurements)
+	return newDICEAliasCertMeasured(t, key, keyAuth, ueid, deviceTestMeasurements(t))
 }
 
-// newDICEAliasCertMeasuring is newDICEAliasCert with measurements as the
-// alias certificate's measurements claim.
-func newDICEAliasCertMeasuring(t *testing.T, key *ecdsa.PrivateKey, keyAuth string, ueid, measurements []byte) []byte {
+// newDICEAliasCertMeasured is newDICEAliasCert with the alias's claim 273
+// (measurements) set to measurements, or left out when it is nil.
+func newDICEAliasCertMeasured(t *testing.T, key *ecdsa.PrivateKey, keyAuth string, ueid, measurements []byte) []byte {
 	t.Helper()
 
+	claims := &dice.ClaimsSet{Nonce: deviceattest01.DICENonce(keyAuth), Other: map[int64][]byte{}}
+	if measurements != nil {
+		claims.Other[dice.ClaimMeasurements] = measurements
+	}
 	extensions := []pkix.Extension{}
-	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{
-		Nonce: deviceattest01.DICENonce(keyAuth),
-		Other: map[int64][]byte{dice.ClaimMeasurements: bytes.Clone(measurements)},
-	})
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 	extensions = append(extensions, uccs)
 

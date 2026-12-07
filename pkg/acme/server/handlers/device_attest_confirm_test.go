@@ -74,7 +74,7 @@ func confirmFinalize(t *testing.T, wrap func(*deviceattest01.TrustAnchorVerifier
 	}
 
 	rec := newDICEDeviceAttestation(t, key, deviceAttestTestKeyAuth, hex.EncodeToString(ueid), ueid)
-	rec.LeafDER = newDICEAliasCertMeasuring(t, key, deviceAttestTestKeyAuth, ueid, possessionMeasurements)
+	rec.LeafDER = newDICEAliasCertMeasured(t, key, deviceAttestTestKeyAuth, ueid, possessionMeasurements)
 
 	problem := service.bindDeviceAttestationKey(context.Background(), rec, deviceAttestOrder(rec), deviceAttestCSR(t, key, rec))
 	return problem, registry
