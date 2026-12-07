@@ -124,6 +124,7 @@ func TestShutdown_DrainsInFlightRequestBeforeClosingStorage(t *testing.T) {
 		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 	}}
 	t.Cleanup(client.CloseIdleConnections)
+	bindTestSessionUser(t, server)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
