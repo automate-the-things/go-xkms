@@ -162,10 +162,10 @@ func (c *Config) IsRemote() bool {
 // This initializes the global xkms service with the configured backend.
 func (c *Config) createXKMSService() (client.XKMSServicer, error) {
 	// The CLI in local mode is its own host. Its key-use trail is go-qrdb's
-	// hash-chained file in the CLI's data directory (the key directory's
-	// parent: the key directory is a storage engine that holds nothing
-	// else), so a command's key-use decisions outlive the command.
-	trail, err := openKeyUseAudit(filepath.Dir(filepath.Clean(c.KeyDir)))
+	// hash-chained file in the keystore's own trail directory (keystores that
+	// share a parent never share a trail), so a command's key-use decisions
+	// outlive the command.
+	trail, err := openKeyUseAudit(keyUseAuditDir(c.KeyDir))
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +184,17 @@ func (c *Config) createXKMSService() (client.XKMSServicer, error) {
 	return svc, nil
 }
 
-// keyUseAuditFile is the local CLI's key-use trail in its data directory.
+// keyUseAuditFile is the local CLI's key-use trail in its trail directory.
 const keyUseAuditFile = "key-use-audit.log"
+
+// keyUseAuditDir is the directory of the key-use trail and its lock for the
+// keystore in keyDir: the keystore's own, named after it, so keystores that
+// share a parent never share a trail. It is beside the keystore, not in it:
+// the key directory is a storage engine that refuses to open a directory
+// holding anything it did not write, and the trail opens before it does.
+func keyUseAuditDir(keyDir string) string {
+	return filepath.Clean(keyDir) + ".key-use-audit"
+}
 
 // localKeyUseAudit is the open key-use trail of the process's embedded
 // service. The embedded service is a process singleton, so there is one trail.
