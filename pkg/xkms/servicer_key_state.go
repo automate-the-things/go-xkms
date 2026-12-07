@@ -18,10 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
 // ScheduleKeyDeletionFor marks a key in the caller's tenant pending deletion
@@ -173,10 +175,42 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	}
 	k, err := s.resolveKeyInTenant(ctx, backend, tenant, keyID)
 	if errors.Is(err, ErrKeyNotFound) {
+		if versions := s.keyVersions.load(); versions != nil {
+			if err := versions.Delete(ctx, tenant, backend, keyID); err != nil {
+				return false, err
+			}
+		}
 		return true, store.Delete(ctx, tenant, backend, keyID)
 	}
 	if err != nil {
 		return false, err
+	}
+	// The version lock serializes rotations in this process only. The
+	// rotation claim keeps a rotation on any other node from creating the
+	// next version's backend key while its versions are listed and
+	// removed; a rotation in flight makes the purge fail with a
+	// *keyversion.VersionConflictError, and the next run purges the key.
+	if versions := s.keyVersions.load(); versions != nil {
+		var read *keyversion.Record
+		if k.stored {
+			snapshot := *k.record
+			snapshot.Versions = slices.Clone(k.record.Versions)
+			read = &snapshot
+		}
+		token, _, err := versions.Claim(ctx, tenant, k.backendName, keyID, read)
+		if err != nil {
+			return false, err
+		}
+		defer func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+			defer cancel()
+			_ = versions.Release(rctx, tenant, k.backendName, keyID, token)
+		}()
+		// Listed again under the claim: a rotation whose claim expired
+		// may have left a key of a version it never recorded.
+		if k, err = s.resolveKeyInTenant(ctx, backend, tenant, keyID); err != nil {
+			return false, err
+		}
 	}
 	if err := s.deleteVersionsLocked(ctx, k); err != nil {
 		return false, err
