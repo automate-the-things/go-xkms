@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -245,6 +246,36 @@ func TestTenantLogin_EmbeddedNodeInvitation(t *testing.T) {
 			require.Empty(t, strings.TrimSpace(resp.Token))
 		}
 	}
+
+	// (c) A tenant that is no longer active stops refreshing: rotation
+	// checks the tenant's admission, its record status, as login does, and
+	// a record that cannot be read refuses too.
+	for name, records := range map[string]statusRecords{
+		"suspended":   {status: transport.TenantStatusSuspended},
+		"deleted":     {status: transport.TenantStatusDeleted},
+		"read failed": {err: errors.New("tenant record store unavailable")},
+	} {
+		svc.SetTenantRecords(statusRecords{status: transport.TenantStatusActive})
+		live, err := issuer.Mint(ctx, browserIdentity("tenant-b"))
+		require.NoError(t, err)
+		svc.SetTenantRecords(records)
+		_, err = issuer.Refresh(ctx, live.RefreshToken)
+		require.Error(t, err, "a %s tenant's session must not refresh", name)
+	}
+}
+
+// statusRecords answers every tenant record with one status, or err.
+type statusRecords struct {
+	xkms.TenantRecords
+	status string
+	err    error
+}
+
+func (r statusRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &transport.TenantRecord{Status: r.status}, nil
 }
 
 // TestTenantLogin_EmbeddedNodeBrowserHandleAndDiscoverable drives the two
