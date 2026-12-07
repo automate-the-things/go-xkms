@@ -507,6 +507,7 @@ var KeyVersionTypedClasses = []TypedClass{
 	{As[*keyversion.VersionUnavailableError], ClassFailedPrecondition},
 	{As[*keyversion.VersionConflictError], ClassFailedPrecondition},
 	{As[*xkms.KeyExistsError], ClassAlreadyExists},
+	{As[*xkms.ErrKeyQuota], ClassResourceExhausted},
 	{As[*xkms.KeyRotationUnsupportedError], ClassUnimplemented},
 }
 
