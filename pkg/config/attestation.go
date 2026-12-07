@@ -14,6 +14,8 @@
 package config
 
 import (
+	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"strings"
@@ -72,35 +74,113 @@ func (a *AttestationConfig) PeerGateMode() (peergate.Mode, error) {
 // configuration. Every declared format must resolve to at least one root
 // certificate; a format that would produce an anchorless verifier is a
 // configuration error rather than a permissive default.
-func (c *AttestationConfig) Verifiers() (map[string]*attestation.Verifier, error) {
+//
+// roots is the persisted, purpose-classified trust-root store; when non-nil
+// every verifier appraises over it (Verifier.BuildTrustPool), so a root
+// installed through the trust_roots verbs is trusted without a config edit.
+// A nil roots leaves the purpose-pooled checks failing closed. When roots
+// is writable (truststore.DAOStore), the config-file roots of a format with
+// a chain purpose are imported into it once (an existing entry, and its
+// quarantine, is kept) and chain appraisal anchors on the store alone.
+func (c *AttestationConfig) Verifiers(roots truststore.PurposeLister) (map[string]*attestation.Verifier, error) {
 	if c == nil {
 		return nil, nil
 	}
 
-	verifiers := make(map[string]*attestation.Verifier, len(c.Formats))
+	// The whole configuration is validated before anything is written:
+	// a format that fails to load leaves the shared store unchanged.
+	type planned struct {
+		key     string
+		anchors []*x509.Certificate
+		purpose truststore.CertPurpose
+		live    bool
+	}
+	plan := make([]planned, 0, len(c.Formats))
+	var seed []truststore.ConfigRoot
 	for format, storeConfig := range c.Formats {
 		key := strings.ToLower(strings.TrimSpace(format))
 		if key == "" {
 			return nil, ErrAttestationFormatEmpty
 		}
+		// A format always needs its trust store block; an empty block is
+		// enough when the store holds the format's chain purpose.
 		if storeConfig == nil {
 			return nil, &errs.Detail{Err: ErrAttestationTrustStoreMissing, Detail: key}
 		}
+		purpose, live := formatChainPurpose(key)
+		// A format whose chain purpose the store holds has a live anchor
+		// source: its pool may start empty and fill on the first import.
+		live = live && roots != nil
 
 		store, err := truststore.New(storeConfig)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
 		}
-		roots, err := store.Certificates()
+		anchors, err := store.Certificates()
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: fmt.Sprintf("attestation: trust store for format %q", key), Err: err}
 		}
-		if len(roots) == 0 {
+		if len(anchors) == 0 && !live {
 			return nil, &errs.Detail{Err: ErrAttestationTrustStoreEmpty, Detail: key}
 		}
+		if live {
+			for _, anchor := range anchors {
+				seed = append(seed, truststore.ConfigRoot{Cert: anchor, Purpose: purpose})
+			}
+		}
+		plan = append(plan, planned{key: key, anchors: anchors, purpose: purpose, live: live})
+	}
 
-		verifiers[key] = attestation.NewVerifier(roots)
+	// Seeding is optional and separate from anchor selection: a store that
+	// can take the config roots gets them in one seed, which publishes all
+	// of them or none.
+	if seeder, ok := roots.(configRootSeeder); ok && len(seed) > 0 {
+		if err := seeder.SeedConfig(context.Background(), seed); err != nil {
+			return nil, &errs.Wrapped{Msg: "attestation: import config roots", Err: err}
+		}
+	}
+
+	verifiers := make(map[string]*attestation.Verifier, len(plan))
+	for _, p := range plan {
+		anchors := p.anchors
+		var opts []attestation.VerifierOption
+		if roots != nil {
+			opts = append(opts, attestation.WithTrustStore(roots, nil))
+		}
+		if p.live {
+			// The store is authoritative: a config root anchors only
+			// through its live store entry, so a quarantine or removal
+			// there takes effect, whatever kind of store this is.
+			opts = append(opts, attestation.WithChainPurpose(p.purpose))
+			anchors = nil
+		}
+		verifiers[p.key] = attestation.NewVerifier(anchors, opts...)
 	}
 
 	return verifiers, nil
+}
+
+// formatChainPurpose names the persisted trust-root purpose whose roots anchor
+// a format's attestation chains. Formats without one anchor at their
+// configured roots only.
+func formatChainPurpose(format string) (truststore.CertPurpose, bool) {
+	// Only the supported identifiers and their aliases map: a custom
+	// format (say "android-test") keeps its own pool and never seeds, or
+	// reads, a production format's anchors.
+	switch format {
+	case "tpm", attestation.FormatTPM2:
+		return truststore.PurposeTPMManufacturer, true
+	case attestation.FormatAndroidKey:
+		return truststore.PurposeAndroidHardware, true
+	}
+	return "", false
+}
+
+// configRootSeeder is the writable trust-root store Verifiers seeds the
+// config-file roots into (truststore.DAOStore.SeedConfig). A root the store
+// already holds keeps its entry and purpose, so an earlier quarantine
+// (PurposeSynced) survives a restart, and a removed config root's tombstone
+// keeps it removed.
+type configRootSeeder interface {
+	SeedConfig(ctx context.Context, roots []truststore.ConfigRoot) error
 }
