@@ -43,3 +43,33 @@ func TestDeletionProtection_PackageLevelDeleteRefused(t *testing.T) {
 	_, err = svc.GetKey(ctxFor(""), "software", "signer")
 	require.NoError(t, err)
 }
+
+// TestDeletionProtection_PackageDeleteChecksKeyTenant: a caller naming a
+// tenant other than the key's own must not get past the protection check
+// of the key the backend deletes (Codex round 6 P0).
+func TestDeletionProtection_PackageDeleteChecksKeyTenant(t *testing.T) {
+	svc := keyManagementService(t)
+	on := true
+	protect(t, svc, "signer", &on)
+
+	b, err := GetBackend("software")
+	require.NoError(t, err)
+	listed, err := b.ListKeys(context.Background())
+	require.NoError(t, err)
+	var attrs *types.KeyAttributes
+	for _, ka := range listed {
+		if ka.CN == "signer" {
+			c := *ka
+			attrs = &c
+		}
+	}
+	require.NotNil(t, attrs)
+	attrs.Backend = "software"
+	attrs.TenantID = "some-other-tenant"
+	err = DeleteKey(context.Background(), attrs)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrKeyDeletionProtected)
+
+	_, err = svc.GetKey(ctxFor(""), "software", "signer")
+	require.NoError(t, err)
+}
