@@ -63,8 +63,7 @@ func TestBindDeviceAttestationKey_OneRegistrySnapshot(t *testing.T) {
 	evidenceA := bytes.Clone(possessionApplicationEvidence)
 	evidenceB := bytes.Clone(evidenceA)
 	evidenceB[len(evidenceB)-1] ^= 0xff
-	measurementsB := bytes.Replace(possessionMeasurements, evidenceA, evidenceB, 1)
-	require.NotEqual(t, possessionMeasurements, measurementsB)
+	require.NotEqual(t, evidenceA, evidenceB)
 
 	key := newDICEAliasDeviceKey(t)
 	ueid := newTestUeid(t)
@@ -79,9 +78,12 @@ func TestBindDeviceAttestationKey_OneRegistrySnapshot(t *testing.T) {
 	}
 
 	rec := newDICEDeviceAttestation(t, key, deviceAttestTestKeyAuth, hex.EncodeToString(ueid), ueid)
-	rec.LeafDER = newDICEAliasCertMeasuring(t, key, deviceAttestTestKeyAuth, ueid, measurementsB)
+	// The alias and the possession request both attest evidence A: the first
+	// record registers A and authorizes them; a second read would see B and
+	// refuse the alias.
+	rec.LeafDER = newDICEAliasCertMeasured(t, key, deviceAttestTestKeyAuth, ueid, possessionMeasurements)
 
 	problem := service.bindDeviceAttestationKey(context.Background(), rec, deviceAttestOrder(rec), deviceAttestCSR(t, key, rec))
-	requireProblem(t, problem, common.ErrTypeUnauthorized)
+	require.Nil(t, problem, "the one record read authorizes the attested evidence")
 	require.Equal(t, 1, registry.resolves(), "a finalization reads the device registry once")
 }

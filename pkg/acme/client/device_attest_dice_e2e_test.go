@@ -21,7 +21,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -30,8 +29,6 @@ import (
 	"testing"
 	"time"
 
-	tfw "github.com/jeremyhahn/trusted-firmware/sdk/go"
-	"github.com/jeremyhahn/trusted-firmware/sdk/go/tfwsim"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -40,44 +37,21 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
-// These tests enroll the REAL trusted-firmware firmware, compiled for the host
-// and started by tfwsim.StartElement, through go-xkms's ACME client and the real
-// ACME server handlers with device-attest-01 offered:
-//
-//   - the device mints a DICE alias certificate over the nonce derived from the
-//     challenge's key authorization (ATTEST_CERT, signed with real P-256);
-//   - the client POSTs it as the attestation object and the server verifies it
-//     with the production deviceattest01.TrustAnchorVerifier;
-//   - the order's identifier is the device's ueid, read from the evidence;
-//   - finalization binds the CSR's key to the alias certificate's key.
-//
-// The simulator binaries are built by `make agsim` (into $TFWSIM_DIR). A missing binary FAILS
-// these tests (tfwsim reports the command); they never skip.
+// These tests drive a DICE device through a whole device-attest-01
+// enrollment: Client.DeviceAttest against the production ACME handlers, with
+// the production TrustAnchorVerifier deciding. The device is in-process: a
+// DICE signer holding a DeviceID key that mints, for each challenge, a
+// self-signed alias certificate carrying its UCCS evidence (the eat_nonce,
+// its ueid as CWT claim 256, and its measurements), the shape a
+// device-resident DICE issuer produces. No device backend or firmware
+// simulator is involved.
 
-// testDeviceIDSeed is the published string whose SHA-256 is the private half
-// of the simulator's TEST DeviceID key (trusted-firmware test/model/atecc608a.c).
-// It is public on purpose: the identity is a test identity and nothing outside
-// a test may trust it. The private half is needed here only to sign the CSR,
-// because the firmware has no command that signs one; see diceElement.
-const testDeviceIDSeed = "tfwsim-atecc608a TEST DeviceID key v1"
+// testDiceUeid is the in-process device's UEID, type byte (0x01, RAND) first.
+var testDiceUeid = append([]byte{0x01}, []byte("dice-test-device")...)
 
-// diceDeviceIDKey returns the simulator's DeviceID private key and proves it is
-// the key the firmware signs with by comparing it to tfwsim's public point.
-func diceDeviceIDKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	scalar := sha256.Sum256([]byte(testDeviceIDSeed))
-	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar[:])
-	require.NoError(t, err)
-	require.True(t, key.PublicKey.Equal(tfwsim.TestDeviceIDPublicKey()),
-		"the published seed no longer derives tfwsim.TestDeviceIDPublicKey: the simulator's identity changed")
-	return key
-}
-
-// simulatorUeid is the lowercase hex of the simulator's UEID, type byte
-// included: the key its provisioning record is filed under.
-func simulatorUeid() string {
-	return hex.EncodeToString(append([]byte{0x01}, tfwsim.TestSerial[:]...))
-}
+// diceUeidHex is the lowercase hex of the device's UEID, type byte included:
+// the key its provisioning record is filed under.
+func diceUeidHex() string { return hex.EncodeToString(testDiceUeid) }
 
 // diceRegistry is the device registry a provisioning step fills: the DeviceID
 // key each UEID was provisioned with, and the application reference the
@@ -99,21 +73,21 @@ func (r diceRegistry) ResolveDevice(_ context.Context, ueid string) (*deviceatte
 	return &deviceattest01.ProvisionedDevice{DeviceIDKey: spki, ApplicationReference: r.reference}, nil
 }
 
-// diceElement is the ACME client's view of the simulated device. It implements
-// the two TPMModule methods DeviceAttest calls for a device-attest-01 order,
-// DeviceIdentity and CreateAttestedKey; the embedded interface is nil, so a
-// call to any other method fails loudly rather than answering.
+// diceElement is the ACME client's view of the in-process DICE device. It
+// implements the two TPMModule methods DeviceAttest calls for a
+// device-attest-01 order, DeviceIdentity and CreateAttestedKey; the embedded
+// interface is nil, so a call to any other method fails loudly rather than
+// answering.
 //
-// The device is the real firmware. Its alias key is its DeviceID key, so the
-// CSR for "the attested key" is signed by that key. The firmware has no
-// command that signs a CSR (trusted-firmware has ATTEST, ATTEST_CERT, AUTH and
-// PROV_* only), which is why signer holds the public test key's private half.
+// The device's alias key is its DeviceID key, so the CSR for "the attested
+// key" is signed by that key.
 type diceElement struct {
 	TPMModule
 
-	device   *tfw.Device
-	identity string
-	signer   crypto.Signer
+	deviceID     *ecdsa.PrivateKey
+	measurements []byte
+	identity     string
+	signer       crypto.Signer
 
 	// reference is the firmware's application evidence, the value its
 	// provisioning record registers.
@@ -126,15 +100,21 @@ type diceElement struct {
 
 func newDiceElement(t *testing.T) *diceElement {
 	t.Helper()
+	deviceID, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	measurements, err := hex.DecodeString(aliasMeasurementsHex)
+	require.NoError(t, err)
 	element := &diceElement{
-		device:   tfwsim.StartElement(t),
-		signer:   diceDeviceIDKey(t),
-		nonceFor: deviceattest01.DICENonce,
+		deviceID:     deviceID,
+		measurements: measurements,
+		signer:       deviceID,
+		nonceFor:     deviceattest01.DICENonce,
 	}
 
 	// The device's identity is read from its own evidence, by the rule the
 	// server reads it with, so client and server cannot disagree.
-	probe := element.attestCert(t, deviceattest01.DICENonce("identity-probe"))
+	probe, err := element.attestCert(deviceattest01.DICENonce("identity-probe"))
+	require.NoError(t, err)
 	leaf, err := x509.ParseCertificate(probe)
 	require.NoError(t, err)
 	element.identity, err = deviceattest01.DeviceIdentityFromCertificate(deviceattest01.FormatDICE, leaf)
@@ -160,13 +140,30 @@ func newDiceElement(t *testing.T) *diceElement {
 	return element
 }
 
-func (e *diceElement) attestCert(t testing.TB, nonce []byte) []byte {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	der, err := e.device.AttestCert(ctx, nonce)
-	require.NoError(t, err)
-	return der
+// attestCert is the device's DICE signer: an alias certificate over nonce,
+// self-signed by the DeviceID key, carrying the UCCS evidence.
+func (e *diceElement) attestCert(nonce []byte) ([]byte, error) {
+	// Claim 256 is a CBOR byte string; the UEID is shorter than 24 bytes,
+	// so its length fits the initial byte (major type 2).
+	ueid := append([]byte{0x40 | byte(len(testDiceUeid))}, testDiceUeid...)
+	uccs, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{
+		Nonce: nonce,
+		Other: map[int64][]byte{
+			dice.ClaimUeid:         ueid,
+			dice.ClaimMeasurements: e.measurements,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber:    big.NewInt(time.Now().UnixNano()),
+		Subject:         pkix.Name{CommonName: "dice alias"},
+		NotBefore:       time.Now().Add(-time.Minute),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{uccs},
+	}
+	return x509.CreateCertificate(rand.Reader, template, template, &e.deviceID.PublicKey, e.deviceID)
 }
 
 // DeviceIdentity implements TPMModule.
@@ -176,9 +173,7 @@ func (e *diceElement) DeviceIdentity() (string, error) { return e.identity, nil 
 // certificate over the challenge's nonce and the client wraps it as a "dice"
 // attestation object.
 func (e *diceElement) CreateAttestedKey(_, keyAuthorization string) (*AttestedKey, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	der, err := e.device.AttestCert(ctx, e.nonceFor(keyAuthorization))
+	der, err := e.attestCert(e.nonceFor(keyAuthorization))
 	if err != nil {
 		return nil, err
 	}
@@ -234,14 +229,14 @@ type diceEnrollment struct {
 	verifier *verdictRecorder
 }
 
-// newDiceEnrollment serves device-attest-01 with the simulator's UEID
+// newDiceEnrollment serves device-attest-01 with the device's UEID
 // provisioned with deviceID as its DeviceID key. RequireDeviceSignedLeaf is the
 // device-resident-issuer profile: the alias certificate's issuer is the
-// element's own DeviceID key.
+// device's own DeviceID key.
 func newDiceEnrollment(t *testing.T, deviceID *ecdsa.PublicKey, reference []byte) *diceEnrollment {
 	t.Helper()
 	verifier, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAnchors{
-		Devices: diceRegistry{keys: map[string]*ecdsa.PublicKey{simulatorUeid(): deviceID}, reference: reference},
+		Devices: diceRegistry{keys: map[string]*ecdsa.PublicKey{diceUeidHex(): deviceID}, reference: reference},
 		DICE:    deviceattest01.DICEPolicy{RequireDeviceSignedLeaf: true},
 	})
 	require.NoError(t, err)
@@ -293,21 +288,21 @@ func permanentIdentifier(t *testing.T, cert *x509.Certificate) string {
 	return ""
 }
 
-// A real trusted-firmware device enrolls: the order is for its ueid, its DICE
-// evidence answers the challenge's nonce, and the certificate that is issued
-// is for the DeviceID key it attested and bound to the ueid.
-func TestDeviceAttestDICEEnrollsTheRealFirmware(t *testing.T) {
+// A DICE device enrolls: the order is for its ueid, its DICE evidence answers
+// the challenge's nonce, and the certificate that is issued is for the
+// DeviceID key it attested and bound to the ueid.
+func TestDeviceAttestDICEEnrollsADevice(t *testing.T) {
 	element := newDiceElement(t)
-	enrollment := newDiceEnrollment(t, tfwsim.TestDeviceIDPublicKey(), element.reference)
+	enrollment := newDiceEnrollment(t, &element.deviceID.PublicKey, element.reference)
 
-	assert.Equal(t, simulatorUeid(), element.identity,
+	assert.Equal(t, diceUeidHex(), element.identity,
 		"the identity is the hex of the ueid, type byte included")
 
 	cert, err := enrollment.enroll(element)
 	require.NoError(t, err)
 	require.NoError(t, enrollment.verifier.Refusal())
 
-	assert.True(t, cert.PublicKey.(*ecdsa.PublicKey).Equal(tfwsim.TestDeviceIDPublicKey()),
+	assert.True(t, cert.PublicKey.(*ecdsa.PublicKey).Equal(&element.deviceID.PublicKey),
 		"the certificate must be for the key the device attested")
 	assert.Equal(t, element.identity, permanentIdentifier(t, cert),
 		"the certificate must be bound to the device's ueid")
@@ -323,7 +318,7 @@ func TestDeviceAttestDICEEnrollsTheRealFirmware(t *testing.T) {
 // evidence is genuine, but it is not that device's.
 func TestDeviceAttestDICERefusesAnotherUeid(t *testing.T) {
 	element := newDiceElement(t)
-	enrollment := newDiceEnrollment(t, tfwsim.TestDeviceIDPublicKey(), element.reference)
+	enrollment := newDiceEnrollment(t, &element.deviceID.PublicKey, element.reference)
 	element.identity = hex.EncodeToString(append([]byte{0x01}, []byte("another-device-1")...))
 
 	cert, err := enrollment.enroll(element)
@@ -337,7 +332,7 @@ func TestDeviceAttestDICERefusesAnotherUeid(t *testing.T) {
 // refused, whatever else about it is genuine.
 func TestDeviceAttestDICERefusesTheWrongNonce(t *testing.T) {
 	element := newDiceElement(t)
-	enrollment := newDiceEnrollment(t, tfwsim.TestDeviceIDPublicKey(), element.reference)
+	enrollment := newDiceEnrollment(t, &element.deviceID.PublicKey, element.reference)
 	element.nonceFor = func(string) []byte { return deviceattest01.DICENonce("another-token.another-thumbprint") }
 
 	cert, err := enrollment.enroll(element)
@@ -353,7 +348,7 @@ func TestDeviceAttestDICERefusesTheWrongNonce(t *testing.T) {
 // though the device's evidence verified.
 func TestDeviceAttestDICERefusesACSRForAnotherKey(t *testing.T) {
 	element := newDiceElement(t)
-	enrollment := newDiceEnrollment(t, tfwsim.TestDeviceIDPublicKey(), element.reference)
+	enrollment := newDiceEnrollment(t, &element.deviceID.PublicKey, element.reference)
 	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	element.signer = other

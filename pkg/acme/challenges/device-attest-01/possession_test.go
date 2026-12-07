@@ -59,8 +59,8 @@ const (
 	vectorApplicationEvidence = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
 	// arduinoGenericMeasurements is the measurements claim of the firmware's
-	// alias certificate from before the trusted-firmware rename
-	// (pkg/backend/avr/vectors_test.go:59-62): the shape with its own tag-id,
+	// alias certificate from before the trusted-firmware rename: the shape
+	// with its own tag-id,
 	// software-name "ag-fw" and entity "ag".
 	arduinoGenericMeasurements = "81821901025855a500505eec7874aaa557fdaaaef3f9fe0ccfb4016561672d667702a2181f62616718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
 )
@@ -603,7 +603,7 @@ func TestPossessionMeasurementsShape(t *testing.T) {
 
 	// The tag-id, tag-version, software-name and entity are the producer's
 	// (RFC 9393 section 2.3, CA m463): any value of the right type is the
-	// shape. The pre-rename firmware names its own (pkg/backend/avr/vectors_test.go:59-60).
+	// shape. The pre-rename firmware names its own.
 	arduinoGeneric := vectorCoswid(t)
 	arduinoGeneric[0] = mustHex(t, "5eec7874aaa557fdaaaef3f9fe0ccfb4")
 	arduinoGeneric[1] = "ag-fw"
@@ -649,7 +649,13 @@ type possessionFixture struct {
 
 func newPossessionFixture(t *testing.T) *possessionFixture {
 	t.Helper()
-	leafDER, key := newDICEAlias(t, DICENonce(diceKeyAuth))
+	// The alias attests the vector's claims, measurements (claim 273)
+	// included, under this challenge's nonce.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	aliasClaims := vectorClaimsSet(t)
+	aliasClaims.Nonce = DICENonce(diceKeyAuth)
+	leafDER := aliasWithClaims(t, key, aliasClaims)
 	attestedSPKI, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	return &possessionFixture{
@@ -710,8 +716,16 @@ func TestVerifyPossessionCSRApplicationEvidence(t *testing.T) {
 			other[dice.ClaimMeasurements] = measurementsOf(t, coswid)
 		})
 		csr := possessionRequest(t, f.key, claims, diceKeyAuth)
-		assert.ErrorIs(t, f.verified.VerifyPossessionCSR(csr, f.order, evidence), ErrPossessionApplicationEvidenceMismatch)
-		require.NoError(t, f.verified.VerifyPossessionCSR(csr, f.order, another))
+		// The alias attests the same evidence as the request, so only the
+		// registered reference decides.
+		aliasClaims := vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimMeasurements] = claims.Other[dice.ClaimMeasurements]
+		})
+		aliasClaims.Nonce = DICENonce(diceKeyAuth)
+		alias := *f.verified
+		alias.LeafDER = aliasWithClaims(t, f.key, aliasClaims)
+		assert.ErrorIs(t, alias.VerifyPossessionCSR(csr, f.order, evidence), ErrPossessionApplicationEvidenceMismatch)
+		require.NoError(t, alias.VerifyPossessionCSR(csr, f.order, another))
 	})
 }
 
