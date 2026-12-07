@@ -654,8 +654,8 @@ func defaultWorkDirBase() (string, error) {
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) && fitsSunPath(xdg) && isPrivateDir(xdg) {
 		return xdg, nil
 	}
-	if isSafeBase(shortWorkDirBase) {
-		return shortWorkDirBase, nil
+	if resolved, ok := isSafeBase(shortWorkDirBase); ok {
+		return resolved, nil
 	}
 	return "", errNoSafeWorkDirBase
 }
@@ -663,18 +663,19 @@ func defaultWorkDirBase() (string, error) {
 // isSafeBase reports whether base, resolved through symlinks (macOS's /tmp
 // is one to /private/tmp, owned by root), is a directory in which, as in
 // each of its ancestors, only root or the effective user can rename
-// entries.
-func isSafeBase(base string) bool {
+// entries. It returns the resolved path it validated, which the caller must
+// use in place of base: a symlink could be re-pointed after the check.
+func isSafeBase(base string) (string, bool) {
 	resolved, err := filepath.EvalSymlinks(base)
 	if err != nil || !filepath.IsAbs(resolved) {
-		return false
+		return "", false
 	}
 	for dir := resolved; ; dir = filepath.Dir(dir) {
 		if !isSafeAncestor(dir) {
-			return false
+			return "", false
 		}
 		if dir == filepath.Dir(dir) {
-			return true
+			return resolved, true
 		}
 	}
 }
