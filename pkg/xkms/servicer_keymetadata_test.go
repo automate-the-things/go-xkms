@@ -134,7 +134,8 @@ func TestKeyMetadata_SettingSafetyKeepsUsageHistory(t *testing.T) {
 	stats := got.Metadata.UsageStats
 	require.NotNil(t, stats)
 	assert.Equal(t, uint64(4096), stats.Bytes)
-	assert.Equal(t, uint64(1), stats.SafetyOperations)
+	assert.Equal(t, uint64(1), stats.Uses, "the use before the limit stays in the history")
+	assert.Zero(t, stats.SafetyOperations, "the limit counts from when it is set")
 	assert.Zero(t, stats.UsagePercent, "the limit counts from when it is set")
 
 	// The limit itself still counts from when it was set: 8 KiB more fits.

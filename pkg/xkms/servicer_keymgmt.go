@@ -988,7 +988,7 @@ func keyMetadataOf(k *versionedKey, rec *keypolicy.Record) *transport.KeyMetadat
 func keyUsageStatsOf(rec *keypolicy.Record) *transport.KeyUsageStats {
 	stats := &transport.KeyUsageStats{
 		Uses:             rec.Usage.Uses,
-		SafetyOperations: rec.Usage.Operations,
+		SafetyOperations: rec.Usage.SafetyOperations(),
 		Bytes:            rec.Usage.Bytes,
 		SafetyLevel:      rec.Level(),
 		UsagePercent:     rec.UsagePercent(),
