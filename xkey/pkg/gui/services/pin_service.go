@@ -466,8 +466,10 @@ func pinChangeCommitted(err error) bool {
 // resealBarrierWithPIN re-seals the barrier root key from currentUserPIN to
 // newUserPIN, so the next unseal after restart uses the new PIN. It reports
 // whether it re-sealed: a barrier that rejects currentUserPIN as its
-// credential is sealed under a password of its own, which it keeps. Any
-// other failure is ErrBarrierResealFailed.
+// credential is sealed under a password of its own, which it keeps, unless
+// setup recorded the barrier as bound to the PIN: then the change stops
+// with ErrBarrierCredentialUnverified. Any other failure is
+// ErrBarrierResealFailed.
 func (s *PINService) resealBarrierWithPIN(bsvc *BarrierService, currentUserPIN, newUserPIN string) (resealed bool, postCommitErr, err error) {
 	if bsvc == nil {
 		return false, nil, nil
@@ -477,6 +479,18 @@ func (s *PINService) resealBarrierWithPIN(bsvc *BarrierService, currentUserPIN, 
 	case committed:
 		s.log.Info("ChangeUserPIN: barrier re-sealed with new PIN")
 		return true, err, nil
+	case errors.Is(err, ErrBarrierCredentialUnverified):
+		// Setup bound the barrier to the PIN, yet the current PIN did not
+		// verify against it: no proof of a password of its own, so the
+		// change stops before the PIN changes (fail closed).
+		s.log.Error("ChangeUserPIN: barrier credential unverified", "error", err)
+		if auditErr := s.logPINOperation(audit.OpPINFailed, false, err, map[string]any{
+			"operation": "barrier_reseal",
+			"type":      "user_pin",
+		}); auditErr != nil {
+			return false, nil, errors.Join(ErrBarrierCredentialUnverified, auditErr)
+		}
+		return false, nil, ErrBarrierCredentialUnverified
 	case isBarrierCredentialMismatch(err):
 		s.log.Info("ChangeUserPIN: barrier keeps its own password")
 		return false, nil, nil
