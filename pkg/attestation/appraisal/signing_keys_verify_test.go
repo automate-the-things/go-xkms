@@ -223,3 +223,11 @@ func TestSignerRefusedError(t *testing.T) {
 	assert.ErrorIs(t, err, cause)
 	assert.NotErrorIs(t, err, ErrReferenceValuesRejected)
 }
+
+func TestRejectionReason_HidesTheSigningKey(t *testing.T) {
+	refused := &SignerRefusedError{Repository: "acme/app", KeyID: "app-key", Cause: errors.New("signature mismatch")}
+	reason := rejectionReason(&ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused})
+	assert.NotContains(t, reason, "app-key")
+	assert.Contains(t, reason, "acme/app")
+	assert.Equal(t, "plain", rejectionReason(&ReferenceValuesRejectedError{Reason: "plain"}))
+}
