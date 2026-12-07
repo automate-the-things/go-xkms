@@ -183,6 +183,20 @@ func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
 }
 
+func TestPendingDeletionKey_RotateRefused(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
+
+	_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
+
+	_, err = svc.rotateKey(ctx, svc.backends["software"], "software", "signer")
+	require.ErrorAs(t, err, &unavailable, "every caller of rotateKey is refused")
+}
+
 // TestKeyState_DeleteThenCancelRestoresState runs every key state through
 // DeleteKey and CancelKeyDeletion and checks the state after each step.
 func TestKeyState_DeleteThenCancelRestoresState(t *testing.T) {
