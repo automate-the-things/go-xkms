@@ -60,3 +60,15 @@ func TestAutoInitialize_NoAuthorizerStaysNil(t *testing.T) {
 		})
 	}
 }
+
+// TestNewService_WiresConfigAuthorizer proves ServiceConfig.Authorizer is the
+// authorizer the built service decides with.
+func TestNewService_WiresConfigAuthorizer(t *testing.T) {
+	a := auth.NewAuthorizer(&recordingRBAC{grant: "audit:read"})
+	svc, err := NewService(&ServiceConfig{
+		Backends:   map[string]Backend{"software": newRealSoftwareBackend(t)},
+		Authorizer: a,
+	})
+	require.NoError(t, err)
+	assert.Same(t, a, svc.Authorizer())
+}
