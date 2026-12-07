@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
 
@@ -517,6 +518,105 @@ func TestRecoverBackendPINCustody_CredentialNameWithHash(t *testing.T) {
 	require.Equal(t, envelope, got)
 	_, err = svc.RetrieveCredentialBuffer(ctx, backendPINCustodyJournal(name))
 	require.ErrorIs(t, err, credentialspkg.ErrCredentialNotFound, "the journal is removed")
+}
+
+// custodyCrashBackend fails the second metadata read of a delete and every
+// historical-version delete while armed: a crash part way through deleting
+// the barrier-stored PIN.
+type custodyCrashBackend struct {
+	storage.Backend
+	mu        sync.Mutex
+	armed     bool
+	metaReads int
+}
+
+func (b *custodyCrashBackend) arm(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.armed, b.metaReads = on, 0
+}
+
+func (b *custodyCrashBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	b.mu.Lock()
+	fail := false
+	if b.armed && strings.HasSuffix(key, "#meta") {
+		b.metaReads++
+		fail = b.metaReads == 2
+	}
+	b.mu.Unlock()
+	if fail {
+		return nil, errors.New("transient metadata read failure")
+	}
+	return b.Backend.Get(ctx, key)
+}
+
+func (b *custodyCrashBackend) Delete(ctx context.Context, key string) error {
+	b.mu.Lock()
+	fail := b.armed && strings.Contains(key, "#v")
+	b.mu.Unlock()
+	if fail {
+		return errors.New("crash while deleting a PIN version")
+	}
+	return b.Backend.Delete(ctx, key)
+}
+
+// TestRecoverBackendPINCustody_InterruptedDeleteKeepsHistoryIndex: a custody
+// migration whose delete of the barrier-stored PIN is interrupted after the
+// second metadata read fails must not complete on restart while
+// barrier-decryptable PIN versions remain.
+func TestRecoverBackendPINCustody_InterruptedDeleteKeepsHistoryIndex(t *testing.T) {
+	ctx := context.Background()
+	const name = "pin"
+	envelope := []byte(backendPINTPMEnvelope + `{"backend":"tpm2"}`)
+	base := &custodyCrashBackend{Backend: storage.NewMemory()}
+	barrier, err := seal.NewBarrier(slog.New(slog.DiscardHandler), base,
+		seal.BarrierConfig{RootKeyPath: "core/seal", PreferenceOrder: []seal.StrategyID{seal.StrategyPassphrase}},
+		seal.NewSoftwareStrategy())
+	require.NoError(t, err)
+	creds, err := seal.CredentialsFor(t.Context(), []byte("test-system-pw"))
+	require.NoError(t, err)
+	defer creds.Secret.Destroy()
+	require.NoError(t, barrier.Initialize(ctx, creds))
+
+	s, _, _ := backendPINTestServer(t, "", nil, true, true)
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: credentialspkg.StrategyBarrier}, nil,
+		barrier, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	s.backendPINCredentials = svc
+	pv, err := qrdbsecret.NewSecretValue(ctx, "credential://"+name, envelope, qrdbsecret.StrategyCredential)
+	require.NoError(t, err)
+	s.config.Backends.PKCS11.Pin = pv
+
+	require.NoError(t, svc.StoreCredential(ctx, name, []byte("old-pin")))
+	versioned, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: credentialspkg.StrategyBarrier},
+		barrier, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	_, err = versioned.RotateCredential(ctx, name, qrdbsdk.RotateOptions{NewValue: []byte("new-pin"), GracePeriod: time.Hour})
+	require.NoError(t, err)
+	history, err := barrier.List(ctx, "credentials/"+name+"#v")
+	require.NoError(t, err)
+	require.NotEmpty(t, history, "the PIN has a historical version before the migration")
+	// Step 1 of the migration: the envelope is staged in the journal.
+	require.NoError(t, svc.StoreCredential(ctx, backendPINCustodyJournal(name), envelope))
+
+	base.arm(true)
+	require.Error(t, s.recoverBackendPINCustody(ctx), "the interrupted delete fails recovery")
+	base.arm(false)
+	staged, err := backendPINCredentialExists(ctx, svc, backendPINCustodyJournal(name))
+	require.NoError(t, err)
+	require.True(t, staged, "the journal stays while the delete is incomplete")
+
+	// Restart: recovery runs again over the same barrier.
+	require.NoError(t, s.recoverBackendPINCustody(ctx))
+	left, err := barrier.List(ctx, "credentials/"+name+"#v")
+	require.NoError(t, err)
+	require.Empty(t, left, "no barrier-decryptable PIN version remains once custody completes")
+	buf, err := svc.RetrieveCredentialBuffer(ctx, name)
+	require.NoError(t, err)
+	got, err := secure.CopyOut(buf)
+	buf.Destroy()
+	require.NoError(t, err)
+	require.Equal(t, envelope, got, "the PIN credential holds the TPM-sealed blob")
 }
 
 // TestBackendPINTPMCustody_RefusesCredentialResubmission: while tpm2 holds a
