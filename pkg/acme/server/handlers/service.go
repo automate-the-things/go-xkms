@@ -1277,6 +1277,11 @@ func parseSignedRequest(r *http.Request) (*jose.JSONWebSignature, error) {
 // "signatures" array, even with one entry), or no "signature" member.
 var errNotFlattenedJWS = errors.New("JWS must use the flattened JSON serialization (RFC 8555 section 6.2)")
 
+// errUnprotectedJWSHeader is returned for a JWS with an unprotected
+// "header" member: RFC 8555 section 6.2 requires every JOSE header
+// parameter to sit in the integrity-protected header.
+var errUnprotectedJWSHeader = errors.New("JWS must not carry an unprotected header (RFC 8555 section 6.2)")
+
 // parseFlattenedJWS parses data as a flattened JSON JWS with exactly one
 // signature, without verifying it. go-jose's ParseSignedJSON also accepts
 // the general serialization, so the envelope's members are checked first.
@@ -1290,6 +1295,9 @@ func parseFlattenedJWS(data []byte) (*jose.JSONWebSignature, error) {
 	}
 	if _, ok := envelope["signature"]; !ok {
 		return nil, errNotFlattenedJWS
+	}
+	if _, unprotected := envelope["header"]; unprotected {
+		return nil, errUnprotectedJWSHeader
 	}
 	jws, err := jose.ParseSignedJSON(strings.TrimSpace(string(data)), server.AllowedJOSEAlgorithms)
 	if err != nil {
