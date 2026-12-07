@@ -116,6 +116,9 @@ type TokenIssuerParams struct {
 	// a refresh of another tenant's token re-resolves its subject through
 	// (go-xkms#2319); nil, or a nil result, keeps the system resolver.
 	TenantUsers func(tenantID string) qrdbtransport.UserClient
+	// TenantExists admits a refresh of another tenant's token: a tenant
+	// it reports absent (deleted) ends that tenant's sessions.
+	TenantExists func(ctx context.Context, tenantID string) (bool, error)
 }
 
 // TokenIssuerBackendError reports a signing-key backend failure (key
@@ -217,12 +220,13 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		}
 		refreshStore = bindRefreshStore(qs, p.CallContext)
 		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
-		if p.TenantUsers != nil {
+		if p.TenantUsers != nil || p.TenantExists != nil {
 			systemTenant := p.SystemTenant
 			if systemTenant == "" {
 				systemTenant = DefaultWebAuthnTenant
 			}
-			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers)
+			userResolver = auth.NewTenantUserResolver(systemTenant, userResolver, p.TenantUsers).
+				WithTenantAdmission(p.TenantExists)
 		}
 	} else {
 		refreshStore = token.NewMemoryRefreshStore()
@@ -896,6 +900,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 			Logger:       logger,
 			SystemTenant: hc.WebAuthnTenantID,
 			TenantUsers:  hostCeremonyUsers(hc),
+			TenantExists: hc.XKMSService.WebAuthnTenantExists,
 		})
 		if tiErr != nil {
 			logger.Error("host REST surface: token issuer construction failed; "+

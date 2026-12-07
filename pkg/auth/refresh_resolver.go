@@ -171,6 +171,7 @@ type TenantUserResolver struct {
 	systemTenant string
 	system       refreshUserResolver
 	tenantUsers  func(tenantID string) qrdbtransport.UserClient
+	admit        func(ctx context.Context, tenantID string) (bool, error)
 }
 
 // NewTenantUserResolver builds a TenantUserResolver. tenantUsers returning
@@ -179,8 +180,26 @@ func NewTenantUserResolver(systemTenant string, system refreshUserResolver, tena
 	return &TenantUserResolver{systemTenant: systemTenant, system: system, tenantUsers: tenantUsers}
 }
 
+// WithTenantAdmission makes every refresh of a non-system tenant's token
+// first ask admit whether that tenant is still admitted (it exists and is
+// not deleted). A tenant admit refuses ends its sessions with
+// ErrRefreshSubjectNotFound; an admit error fails the refresh closed.
+func (r *TenantUserResolver) WithTenantAdmission(admit func(ctx context.Context, tenantID string) (bool, error)) *TenantUserResolver {
+	r.admit = admit
+	return r
+}
+
 // ResolveUser re-checks id through the resolver its tenant selects.
 func (r *TenantUserResolver) ResolveUser(ctx context.Context, id *Identity) (*Identity, error) {
+	if id != nil && id.TenantID != "" && id.TenantID != r.systemTenant && r.admit != nil {
+		admitted, err := r.admit(ctx, id.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if !admitted {
+			return nil, ErrRefreshSubjectNotFound
+		}
+	}
 	if id != nil && id.TenantID != "" && id.TenantID != r.systemTenant && r.tenantUsers != nil {
 		if users := r.tenantUsers(id.TenantID); users != nil {
 			fresh, err := NewQRDBUserResolver(users).ResolveUser(ctx, id)
