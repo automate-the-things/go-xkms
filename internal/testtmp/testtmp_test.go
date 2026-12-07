@@ -17,8 +17,8 @@ const failingSocketDir = "TestNewQRDBControlTransport_PlaintextBearerTLS_carries
 // pkg/api/unix test needs it at most 11 bytes ("/tmp/xk" plus 4).
 func TestShort_dir_name_is_short(t *testing.T) {
 	var dir string
-	Short(func() int { dir = os.TempDir(); return 0 })
-	if filepath.Dir(dir) == "/tmp" && len(dir) > 11 {
+	Short(func() int { dir = os.Getenv("TMPDIR"); return 0 })
+	if filepath.Dir(dir) == filepath.Clean(shortRoot) && len(dir) > 11 {
 		t.Fatalf("short directory %q is %d bytes, want at most 11", dir, len(dir))
 	}
 }
@@ -30,12 +30,17 @@ func TestShort_unix_socket_binds_under_a_deep_TMPDIR(t *testing.T) {
 	var short string
 	var bindErr error
 	code := Short(func() int {
-		short = os.TempDir()
+		// The directory Short sets, read back from TMPDIR itself:
+		// os.TempDir() ignores TMPDIR on Windows (it reads TMP and TEMP).
+		short = os.Getenv("TMPDIR")
 		dir, err := os.MkdirTemp(short, failingSocketDir)
 		if err != nil {
 			bindErr = err
 			return 1
 		}
+		// Short removes its directory, but a fixture that escaped it must
+		// not outlive the test either.
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		sock := filepath.Join(dir, "001", "xkms.sock")
 		if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 			bindErr = err
@@ -76,7 +81,7 @@ func TestShort_t_TempDir_is_short_under_a_deep_GOTMPDIR(t *testing.T) {
 
 	var sock string
 	Short(func() int {
-		sock = filepath.Join(t.TempDir(), "x/agent.sock")
+		sock = filepath.Join(t.TempDir(), "x", "agent.sock")
 		return 0
 	})
 
