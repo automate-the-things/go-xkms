@@ -57,12 +57,15 @@ func (t *KeyRotationTick) add(r KeyRotatorResult) {
 }
 
 // Tick rotates, in every tenant, each key whose policy is enabled, asks for
-// AutoRotate and whose next rotation is at or before now. A key pinned by
-// exact name or holding a certificate is skipped with the reason. A rotated
-// key's next rotation moves one interval past now, and its versions beyond
-// RetainVersions, when set, are retired. A due key is claimed by advancing
-// its next rotation before it is rotated, so ticks running at once rotate
-// it once; a failed rotation gives the claim back for the next tick.
+// AutoRotate and whose next rotation is at or before now. A disabled or
+// revoked key, a key pinned by exact name and a key holding a certificate
+// are skipped with the reason, and none of their versions is retired. A due
+// key is claimed with a rotation lease on the shared store before it is
+// rotated, so ticks running at once, on one node or many, rotate it once; a
+// failed rotation releases the lease for the next tick, and a lease never
+// released expires after KeyRotationLease. A rotated key's next rotation
+// then moves one interval past now by compare-and-swap, and its versions
+// beyond RetainVersions, when set, are retired.
 func (r *KeyRotator) Tick(ctx context.Context, now time.Time) (*KeyRotationTick, error) {
 	store, err := r.svc.requirePolicyStore()
 	if err != nil {
@@ -257,7 +260,10 @@ func (c *rotationClaim) release(ctx context.Context, store *keypolicy.Store, ten
 }
 
 // settleRotation sets the deadline one interval past the tick's now, over the
-// one the rotation set from the wall clock, and releases the claim.
+// one the rotation set from the wall clock, and releases the claim. The
+// deadline is written by compare-and-swap against the record it read: a
+// policy another node set in between is kept, and its interval moves the
+// deadline.
 // settleRotationLoaded, when set by a test, runs in settleRotation after the
 // policy record is read and before the new deadline is written.
 var settleRotationLoaded func()
@@ -270,16 +276,20 @@ func settleRotation(ctx context.Context, store *keypolicy.Store, tenant string, 
 	if err != nil {
 		return err
 	}
+	// The lock keeps this node's own record writers out; the compare-and-swap
+	// keeps a policy another node wrote since the read.
 	unlock := store.Lock(tenant, due.Backend, due.KeyID)
-	rec, found, err := store.Load(ctx, tenant, due.Backend, due.KeyID)
-	if settleRotationLoaded != nil {
-		settleRotationLoaded()
-	}
-	if err == nil && found && rec.Rotation != nil && rec.Rotation.AutoRotate {
+	_, err = store.Update(ctx, tenant, due.Backend, due.KeyID, func(rec *keypolicy.Record) bool {
+		if settleRotationLoaded != nil {
+			settleRotationLoaded()
+		}
+		if rec.Rotation == nil || !rec.Rotation.AutoRotate {
+			return false
+		}
 		rec.Rotation.NextRotation = now.Unix() + rec.Rotation.IntervalSeconds
 		rec.UpdatedAt = now.Unix()
-		err = store.Put(ctx, tenant, rec)
-	}
+		return true
+	})
 	unlock()
 	return errors.Join(err, claim.release(ctx, store, tenant, due))
 }
@@ -327,8 +337,8 @@ func retirable(rec *keyversion.Record, retain int) []uint32 {
 
 // retainDue retires the versions of a key that is not due for rotation but
 // holds more than its RetainVersions, after a manual rotation or a failed
-// retirement, whether or not the policy rotates automatically. Pinned and
-// certified keys are skipped with their reason. It returns false when the
+// retirement, whether or not the policy rotates automatically. Disabled,
+// revoked, pinned and certified keys are skipped with their reason. It returns false when the
 // key has nothing to retire.
 func (r *KeyRotator) retainDue(ctx context.Context, tenant string, rec *keypolicy.Record, certified map[string]map[string]struct{}) (KeyRotatorResult, bool) {
 	rot := rec.Rotation

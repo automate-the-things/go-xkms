@@ -15,6 +15,7 @@ package keypolicy
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"sync"
@@ -138,6 +139,56 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 		return &StoreError{Op: "put", Key: name, Err: err}
 	}
 	return nil
+}
+
+// updateAttempts bounds the retries of an Update whose record changes underneath it.
+const updateAttempts = 8
+
+// Update applies change to the stored record of keyID in backend for tenant
+// and writes the result with one compare-and-swap against the record it
+// read, so a record another store sharing the datastore -- another node --
+// wrote in between is never overwritten: on a conflict the record is read
+// again and change applied to the newer one. change gets a copy of the
+// record and reports whether to write it. An absent record stays absent.
+// Update reports whether it wrote the record.
+func (s *Store) Update(ctx context.Context, tenant, backend, keyID string, change func(rec *Record) bool) (bool, error) {
+	name, err := recordName(tenant, backend, keyID)
+	if err != nil {
+		return false, err
+	}
+	for attempt := 0; attempt < updateAttempts; attempt++ {
+		stored, err := s.records.GetByNaturalKey(ctx, name)
+		if qrdbsdk.IsDAONotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, &StoreError{Op: "get", Key: name, Err: err}
+		}
+		next := &Entity{ID: stored.ID, Name: stored.Name}
+		if err := cloneRecord(&stored.Record, &next.Record); err != nil {
+			return false, &StoreError{Op: "update", Key: name, Err: err}
+		}
+		if !change(&next.Record) {
+			return false, nil
+		}
+		swapped, err := s.records.CompareAndSwap(ctx, stored, next)
+		if err != nil {
+			return false, &StoreError{Op: "update", Key: name, Err: err}
+		}
+		if swapped {
+			return true, nil
+		}
+	}
+	return false, &StoreError{Op: "update", Key: name, Err: ErrUpdateConflict}
+}
+
+// cloneRecord deep-copies src into dst.
+func cloneRecord(src, dst *Record) error {
+	b, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
 }
 
 // Delete removes the record of keyID in backend for tenant. An absent record

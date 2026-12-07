@@ -24,6 +24,10 @@ var (
 
 	// ErrNilRecord is returned by Store.Put for a nil record.
 	ErrNilRecord = errors.New("keypolicy: record is nil")
+
+	// ErrUpdateConflict is returned by Store.Update when the record kept
+	// changing underneath every compare-and-swap it tried.
+	ErrUpdateConflict = errors.New("keypolicy: record kept changing during update")
 )
 
 // KeyUnavailableError reports a key whose record is disabled or revoked, so

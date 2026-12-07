@@ -100,6 +100,48 @@ func TestStoreRoundTrip(t *testing.T) {
 	assert.False(t, found)
 }
 
+func TestStoreUpdate(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+
+	wrote, err := s.Update(ctx, "acme", "software", "k", func(*Record) bool { return true })
+	require.NoError(t, err)
+	assert.False(t, wrote, "an absent record stays absent")
+	_, found, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	require.NoError(t, s.Put(ctx, "acme", &Record{KeyID: "k", Backend: "software", Rotation: &Rotation{IntervalSeconds: 60}}))
+	wrote, err = s.Update(ctx, "acme", "software", "k", func(rec *Record) bool {
+		rec.Rotation.IntervalSeconds = 1
+		return false
+	})
+	require.NoError(t, err)
+	assert.False(t, wrote)
+	got, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, int64(60), got.Rotation.IntervalSeconds, "a declined change writes nothing")
+
+	attempts := 0
+	wrote, err = s.Update(ctx, "acme", "software", "k", func(rec *Record) bool {
+		attempts++
+		if attempts == 1 {
+			other := *rec
+			other.Description = "set by another node"
+			require.NoError(t, s.Put(ctx, "acme", &other))
+		}
+		rec.Rotation.NextRotation = 42
+		return true
+	})
+	require.NoError(t, err)
+	assert.True(t, wrote)
+	assert.Equal(t, 2, attempts, "a conflict re-applies the change to the newer record")
+	got, _, err = s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	assert.Equal(t, "set by another node", got.Description)
+	assert.Equal(t, int64(42), got.Rotation.NextRotation)
+}
+
 // TestStoreListScopesTenant proves List returns one tenant's records only,
 // ordered, with the empty tenant and "system" one scope.
 func TestStoreListScopesTenant(t *testing.T) {
