@@ -322,6 +322,7 @@ func TestSignImage_NeverSignsWithAnotherTenantsKey(t *testing.T) {
 	svc.SetCA(ca)
 	registry := &memoryRegistry{}
 	registry.install(svc)
+	svc.SetTransparencyLog(&recordingImageLog{})
 
 	resp, err := svc.SignImage(ctx, signImageRequest())
 	require.NoError(t, err, "tenant-a's first image signature provisions its own release key")

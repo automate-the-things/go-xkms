@@ -482,6 +482,13 @@ func (s *XKMSService) SignImage(ctx context.Context, req *transport.SignImageReq
 	if issuer == nil {
 		return nil, ErrNotConfigured
 	}
+	// Every image signature is appended to the transparency log, so the
+	// log is required before the CA certifies anything or the registry is
+	// contacted.
+	transparencyLog, err := s.getTransparencyLog()
+	if err != nil {
+		return nil, err
+	}
 	key, err := appraiser.ResolveSigningKey(ctx, tenant, &appraisal.ResolveSigningKeyRequest{Repository: ref.Repository})
 	if err != nil {
 		return nil, err
@@ -513,13 +520,11 @@ func (s *XKMSService) SignImage(ctx context.Context, req *transport.SignImageReq
 		return nil, signImageErr(err)
 	}
 	cfg := &image.SignerConfig{
-		Signer:      signer,
-		Certificate: certificate,
-		Chain:       chain,
-		Registry:    registry,
-	}
-	if transparencyLog, logErr := s.getTransparencyLog(); logErr == nil {
-		cfg.TransparencyLog = transparencyLog
+		Signer:          signer,
+		Certificate:     certificate,
+		Chain:           chain,
+		Registry:        registry,
+		TransparencyLog: transparencyLog,
 	}
 	result, err := signImage(ctx, registry, cfg, req)
 	if err != nil {
