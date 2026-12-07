@@ -337,6 +337,14 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 // negotiates the MCP protocol version with Initialize, and confirms the
 // session is usable with an "xkms_health" tool call before returning.
 func (t *Transport) Connect(ctx context.Context) error {
+	// The initialize request already carries the bearer token, so the
+	// secure-channel check runs before it rather than per call afterwards.
+	if t.config != nil && carriesCredentials(t.config) {
+		plaintext := !t.config.TLSEnabled && !transport.IsUnixEndpoint(t.config.Address)
+		if err := t.config.RequireSecureChannel("mcp", plaintext); err != nil {
+			return err
+		}
+	}
 	if err := t.core.Connect(ctx); err != nil {
 		return err
 	}
@@ -348,6 +356,20 @@ func (t *Transport) Connect(ctx context.Context) error {
 		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("health check failed: %v", healthErr)}
 	}
 	return nil
+}
+
+// carriesCredentials reports whether every request on the session carries a
+// credential: a bearer token or a configured Authorization header.
+func carriesCredentials(cfg *transport.Config) bool {
+	if cfg.JWTToken != "" {
+		return true
+	}
+	for name, value := range cfg.Headers {
+		if value != "" && strings.EqualFold(name, "Authorization") {
+			return true
+		}
+	}
+	return false
 }
 
 // Close closes the MCP session.
