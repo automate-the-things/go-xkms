@@ -756,8 +756,8 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 // cleanup's serial check and delete of the same name never straddle it.
 // The caller must not hold issuedMu.
 func (ca *CA) storeCertificate(cert *x509.Certificate) error {
-	ca.issuedMu.Lock()
-	defer ca.issuedMu.Unlock()
+	ca.issuedMu.RLock()
+	defer ca.issuedMu.RUnlock()
 	return ca.certStore.StoreCertificate(cert)
 }
 

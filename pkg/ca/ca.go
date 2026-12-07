@@ -305,7 +305,12 @@ type CA struct {
 	// certificate store under the same name. Neither store offers a
 	// compare-and-delete, so without it a reissuance landing between the
 	// check and the delete loses its new key or certificate.
-	issuedMu sync.Mutex
+	//
+	// Issuance takes it shared, so concurrent issuers -- of any name -- never
+	// wait on one another; only a revocation cleanup takes it exclusively.
+	// Hold it only around key-store and certificate-store calls, never across
+	// a call that takes it again.
+	issuedMu sync.RWMutex
 
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
