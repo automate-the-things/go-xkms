@@ -120,3 +120,30 @@ func TestPackageSeal_UnsealOfNilSealedDataIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidSealedData)
 	require.Nil(t, plain)
 }
+
+// TestPackageSeal_PasswordProtectedSealingKey pins that a package seal and
+// unseal keep the caller's key password on the version they resolve: the
+// stored record carries none, so the version alone cannot open the key.
+func TestPackageSeal_PasswordProtectedSealingKey(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	password, err := types.NewPasswordFromString("sealing-key-password")
+	require.NoError(t, err)
+	attrs := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	attrs.CN = "password-sealing-key"
+	attrs.Password = password
+	_, err = b.GenerateECDSA(ctx, attrs)
+	require.NoError(t, err)
+	keyAttrs := func() *types.KeyAttributes {
+		return &types.KeyAttributes{CN: attrs.CN, Password: password}
+	}
+
+	data := []byte("package secret")
+	sealed, err := SealWithBackend(ctx, "software", data, &types.SealOptions{KeyAttributes: keyAttrs()})
+	require.NoError(t, err)
+	plain, err := UnsealWithBackend(ctx, "software", sealed, &types.UnsealOptions{KeyAttributes: keyAttrs()})
+	require.NoError(t, err)
+	assert.Equal(t, data, plain)
+}
