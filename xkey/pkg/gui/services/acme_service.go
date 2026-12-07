@@ -23,6 +23,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -96,7 +97,18 @@ type ACMEService struct {
 	log       *slog.Logger
 	newClient func(ACMEClientOptions) (ACMEClient, error)
 	tpmSource func() (sdkacme.ACMETPMModule, func(), error)
+
+	// opMu guards opCtx, opCancel and shut. Every operation runs under
+	// opCtx, which Shutdown cancels, and is counted in ops until it returns.
+	opMu     sync.Mutex
+	opCtx    context.Context
+	opCancel context.CancelFunc
+	shut     bool
+	ops      sync.WaitGroup
 }
+
+// ErrACMEShutDown is returned by an ACME operation started after Shutdown.
+var ErrACMEShutDown = errors.New("acme: the service is shut down")
 
 // NewACMEService returns a service that builds sdk/go ACME clients.
 func NewACMEService() *ACMEService {
@@ -108,7 +120,13 @@ func NewACMEService() *ACMEService {
 
 // SetContext sets the Wails runtime context.
 func (s *ACMEService) SetContext(ctx context.Context) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.ctx = ctx
+	if s.opCtx != nil && !s.shut {
+		s.opCancel()
+		s.opCtx, s.opCancel = nil, nil
+	}
 }
 
 // SetTPMSource sets the TPM that EnrollDevice and EndorseDevice use: fn
@@ -119,10 +137,70 @@ func (s *ACMEService) SetTPMSource(fn func() (sdkacme.ACMETPMModule, func(), err
 }
 
 func (s *ACMEService) context() context.Context {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.contextLocked()
+}
+
+func (s *ACMEService) contextLocked() context.Context {
 	if s.ctx != nil {
 		return s.ctx
 	}
 	return context.Background()
+}
+
+// opContext is the context of the operations in flight: the Wails runtime
+// context, cancelled by Shutdown.
+func (s *ACMEService) opContext() context.Context {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.opContextLocked()
+}
+
+func (s *ACMEService) opContextLocked() context.Context {
+	if s.opCtx == nil {
+		s.opCtx, s.opCancel = context.WithCancel(s.contextLocked())
+	}
+	return s.opCtx
+}
+
+// begin counts an operation in flight until the returned end runs; after
+// Shutdown it refuses with ErrACMEShutDown.
+func (s *ACMEService) begin() (end func(), err error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.shut {
+		return nil, ErrACMEShutDown
+	}
+	s.opContextLocked()
+	s.ops.Add(1)
+	return s.ops.Done, nil
+}
+
+// Shutdown refuses new operations, cancels those in flight and waits for
+// them to return, at most timeout; past it, it returns an error wrapping
+// context.DeadlineExceeded. The GUI calls it before the TPM closes, so no
+// enrollment sees the TPM close under it.
+func (s *ACMEService) Shutdown(timeout time.Duration) error {
+	s.opMu.Lock()
+	s.shut = true
+	s.opContextLocked()
+	s.opCancel()
+	s.opMu.Unlock()
+
+	drained := make(chan struct{})
+	go func() {
+		s.ops.Wait()
+		close(drained)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-drained:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("acme: operations still running after %s: %w", timeout, context.DeadlineExceeded)
+	}
 }
 
 // recoverPanic converts a panic in a Wails-bound method into an error.
@@ -136,6 +214,11 @@ func (s *ACMEService) recoverPanic(method string, retErr *error) {
 // withClient validates conn, loads the account key and trusted roots,
 // builds a client, runs fn and closes the client.
 func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(ACMEClient) error) (err error) {
+	end, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer end()
 	if conn.DirectoryURL == "" {
 		return errors.New("acme: directory URL is required")
 	}
@@ -280,7 +363,7 @@ func (s *ACMEService) RegisterAccount(conn ACMEConnection, contact string) (info
 func (s *ACMEService) UpdateAccount(conn ACMEConnection, contacts []string) (info *ACMEAccountInfo, err error) {
 	defer s.recoverPanic("UpdateAccount", &err)
 	err = s.withClient(conn, "", func(c ACMEClient) error {
-		account, err := c.UpdateAccount(s.context(), contacts)
+		account, err := c.UpdateAccount(s.opContext(), contacts)
 		if err != nil {
 			return fmt.Errorf("acme: update account: %w", err)
 		}
@@ -301,7 +384,7 @@ func (s *ACMEService) DeactivateAccount(conn ACMEConnection, confirm bool) (err 
 		return errors.New("acme: deactivation is permanent; confirm it to proceed")
 	}
 	return s.withClient(conn, "", func(c ACMEClient) error {
-		if err := c.DeactivateAccount(s.context()); err != nil {
+		if err := c.DeactivateAccount(s.opContext()); err != nil {
 			return fmt.Errorf("acme: deactivate account: %w", err)
 		}
 		return nil
@@ -324,7 +407,7 @@ func (s *ACMEService) RevokeCertificate(conn ACMEConnection, certPath, reason st
 		return err
 	}
 	return s.withClient(conn, "", func(c ACMEClient) error {
-		if err := c.RevokeCertificate(s.context(), cert, code); err != nil {
+		if err := c.RevokeCertificate(s.opContext(), cert, code); err != nil {
 			return fmt.Errorf("acme: revoke certificate: %w", err)
 		}
 		return nil
@@ -368,7 +451,7 @@ func (s *ACMEService) RenewCertificate(conn ACMEConnection, req ACMERenewRequest
 		return "", err
 	}
 	err = s.withClient(conn, "", func(c ACMEClient) error {
-		ctx, cancel := ACMERenewContext(s.context(), time.Duration(req.TimeoutSeconds)*time.Second)
+		ctx, cancel := ACMERenewContext(s.opContext(), time.Duration(req.TimeoutSeconds)*time.Second)
 		defer cancel()
 		cert, err := c.RenewCertificate(ctx, oldCert, certReq)
 		if err != nil {
@@ -392,7 +475,7 @@ func (s *ACMEService) EnrollDevice(conn ACMEConnection, req ACMEEnrollRequest) (
 		req.Challenge = sdkacme.ACMEChallengeTypeEnroll01
 	}
 	err = s.withDeviceTPM(conn, req, "enroll", func(c ACMEClient, cfg *sdkacme.ACMEEnrollmentConfig) error {
-		ctx, cancel := ACMEEnrollContext(s.context(), cfg.Timeout)
+		ctx, cancel := ACMEEnrollContext(s.opContext(), cfg.Timeout)
 		defer cancel()
 		res, err := RunACMEEnrollment(ctx, c, req.Challenge, cfg)
 		if err != nil {
@@ -498,7 +581,7 @@ func (s *ACMEService) EndorseDevice(conn ACMEConnection, req ACMEEnrollRequest) 
 	defer s.recoverPanic("EndorseDevice", &err)
 	req.Challenge = sdkacme.ACMEChallengeTypeEndorse01
 	err = s.withDeviceTPM(conn, req, "endorse", func(c ACMEClient, cfg *sdkacme.ACMEEnrollmentConfig) error {
-		ctx, cancel := ACMEEnrollContext(s.context(), cfg.Timeout)
+		ctx, cancel := ACMEEnrollContext(s.opContext(), cfg.Timeout)
 		defer cancel()
 		cert, err := c.RequestEndorsementKeyCertificate(ctx, cfg)
 		if err != nil {
@@ -543,6 +626,13 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 	if s.tpmSource == nil {
 		return ErrTPMNotAvailable
 	}
+	// The TPM is taken inside the operation, so Shutdown waits for its
+	// release before the TPM closes.
+	end, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer end()
 	tpm, release, err := s.tpmSource()
 	if err != nil {
 		return err

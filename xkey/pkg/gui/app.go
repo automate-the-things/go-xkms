@@ -3655,6 +3655,15 @@ func (a *App) shutdown(ctx context.Context) {
 		// Each later step has its own timeout to prevent any single
 		// operation from blocking the entire shutdown sequence.
 
+		// ACME operations in flight are cancelled and drained before the
+		// TPM closes; an enrollment holds the TPM until it returns.
+		shutdownStep(a.log, "acme-operations", acmeShutdownTimeout+time.Second, func() error {
+			if a.acmeService != nil {
+				return a.acmeService.Shutdown(acmeShutdownTimeout)
+			}
+			return nil
+		})
+
 		shutdownStep(a.log, "reseal", 3*time.Second, func() error {
 			if a.config.AutoUnsealEnabled && a.config.AutoUnsealBlobID != "" {
 				return a.autoUnsealService.Reseal()
@@ -3803,6 +3812,10 @@ func (a *App) shutdown(ctx context.Context) {
 		close(a.shutdownDone)
 	})
 }
+
+// acmeShutdownTimeout caps how long shutdown waits for cancelled ACME
+// operations to return before the TPM closes.
+const acmeShutdownTimeout = 5 * time.Second
 
 // shutdownStep runs fn in a goroutine with a per-step timeout. If the step
 // takes longer than the timeout, it logs a warning and continues.
