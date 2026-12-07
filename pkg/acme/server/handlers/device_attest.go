@@ -223,6 +223,12 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	if err != nil {
 		return common.BadCSR("device-attest-01: " + err.Error())
 	}
+	// The CSR's key is checked before the registry is read, so a request for
+	// any key but the attested one is a bad request whatever the registry's
+	// state.
+	if err := verified.BindCSRKey(csr); err != nil {
+		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
+	}
 	// A DICE device mints its request from the possession template, so the
 	// request itself must be that template: it is what proves the attested
 	// key answered this challenge (go-xkms#1441).
@@ -250,9 +256,6 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 		if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
 			return common.BadCSR("device-attest-01: certificate request is not the attested device's possession request: " + err.Error())
 		}
-	}
-	if err := verified.BindCSRKey(csr); err != nil {
-		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
 	// The cause can carry the registry's own error, so it is logged rather
 	// than returned to the client.
