@@ -106,6 +106,14 @@ const (
 	CauseBaselineNotFound = "enrolled baseline not found"
 )
 
+// DefaultDeviceTimeout bounds one device's evidence collection and
+// appraisal when Config.DeviceTimeout is zero.
+const DefaultDeviceTimeout = 30 * time.Second
+
+// defaultDeviceTimeout is the bound NewEngine applies for a zero
+// Config.DeviceTimeout; tests shorten it.
+var defaultDeviceTimeout = DefaultDeviceTimeout
+
 // Config configures an Engine.
 type Config struct {
 	// Source fetches evidence. Required.
@@ -125,7 +133,9 @@ type Config struct {
 	Interval time.Duration
 	// DeviceTimeout bounds one device's evidence collection and appraisal;
 	// a device that does not answer in time is an unverified verdict,
-	// stored and published under the caller's context. Zero means no bound.
+	// stored and published under the caller's context. Zero selects
+	// DefaultDeviceTimeout, so one stalled device cannot hold a scheduled
+	// pass; a negative value is a configuration error.
 	DeviceTimeout time.Duration
 	// OnPassError receives the joined errors of a scheduled pass that
 	// failed for some tenants or devices; Run then waits for the next tick.
@@ -162,6 +172,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, &ConfigError{Field: "Interval", Reason: "must not be negative"}
 	case cfg.DeviceTimeout < 0:
 		return nil, &ConfigError{Field: "DeviceTimeout", Reason: "must not be negative"}
+	}
+	if cfg.DeviceTimeout == 0 {
+		cfg.DeviceTimeout = defaultDeviceTimeout
 	}
 	if cfg.NewTicker == nil {
 		cfg.NewTicker = newTimeTicker
