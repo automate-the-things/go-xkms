@@ -43,7 +43,8 @@ func TestKeyUseAudit_BatchWritesOneAllowEventPerItem(t *testing.T) {
 	events := keyUseEvents(rec, "aead")
 	require.Len(t, events, before+3, "one allow event per encrypted item")
 	for _, ev := range events[before:] {
-		assertKeyUseEvent(t, ev, audit.OutcomeAllow, KeyUseReasonAllowed)
+		require.Equal(t, audit.OutcomeAllow, ev.Outcome)
+		require.Equal(t, KeyUseReasonAllowed, ev.Details["reason"])
 		require.Equal(t, "1", ev.Details["version"])
 	}
 
@@ -61,7 +62,8 @@ func TestKeyUseAudit_BatchWritesOneAllowEventPerItem(t *testing.T) {
 	events = keyUseEvents(rec, "aead")
 	require.Len(t, events, before+3, "one allow event per decrypted item")
 	for _, ev := range events[before:] {
-		assertKeyUseEvent(t, ev, audit.OutcomeAllow, KeyUseReasonAllowed)
+		require.Equal(t, audit.OutcomeAllow, ev.Outcome)
+		require.Equal(t, KeyUseReasonAllowed, ev.Details["reason"])
 		require.Equal(t, "1", ev.Details["version"])
 	}
 }
