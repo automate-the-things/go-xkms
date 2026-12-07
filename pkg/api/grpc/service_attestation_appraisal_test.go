@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,6 +185,34 @@ func TestAttestationAppraisalRPCs_GateEachPermission(t *testing.T) {
 		require.True(t, seen, name)
 		assert.Equal(t, c.resource, resource, name)
 		assert.Equal(t, c.action, action, name)
+	}
+}
+
+// TestAttestationAppraisalRPCs_ServiceDenial covers a refusal the service's
+// own authorization check returns after the transport gate admitted the
+// call: an authenticated caller without the permission is PermissionDenied,
+// a caller the service finds unauthenticated is Unauthenticated, and neither
+// message carries the authorizer's reason.
+func TestAttestationAppraisalRPCs_ServiceDenial(t *testing.T) {
+	const reason = "no grant for tenant acme-secret-detail"
+	cases := map[string]struct {
+		refusal error
+		code    codes.Code
+	}{
+		"permission denied": {&qrdbsdk.PermissionDeniedError{Resource: auth.ResourceAttestationEndorsements, Action: auth.ActionList, Reason: reason}, codes.PermissionDenied},
+		"unauthenticated":   {fmt.Errorf("%s: %w", reason, auth.ErrUnauthenticated), codes.Unauthenticated},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			gate, _ := allowAuthorizer()
+			s, ctx := newSigningKeyGRPC(t, gate)
+			s.xkmsService.SetAuthorizer(auth.NewAuthorizer(&fakeRBACClient{err: c.refusal}))
+			_, err := s.ListAttestationEndorsements(ctx, &pb.ListAttestationEndorsementsRequest{})
+			st := status.Convert(err)
+			assert.Equal(t, c.code, st.Code())
+			assert.NotEmpty(t, st.Message())
+			assert.NotContains(t, st.Message(), reason)
+		})
 	}
 }
 
