@@ -219,7 +219,10 @@ func run() int {
 	// Create server
 	srv, err := newServer(cfg, server.WithExtraModules(adminModule), server.WithBootContext(shutdownCtx))
 	if err != nil {
-		if shutdownCtx.Err() != nil {
+		// Exit 0 only for a clean shutdown: the signal ended the sealed wait
+		// and construction released everything it built. A close or flush
+		// failure joined to the cancellation falls through to exit 1.
+		if server.BootCancelledCleanly(err) {
 			logger.Info("Shutdown signal received before the server was up (sealed wait ended); exiting",
 				slog.Any("error", err))
 			return 0
