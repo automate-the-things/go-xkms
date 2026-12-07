@@ -56,12 +56,22 @@ describe("restricted roles", () => {
     ["keyBatch", "keys:encrypt"],
     ["keyLifecycle", "keys:delete"],
     ["keyLifecycle", "keys:rotate"],
+    // The policy and safety views write with keys:rotate (set) and
+    // keys:delete (remove), not only keys:get (pkg/api/rest/routes.go).
+    ["keyAccessPolicy", "keys:get"],
+    ["keyAccessPolicy", "keys:rotate"],
+    ["keyAccessPolicy", "keys:delete"],
+    ["keyRotationPolicy", "keys:get"],
+    ["keyRotationPolicy", "keys:rotate"],
+    ["keyRotationPolicy", "keys:delete"],
+    ["keySafety", "keys:get"],
+    ["keySafety", "keys:rotate"],
   ])("shows %s to a role holding only %s", (route, perm) => {
     grant(perm);
     expect(itemVisible(item(route), can, anyCap)).toBe(true);
   });
 
-  it.each(["keyHmac", "keyBatch", "keyLifecycle"])("hides %s from a role holding none of its operations", (route) => {
+  it.each(["keyHmac", "keyBatch", "keyLifecycle", "keyAccessPolicy", "keyRotationPolicy", "keySafety"])("hides %s from a role holding none of its operations", (route) => {
     grant("keys:list");
     expect(itemVisible(item(route), can, anyCap)).toBe(false);
   });
