@@ -621,6 +621,48 @@ func WithBootContext(ctx context.Context) Option {
 	return func(s *Server) { s.bootCtx = ctx }
 }
 
+// ErrBootCancelled reports that the boot context set by WithBootContext
+// ended server construction during the sealed wait (a shutdown signal
+// before an unseal). errors.Is finds it in the error New returns whether or
+// not the release that follows succeeded; BootCancelledCleanly tells the
+// two apart.
+var ErrBootCancelled = errors.New("server: boot cancelled during the sealed wait")
+
+// bootCancelledError is New's error for a construction the boot context
+// ended. It wraps ErrBootCancelled and the construction step's own error.
+type bootCancelledError struct {
+	err error
+}
+
+func (e *bootCancelledError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrBootCancelled, e.err)
+}
+
+func (e *bootCancelledError) Unwrap() []error {
+	return []error{ErrBootCancelled, e.err}
+}
+
+// BootCancelledCleanly reports whether err is New's error for a
+// construction the boot context ended and whose release succeeded: the
+// cancelled-boot error itself, with no release (close or flush) error
+// joined to it. A caller may treat only that case as a clean shutdown.
+func BootCancelledCleanly(err error) bool {
+	var cancelled *bootCancelledError
+	return errors.As(err, &cancelled) && err == error(cancelled)
+}
+
+// releaseOnBootCancel releases what construction built after the boot
+// context ended the sealed wait. A clean release returns the cancelled-boot
+// error alone; a release error is joined to it, so the caller sees a
+// failure and not a clean shutdown.
+func releaseOnBootCancel(err error, closeFn func() error) error {
+	cancelled := &bootCancelledError{err: err}
+	if closeErr := closeFn(); closeErr != nil {
+		return errors.Join(cancelled, fmt.Errorf("server: close storage after a cancelled boot: %w", closeErr))
+	}
+	return cancelled
+}
+
 // New creates a new unified server instance from cfg.
 //
 // New validates cfg before touching the filesystem or any storage backend:
@@ -744,7 +786,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// node's barrier (s.barrier) is unsealed and adopted.
 	if err := s.initializeQRDBStorage(); err != nil {
 		cancel()
-		return nil, releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: err}, s.closeQRDBStorage)
+		initErr := &ErrServiceInit{Service: "qrdb storage", Err: err}
+		// A boot context that ended the sealed wait is a shutdown, not a
+		// boot failure: release what was built and report it distinctly.
+		// A boot-completion failure keeps its own path (the node is adopted
+		// for the failed-boot listener).
+		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
+			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+		}
+		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
 	}
 
 	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
