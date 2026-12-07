@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -60,7 +61,7 @@ func (p *retainingKeyProvider) DeleteKey(_ context.Context, attrs *types.KeyAttr
 	defer p.mu.Unlock()
 	if p.destroyed[attrs.CN] {
 		// Cloud KMS keeps the resource but has no version left to destroy.
-		return backend.ErrKeyDestroyed
+		return backenderr.ErrKeyDestroyed
 	}
 	if p.destroyed == nil {
 		p.destroyed = map[string]bool{}
@@ -264,7 +265,7 @@ func TestDeleteTenantLoginCAKey_DestroyedWithoutRecordFails(t *testing.T) {
 	stub := &destroyedKeyBackend{Backend: base}
 
 	err := deleteTenantLoginCAKey(ctx, claims, stub, "tenant-u", attrs)
-	require.ErrorIs(t, err, backend.ErrKeyDestroyed)
+	require.ErrorIs(t, err, backenderr.ErrKeyDestroyed)
 	retired, err := tenantLoginCAKeyRetired(ctx, claims, "tenant-u")
 	require.NoError(t, err)
 	require.False(t, retired)
@@ -276,13 +277,13 @@ func TestDeleteTenantLoginCAKey_DestroyedWithoutRecordFails(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrNotFound)
 }
 
-// destroyedKeyBackend answers every delete with backend.ErrKeyDestroyed.
+// destroyedKeyBackend answers every delete with backenderr.ErrKeyDestroyed.
 type destroyedKeyBackend struct {
 	xkms.Backend
 }
 
 func (b *destroyedKeyBackend) DeleteKey(context.Context, *types.KeyAttributes) error {
-	return backend.ErrKeyDestroyed
+	return backenderr.ErrKeyDestroyed
 }
 
 // outageKeyBackend fails every Signer call while down is set.
