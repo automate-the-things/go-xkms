@@ -934,7 +934,7 @@ func TestResolveBackendPIN_SealedUnderPKCS11BarrierIsSelfStore(t *testing.T) {
 // PKCS#11 is never the store for its own PIN, but only sealed stores the PIN
 // under the barrier: a PIN sealed to the TPM (credentials.seal_strategy tpm2)
 // under barrier.strategy pkcs11 is not a self-store and resolves to tpm2,
-// while sealed under the same barrier stays refused (docs/plans/2262.md).
+// while sealed under the same barrier stays refused (docs/SPEC.md, row backend-pin-strategy).
 func TestResolveBackendPIN_TPM2UnderPKCS11BarrierIsNotSelfStore(t *testing.T) {
 	for _, strategy := range []string{"tpm2", "auto"} {
 		s, opened, _ := backendPINTestServer(t, strategy, []byte("backend-pin-1"), true, true)
