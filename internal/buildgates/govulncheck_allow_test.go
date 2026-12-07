@@ -1,6 +1,8 @@
 package buildgates
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,13 +10,62 @@ import (
 	"testing"
 )
 
+// govulncheckAllowScript is the gate under test, relative to this package.
+const govulncheckAllowScript = "../../scripts/govulncheck-allow.sh"
+
+// govulncheckFixtures holds the canned scans the fake govulncheck prints.
+const govulncheckFixtures = "testdata/govulncheck"
+
+// fakeGovulncheckEnv makes the test binary act as govulncheck (see TestMain).
+const fakeGovulncheckEnv = "BUILDGATES_FAKE_GOVULNCHECK"
+
+// TestMain lets the test binary stand in for govulncheck when the gate runs
+// it with fakeGovulncheckEnv set, so the stub needs no executable file.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeGovulncheckEnv) == "1" {
+		os.Exit(fakeGovulncheck(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
 // fakeGovulncheck stands in for govulncheck: it insists on JSON output and
 // prints the canned scan the test names, so the gate needs no network.
-const fakeGovulncheck = `#!/usr/bin/env bash
-case " $* " in *" -format json "*) ;; *) echo "fake govulncheck: want -format json, got: $*" >&2; exit 2;; esac
-[ -n "$FAKE_GOVULNCHECK_FAIL" ] && { echo "fake govulncheck: scan failed" >&2; exit 1; }
-cat "$FAKE_GOVULNCHECK_JSON"
-`
+func fakeGovulncheck(args []string) int {
+	if !strings.Contains(" "+strings.Join(args, " ")+" ", " -format json ") {
+		fmt.Fprintf(os.Stderr, "fake govulncheck: want -format json, got: %s\n", strings.Join(args, " "))
+		return 2
+	}
+	if os.Getenv("FAKE_GOVULNCHECK_FAIL") != "" {
+		fmt.Fprintln(os.Stderr, "fake govulncheck: scan failed")
+		return 1
+	}
+	scan, err := fs.ReadFile(os.DirFS(govulncheckFixtures), os.Getenv("FAKE_GOVULNCHECK_JSON"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake govulncheck:", err)
+		return 1
+	}
+	if _, err := os.Stdout.Write(scan); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// govulncheckGate returns the gate command with the test binary as its
+// govulncheck; the caller appends the per-case flags to cmd.Args.
+func govulncheckGate(t *testing.T, scan string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", govulncheckAllowScript)
+	cmd.Env = append(os.Environ(),
+		fakeGovulncheckEnv+"=1",
+		"GOVULNCHECK_BIN="+self,
+		"FAKE_GOVULNCHECK_JSON="+scan,
+	)
+	return cmd
+}
 
 const allow6911 = "GO-2026-6911 2026-12-04 https://github.com/jeremyhahn/go-xkms/issues/2326\n"
 
@@ -23,19 +74,6 @@ const allow6911 = "GO-2026-6911 2026-12-04 https://github.com/jeremyhahn/go-xkms
 // id, an expired entry, a stale (no longer reached) entry or a failed scan
 // each fail the gate.
 func TestGovulncheckAllowScript(t *testing.T) {
-	script, err := filepath.Abs("../../scripts/govulncheck-allow.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtures, err := filepath.Abs("testdata/govulncheck")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	fake := filepath.Join(bin, "govulncheck")
-	if err := os.WriteFile(fake, []byte(fakeGovulncheck), 0o755); err != nil { // #nosec G306 -- the stub must be executable
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
 		name    string
 		allow   string
@@ -111,11 +149,8 @@ func TestGovulncheckAllowScript(t *testing.T) {
 			if err := os.WriteFile(allow, []byte(c.allow), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("bash", script, "--allow-file", allow, "--today", c.today, "-tags=x", "./...") // #nosec G204 -- the repository's own script
-			cmd.Env = append(os.Environ(),
-				"GOVULNCHECK_BIN="+fake,
-				"FAKE_GOVULNCHECK_JSON="+filepath.Join(fixtures, c.scan),
-			)
+			cmd := govulncheckGate(t, c.scan)
+			cmd.Args = append(cmd.Args, "--allow-file", allow, "--today", c.today, "-tags=x", "./...")
 			if c.fail {
 				cmd.Env = append(cmd.Env, "FAKE_GOVULNCHECK_FAIL=1")
 			}
@@ -146,29 +181,14 @@ func TestGovulncheckAllowScript(t *testing.T) {
 // the current UTC date: GOVULNCHECK_ALLOW_FILE and GOVULNCHECK_TODAY in the
 // caller's environment cannot accept a reached id or revive an expired entry.
 func TestGovulncheckAllowScriptIgnoresEnvironment(t *testing.T) {
-	script, err := filepath.Abs("../../scripts/govulncheck-allow.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtures, err := filepath.Abs("testdata/govulncheck")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fake := filepath.Join(t.TempDir(), "govulncheck")
-	if err := os.WriteFile(fake, []byte(fakeGovulncheck), 0o755); err != nil { // #nosec G306 -- the stub must be executable
-		t.Fatal(err)
-	}
 	allow := filepath.Join(t.TempDir(), "allow")
 	if err := os.WriteFile(allow, []byte(allow6911), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := func(t *testing.T, args []string, env ...string) string {
 		t.Helper()
-		cmd := exec.Command("bash", append([]string{script}, args...)...) // #nosec G204 -- the repository's own script
-		cmd.Env = append(os.Environ(),
-			"GOVULNCHECK_BIN="+fake,
-			"FAKE_GOVULNCHECK_JSON="+filepath.Join(fixtures, "reached.json"),
-		)
+		cmd := govulncheckGate(t, "reached.json")
+		cmd.Args = append(cmd.Args, args...)
 		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()
 		if err == nil {
