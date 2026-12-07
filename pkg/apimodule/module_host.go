@@ -82,6 +82,11 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if srv := m.selfREST.Load(); srv != nil {
 		return srv, nil
 	}
+	m.selfBuildMu.Lock()
+	defer m.selfBuildMu.Unlock()
+	if srv := m.selfREST.Load(); srv != nil {
+		return srv, nil
+	}
 
 	x := m.resolve()
 	if x == nil {
@@ -121,9 +126,7 @@ func (m *Module) restServer() (*rest.Server, error) {
 	if err != nil {
 		return nil, &HostBuildError{Err: err}
 	}
-	if !m.selfREST.CompareAndSwap(nil, srv) {
-		srv = m.selfREST.Load()
-	}
+	m.selfREST.Store(srv)
 	return srv, nil
 }
 

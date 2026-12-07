@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -117,8 +118,10 @@ type XKMSService struct {
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
-	webauthnService *webauthn.Service
-	webauthnTenants *webauthn.TenantRouter
+	// The relying party and tenant router are published by host builds
+	// while ceremonies may already read them.
+	webauthnService atomic.Pointer[webauthn.Service]
+	webauthnTenants atomic.Pointer[webauthn.TenantRouter]
 
 	// tokenIssuer mints and revokes the browser/desktop session token
 	// pairs behind the WebAuthn, PIV, and mTLS login flows. DisableUser and
@@ -332,17 +335,17 @@ func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.s
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
-func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService = w }
+func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }
 
 // SetWebAuthnTenants makes the passkey ceremonies tenant-aware
 // (go-xkms#2319): a request naming a tenant reaches that tenant's relying
 // party, an unknown tenant reaches the decoy, and an empty tenant keeps the
 // SetWebAuthn service.
-func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnTenants = r }
+func (s *XKMSService) SetWebAuthnTenants(r *webauthn.TenantRouter) { s.webauthnTenants.Store(r) }
 
 // WebAuthnTenants returns the tenant router the SDK ceremony lane routes
 // through, nil when none is installed.
-func (s *XKMSService) WebAuthnTenants() *webauthn.TenantRouter { return s.webauthnTenants }
+func (s *XKMSService) WebAuthnTenants() *webauthn.TenantRouter { return s.webauthnTenants.Load() }
 
 // WebAuthnTenantExists reports whether tenantID names a registered tenant,
 // for TenantRouter. A login is unauthenticated, so this asks the tenant
@@ -383,16 +386,18 @@ func (s *XKMSService) WebAuthnTenantExists(ctx context.Context, tenantID string)
 // Codex round 2 on #2387: the SDK lane must follow the same host rule as
 // pkg/webauthn/http, so a mapped host decoys a login naming another tenant.
 func (s *XKMSService) webauthnFor(ctx context.Context, tenantID string) (*webauthn.Service, error) {
-	if s.webauthnTenants == nil {
+	router := s.webauthnTenants.Load()
+	if router == nil {
 		// No router (the exported adapter, or a router that failed to
 		// build): an explicit tenant is honoured only when it is the one
 		// the installed relying party serves, never answered by it.
-		if tenantID != "" && s.webauthnService != nil && tenantID != s.webauthnService.TenantID() {
+		svc := s.webauthnService.Load()
+		if tenantID != "" && svc != nil && tenantID != svc.TenantID() {
 			return nil, ErrWebAuthnTenantNotRouted
 		}
-		return s.webauthnService, nil
+		return svc, nil
 	}
-	return s.webauthnTenants.ForRequest(ctx, webauthn.RequestHostFromContext(ctx), tenantID)
+	return router.ForRequest(ctx, webauthn.RequestHostFromContext(ctx), tenantID)
 }
 
 // SetInviteStore wires the per-tenant enrollment-invitation store
