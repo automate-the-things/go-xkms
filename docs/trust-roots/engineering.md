@@ -9,13 +9,14 @@
 | Name | Where | Contract |
 |---|---|---|
 | `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:48` | opens the `trust_roots` database; a DAO failure is `ErrDAOCreation` |
-| `(*DAOStore).Add` | `dao_store.go:76` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists` (a config import of a held root also records it `config_seeded`) |
-| `(*DAOStore).ImportPEM` | `dao_store.go:173` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
+| `(*DAOStore).Add` | `dao_store.go:76` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists`; the write is compare-and-swap guarded |
+| `(*DAOStore).ImportPEM` | `dao_store.go:254` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
+| `(*DAOStore).SeedConfig` | `dao_store.go:173` | imports the attestation config's roots at startup, apart from `Add`: a held root keeps its purpose (a quarantine wins) and is marked `config_seeded`; a removal tombstone refuses the seed; every root is validated before any write, and a failed write rolls back the records the call created |
 | `ErrConfigSeedConflict` | `dao_store.go` | the config import lost every compare-and-swap adopting a held root (bounded by `maxConfigSeedAttempts`); a cancelled context returns its own error |
-| `(*DAOStore).SetPurpose` | `dao_store.go:234` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
-| `(*DAOStore).Anchors` | `dao_store.go:266` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
-| `(*DAOStore).CertificatesByPurpose` | `dao_store.go:336` | `truststore.PurposeLister` (`truststore.go:61`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
-| `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:275-440` | read, filter, list, remove (a tombstone), cursor-page, close |
+| `(*DAOStore).SetPurpose` | `dao_store.go:319` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
+| `(*DAOStore).Anchors` | `dao_store.go:364` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
+| `(*DAOStore).CertificatesByPurpose` | `dao_store.go:434` | `truststore.PurposeLister` (`truststore.go:61`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
+| `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:373-565` | read, filter, list, remove (a tombstone), cursor-page, close |
 | `ClassifyCertificate` | `classify.go:61` | purpose from the certificate's contents |
 | `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:75-89` | the taxonomy checks |
 | `Fingerprint` | `truststore.go:116` | lowercase hex SHA-256 of the DER certificate |

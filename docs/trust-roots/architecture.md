@@ -25,16 +25,16 @@ The store is xkey's truststore, moved with its history to
   never on issuer names or extensions a minter controls.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
   anchors nothing: `IsAnchorPurpose` is false for it (`types.go:83`), and
-  `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:266-268`).
+  `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:365-367`).
 - **Persistence** is `DAOStore` (`dao_store.go:41`) over the `trust_roots`
   database, entity type `trust_certs` (`dao_store.go:31`, `:34`). The entity ID
   is a hash of the fingerprint (`NewDAOStore`, `dao_store.go:48`).
-- **Removal is a tombstone.** `Delete` (`dao_store.go:382`) marks the record
+- **Removal is a tombstone.** `Delete` (`dao_store.go:480`) marks the record
   `removed` rather than erasing it, so a root an operator removed is not
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
   recorded `config_seeded` (`entity.go`); adopting a root already held does so
-  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:192`),
+  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:277`),
   which ends with `ErrConfigSeedConflict` instead of spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
 - **Verbs**: list, get, import, quarantine and remove, served by
@@ -73,7 +73,7 @@ transport (REST / gRPC / QUIC / Unix / MCP / embedded)
 `compose.Build` builds the store whenever a DAO factory exists
 (`pkg/compose/compose.go:284-285`), lists its database in `Databases`
 (`:181`) and wires it into the service (`:339`). The server builds the same
-store for its own readers (`pkg/server/server.go:1747-1752`).
+store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:1743-1756`).
 
 ## Trust boundaries
 
@@ -92,19 +92,19 @@ store for its own readers (`pkg/server/server.go:1747-1752`).
 ## Readers
 
 Readers take a `truststore.PurposeLister` (`truststore.go:61`), which
-`DAOStore.CertificatesByPurpose` (`dao_store.go:336`) satisfies, and ask for
+`DAOStore.CertificatesByPurpose` (`dao_store.go:434`) satisfies, and ask for
 one purpose. A reader that anchors a chain refuses `synced` itself
 (`IsAnchorPurpose`), as `Anchors` does.
 
 | Reader | Where | Purpose read | Test |
 |---|---|---|---|
-| Peer gate (server) | `pkg/server/peer_gate.go:88`, store from `server.go:1752` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:46`) |
-| Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:74`) |
+| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:1752` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
+| Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:76`) |
 | Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:336` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:243`) |
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:212` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
-| Configured attestation verifiers | `pkg/config/attestation.go:114` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
+| Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
-| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:657` (`WithPlatformRoots`, `:259`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:51`) |
+| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
 
 Not readers of this store:
 
