@@ -34,6 +34,10 @@ const (
 	// maxClaimAttempts bounds the retries of a claim that other contenders
 	// take or release between its reads.
 	maxClaimAttempts = 16
+
+	// maxChainLinks bounds the walk of a chain of successor claims stored
+	// by earlier releases, which refused a claim past 16 links.
+	maxChainLinks = 64
 )
 
 // claimEntity is the datastore claim one purge or cancellation holds on a key.
@@ -64,6 +68,8 @@ func newClaimDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*claimEntity], er
 // is live. A claim older than ClaimTTL is taken over by atomically swapping
 // it for the new one in place, so exactly one contender takes over a
 // stopped holder, and however many holders stop, the key keeps one claim.
+// A takeover also removes the chain of successor claims earlier releases
+// stored after an expired claim.
 func (s *Store) Claim(ctx context.Context, tenant, backend, keyID string, now time.Time) (release func(), err error) {
 	name, err := recordName(tenant, backend, keyID)
 	if err != nil {
@@ -82,7 +88,7 @@ func (s *Store) Claim(ctx context.Context, tenant, backend, keyID string, now ti
 			return nil, &StoreError{Op: "claim", Key: name, Err: err}
 		}
 		if stored {
-			return s.releaser(claim), nil
+			return s.releaser(claim, nil), nil
 		}
 		held, err := s.claims.GetByNaturalKey(ctx, name)
 		if qrdbsdk.IsDAONotFound(err) {
@@ -94,24 +100,72 @@ func (s *Store) Claim(ctx context.Context, tenant, backend, keyID string, now ti
 		if now.Unix() < held.ExpiresAt {
 			return nil, ErrDeletionInProgress
 		}
+		chain, err := s.expiredChain(ctx, name, held.Token, now)
+		if err != nil {
+			return nil, err
+		}
 		claim.ID = held.ID
 		swapped, err := s.claims.CompareAndSwap(ctx, held, claim)
 		if err != nil {
 			return nil, &StoreError{Op: "claim", Key: name, Err: err}
 		}
 		if swapped {
-			return s.releaser(claim), nil
+			return s.releaser(claim, s.deleteLinks(chain)), nil
 		}
 	}
 	return nil, ErrDeletionInProgress
 }
 
+// chainedName is the name under which earlier releases stored the claim
+// that took over the expired claim held under token. Claims are now taken
+// over in place; chainedName only finds such records to remove them.
+func chainedName(name, token string) string { return name + "@" + token }
+
+// expiredChain returns the successor claims that earlier releases chained
+// after the expired claim held under token, so a takeover collapses the
+// whole chain into the one claim it stores. It returns
+// ErrDeletionInProgress when a link is still live: that holder still acts
+// on the key.
+func (s *Store) expiredChain(ctx context.Context, name, token string, now time.Time) ([]*claimEntity, error) {
+	var chain []*claimEntity
+	for link := 0; link < maxChainLinks; link++ {
+		at := chainedName(name, token)
+		held, err := s.claims.GetByNaturalKey(ctx, at)
+		if qrdbsdk.IsDAONotFound(err) {
+			return chain, nil
+		}
+		if err != nil {
+			return nil, &StoreError{Op: "claim", Key: at, Err: err}
+		}
+		if now.Unix() < held.ExpiresAt {
+			return nil, ErrDeletionInProgress
+		}
+		chain = append(chain, held)
+		token = held.Token
+	}
+	return chain, nil
+}
+
+// deleteLinks removes each chained claim still stored as read, and returns
+// those it could not remove.
+func (s *Store) deleteLinks(chain []*claimEntity) []*claimEntity {
+	var left []*claimEntity
+	for _, link := range chain {
+		if _, err := s.claims.DeleteIfMatch(context.Background(), link); err != nil {
+			left = append(left, link)
+		}
+	}
+	return left
+}
+
 // releaser returns the release of claim: it deletes the claim only while it
 // is still the one stored, so a holder whose claim was taken over never
-// frees its successor's.
-func (s *Store) releaser(claim *claimEntity) func() {
+// frees its successor's. It also removes the chained claims the takeover
+// could not, so a release leaves no record of the key's claim behind.
+func (s *Store) releaser(claim *claimEntity, chain []*claimEntity) func() {
 	return func() {
 		held := *claim
 		_, _ = s.claims.DeleteIfMatch(context.Background(), &held)
+		s.deleteLinks(chain)
 	}
 }
