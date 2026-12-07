@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -36,20 +37,47 @@ func writeCertificatesPEM(w io.Writer, ders ...[]byte) error {
 	return nil
 }
 
+// writeCertificatesTo encodes the certificates into an output file; tests
+// replace it to fail a write halfway.
+var writeCertificatesTo = writeCertificatesPEM
+
 // writePEMOutput writes certificates to path, or to w when path is empty.
+// A file is written to a temporary file in the same directory, synced, and
+// renamed over path, so a failed write leaves the file at path as it was;
+// that matters when renew writes over the certificate it renews.
 func writePEMOutput(w io.Writer, path string, ders ...[]byte) error {
 	if path == "" {
 		return writeCertificatesPEM(w, ders...)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) // #nosec G304 G302 -- operator-supplied path, public certificate
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("acme: write %s: %w", path, err)
 	}
-	if err := writeCertificatesPEM(f, ders...); err != nil {
+	tmp := f.Name()
+	fail := func(err error) error {
 		_ = f.Close()
+		_ = os.Remove(tmp)
 		return fmt.Errorf("acme: write %s: %w", path, err)
 	}
-	return f.Close()
+	// Public certificates: readable as the O_TRUNC write left them.
+	if err := f.Chmod(0o644); err != nil {
+		return fail(err)
+	}
+	if err := writeCertificatesTo(f, ders...); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("acme: write %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("acme: write %s: %w", path, err)
+	}
+	return nil
 }
 
 func newACMERenewCmd(flags *acmeFlags) *cobra.Command {
