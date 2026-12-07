@@ -105,6 +105,12 @@ func TestCertID_ParseRefusals(t *testing.T) {
 		{"serial with a redundant leading zero", "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AAE"},
 		{"negative serial", "aYhba4dGQEHhs3uEe6CuLN4ByNQ.gA"},
 		{"zero serial", "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AA"},
+		// The strict decoder skips CR and LF, so these decode to nothing
+		// or to a value the text does not spell.
+		{"serial of line breaks only", "aYhba4dGQEHhs3uEe6CuLN4ByNQ.\r\n"},
+		{"AKI of line breaks only", "\r\n.AIdlQyE"},
+		{"line break inside the serial", "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdl\nQyE"},
+		{"line break inside the AKI", "aYhba4dGQEHhs3uEe6\rCuLN4ByNQ.AIdlQyE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
