@@ -4446,8 +4446,7 @@ jobs:
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
   # race: the race detector over every backend, FROST included, on SoftHSM
-  # with a token at slot 0 and the trusted-firmware simulators (sdk/go/tfwsim;
-  # a missing binary FAILS that test). -p 2 because under -race the
+  # with a token at slot 0. -p 2 because under -race the
   # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
   # and eight in parallel OOM-killed the job (#1389). The PR tier's race
   # check is make coverage (make test runs -race); this job adds the backend
@@ -4549,11 +4548,7 @@ jobs:
       # derivation at 64 MiB. The bound keeps a real hang bounded with ample
       # headroom over the healthy cost.
       #
-      # bridge, as make coverage has, for make agsim (DS-3754): the
-      # trusted-firmware root module it builds is not in go.sum, so a stage
-      # resolves it only with GOPRIVATE covering it, which in-toolchain-image.sh
-      # passes to a bridge stage alone. On a no-network stage Go asks the
-      # checksum database instead and `go mod download` fails (run 66181).
+      # bridge network, as make coverage has.
       - name: Race detector, all backends including FROST (toolchain image)
         if: runner.environment == 'github-hosted'
         env:
@@ -4569,8 +4564,6 @@ jobs:
             printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
             export SOFTHSM2_CONF=/tmp/softhsm2.conf
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-            export TFWSIM_DIR=/src/build/agsim
-            make agsim
             tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
             pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
             [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
@@ -4605,8 +4598,6 @@ jobs:
           printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
           export SOFTHSM2_CONF="$hsm/softhsm2.conf"
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-          export TFWSIM_DIR="$GITHUB_WORKSPACE/build/agsim"
-          make agsim
           tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
           pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
           [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }

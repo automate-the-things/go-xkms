@@ -15,6 +15,7 @@ package apierrors
 
 import (
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
@@ -345,6 +347,89 @@ func SigningKeyClassOf(err error) (Class, bool) {
 	return ClassOf(SigningKeySentinelClasses, err)
 }
 
+// AttestationAppraisalSentinelClasses classifies the errors of the
+// attestation appraisal verbs (pkg/xkms's appraisal servicer methods over
+// pkg/attestation/appraisal, go-xkms#1660). A server without an Appraiser
+// has nothing to answer with; a request the Appraiser cannot use, or
+// evidence it refuses, is the caller's fault. The appraisal's typed errors
+// wrap these sentinels. The REST handlers
+// (pkg/api/rest/handlers_attestation_appraisal.go), the MCP handlers
+// (pkg/api/mcp/handlers_attestation_appraisal.go) and the gRPC service
+// (pkg/api/grpc/service_attestation_appraisal.go) all read this one table.
+var AttestationAppraisalSentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	// The service's own authorization check refuses below the transport
+	// gate: a caller it finds unauthenticated, or one without the
+	// permission, is the caller's fault, never a server fault.
+	// AttestationAppraisalClientError shows go-qrdb's typed refusal as
+	// errAppraisalPermissionDenied.
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{errAppraisalPermissionDenied, ClassPermissionDenied},
+	{appraisal.ErrNilRequest, ClassInvalidArgument},
+	{appraisal.ErrInvalidName, ClassInvalidArgument},
+	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
+	{appraisal.ErrInvalidRepository, ClassInvalidArgument},
+	{appraisal.ErrEndorsementInvalid, ClassInvalidArgument},
+	{appraisal.ErrReferenceValuesRejected, ClassInvalidArgument},
+	{appraisal.ErrInvalidAKIntermediate, ClassInvalidArgument},
+	{appraisal.ErrEvidenceRefused, ClassInvalidArgument},
+	{appraisal.ErrRecordNotFound, ClassNotFound},
+	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	// A repository-signed CoRIM needs the tenant's release signing key: a
+	// tenant without it must create the key first, a stable precondition
+	// rather than a server fault.
+	{xkms.ErrKeyNotFound, ClassFailedPrecondition},
+}
+
+// AttestationAppraisalClassOf classifies an error of the attestation
+// appraisal verbs.
+func AttestationAppraisalClassOf(err error) (Class, bool) {
+	return ClassOf(AttestationAppraisalSentinelClasses, err)
+}
+
+// AttestationAppraisalClientError returns the error an appraisal client is
+// shown for err. A store failure keeps its retryable Unavailable class but
+// is shown as the bare appraisal.ErrStoreUnavailable, a fixed message: its
+// record key and the backend's text stay server-side. A signer refusal is
+// shown without the key ID the repository is bound to. withheld reports that
+// err was replaced, so the caller logs the cause.
+func AttestationAppraisalClientError(err error) (shown error, withheld bool) {
+	// An authorization refusal can carry the authorizer's reason (the
+	// grant, the tenant): the caller is shown a fixed message. A refusal is
+	// the caller's fault, not a server fault worth an error log.
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return auth.ErrUnauthenticated, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return errAppraisalPermissionDenied, false
+	}
+	if errors.Is(err, appraisal.ErrStoreUnavailable) {
+		return appraisal.ErrStoreUnavailable, true
+	}
+	// A refused repository CoRIM names the key the repository is bound
+	// to: the caller is shown the refusal without it.
+	var refused *appraisal.SignerRefusedError
+	if errors.As(err, &refused) {
+		return &appraisal.ReferenceValuesRejectedError{Reason: refused.ClientReason()}, true
+	}
+	// A missing release signing key (or one of its versions) names the key
+	// ID the repository is bound to: the caller keeps the failed-precondition
+	// class under a fixed message.
+	if errors.Is(err, xkms.ErrKeyNotFound) {
+		return errAppraisalSigningKeyMissing, true
+	}
+	return err, false
+}
+
+// errAppraisalPermissionDenied is the fixed client message of a caller the
+// service's authorization check refuses the permission.
+var errAppraisalPermissionDenied = errors.New("attestation appraisal: permission denied")
+
+// errAppraisalSigningKeyMissing is the fixed client message of a repository
+// whose release signing key, or the version it is bound to, is missing. It
+// wraps xkms.ErrKeyNotFound so it keeps the failed-precondition class.
+var errAppraisalSigningKeyMissing = fmt.Errorf("attestation appraisal: the repository's release signing key is unavailable: %w", xkms.ErrKeyNotFound)
+
 // TypedClass classifies a typed error: Match reports whether an error's
 // chain holds the type.
 type TypedClass struct {
@@ -424,6 +509,7 @@ var KeyVersionTypedClasses = []TypedClass{
 	{As[*keyversion.VersionUnavailableError], ClassFailedPrecondition},
 	{As[*keyversion.VersionConflictError], ClassFailedPrecondition},
 	{As[*xkms.KeyExistsError], ClassAlreadyExists},
+	{As[*xkms.ErrKeyQuota], ClassResourceExhausted},
 	{As[*xkms.KeyRotationUnsupportedError], ClassUnimplemented},
 }
 

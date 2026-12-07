@@ -288,16 +288,17 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		missing[disabled.Feature] = disabled.Missing
 	}
 	assert.Equal(t, map[compose.Feature]string{
-		compose.FeaturePasswords:       "DAO factory",
-		compose.FeaturePIN:             "PIN backend",
-		compose.FeaturePlatformStore:   "platform sealer",
-		compose.FeatureCA:              "CA configuration",
-		compose.FeatureTPMPolicies:     "TPM2 backend",
-		compose.FeatureOIDCCredentials: "barrier registry",
-		compose.FeatureKeyVersions:     "DAO factory",
-		compose.FeatureKeyPolicies:     "DAO factory",
-		compose.FeatureTrustRoots:      "DAO factory",
-		compose.FeatureSSH:             "DAO factory",
+		compose.FeaturePasswords:            "DAO factory",
+		compose.FeaturePIN:                  "PIN backend",
+		compose.FeaturePlatformStore:        "platform sealer",
+		compose.FeatureCA:                   "CA configuration",
+		compose.FeatureTPMPolicies:          "TPM2 backend",
+		compose.FeatureOIDCCredentials:      "barrier registry",
+		compose.FeatureKeyVersions:          "DAO factory",
+		compose.FeatureKeyPolicies:          "DAO factory",
+		compose.FeatureTrustRoots:           "DAO factory",
+		compose.FeatureSSH:                  "DAO factory",
+		compose.FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
 
 	w = h.call(t, http.MethodGet, "/api/v1/ca/certificate", "/api/v1/ca/certificate", nil, nil)

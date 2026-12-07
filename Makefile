@@ -514,10 +514,6 @@ TEST_FLAGS_NOFROST := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_ta
 # Headless variant: TEST_TAGS plus noui, so the noui-tagged tests (no console at /ui/) build and run.
 TEST_FLAGS_NOUI := -v -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) noui)"
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
-# Where `make agsim` puts the trusted-firmware host simulators. Exported so every
-# go test the Makefile runs finds them (sdk/go/tfwsim reads TFWSIM_DIR).
-TFWSIM_DIR ?= $(CURDIR)/build/agsim
-export TFWSIM_DIR
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
 COVERAGE_THRESHOLD := 80
 # Integration test tags include both backend tags and integration tag
@@ -1150,7 +1146,6 @@ test-scripts:
 	@bash test/scripts/start-test-xkmsd.test.sh
 	@bash test/scripts/xkms-server-diagnostics.test.sh
 	@bash test/scripts/check-public-literals.test.sh
-	@bash test/scripts/build-agsim.test.sh
 	@bash test/scripts/check-test-helpers.test.sh
 	@bash test/scripts/xkey-build-tags.test.sh
 	@bash test/scripts/go-build-tags.test.sh
@@ -1196,7 +1191,7 @@ UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smar
 unit-test-pkgs:
 	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
 
-test-go: check-insecure-tls agsim
+test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
@@ -1272,7 +1267,7 @@ test-all: test test-importexport
 
 .PHONY: race
 ## race: Run tests with race detector on all backends (matches GitHub Actions)
-race: agsim
+race:
 	@echo "$(CYAN)$(BOLD)→ Running race detector tests with all backends...$(RESET)"
 	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" ./... || \
 		(echo "$(RED)$(BOLD)✗ Race detector found issues$(RESET)" && exit 1)
@@ -1329,7 +1324,7 @@ coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
 ## packages with test-go's flags and write its coverprofile and package list
 ## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
-coverage-unit-shard: check-insecure-tls agsim
+coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
 	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
@@ -1411,7 +1406,7 @@ coverage-total:
 
 .PHONY: coverage-full
 ## coverage-full: Generate comprehensive coverage report (unit + integration tests)
-coverage-full: agsim
+coverage-full:
 	@echo "$(CYAN)$(BOLD)→ Running comprehensive coverage tests (unit + integration)...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
@@ -1695,29 +1690,6 @@ test-x25519:
 test-chacha20poly1305:
 	@echo "$(CYAN)→ Testing ChaCha20-Poly1305 package...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./pkg/crypto/chacha20poly1305/...
-
-.PHONY: test-avr
-## test-avr: Run AVR device backend unit tests
-test-avr:
-	@echo "$(CYAN)→ Testing AVR device backend...$(RESET)"
-	@$(GOTEST) $(TEST_FLAGS) ./pkg/backend/avr/...
-
-.PHONY: bench-avr
-## bench-avr: Run AVR device backend benchmarks
-bench-avr:
-	@echo "$(CYAN)→ Benchmarking AVR device backend...$(RESET)"
-	@$(GO) test $(TAG_FLAGS) ./pkg/backend/avr/... -bench=. -benchmem -run=^$$
-
-.PHONY: coverage-avr
-## coverage-avr: Generate coverage report for the AVR device backend
-coverage-avr:
-	@echo "$(CYAN)→ Generating AVR device backend coverage...$(RESET)"
-	@mkdir -p $(COVERAGE_DIR)
-	@$(GO) test $(TAG_FLAGS) ./pkg/backend/avr/... -coverprofile=$(COVERAGE_DIR)/avr.out -covermode=atomic
-	@$(GO) tool cover -html=$(COVERAGE_DIR)/avr.out -o $(COVERAGE_DIR)/avr-coverage.html
-	@$(GO) tool cover -func=$(COVERAGE_DIR)/avr.out > $(COVERAGE_DIR)/avr.txt
-	@TOTAL=$$(grep '^total:' $(COVERAGE_DIR)/avr.txt | awk '{print $$NF}'); \
-	echo "$(CYAN)avr coverage: $${TOTAL}$(RESET)"
 
 .PHONY: test-software
 ## test-software: Run unified software backend unit tests
@@ -4375,15 +4347,6 @@ fmt-check:
 	fi
 	@echo "$(GREEN)✓ Code is properly formatted$(RESET)"
 
-.PHONY: agsim
-## agsim: Build the trusted-firmware host simulators the DICE end-to-end test enrolls (go-xkms#737)
-## The pkg/acme/client device-attest-01 test runs the real firmware, compiled for
-## the host, through the ACME server. The source is the trusted-firmware module at
-## the version go.mod pins; the binaries land in TFWSIM_DIR, which the test's
-## launcher (sdk/go/tfwsim) reads. A missing binary FAILS that test, never skips.
-agsim:
-	@bash scripts/build-agsim.sh "$(TFWSIM_DIR)"
-
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce insecure-TLS/transport allowlist (fails on unapproved use)
 check-insecure-tls:
@@ -5787,17 +5750,12 @@ test_dir = $(or $(wildcard ./pkg/$(1)),$(wildcard ./cmd/$(1)),$(error neither ./
 # integration_dir does the same for integration-test-%: test/integration/$*.
 integration_dir = $(or $(wildcard ./test/integration/$(1)),$(error ./test/integration/$(1) does not exist))
 
-# pkg/acme/client's device-attest-01 DICE tests enroll the tfwsim-atecc608a
-# simulator and fail without it, so the per-package targets that reach them
-# build it first, as test-go, race and coverage-full do.
-test-acme coverage-acme: agsim
-
 # Unit tests of one package directory under the unit-test flags and tags
 # ($(TEST_FLAGS), from $(TEST_TAGS)) (handbook testing-guidelines.md
 # section 4): make test-pkg PKG=pkg/acme/admin.
 # scripts/touched-packages.sh <base> <tip> prints the PKG values a diff needs.
 .PHONY: test-pkg
-test-pkg: $(if $(filter pkg/acme/%,$(PKG)/),agsim)
+test-pkg:
 	@if [ -z "$(PKG)" ] || [ ! -d "./$(PKG)" ]; then \
 		echo "usage: make test-pkg PKG=<package dir>, e.g. PKG=pkg/acme/admin" >&2; exit 2; \
 	fi
