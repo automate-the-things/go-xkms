@@ -1,6 +1,6 @@
 # Trust Roots — Architecture
 
-> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-05
 
 ## The problem
 
@@ -21,14 +21,22 @@ The store is xkey's truststore, moved with its history to
   `image-signer`, and `synced`, the quarantine.
 - **Classification** (`ClassifyCertificate`, `classify.go:61`) files a
   certificate the caller did not classify. `android-hardware` is granted only to
-  a certificate byte-identical to the embedded Google root (`config.go:30`),
+  a certificate byte-identical to the embedded Google root (`config.go:31`),
   never on issuer names or extensions a minter controls.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
-  anchors nothing: `IsAnchorPurpose` is false for it, and `Anchors(synced)`
-  returns `ErrNotAnchorPurpose` (`dao_store.go:192`).
-- **Persistence** is `DAOStore` (`dao_store.go:40`) over the `trust_roots`
-  database, entity type `trust_certs` (`dao_store.go:30`, `:33`). The entity ID
-  is a hash of the fingerprint (`NewDAOStore`, `dao_store.go:47`).
+  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:83`), and
+  `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:365-367`).
+- **Persistence** is `DAOStore` (`dao_store.go:41`) over the `trust_roots`
+  database, entity type `trust_certs` (`dao_store.go:31`, `:34`). The entity ID
+  is a hash of the fingerprint (`NewDAOStore`, `dao_store.go:48`).
+- **Removal is a tombstone.** `Delete` (`dao_store.go:480`) marks the record
+  `removed` rather than erasing it, so a root an operator removed is not
+  brought back by the config import on the next start.
+- **Config roots are tracked.** A root the node's configuration imports is
+  recorded `config_seeded` (`entity.go`); adopting a root already held does so
+  with a bounded compare-and-swap (`markConfigSeeded`, `dao_store.go:277`),
+  which ends with `ErrConfigSeedConflict` instead of spinning. Both fields are
+  `omitempty`, so a record written before they existed still matches.
 - **Verbs**: list, get, import, quarantine and remove, served by
   `XKMSService` (`pkg/xkms/servicer_trust_roots.go`) on every transport. See
   [api.md](api.md).
@@ -51,7 +59,7 @@ Rejected alternatives:
 | Verbs | `pkg/xkms/servicer_trust_roots.go`, `pkg/api/*` | go-xkms |
 | `trust_roots:*` permissions, scope and grants | `pkg/auth`, `pkg/apimodule` | go-xkms (declared into go-qrdb's registry) |
 | DAO, database, pagination | `go-qrdb/sdk/go` (`DAOFactory`, `GenericDAO`) | **go-qrdb** |
-| Composition | `pkg/compose` (`BuildTrustRootStore`, `builders.go:106`) | go-xkms |
+| Composition | `pkg/compose` (`BuildTrustRootStore`, `builders.go:122`) | go-xkms |
 
 ## Data flow
 
@@ -63,16 +71,18 @@ transport (REST / gRPC / QUIC / Unix / MCP / embedded)
 ```
 
 `compose.Build` builds the store whenever a DAO factory exists
-(`pkg/compose/compose.go:260-261`), lists its database in `Databases`
-(`:167`) and wires it into the service (`:312-313`).
+(`pkg/compose/compose.go:284-285`), lists its database in `Databases`
+(`:181`) and wires it into the service (`:339`). The server builds the same
+store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:1743-1756`).
 
 ## Trust boundaries
 
 - **The store is platform state.** Every verb refuses a tenant-scoped caller
   before it touches the store (`trustRootStore`,
-  `pkg/xkms/servicer_trust_roots.go:38`), and the permissions are declared
-  `ScopeCross` (`pkg/apimodule/module_scopes.go:142-149`). A tenant cannot see
-  or change the platform's anchors.
+  `pkg/xkms/servicer_trust_roots.go:40-42`), and the permissions are declared
+  `ScopeCross` (`crossScopedPermissions`,
+  `pkg/apimodule/module_scopes.go:182-189`). A tenant cannot see or change the
+  platform's anchors.
 - **Quarantine fails closed.** A root received from a peer (pairing, sync) is
   recorded as `synced` and anchors nothing until an operator classifies it.
 - **An import never reclassifies.** A certificate already held is skipped and
@@ -81,10 +91,35 @@ transport (REST / gRPC / QUIC / Unix / MCP / embedded)
 
 ## Readers
 
-SPEC names peergate, image verification, VM attestation and go-xkms
-appraisal as readers of this store. They read it through `DAOStore.Anchors`
-or `GetByPurpose`; each is wired by its own row's work and is not part of this
-feature.
+Readers take a `truststore.PurposeLister` (`truststore.go:61`), which
+`DAOStore.CertificatesByPurpose` (`dao_store.go:434`) satisfies, and ask for
+one purpose. A reader that anchors a chain refuses `synced` itself
+(`IsAnchorPurpose`), as `Anchors` does.
+
+| Reader | Where | Purpose read | Test |
+|---|---|---|---|
+| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:1752` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
+| Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:76`) |
+| Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:336` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:243`) |
+| Attestation verifier, chain anchors | `pkg/attestation/verifier.go:212` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
+| Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
+| Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
+| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
+
+Not readers of this store:
+
+- **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:74-78`) build a
+  file truststore from the CA's own `trust-anchors` configuration.
+- **VM attestation** reading the store is that row's work; it is outstanding.
+
+The appraiser still anchors on the tenant's `ak-root` endorsements; the store
+only withdraws them. A root removed from the store is a tombstone it no longer
+lists, so only quarantine withdraws an endorsement.
+
+The end-to-end suite is `test/integration/trust-roots`
+(`make integration-test-trust-roots`): import, list and get for every
+purpose, quarantine stopping a chain from verifying, removal holding across a
+restart (config roots included), and tenant refusal for every verb.
 
 ## What this feature deliberately does not do
 
