@@ -20,8 +20,10 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"math/big"
 	"testing"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
@@ -157,6 +159,23 @@ func TestAssemblePossessionCSR_Refusals(t *testing.T) {
 			name: "signature not an ECDSA-Sig-Value",
 			call: func() error {
 				_, err := AssemblePossessionCSR(cri, []byte{0x01})
+				return err
+			},
+			sdk: ErrPossessionSignatureInvalid,
+			pkg: deviceattest01.ErrPossessionSignatureInvalid,
+		},
+		{
+			name: "signature with an extra element in the sequence",
+			call: func() error {
+				var sig struct{ R, S *big.Int }
+				if _, err := asn1.Unmarshal(signature, &sig); err != nil {
+					t.Fatalf("parse signature: %v", err)
+				}
+				extra, err := asn1.Marshal(struct{ R, S, X *big.Int }{sig.R, sig.S, big.NewInt(1)})
+				if err != nil {
+					t.Fatalf("marshal signature: %v", err)
+				}
+				_, err = AssemblePossessionCSR(cri, extra)
 				return err
 			},
 			sdk: ErrPossessionSignatureInvalid,
