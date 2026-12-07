@@ -38,6 +38,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
@@ -1212,6 +1213,39 @@ func TestParseSignedRequest_RefusesGeneralJSON(t *testing.T) {
 	require.Error(t, err, "the key-change inner JWS parser must reject general JSON")
 	_, err = parseFlattenedJWS(flat)
 	require.NoError(t, err, "the key-change inner JWS parser must accept flattened JSON")
+}
+
+// TestParseSignedRequest_RefusesUnprotectedHeader pins RFC 8555 section
+// 6.2: every JOSE header parameter must be integrity-protected, so a
+// correctly signed flattened JWS that also carries an unprotected "header"
+// member is refused as malformed in the shared request path, the tenant
+// kid lookup and the key-change inner JWS alike.
+func TestParseSignedRequest_RefusesUnprotectedHeader(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	key := generateTestKey(t)
+	url := service.baseRESTURI + "/acme/new-account"
+
+	flat, err := io.ReadAll(createJWSRequest(t, service, key, url, map[string]interface{}{"test": "data"}, false, 0).Body)
+	require.NoError(t, err)
+	var envelope map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(flat, &envelope))
+	envelope["header"] = json.RawMessage(`{"kid":"` + service.baseRESTURI + `/acme/account/1"}`)
+	withHeader, err := json.Marshal(envelope)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(withHeader))
+	req.Header.Set("Content-Type", "application/jose+json")
+	_, _, err = service.parseJWS(req)
+	require.Error(t, err, "a JWS with an unprotected header must be refused")
+	var caErr *caerrors.TrustedCAError
+	require.ErrorAs(t, err, &caErr)
+	assert.Equal(t, caerrors.Malformed, caErr.Type, "the refusal must be malformed")
+
+	_, err = parseFlattenedJWS(withHeader)
+	require.Error(t, err, "the shared JWS parser must refuse an unprotected header")
+	_, ok := peekJWSKeyID(withHeader)
+	require.False(t, ok, "peekJWSKeyID must not read a kid from a JWS with an unprotected header")
 }
 
 // Helper functions
