@@ -887,7 +887,11 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err != nil {
 		return nil, err
 	}
-	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: decryptionAuthenticated(k.representative(), req)}, func() (string, error) {
+	// An unauthenticated decrypt naming no version takes the key's one
+	// enabled version; that version is resolved inside the decision, so a
+	// key with several enabled versions is an audited denial.
+	authenticated := decryptionAuthenticated(k.representative(), req)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
 		opened, err := decryptVersioned(ctx, k, req)
 		if err != nil {
 			return "", err
