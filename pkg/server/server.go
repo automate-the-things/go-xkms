@@ -166,6 +166,10 @@ type Server struct {
 	// does not serve the network (the window then serves no TLS transport).
 	sealedWindowTLS *tls.Config
 
+	// bootCtx, set by WithBootContext, cancels construction (s.ctx) while
+	// New runs; nil when the caller passed none.
+	bootCtx context.Context
+
 	// noiseBootstrapKey is the protected static key the bootstrap server's
 	// handshakes read in place. It lives here, alongside the server it
 	// belongs to, because noiseboot.Server.Start does NOT block — it launches
@@ -608,6 +612,15 @@ func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
 }
 
+// WithBootContext ties server construction to ctx: when ctx is cancelled
+// while New is still running (for example while a sealed node waits for an
+// operator unseal behind the sealed-window listener), construction stops and
+// New returns an error. Once New has returned, ctx no longer affects the
+// server; Shutdown stops it as before.
+func WithBootContext(ctx context.Context) Option {
+	return func(s *Server) { s.bootCtx = ctx }
+}
+
 // New creates a new unified server instance from cfg.
 //
 // New validates cfg before touching the filesystem or any storage backend:
@@ -691,6 +704,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Apply construction options before any subsystem initializes.
 	for _, opt := range opts {
 		opt(s)
+	}
+
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the

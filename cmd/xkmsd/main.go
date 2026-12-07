@@ -210,9 +210,20 @@ func run() int {
 		return 1
 	}
 
+	// Register the shutdown/reload signal handler before the server is
+	// built: a sealed node waits inside newServer for an operator unseal,
+	// and SIGTERM/SIGINT there must end that wait with a clean exit. The one
+	// context serves the sealed wait, the boot-failure listener and serve().
+	shutdownCtx, reloadCh := setupSignalHandler(logger)
+
 	// Create server
-	srv, err := newServer(cfg, server.WithExtraModules(adminModule))
+	srv, err := newServer(cfg, server.WithExtraModules(adminModule), server.WithBootContext(shutdownCtx))
 	if err != nil {
+		if shutdownCtx.Err() != nil {
+			logger.Info("Shutdown signal received before the server was up (sealed wait ended); exiting",
+				slog.Any("error", err))
+			return 0
+		}
 		// #2290: the supervisor restart re-seals the barrier, so exiting on a
 		// boot failure after unseal makes a crash loop that needs an unseal per boot.
 		// A failure that re-sealed the barrier (clustered boot) stays up too,
@@ -222,8 +233,7 @@ func run() int {
 				"(no restart needs a new unseal until the cause is fixed)",
 				slog.String("stage", nodeErr.Stage), slog.Bool("resealed", nodeErr.Resealed),
 				slog.Any("error", nodeErr.Err))
-			bootFailCtx, _ := setupSignalHandler(logger)
-			if serveErr := server.ServeBootFailure(bootFailCtx, cfg, nodeErr, logger); serveErr != nil {
+			if serveErr := server.ServeBootFailure(shutdownCtx, cfg, nodeErr, logger); serveErr != nil {
 				logger.Error("failed-boot listener", slog.Any("error", serveErr))
 				return 1
 			}
@@ -240,9 +250,6 @@ func run() int {
 		srv.SetUIAssets(assets)
 		logger.Info("Embedded web UI assets loaded")
 	}
-
-	// Setup signal handler for graceful shutdown and config reload
-	shutdownCtx, reloadCh := setupSignalHandler(logger)
 
 	// Reload the configuration on SIGHUP until run returns; stopping the
 	// reloader waits out a reload in progress.
