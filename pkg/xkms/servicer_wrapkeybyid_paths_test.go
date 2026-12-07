@@ -50,28 +50,27 @@ func currentKeyMaterial(t *testing.T, svc *XKMSService, tenantID, keyID string) 
 // new key holds the target's material.
 func assertWrapRoundTrip(t *testing.T, svc *XKMSService, tenantID, targetKeyID string) {
 	t.Helper()
-	ctx := ctxFor(tenantID)
 
 	const kekID = "paths-kek"
-	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
-		KeyID: kekID, Backend: "software", Algorithm: "aes-256-gcm", TenantID: tenantID,
+	_, err := svc.GenerateKey(identityCtx(tenantID), &transport.GenerateKeyRequest{
+		KeyID: kekID, Backend: "software", Algorithm: "aes-256-gcm",
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(identityCtx(tenantID), &transport.WrapKeyByIDRequest{
 		WrappingKeyBackend: "software", WrappingKeyID: kekID,
 		TargetKeyBackend: "software", TargetKeyID: targetKeyID,
-		Algorithm: string(types.WrapAESKW), TenantID: tenantID,
+		Algorithm: string(types.WrapAESKW),
 	})
 	require.NoError(t, err)
 
 	const recoveredID = "paths-recovered"
-	_, err = svc.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(identityCtx(tenantID), &transport.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyBackend: "software", UnwrappingKeyID: kekID,
 		Algorithm:        string(types.WrapAESKW),
 		TargetKeyBackend: "software", TargetKeyID: recoveredID,
-		TargetKeyType: "aes", TargetExportable: true, TenantID: tenantID,
+		TargetKeyType: "aes", TargetExportable: true,
 	})
 	require.NoError(t, err)
 
@@ -102,9 +101,9 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 		"GenerateKey aes256-gcm":         generateTarget(targetID, "secret", "aes256-gcm", 0),
 		"GenerateKey symmetric 256":      generateTarget(targetID, "secret", "symmetric", 256),
 		"GenerateKey partitioned": func(t *testing.T, svc *XKMSService, tenantID string) {
-			_, err := svc.GenerateKey(ctxFor(tenantID), &transport.GenerateKeyRequest{
+			_, err := svc.GenerateKey(identityCtx(tenantID), &transport.GenerateKeyRequest{
 				KeyID: targetID, Backend: "software", KeyType: "secret", Algorithm: "aes-256-gcm",
-				Partition: "p1", Exportable: true, TenantID: tenantID,
+				Partition: "p1", Exportable: true,
 			})
 			require.NoError(t, err)
 		},
@@ -117,8 +116,8 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 		},
 		"RotateKey": func(t *testing.T, svc *XKMSService, tenantID string) {
 			generateTarget(targetID, "secret", "aes-256-gcm", 0)(t, svc, tenantID)
-			resp, err := svc.RotateKey(ctxFor(tenantID), &transport.RotateKeyRequest{
-				KeyID: targetID, Backend: "software", TenantID: tenantID,
+			resp, err := svc.RotateKey(identityCtx(tenantID), &transport.RotateKeyRequest{
+				KeyID: targetID, Backend: "software",
 			})
 			require.NoError(t, err)
 			require.Equal(t, uint32(2), resp.KeyVersion)
@@ -140,9 +139,9 @@ func TestWrapKeyByID_SymmetricCreatePaths(t *testing.T) {
 // through GenerateKey with the request fields a transport passes through.
 func generateTarget(keyID, keyType, algorithm string, keySize int) func(t *testing.T, svc *XKMSService, tenantID string) {
 	return func(t *testing.T, svc *XKMSService, tenantID string) {
-		_, err := svc.GenerateKey(ctxFor(tenantID), &transport.GenerateKeyRequest{
+		_, err := svc.GenerateKey(identityCtx(tenantID), &transport.GenerateKeyRequest{
 			KeyID: keyID, Backend: "software", KeyType: keyType, Algorithm: algorithm,
-			KeySize: keySize, Exportable: true, TenantID: tenantID,
+			KeySize: keySize, Exportable: true,
 		})
 		require.NoError(t, err)
 	}

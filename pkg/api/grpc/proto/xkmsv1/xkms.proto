@@ -1664,12 +1664,11 @@ message RetireKeyVersionResponse {
   bool changed = 4;
 }
 
-// RotateScopeKeysRequest names the tenant whose keys to rotate
+// RotateScopeKeysRequest rotates the keys of the caller's own tenant, taken
+// from the authenticated identity.
 message RotateScopeKeysRequest {
-  // tenant_id is the tenant to rotate. A tenant caller may leave it empty or
-  // name its own tenant; only a system caller may name another, and a system
-  // caller naming none rotates the system tenant's own keys.
-  string tenant_id = 1;
+  reserved 1;
+  reserved "tenant_id";
 }
 
 // KeyRotationResult is the outcome of rotating one key
