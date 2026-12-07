@@ -15,15 +15,20 @@ package xkms
 
 import (
 	"context"
+	"crypto"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // dueAfter returns a purge time past a minimum deletion window scheduled at now.
@@ -118,47 +123,81 @@ func TestPurgeDueKeys_CancelOnAnotherNodeDuringPurge(t *testing.T) {
 }
 
 func TestPurgeDueKeys_RotationOverlappingPurge(t *testing.T) {
-	svc := keyManagementService(t)
+	// Two services on one datastore and one backend: node B rotates the
+	// key, node A purges it while B's rotation is generating the next
+	// version.
+	shared, err := setupDeriveService(t).LookupBackend("software")
+	require.NoError(t, err)
+	kv := qrdbsdk.NewMemoryKVStore()
+	policies := testutil.NewMemoryDAOFactory()
+	newNode := func(b Backend) *XKMSService {
+		svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
+		require.NoError(t, err)
+		versions, err := keyversion.NewStore(dao.NewStoreFactory(kv))
+		require.NoError(t, err)
+		svc.SetKeyVersionStore(versions)
+		store, err := keypolicy.NewStore(policies)
+		require.NoError(t, err)
+		svc.SetKeyPolicyStore(store)
+		return svc
+	}
+	generating, proceed := make(chan struct{}), make(chan struct{})
+	nodeA := newNode(shared)
+	nodeB := newNode(&blockingGenerateBackend{Backend: shared, generating: generating, proceed: proceed})
+	genKey(t, nodeA, "", "signer", "ecdsa", 0)
 	ctx := context.Background()
 	now := time.Now()
 
-	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
-	require.NoError(t, err)
-	store, err := svc.requirePolicyStore()
-	require.NoError(t, err)
-	rec, found, err := store.Load(ctx, "", "software", "signer")
-	require.NoError(t, err)
-	require.True(t, found)
-	rec.Rotation = &keypolicy.Rotation{Enabled: true, IntervalSeconds: 3600}
-	require.NoError(t, store.Put(ctx, "", rec))
-
 	rotated := make(chan error, 1)
-	svc.purgeDueHook = func(string) {
-		go func() {
-			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
-			rotated <- err
-		}()
-		time.Sleep(300 * time.Millisecond)
-	}
-
-	done := make(chan error, 1)
 	go func() {
-		_, err := svc.PurgeDueKeys(ctx, "", dueAfter(now))
-		done <- err
+		_, err := nodeB.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
+		rotated <- err
 	}()
 	select {
-	case err := <-done:
-		require.NoError(t, err)
+	case <-generating:
 	case <-time.After(15 * time.Second):
-		t.Fatal("the purge deadlocked with an overlapping rotation")
+		t.Fatal("node B's rotation never reached key generation")
 	}
+
+	// B holds the rotation claim and has passed its status check; A
+	// schedules the deletion and purges while B generates.
+	_, err = nodeA.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
+	require.NoError(t, err)
+	_, firstErr := nodeA.PurgeDueKeys(ctx, "", dueAfter(now))
+	close(proceed)
 	select {
 	case <-rotated:
 	case <-time.After(15 * time.Second):
-		t.Fatal("the rotation never returned")
+		t.Fatal("node B's rotation never returned")
 	}
-	_, err = svc.GetKey(ctx, "software", "signer")
+	if firstErr != nil {
+		// The purge yielded to the rotation in flight; the next run purges.
+		var conflict *keyversion.VersionConflictError
+		require.ErrorAs(t, firstErr, &conflict)
+		_, err = nodeA.PurgeDueKeys(ctx, "", dueAfter(now))
+		require.NoError(t, err)
+	}
+
+	_, err = nodeA.GetKey(ctx, "software", "signer")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
+	for _, name := range []string{"signer", keyversion.Name("signer", 2)} {
+		_, err := findKeyAttrs(ctx, shared, name)
+		assert.Error(t, err, "no backend key %s outlives the purge", name)
+	}
+}
+
+// blockingGenerateBackend signals generating when an ECDSA key is generated
+// and waits for proceed before it generates the key.
+type blockingGenerateBackend struct {
+	Backend
+	generating chan<- struct{}
+	proceed    <-chan struct{}
+}
+
+func (b *blockingGenerateBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.generating <- struct{}{}
+	<-b.proceed
+	return b.Backend.GenerateECDSA(ctx, attrs)
 }
 
 func TestPurgeDueKeys_ContinuesPastAFailingKey(t *testing.T) {
