@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -476,6 +477,15 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	defer unlock()
 	if k, err = s.resolveKey(ctx, b, backendName, keyID); err != nil {
 		return nil, err
+	}
+	// Only an enabled key is rotated: a key pending deletion, revoked or
+	// disabled keeps the versions it has, whichever entry point asks.
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
+		return nil, &keypolicy.KeyUnavailableError{KeyID: keyID, Status: status}
 	}
 
 	cur, err := k.current()
