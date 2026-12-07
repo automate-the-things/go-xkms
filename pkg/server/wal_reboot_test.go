@@ -15,8 +15,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -124,8 +126,96 @@ func walRebootCheck(t testing.TB, node *qrdbnode.Node, runs, n int) {
 // owns src is still open: the copy is the state an unclean stop leaves.
 func walRebootCrashCopy(t testing.TB, src string) string {
 	t.Helper()
+	// The node is still open, so background work its boot started (WAL
+	// replay, epoch writes, flushes) can still be writing. A copy taken file
+	// by file while that runs mixes states from different instants: a WAL
+	// block torn by the copy, not by the crash, fails encfs authentication
+	// on replay. Copy only a quiescent store: wait until the files stop
+	// changing, copy, and take the copy only if nothing changed during it.
+	const attempts = 200
+	before := walRebootQuiesce(t, src)
+	for range attempts {
+		dst, err := walRebootCopyTree(t, src)
+		// A file the node removes mid-copy (a rotated WAL segment, a
+		// replaced temp file) means the store changed: retry like any
+		// other change. Any other copy error is a real failure.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+		if err == nil && walRebootSameState(before, walRebootTreeState(t, src)) {
+			return dst
+		}
+		require.NoError(t, os.RemoveAll(dst))
+		before = walRebootQuiesce(t, src)
+	}
+	t.Fatalf("crash copy: %s kept changing across %d copy attempts", src, attempts)
+	return ""
+}
+
+// walRebootFileState is what the crash copy compares to tell that a file did
+// not change while it was copied.
+type walRebootFileState struct {
+	size    int64
+	modTime time.Time
+}
+
+// walRebootTreeState records the size and modification time of every regular
+// file under root.
+func walRebootTreeState(t testing.TB, root string) map[string]walRebootFileState {
+	t.Helper()
+	state := make(map[string]walRebootFileState)
+	require.NoError(t, filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() {
+			state[p] = walRebootFileState{size: fi.Size(), modTime: fi.ModTime()}
+		}
+		return nil
+	}))
+	return state
+}
+
+func walRebootSameState(a, b map[string]walRebootFileState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for p, s := range a {
+		o, ok := b[p]
+		if !ok || o.size != s.size || !o.modTime.Equal(s.modTime) {
+			return false
+		}
+	}
+	return true
+}
+
+// walRebootQuiesce waits until no file under root has changed for a settle
+// window, so the open node has flushed and stopped writing, and returns that
+// state.
+func walRebootQuiesce(t testing.TB, root string) map[string]walRebootFileState {
+	t.Helper()
+	const settle = 200 * time.Millisecond
+	deadline := time.Now().Add(30 * time.Second)
+	prev := walRebootTreeState(t, root)
+	for {
+		time.Sleep(settle)
+		cur := walRebootTreeState(t, root)
+		if walRebootSameState(prev, cur) {
+			return cur
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("crash copy: %s did not stop changing within 30s", root)
+		}
+		prev = cur
+	}
+}
+
+// walRebootCopyTree copies every directory and regular file under src to a
+// fresh t.TempDir().
+func walRebootCopyTree(t testing.TB, src string) (string, error) {
+	t.Helper()
 	dst := t.TempDir()
-	require.NoError(t, filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
+	err := filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -154,8 +244,8 @@ func walRebootCrashCopy(t testing.TB, src string) string {
 			return err
 		}
 		return out.Close()
-	}))
-	return dst
+	})
+	return dst, err
 }
 
 // walRebootStoreBytes is the size on disk of the main store's WAL and
