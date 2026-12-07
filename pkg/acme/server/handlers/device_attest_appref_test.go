@@ -143,3 +143,18 @@ func TestBindDeviceAttestationKey_VerifierDecidesTheReference(t *testing.T) {
 	problem := setup.service.bindDeviceAttestationKey(context.Background(), setup.rec, deviceAttestOrder(setup.rec), csr)
 	requireProblem(t, problem, common.ErrTypeUnauthorized)
 }
+
+// A CSR for any key but the attested one is a bad request whatever the
+// registry's state (docs/acme-issuance/engineering.md): the key check runs
+// before the registry is read, so a withdrawn record or a lost registry does
+// not turn it into unauthorized.
+func TestBindDeviceAttestationKey_WrongKeyIsBadCSRWithoutARecord(t *testing.T) {
+	setup := newDeviceBindSetup(t)
+	setReference(setup, possessionApplicationEvidence)
+	setup.registry.withdraw(setup.ueid)
+	other := newDICEAliasDeviceKey(t)
+	csr := deviceAttestCSR(t, other, setup.rec)
+
+	problem := setup.service.bindDeviceAttestationKey(context.Background(), setup.rec, deviceAttestOrder(setup.rec), csr)
+	requireProblem(t, problem, common.ErrTypeBadCSR)
+}
