@@ -238,7 +238,7 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 				"error", err, "orderID", order.ID)
 			return common.Unauthorized("device-attest-01: the device's provisioning record no longer authorizes the attested key")
 		}
-		reference, err := verified.ApplicationReferenceIn(record)
+		reference, err := verified.ApplicationReferenceIn(ctx, s.deviceAttestationVerifier(), record)
 		if err != nil {
 			if errors.Is(err, deviceattest01.ErrPossessionApplicationEvidenceMismatch) {
 				return common.BadCSR("device-attest-01: certificate request is not the attested device's possession request: " + err.Error())
