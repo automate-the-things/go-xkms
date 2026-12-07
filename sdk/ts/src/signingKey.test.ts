@@ -184,6 +184,31 @@ describe('SigningKeyClient (wire contract)', () => {
     });
   });
 
+  // The bearer token is a credential too: an authenticated call never sends
+  // it to an http base URL, whatever the body carries.
+  describe('authenticated signing over http', () => {
+    const insecure = (fake: ReturnType<typeof newFakeFetch>) =>
+      createClient({ baseURL: 'http://xkms.example.com', fetch: fake.fetch, token: () => 'tk' });
+
+    it('refuses signCoRIM before any request is sent', async () => {
+      const fake = newFakeFetch({ body: {} });
+      const err = await insecure(fake)
+        .signingKeys.signCoRIM({ repository: 'acme/app', corim: '2QH1oA==', signer_name: 'Acme' })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(XkmsInsecureTransportError);
+      expect(fake.calls).toHaveLength(0);
+    });
+
+    it('refuses signImage without registry credentials before any request is sent', async () => {
+      const fake = newFakeFetch({ body: {} });
+      const err = await insecure(fake)
+        .signingKeys.signImage({ reference: 'registry.example.com/acme/app:v1' })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(XkmsInsecureTransportError);
+      expect(fake.calls).toHaveLength(0);
+    });
+  });
+
   it('rejects a refused image signing with the server\'s status', async () => {
     const fake = newFakeFetch({ status: 503, body: { error: 'service unavailable' } });
     const err = await make(fake)
