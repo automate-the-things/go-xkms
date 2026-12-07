@@ -341,6 +341,23 @@ func ACMERenewContext(parent context.Context, timeout time.Duration) (context.Co
 	return context.WithTimeout(parent, timeout)
 }
 
+// ACMEMaxTimeoutSeconds caps the timeout the GUI accepts for an enrollment,
+// endorsement or renewal: the operation holds the TPM (or the http-01
+// listener) for that long, and shutdown cancels it rather than waiting.
+const ACMEMaxTimeoutSeconds = 600
+
+// checkACMETimeout refuses a GUI timeout below zero or above
+// ACMEMaxTimeoutSeconds; zero takes the operation's default.
+func checkACMETimeout(op string, seconds int) error {
+	if seconds < 0 {
+		return fmt.Errorf("acme: %s: timeout must not be negative", op)
+	}
+	if seconds > ACMEMaxTimeoutSeconds {
+		return fmt.Errorf("acme: %s: timeout must be at most %d seconds", op, ACMEMaxTimeoutSeconds)
+	}
+	return nil
+}
+
 // RegisterAccount registers the account key with the server, or finds the
 // existing account, with an optional contact email.
 func (s *ACMEService) RegisterAccount(conn ACMEConnection, contact string) (info *ACMEAccountInfo, err error) {
@@ -426,6 +443,9 @@ func (s *ACMEService) RenewCertificate(conn ACMEConnection, req ACMERenewRequest
 		return "", errors.New("acme: renew needs a domain")
 	}
 	if err := ACMERenewInputsMissing(req.Challenge, req.CSRPath, "a challenge type", "a CSR"); err != nil {
+		return "", err
+	}
+	if err := checkACMETimeout("renew", req.TimeoutSeconds); err != nil {
 		return "", err
 	}
 	oldCert, err := LoadCertificatePEM(req.CertPath)
@@ -620,8 +640,8 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 	default:
 		return fmt.Errorf("acme: %s: unknown challenge %q", op, req.Challenge)
 	}
-	if req.TimeoutSeconds < 0 {
-		return fmt.Errorf("acme: %s: timeout must not be negative", op)
+	if err := checkACMETimeout(op, req.TimeoutSeconds); err != nil {
+		return err
 	}
 	if req.Port < 0 {
 		return fmt.Errorf("acme: %s: port must not be negative", op)
