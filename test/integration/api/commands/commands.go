@@ -202,6 +202,7 @@ func AllCommands() []CommandDefinition {
 		PIVCommands(),
 		SSHCommands(),
 		PKCS11Commands(),
+		AttestationCommands(),
 		ServerCommands(),
 		AlgorithmsCommands(),
 		PlatformCommands(),
