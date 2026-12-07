@@ -27,6 +27,7 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"time"
@@ -986,11 +987,12 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 					TenantUsers:  hostCeremonyUsers(hc),
 				})
 				if rErr != nil {
-					logger.Error("host REST surface: WebAuthn tenant router construction failed; login stays system-tenant only", "error", rErr)
-				} else {
-					cfg.WebAuthnTenants = router
-					hc.XKMSService.SetWebAuthnTenants(router)
+					// Fatal, as in xkmsd: a host without its tenant router
+					// would answer every tenant's login with the system RP.
+					return nil, fmt.Errorf("host REST surface: WebAuthn tenant router: %w", rErr)
 				}
+				cfg.WebAuthnTenants = router
+				hc.XKMSService.SetWebAuthnTenants(router)
 			}
 		}
 	}
