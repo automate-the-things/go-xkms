@@ -28,6 +28,14 @@ const claimEntityType = "key_rotation_claims"
 // RotationClaim is the DAO entity of the rotation lease of one key. Name is
 // its natural key, so every node contends for the same record; Owner names
 // the holder and ExpiresAt (Unix seconds) ends the lease.
+//
+// Each node compares ExpiresAt with its own wall clock, so the lease only
+// excludes other nodes while their clocks stay within the lease length minus
+// the longest rotation of one key of the holder's clock. A node whose clock
+// runs further ahead can take an unexpired lease over early; the version
+// record's compare-and-swap (keyversion.Store.CompareAndPut) and the policy
+// record's compare-and-swap still refuse the stale holder's write, so an
+// early takeover costs a failed rotation, never a corrupted record.
 type RotationClaim struct {
 	ID        uint64 `json:"id"`
 	Name      string `json:"name"`
