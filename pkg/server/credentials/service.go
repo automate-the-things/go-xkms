@@ -146,6 +146,46 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	return &Service{store: store, strategy: strategy}, nil
 }
 
+// NewOverNode builds the barrier-strategy service over an embedded go-qrdb
+// node's own credential service. A node binds its barrier-strategy records
+// to the system shard's replicated store and, at every bind, moves the
+// records an earlier store holds into it, so a service keeping its own
+// records on the node's system barrier finds them gone after a restart.
+// Going through the node's service reads and writes the one store the node
+// keeps them in.
+func NewOverNode(node qrdbsdk.ServiceCredentialServicer) (*Service, error) {
+	if node == nil {
+		return nil, ErrNilBarrier
+	}
+	return &Service{store: nodeCredentials{svc: node}, strategy: StrategyBarrier}, nil
+}
+
+// nodeCredentials adapts a go-qrdb node's credential service to the
+// credentialStore the Service drives.
+type nodeCredentials struct {
+	svc qrdbsdk.ServiceCredentialServicer
+}
+
+func (n nodeCredentials) StoreCredential(ctx context.Context, name string, value []byte) error {
+	return n.svc.CredentialStore(ctx, name, value)
+}
+
+func (n nodeCredentials) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	return n.svc.CredentialRetrieveBuffer(ctx, name)
+}
+
+func (n nodeCredentials) SubmitCredential(ctx context.Context, name string, value []byte) error {
+	return n.svc.CredentialSubmit(ctx, name, value)
+}
+
+func (n nodeCredentials) DeleteCredential(ctx context.Context, name string) error {
+	return n.svc.CredentialDelete(ctx, name)
+}
+
+func (n nodeCredentials) ListCredentials(ctx context.Context) ([]string, error) {
+	return n.svc.CredentialList(ctx)
+}
+
 // StoreCredential seals a named credential using the configured strategy.
 func (s *Service) StoreCredential(ctx context.Context, name string, value []byte) error {
 	if err := validateInput(name, value); err != nil {
