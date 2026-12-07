@@ -48,7 +48,7 @@ func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, te
 }
 
 // CancelKeyDeletionFor returns a key pending deletion in the caller's tenant to
-// disabled; an operator enables it again with UpdateKeyStatus.
+// the state it had before the deletion was scheduled.
 func (s *XKMSService) CancelKeyDeletionFor(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
 	return s.cancelKeyDeletionIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
 }
@@ -75,9 +75,6 @@ func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, tena
 	})
 }
 
-// PurgeDueKeys deletes every key of tenant whose deletion date has passed at
-// now, with all its versions and its record, and returns the purged key IDs.
-// The host calls it on a tick.
 // ScheduleKeyDeletion schedules a key for deletion after the request's
 // window, the default window when it is 0.
 func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
@@ -94,7 +91,8 @@ func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.Sc
 	return keyDeletionResponseOf(req.KeyID, rec), nil
 }
 
-// CancelKeyDeletion takes a key out of pending deletion; it is left disabled.
+// CancelKeyDeletion takes a key out of pending deletion; it returns to the
+// state it had before the deletion was scheduled.
 func (s *XKMSService) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil cancel key deletion request"}
@@ -115,6 +113,9 @@ func keyDeletionResponseOf(keyID string, rec *keypolicy.Record) *transport.KeyDe
 	}
 }
 
+// PurgeDueKeys deletes every key of tenant whose deletion date has passed at
+// now, with all its versions and its record, and returns the purged key IDs.
+// The host calls it on a tick.
 func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
 	store, err := s.requirePolicyStore()
 	if err != nil {
