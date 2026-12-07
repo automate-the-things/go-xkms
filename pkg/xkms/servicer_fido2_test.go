@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"testing"
 
 	waprotocol "github.com/go-webauthn/webauthn/protocol"
@@ -392,4 +393,52 @@ func TestFinishAuthentication_NotConfigured(t *testing.T) {
 	_, err = svc.FinishAuthentication(context.Background(), &transport.FinishAuthenticationRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
+}
+
+// TestWebAuthnCeremony_ServiceSwapNeverPanics: a request reads the WebAuthn
+// service once and uses that instance throughout, so SetWebAuthn(nil)
+// between its availability check and its call cannot dereference nil.
+func TestWebAuthnCeremony_ServiceSwapNeverPanics(t *testing.T) {
+	setupService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	waSvc := newConfiguredWebAuthnService(t)
+	svc.SetWebAuthn(waSvc)
+	t.Cleanup(func() { svc.SetWebAuthn(nil) })
+	// The swap must land between two loads; it needs parallel threads.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			svc.SetWebAuthn(nil)
+			runtime.Gosched()
+			svc.SetWebAuthn(waSvc)
+			runtime.Gosched()
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	ctx := context.Background()
+	for i := 0; i < 20000; i++ {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("request panicked after a service swap: %v", r)
+				}
+			}()
+			_, _ = svc.BeginAuthentication(ctx, &transport.BeginAuthenticationRequest{Email: "nobody@example.com"})
+			_, _ = svc.FinishRegistration(ctx, &transport.FinishRegistrationRequest{SessionID: "x", AttestationJSON: "{}"})
+		}()
+	}
 }
