@@ -250,6 +250,34 @@ func TestSignImage_GuardKeepsThePlaintextStateAfterAFailedReconnect(t *testing.T
 	assert.Zero(t, rec.calls.Load(), "the registry credential is never sent")
 }
 
+// A reconnect whose health check fails must publish nothing: the transport
+// keeps the established client, its connection and the security state that
+// describes it, so later calls still reach the server it was connected to.
+func TestConnect_FailedHealthCheckKeepsTheEstablishedClient(t *testing.T) {
+	guardOn(t)
+	tr, rec := connectPlaintextThenFlip(t)
+	conn := tr.Conn()
+
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := dead.Addr().String()
+	require.NoError(t, dead.Close())
+
+	tr.config.TLSEnabled = false
+	tr.config.AllowInsecureTransport = true
+	tr.config.Address = deadAddr
+	require.Error(t, tr.Connect(context.Background()), "the candidate fails its health check")
+
+	assert.True(t, conn == tr.Conn(), "the candidate connection is never published")
+	resp, err := tr.Health(context.Background())
+	require.NoError(t, err, "the established client still serves calls")
+	assert.Equal(t, "healthy", resp.Status)
+
+	_, err = tr.SignImage(context.Background(), &transport.SignImageRequest{Reference: "registry.example/app:1"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), rec.calls.Load(), "the request reaches the established server")
+}
+
 func TestRequireSecureTarget_LeaderChecksTheEstablishedChannelNotTheConfig(t *testing.T) {
 	guardOn(t)
 	tr, _ := connectPlaintextThenFlip(t)
