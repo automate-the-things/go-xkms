@@ -49,7 +49,7 @@ func TestRepositorySigner_StaleAdmissionChargesNothingToTheNewVersion(t *testing
 	require.NoError(t, err)
 	version := stale.record.Current
 
-	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID, TenantID: "tenant-a"})
+	_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: appraisal.ReleaseSigningKeyID})
 	require.NoError(t, err)
 	fresh, err := svc.RepositorySigner(ctx, "acme/app")
 	require.NoError(t, err)

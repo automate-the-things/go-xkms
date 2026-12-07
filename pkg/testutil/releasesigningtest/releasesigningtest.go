@@ -114,7 +114,7 @@ func New(t testing.TB, keyTenant string, perms ...string) *Fixture {
 	// the system tenant and may not name another tenant's key.
 	resp, err := svc.GenerateKey(Context(keyTenant), &transport.GenerateKeyRequest{
 		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing",
-		Algorithm: "ecdsa", Curve: "P-256", TenantID: keyTenant,
+		Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 	g := grants{}

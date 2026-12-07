@@ -44,7 +44,7 @@ func TestNew_ServesReleaseSigning(t *testing.T) {
 	// the system tenant and may not name another tenant's key.
 	_, err = svc.GenerateKey(releasesigningtest.Context(releasesigningtest.Tenant), &transport.GenerateKeyRequest{
 		KeyID: appraisal.ReleaseSigningKeyID, Backend: "software", KeyType: "signing",
-		Algorithm: "ecdsa", Curve: "P-256", TenantID: releasesigningtest.Tenant,
+		Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.NoError(t, err)
 

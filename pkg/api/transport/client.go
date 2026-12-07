@@ -716,6 +716,7 @@ type Client interface {
 	TPMPolicyService
 	SigningKeyService
 	ReleaseSigningService
+	AttestationAppraisalService
 	TrustRootService
 	OIDCCredentialService
 	TenantService
