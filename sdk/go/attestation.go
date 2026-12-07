@@ -166,6 +166,9 @@ var (
 	// ErrAndroidApplicationRefused means the attesting application was
 	// refused; the policy's own error is joined to it.
 	ErrAndroidApplicationRefused = android.ErrApplicationRefused
+	// ErrAndroidNonceMismatch means the attestation challenge does not match
+	// the request's nonce.
+	ErrAndroidNonceMismatch = android.ErrNonceMismatch
 )
 
 // ParseAndroidKeyAttestation parses the Android key-attestation extension
