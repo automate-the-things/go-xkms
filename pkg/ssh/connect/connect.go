@@ -24,6 +24,7 @@ package connect
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -681,12 +682,17 @@ func isSafeBase(base string) (string, bool) {
 }
 
 // fitsSunPath reports whether an agent socket in a default work dir under
-// base stays within maxSocketPathLen. The placeholder stands in for the
-// random suffix MkdirTemp appends (at most 20 decimal digits).
+// base stays within maxSocketPathLen. It measures the socket path of the
+// longest work dir MkdirTemp can create there: its random suffix is a
+// decimal uint32, so no real work dir is longer than this probe.
 func fitsSunPath(base string) bool {
-	probe := filepath.Join(base, workDirPattern+"00000000000000000000")
+	probe := filepath.Join(base, workDirPattern+longestTempSuffix)
 	return len(sshagent.SocketPath(probe)) <= maxSocketPathLen
 }
+
+// longestTempSuffix is the longest random suffix os.MkdirTemp appends to a
+// pattern: the decimal form of the largest uint32.
+var longestTempSuffix = strconv.FormatUint(math.MaxUint32, 10)
 
 // isPrivateDir reports whether dir is a 0700 directory owned by the
 // effective user that nobody else can swap out. Writability is not enough:
