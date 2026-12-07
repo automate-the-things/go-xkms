@@ -38,9 +38,14 @@ type RouteKey = `${Method} ${string}`;
 /** Keyed by "METHOD pathname" (query string ignored). */
 export const DEFAULT_RESPONSES: Record<RouteKey, unknown> = {
   'GET /health': { status: 'ok', version: 'mock' },
+  'GET /health/ready': { status: 'healthy', message: 'All checks passed' },
   'GET /api/v1/algorithms': { algorithms: [] },
 
-  'GET /api/v1/backends': { backends: [], pagination: { total: 0 } },
+  // Key lists and generation name a backend, so the default system has one.
+  'GET /api/v1/backends': {
+    backends: [{ id: 'soft', type: 'software', hardware_backed: false, capabilities: {} }],
+    pagination: { total: 1 },
+  },
 
   'GET /api/v1/keys': { keys: [], pagination: { total: 0 } },
   'GET /api/v1/certs': { certificates: [], pagination: { total: 0 } },
@@ -123,6 +128,15 @@ export async function installDefaultApiMocks(page: Page): Promise<void> {
 }
 
 /**
+ * byPathname matches a request on its pathname, query string ignored like
+ * DEFAULT_RESPONSES (key lists carry ?backend=, which a `**${pathname}` glob
+ * would not match); a pathname that names a query matches it exactly.
+ */
+function byPathname(pathname: string): (url: URL) => boolean {
+  return (url) => (pathname.includes('?') ? url.pathname + url.search : url.pathname).endsWith(pathname);
+}
+
+/**
  * mockOnce overrides a single "METHOD pathname" for the rest of the test.
  * Must be called AFTER installDefaultApiMocks (Playwright matches the most
  * recently registered route first).
@@ -134,7 +148,7 @@ export async function mockOnce(
   body: unknown,
   status = 200,
 ): Promise<void> {
-  await page.route(`**${pathname}`, async (route) => {
+  await page.route(byPathname(pathname), async (route) => {
     if (route.request().method() !== method) {
       await route.fallback();
       return;
@@ -151,7 +165,7 @@ export async function mockError(
   status: number,
   message = 'mock error',
 ): Promise<void> {
-  await page.route(`**${pathname}`, async (route) => {
+  await page.route(byPathname(pathname), async (route) => {
     if (route.request().method() !== method) {
       await route.fallback();
       return;
