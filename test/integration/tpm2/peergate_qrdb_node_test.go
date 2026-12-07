@@ -223,9 +223,9 @@ func newGateHost(t *testing.T, policy peer.Policy, p *gatePKI, peerCert *x509.Ce
 	})
 	require.NoError(t, err)
 	// Creating a user with a role needs users:create and roles:assign in the
-	// tenant, and under go-qrdb v0.58 a grantor may grant only permissions it
-	// holds, so the provisioner also holds the role's admin:status; the test
-	// provisions as a system identity that holds exactly those.
+	// tenant, and since go-qrdb v0.58.2 a grantor may grant only permissions
+	// it holds itself, so the provisioner also holds admin:status, the one
+	// permission the role it assigns carries.
 	provisioner, err := client.Roles().CreateRole(ctx, &qrdbtransport.CreateRoleRequest{
 		Name:     "test-provisioner",
 		TenantID: qrdbsdk.SystemTenantID,

@@ -92,26 +92,26 @@ func (e runnerEvent) context() map[string]string {
 	}
 }
 
-type exprToken struct {
+type hostedExprToken struct {
 	kind string // "string", "name" or the operator itself
 	text string
 }
 
 // lexExpr splits an expression into string literals, names and the operators
 // ==, !=, &&, ||, ( and ). Any other character is an error.
-func lexExpr(src string) ([]exprToken, error) {
-	var toks []exprToken
+func lexExpr(src string) ([]hostedExprToken, error) {
+	var toks []hostedExprToken
 	for i := 0; i < len(src); {
 		c := src[i]
 		switch {
 		case c == ' ' || c == '\t' || c == '\n':
 			i++
 		case c == '(' || c == ')':
-			toks = append(toks, exprToken{kind: string(c)})
+			toks = append(toks, hostedExprToken{kind: string(c)})
 			i++
 		case strings.HasPrefix(src[i:], "=="), strings.HasPrefix(src[i:], "!="),
 			strings.HasPrefix(src[i:], "&&"), strings.HasPrefix(src[i:], "||"):
-			toks = append(toks, exprToken{kind: src[i : i+2]})
+			toks = append(toks, hostedExprToken{kind: src[i : i+2]})
 			i += 2
 		case c == '\'':
 			var b strings.Builder
@@ -131,14 +131,14 @@ func lexExpr(src string) ([]exprToken, error) {
 				b.WriteByte(src[j])
 				j++
 			}
-			toks = append(toks, exprToken{kind: "string", text: b.String()})
+			toks = append(toks, hostedExprToken{kind: "string", text: b.String()})
 			i = j + 1
 		case isNameByte(c) && (c < '0' || c > '9'):
 			j := i
 			for j < len(src) && (isNameByte(src[j]) || src[j] == '.') {
 				j++
 			}
-			toks = append(toks, exprToken{kind: "name", text: src[i:j]})
+			toks = append(toks, hostedExprToken{kind: "name", text: src[i:j]})
 			i = j
 		default:
 			return nil, fmt.Errorf("unexpected character %q at offset %d", c, i)
@@ -157,7 +157,7 @@ func isNameByte(c byte) bool {
 // bool or a []string. Both sides of && and || are evaluated, so an error in
 // the branch an event does not take is still an error.
 type exprParser struct {
-	toks []exprToken
+	toks []hostedExprToken
 	pos  int
 	ctx  map[string]string
 }
@@ -169,9 +169,9 @@ func (p *exprParser) peek() string {
 	return ""
 }
 
-func (p *exprParser) expect(kind string) (exprToken, error) {
+func (p *exprParser) expect(kind string) (hostedExprToken, error) {
 	if p.peek() != kind {
-		return exprToken{}, fmt.Errorf("token %d: want %s, got %q", p.pos, kind, p.peek())
+		return hostedExprToken{}, fmt.Errorf("token %d: want %s, got %q", p.pos, kind, p.peek())
 	}
 	p.pos++
 	return p.toks[p.pos-1], nil

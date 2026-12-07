@@ -365,3 +365,7 @@ func privateTempDir(t *testing.T) string {
 	t.Helper()
 	return testsupport.SocketDir(t)
 }
+
+// maxTestSocketPathLen keeps test socket paths within AF_UNIX's sun_path:
+// 108 bytes on Linux and 104 on macOS, each including the trailing NUL.
+const maxTestSocketPathLen = 103

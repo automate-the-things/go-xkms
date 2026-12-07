@@ -305,7 +305,7 @@ func sshServerEndpoint(cmd *cobra.Command) (XKMSdEndpoint, bool, error) {
 	}
 	if server := strings.TrimSpace(commandFlagString(cmd, "server")); server != "" {
 		certFile, keyFile := resolveXKMSdTLSClientFiles(cmd)
-		endpoint, err := withXKMSdToken(XKMSdEndpoint{
+		endpoint, err := withXKMSdToken(context.Background(), XKMSdEndpoint{
 			URL:         server,
 			TLSCAFile:   resolveXKMSdTLSCAFile(cmd),
 			TLSCertFile: certFile,

@@ -62,33 +62,10 @@ type TPM2Backend struct {
 	fido2Enclave  atomic.Pointer[fido2Hash]
 }
 
-// fido2Hash holds the cached FIDO2 PIN hash in a go-enclave memory enclave.
-// Its methods are safe on a nil receiver, which stands for "no hash cached":
-// EqualTo fails closed with enclave.ErrEnclaveDestroyed, IsAlive reports
-// false and Destroy is a no-op.
+// fido2Hash is the cached FIDO2 PIN hash: a locked-memory enclave behind the
+// atomic pointer, which cannot hold the enclave.ByteAccess interface itself.
 type fido2Hash struct {
-	enc enclave.ByteAccess
-}
-
-// EqualTo compares other against the cached hash in constant time.
-func (h *fido2Hash) EqualTo(other []byte) (bool, error) {
-	if h == nil {
-		return false, enclave.ErrEnclaveDestroyed
-	}
-	return h.enc.EqualTo(other)
-}
-
-// IsAlive reports whether the cached hash is still held.
-func (h *fido2Hash) IsAlive() bool {
-	return h != nil && h.enc.IsAlive()
-}
-
-// Destroy wipes the cached hash.
-func (h *fido2Hash) Destroy() error {
-	if h == nil {
-		return nil
-	}
-	return h.enc.Destroy()
+	enclave.ByteAccess
 }
 
 // NewTPM2Backend creates a new TPM2Backend that delegates PIN verification
@@ -175,9 +152,13 @@ func (b *TPM2Backend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
 		return err
 	}
 	// ChangeAuth proved the current auth value and installed the new one, so
-	// the credential is now known either way.
+	// the credential is now known either way. A cache failure from here on
+	// comes after the PIN moved, so it is marked as a committed change.
 	b.userPINSet.Store(true)
-	return b.cacheFIDO2Hash([]byte(newUserPIN))
+	if err := b.cacheFIDO2Hash([]byte(newUserPIN)); err != nil {
+		return &PINChangeCommittedError{Err: err}
+	}
+	return nil
 }
 
 // VerifySOPIN is not supported for the TPM2 backend.
@@ -250,7 +231,11 @@ func (b *TPM2Backend) VerifyFIDO2Hash(hash []byte) bool {
 	if len(hash) != qrdbsdk.FIDO2PINHashSize {
 		return false
 	}
-	match, err := b.fido2Enclave.Load().EqualTo(hash)
+	enc := b.fido2Enclave.Load()
+	if enc == nil {
+		return false
+	}
+	match, err := enc.EqualTo(hash)
 	if err != nil {
 		return false
 	}
@@ -269,7 +254,7 @@ func (b *TPM2Backend) Close() error {
 
 // destroyFIDO2Enclave wipes enc, reporting a failure as
 // ErrFIDO2HashDestroyFailed.
-func destroyFIDO2Enclave(enc *fido2Hash) error {
+func destroyFIDO2Enclave(enc enclave.ByteAccess) error {
 	if err := enc.Destroy(); err != nil {
 		return &errs.Joined{Lead: ErrFIDO2HashDestroyFailed, Cause: err}
 	}
@@ -320,7 +305,7 @@ func (b *TPM2Backend) cacheFIDO2Hash(pinBytes []byte) error {
 	if err != nil {
 		return b.failFIDO2HashCache(err)
 	}
-	if old := b.fido2Enclave.Swap(&fido2Hash{enc: enc}); old != nil {
+	if old := b.fido2Enclave.Swap(&fido2Hash{ByteAccess: enc}); old != nil {
 		return destroyFIDO2Enclave(old)
 	}
 	return nil

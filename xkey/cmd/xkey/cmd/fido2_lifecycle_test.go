@@ -69,8 +69,7 @@ func TestFido2DeviceClose_ReleasesSubsystems(t *testing.T) {
 		pwStore:  store,
 		notifier: notify.NewLogNotifier(discardLogger()),
 	}
-	socketDir := privateTempDir(t)
-	server, err := ipc.NewServer(filepath.Join(socketDir, "fido2.sock"), device, discardLogger())
+	server, err := ipc.NewServer(filepath.Join(privateTempDir(t), "fido2.sock"), device, discardLogger())
 	require.NoError(t, err)
 	device.ipcServer = server
 

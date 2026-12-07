@@ -79,7 +79,7 @@ func writeCredFile(t *testing.T, dir, name, content string) string {
 // #2183: go-qrdb sdk/go v0.58.4-alpha takes object-storage credentials only
 // as file references (WithObjStoreCredentialFiles), so an EngineObjstore
 // with credentials must forward EngineConfig.CredentialFiles to the provider.
-func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
+func TestOpenEngineObjstoreForwardsCredentialFilesToProvider(t *testing.T) {
 	registerCredTestProvider(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -87,7 +87,7 @@ func TestOpenEngineObjstoreForwardsCredentialFiles(t *testing.T) {
 		Kind:     EngineObjstore,
 		Provider: credTestProvider,
 		Options:  map[string]string{"path": filepath.Join(dir, "store")},
-		CredentialFiles: &ObjStoreCredentialFiles{
+		CredentialFiles: ObjstoreCredentialFiles{
 			KeyFile:    writeCredFile(t, dir, "key", "AKIDEXAMPLE"),
 			SecretFile: writeCredFile(t, dir, "secret", "s3cr3t-example"),
 		},
@@ -122,7 +122,7 @@ func TestOpenEngineObjstoreMissingCredentialFile(t *testing.T) {
 		Kind:     EngineObjstore,
 		Provider: credTestProvider,
 		Options:  map[string]string{"path": filepath.Join(dir, "store")},
-		CredentialFiles: &ObjStoreCredentialFiles{
+		CredentialFiles: ObjstoreCredentialFiles{
 			KeyFile:    missing,
 			SecretFile: writeCredFile(t, dir, "secret", "s3cr3t-example"),
 		},

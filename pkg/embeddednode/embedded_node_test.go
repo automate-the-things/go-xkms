@@ -148,9 +148,9 @@ func TestTrustDomain(t *testing.T) {
 	assert.Equal(t, "example.org", TrustDomain(cfg))
 }
 
-// The qrdb mTLS authenticator pins the SPIFFE trust domain the CA issues
-// client certificates under, so a SAN under a foreign trust domain is rejected.
-func TestEmbeddedNodeStorageConfig_PinsSPIFFETrustDomain(t *testing.T) {
+// go-qrdb pins one trust domain, ClusterTrustDomain, for node identities and
+// for the mTLS authenticator, so it must be the one go-xkms issues under.
+func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	qcfg := EmbeddedNodeStorageConfig(&config.Config{}, ResolvedNodeSeal{})
 	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.ClusterTrustDomain)
 

@@ -35,8 +35,8 @@ mkdir -p "$FAKE_BIN"
 cat > "$FAKE_BIN/docker" <<'FAKE'
 #!/bin/bash
 # Fake docker: record the full argument vector, one invocation per line, and
-# succeed. The script under test only ever needs `compose ... down` and the two
-# prunes, so nothing here needs to answer a query.
+# succeed. The script under test only ever needs `compose ... down`, so nothing
+# here needs to answer a query.
 echo "$*" >> "$FAKE_DOCKER_LOG"
 exit 0
 FAKE
@@ -131,18 +131,14 @@ else
 fi
 
 # --------------------------------------------------------------------------
-start_case "prunes stay within what is provably unowned"
-# Dangling images and build cache cannot orphan a running stack. `image prune
-# -a` and `--volumes` can, and reach into other jobs.
-if grep -qE "^image prune( -f)?$" "$CALL_LOG"; then
-    pass "image prune is dangling-only"
+start_case "no prune runs under CI"
+# Any `docker image prune` deletes the lease of every pull in progress on a
+# Docker 29 containerd-store daemon, and `builder prune` and `--volumes` reach
+# into other jobs: under CI the script prunes nothing at all.
+if grep -qE "^(image|builder|system|volume) prune" "$CALL_LOG"; then
+    fail "a prune ran under CI: it fails other jobs' pulls on the same daemon"
 else
-    fail "expected a dangling-only 'image prune -f' under CI"
-fi
-if grep -qE "^image prune.*(-a|--all)" "$CALL_LOG"; then
-    fail "image prune -a removes images other jobs are about to run"
-else
-    pass "never runs 'image prune -a'"
+    pass "no image, builder, system or volume prune under CI"
 fi
 if grep -q -- "--volumes" "$CALL_LOG"; then
     fail "a prune reached volumes, which other jobs may still hold"
