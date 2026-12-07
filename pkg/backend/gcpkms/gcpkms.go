@@ -1108,27 +1108,34 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			StoreType: backend.STORE_GCPKMS,
 		}
 
-		// Try to load metadata to get additional attributes
+		// The metadata record is the authoritative owner of the key: a read
+		// or decode failure is an error rather than a key with no owner
+		// (which tenant-scoped resolution would treat as the system
+		// tenant's), and a key with no record is not one this backend
+		// created, so it is not reported.
 		if b.config.KeyStorage != nil {
 			metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-			if err == nil {
-				var metadata map[string]interface{}
-				if err := json.Unmarshal(metadataBytes, &metadata); err == nil {
-					// Extract key type
-					if keyTypeStr, ok := metadata["key_type"].(string); ok {
-						attrs.KeyType = types.ParseKeyType(keyTypeStr)
-					}
-					// The tenant the key was created for: the tenant-scoped
-					// view (xkms.TenantScopedBackend) keeps only the caller
-					// tenant's keys.
-					if tenantID, ok := metadata["tenant_id"].(string); ok {
-						attrs.TenantID = tenantID
-					}
-					// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
-					if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
-						attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
-					}
-				}
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to read key metadata for " + attrs.CN, Err: err}
+			}
+			var metadata map[string]interface{}
+			if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to decode key metadata for " + attrs.CN, Err: err}
+			}
+			if keyTypeStr, ok := metadata["key_type"].(string); ok {
+				attrs.KeyType = types.ParseKeyType(keyTypeStr)
+			}
+			// The tenant the key was created for: the tenant-scoped view
+			// (xkms.TenantScopedBackend) keeps only the caller tenant's keys.
+			if tenantID, ok := metadata["tenant_id"].(string); ok {
+				attrs.TenantID = tenantID
+			}
+			// Key algorithm, stored as an x509.PublicKeyAlgorithm int.
+			if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
+				attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
 			}
 		}
 
