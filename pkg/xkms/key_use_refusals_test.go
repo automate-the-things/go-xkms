@@ -76,3 +76,41 @@ func TestKeyUseAudit_UnexportableMaterialExportIsOneDenial(t *testing.T) {
 	requireOneDenial(t, rec, "kept-material", KeyUseReasonPolicyDenied)
 	requireOneDenial(t, rec, "kept-target", KeyUseReasonPolicyDenied)
 }
+
+// TestKeyUseAudit_UnauthenticatedUseOfAnAmbiguousKeyIsOneDenial pins that a
+// CBC decrypt and a legacy unwrap naming no version take the key's one
+// enabled version inside the decision: with two enabled versions the use is
+// one deny event, never an allow for the current version followed by the
+// refusal.
+func TestKeyUseAudit_UnauthenticatedUseOfAnAmbiguousKeyIsOneDenial(t *testing.T) {
+	svc := admissionService(t)
+	storeSymmetricKey(t, svc, "two-decrypt")
+	storeSymmetricKey(t, svc, "two-unwrap")
+	rotate(t, svc, "", "two-decrypt")
+	rotate(t, svc, "", "two-unwrap")
+	legacy := allowLegacyWrap(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	ctx := context.Background()
+
+	_, err := svc.Decrypt(ctx, &transport.DecryptRequest{
+		Backend: "software", KeyID: "two-decrypt", Mode: string(types.CipherModeCBC),
+		Ciphertext: make([]byte, 32), IV: make([]byte, 16),
+	})
+	require.Error(t, err)
+	_, err = svc.UnwrapKeyByID(ctx, &transport.UnwrapKeyByIDRequest{
+		WrappedKey: make([]byte, 48), IV: make([]byte, 16),
+		UnwrappingKeyID: "two-unwrap", UnwrappingKeyBackend: "software", Algorithm: string(types.WrapAESCBC),
+		TargetKeyID: "unwrapped", TargetKeyBackend: "software", TargetKeyType: "symmetric", TargetKeySize: 256,
+	})
+	require.Error(t, err)
+
+	requireOneDenial(t, rec, "two-decrypt", KeyUseReasonVersionUnavailable)
+	if legacy {
+		requireOneDenial(t, rec, "two-unwrap", KeyUseReasonVersionUnavailable)
+	} else {
+		// Under FIPS-only operation a legacy unwrap is refused by policy
+		// before any key is used.
+		require.Empty(t, keyUseEvents(rec, "two-unwrap"))
+	}
+}
