@@ -213,7 +213,7 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 		}
 		// Without storage compose leaves every store-backed feature
 		// off and records why.
-		open, daos, err := m.hostStorage(client, compose.Databases(deps))
+		open, daos, err := hostStorageOpen(m, client, compose.Databases(deps))
 		if err != nil {
 			deps.Logger.Warn("module host storage unavailable", "error", err)
 		}
@@ -253,6 +253,10 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 // before the module's first use or when it serves a host-supplied REST
 // server (WithRESTServer).
 func (m *Module) HostStores() *compose.Stores { return m.stores.Load() }
+
+// hostStorageOpen opens the host's storage for hostStores; tests replace it
+// to fail the open.
+var hostStorageOpen = (*Module).hostStorage
 
 // hostStorage opens each feature's store as a prefixed view under
 // HostStoragePrefix over the DAO factory of a datastore on the host's
