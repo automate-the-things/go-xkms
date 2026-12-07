@@ -1,0 +1,1 @@
+- **KMS caller identity (#2415)** — every KeyService, KeyVersionService, CryptoService, CryptoUtilityService and KeyManagementService call takes its tenant from the ctx identity, never from a request `TenantID`, so a request naming another tenant resolves in the caller's own tenant (`ErrKeyNotFound`); `sdk/go` exports `WithIdentity` (go-qrdb `WithIdentity`) to bind that identity.
