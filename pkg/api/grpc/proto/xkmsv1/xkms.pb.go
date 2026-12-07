@@ -3811,13 +3811,10 @@ func (x *RetireKeyVersionResponse) GetChanged() bool {
 	return false
 }
 
-// RotateScopeKeysRequest names the tenant whose keys to rotate
+// RotateScopeKeysRequest rotates the keys of the caller's own tenant, taken
+// from the authenticated identity.
 type RotateScopeKeysRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id is the tenant to rotate. A tenant caller may leave it empty or
-	// name its own tenant; only a system caller may name another, and a system
-	// caller naming none rotates the system tenant's own keys.
-	TenantId      string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3850,13 +3847,6 @@ func (x *RotateScopeKeysRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use RotateScopeKeysRequest.ProtoReflect.Descriptor instead.
 func (*RotateScopeKeysRequest) Descriptor() ([]byte, []int) {
 	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{53}
-}
-
-func (x *RotateScopeKeysRequest) GetTenantId() string {
-	if x != nil {
-		return x.TenantId
-	}
-	return ""
 }
 
 // KeyRotationResult is the outcome of rotating one key
@@ -27532,9 +27522,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x05R\aversion\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12\x18\n" +
-	"\achanged\x18\x04 \x01(\bR\achanged\"5\n" +
-	"\x16RotateScopeKeysRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\xa9\x01\n" +
+	"\achanged\x18\x04 \x01(\bR\achanged\")\n" +
+	"\x16RotateScopeKeysRequestJ\x04\b\x01\x10\x02R\ttenant_id\"\xa9\x01\n" +
 	"\x11KeyRotationResult\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x1f\n" +
