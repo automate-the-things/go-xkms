@@ -174,4 +174,5 @@ backend_pin:
   or over gRPC with `GetCredentialStrategy`
   (`pkg/api/grpc/service_credentials.go`).
 
-See [`../plans/2262.md`](../plans/2262.md) for what is still open.
+The `backend-pin-strategy` row of [`../SPEC.md`](../SPEC.md) records what is
+still open: `manual` is refused at start-up until it is implemented.
