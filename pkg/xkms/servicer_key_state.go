@@ -150,6 +150,8 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	// Lock order: deletion claim, then version lock, then policy lock, as rotation takes them.
 	release, err := store.Claim(ctx, tenant, backend, keyID, time.Now())
 	if errors.Is(err, keypolicy.ErrDeletionInProgress) {
+		slog.Default().Info("key purge skipped: another purge or cancellation holds the key",
+			slog.String("tenant", tenant), slog.String("backend", backend), slog.String("key_id", keyID))
 		return false, nil
 	}
 	if err != nil {
