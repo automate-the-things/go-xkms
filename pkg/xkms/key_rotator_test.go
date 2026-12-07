@@ -531,6 +531,49 @@ func TestKeyRotatorTick_LeavesKeysThatAreNotEnabled(t *testing.T) {
 	}
 }
 
+func TestKeyRotatorTick_RetentionWaitsForAnotherNodesLease(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_900_000_000, 0)
+	counting := &deleteCountingBackend{}
+	svc := rotatorServiceWith(t, func(b Backend) map[string]Backend {
+		counting.Backend = b
+		return map[string]Backend{"software": counting}
+	})
+	daos := testutil.NewMemoryDAOFactory()
+	local, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(local)
+	other, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+
+	genKey(t, svc, "", "k", "ecdsa", 0)
+	rotate(t, svc, "", "k")
+	rotate(t, svc, "", "k")
+	putRotation(t, svc, "", "k", keypolicy.Rotation{Enabled: true, IntervalSeconds: 3600, NextRotation: now.Unix() + 600, RetainVersions: 1})
+	counting.deletes = 0
+	held, err := other.ClaimRotation(ctx, "", "software", "k", "other-node", now, KeyRotationLease)
+	require.NoError(t, err)
+	require.True(t, held)
+
+	tick, err := NewKeyRotator(svc).Tick(ctx, now)
+	require.NoError(t, err)
+	assert.Zero(t, tick.Failed)
+	require.Len(t, tick.Results, 1)
+	assert.Equal(t, transport.KeyRotationSkipped, tick.Results[0].State)
+	assert.Equal(t, SkipReasonRotationClaimed, tick.Results[0].Reason)
+	assert.Empty(t, tick.Results[0].Retired)
+	assert.Zero(t, counting.deletes, "no version is deleted while another node holds the lease")
+
+	require.NoError(t, other.ReleaseRotation(ctx, "", "software", "k", "other-node"))
+	tick, err = NewKeyRotator(svc).Tick(ctx, now)
+	require.NoError(t, err)
+	require.Len(t, tick.Results, 1)
+	assert.Equal(t, []uint32{1, 2}, tick.Results[0].Retired)
+	held, err = other.ClaimRotation(ctx, "", "software", "k", "other-node", now, KeyRotationLease)
+	require.NoError(t, err)
+	assert.True(t, held, "retention releases its lease")
+}
+
 func TestSettleRotation_KeepsPolicyChangedByAnotherNode(t *testing.T) {
 	ctx := context.Background()
 	daos := testutil.NewMemoryDAOFactory()
