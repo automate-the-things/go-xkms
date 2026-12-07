@@ -455,6 +455,55 @@ func (f *QRDBFakeTransport) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }
 
+// hasCertBindingLocked reports whether any thumbprint is bound to userID.
+// The caller holds f.mu.
+func (f *QRDBFakeTransport) hasCertBindingLocked(userID uint64) bool {
+	for _, id := range f.usersByCert {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// ActivateWithCertBinding implements transport.UserClient: it binds the
+// thumbprint to a PENDING account that holds no binding and moves it to
+// active in one step under the fake's lock, as qrdb commits both in one
+// conditional write. Any other account is refused with
+// *qrdbtransport.AccountNotPendingError and nothing is written.
+func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	bound := f.hasCertBindingLocked(userID)
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) || bound {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle, HasCredential: bound}
+	}
+	f.usersByCert[thumbprint] = userID
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
+}
+
+// ActivatePending implements transport.UserClient: it moves a PENDING
+// account to active, refusing any other lifecycle with
+// *qrdbtransport.AccountNotPendingError and writing nothing.
+func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle}
+	}
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
+}
+
 // DisableUser implements transport.UserClient.
 func (f *QRDBFakeTransport) DisableUser(ctx context.Context, id uint64) error {
 	f.mu.Lock()

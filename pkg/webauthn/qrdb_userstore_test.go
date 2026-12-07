@@ -229,6 +229,20 @@ func (f *fakeUserClient) AddCertBinding(ctx context.Context, userID uint64, thum
 	return u, nil
 }
 
+func (f *fakeUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.ActivatePending(ctx, userID)
+}
+
+func (f *fakeUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return nil, errFakeUserNotFound
+	}
+	return u, nil
+}
+
 // ----- adapter tests -----
 
 // newTestDAOFactory returns a DAO factory over a fresh in-process go-qrdb
