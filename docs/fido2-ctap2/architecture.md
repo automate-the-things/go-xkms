@@ -57,6 +57,10 @@ Rejected alternatives:
 | HID transport | `device.go`, `hid_linux.go`, `hid_stub.go` | `CTAPHIDDevice`, enumerator |
 | Configuration | `config.go` | timeouts, RP identity, vendor/product allowlists |
 
+On Linux the HID transport writes each CTAPHID packet to the hidraw node behind
+report ID `0x00`, as hidraw requires; see
+[Linux hidraw writes](engineering.md#linux-hidraw-writes).
+
 Consumers: `xkmsctl fido2`, the FIDO2 auth factor
 ([`../auth-factors/`](../auth-factors/architecture.md)), the headless WebAuthn
 client ([`../webauthn/`](../webauthn/architecture.md)), and xkey's virtual

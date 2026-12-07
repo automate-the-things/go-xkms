@@ -178,7 +178,7 @@ func TestRotateKey_PutDuringClaimNeverLosesRecordedMaterial(t *testing.T) {
 
 	var writeErr error
 	b := &deleteHookBackend{Backend: shared, beforeDelete: func(ctx context.Context) {
-		_, writeErr = elsewhere.updateVersions(ctx, "software", "", "k", func(k *versionedKey) (bool, error) {
+		_, writeErr = elsewhere.updateVersions(ctx, "software", "k", func(k *versionedKey) (bool, error) {
 			k.record.AddCurrent(2, time.Now().UTC(), "state-writer")
 			return true, nil
 		})

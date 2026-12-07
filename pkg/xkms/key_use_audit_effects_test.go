@@ -50,7 +50,7 @@ func TestKeyUseAudit_FailedWriteLeavesNoCopiedKey(t *testing.T) {
 	})
 	require.Error(t, err)
 
-	_, err = svc.resolveKeyIn(ctx, "test", "software", "", "copy-dest")
+	_, err = svc.resolveKeyIn(ctx, "software", "copy-dest")
 	assert.ErrorIs(t, err, ErrKeyNotFound, "a copy without an audit event left a destination key")
 }
 

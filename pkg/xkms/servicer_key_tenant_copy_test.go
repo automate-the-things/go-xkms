@@ -100,7 +100,6 @@ func TestCopyKeyTenantScoped(t *testing.T) {
 		DestBackend:   "software",
 		DestKeyID:     "payments-kek-copy",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "acme",
 	})
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
@@ -154,7 +153,6 @@ func TestCopyKeyRefusesAnotherTenantsKey(t *testing.T) {
 		DestBackend:   "software",
 		DestKeyID:     "stolen-kek",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "globex",
 	})
 	require.Error(t, err, "a key owned by another tenant must not be copyable")
 	assert.True(t, errors.Is(err, ErrKeyNotFound), "unexpected error: %v", err)
@@ -174,13 +172,12 @@ func TestCopyKeyRejectsAnInvalidTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "", "shared-kek")
 
-	_, err := svc.CopyKey(identityCtx("acme"), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(identityCtx("acme:evil"), &transport.CopyKeyRequest{
 		SourceBackend: "software",
 		SourceKeyID:   "shared-kek",
 		DestBackend:   "software",
 		DestKeyID:     "shared-kek-copy",
 		Algorithm:     copyWrapAlgorithm,
-		TenantID:      "acme:evil",
 	})
 	require.Error(t, err)
 	// The malformed tenant is never the caller's own, so the tenant binding

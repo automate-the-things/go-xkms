@@ -337,16 +337,9 @@ func (k *versionedKey) listingMisses() bool {
 }
 
 // resolveKeyIn resolves keyID in the view of backendName for tenantID. An
-// empty backendName is the default backend. A named tenant is admitted for
-// the caller on ctx through auth.AdmitTenant first, so a cross-tenant reach
-// is always a named, admitted tenant; the refusal is its
-// *qrdbsdk.CrossTenantDeniedError.
-func (s *XKMSService) resolveKeyIn(ctx context.Context, op, backendName, tenantID, keyID string) (*versionedKey, error) {
-	tenant, err := ownTenant(ctx, op, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
+// empty backendName is the default backend.
+func (s *XKMSService) resolveKeyIn(ctx context.Context, backendName, keyID string) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
