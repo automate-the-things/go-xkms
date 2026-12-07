@@ -228,7 +228,7 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.inviteStore == nil || s.webauthnService == nil || s.users == nil {
+	if s.inviteStore == nil || s.webauthnService.Load() == nil || s.users == nil {
 		return nil, ErrNotConfigured
 	}
 	entity, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token)
@@ -271,7 +271,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.inviteStore == nil || s.webauthnService == nil || s.users == nil {
+	if s.inviteStore == nil || s.webauthnService.Load() == nil || s.users == nil {
 		return nil, ErrNotConfigured
 	}
 	// Looked up (not redeemed) BEFORE the ceremony is validated: the

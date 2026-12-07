@@ -47,7 +47,7 @@ func (s *XKMSService) BeginRegistration(ctx context.Context, req *transport.Begi
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	if s.webauthnService.Load() == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -56,7 +56,7 @@ func (s *XKMSService) BeginRegistration(ctx context.Context, req *transport.Begi
 		displayName = req.Email
 	}
 
-	options, sessionID, err := s.webauthnService.BeginRegistration(ctx, req.Email, displayName)
+	options, sessionID, err := s.webauthnService.Load().BeginRegistration(ctx, req.Email, displayName)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "begin registration", Err: err}
 	}
@@ -83,7 +83,7 @@ func (s *XKMSService) FinishRegistration(ctx context.Context, req *transport.Fin
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	if s.webauthnService.Load() == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -92,7 +92,7 @@ func (s *XKMSService) FinishRegistration(ctx context.Context, req *transport.Fin
 		return nil, &ErrWebAuthnCeremony{Operation: "parse attestation", Err: err}
 	}
 
-	token, _, err := s.webauthnService.FinishRegistration(ctx, req.SessionID, parsed)
+	token, _, err := s.webauthnService.Load().FinishRegistration(ctx, req.SessionID, parsed)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "finish registration", Err: err}
 	}
@@ -116,7 +116,7 @@ func (s *XKMSService) BeginAuthentication(ctx context.Context, req *transport.Be
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	if s.webauthnService.Load() == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -153,7 +153,7 @@ func (s *XKMSService) FinishAuthentication(ctx context.Context, req *transport.F
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	if s.webauthnService.Load() == nil {
 		return nil, ErrNotConfigured
 	}
 

@@ -414,9 +414,12 @@ type Module struct {
 
 	// selfREST memoizes the module's self-built REST surface
 	// (rest.NewHostServer), built the first time restServer() is called
-	// with no WithRESTServer resolver configured. Lock-free: concurrent
-	// first calls may both construct, and CompareAndSwap keeps exactly one.
-	selfREST atomic.Pointer[rest.Server]
+	// with no WithRESTServer resolver configured. Construction runs under
+	// selfBuildMu: rest.NewHostServer publishes the WebAuthn relying party
+	// and tenant router into the shared XKMSService, so concurrent first
+	// calls must not each build (and publish) their own.
+	selfREST    atomic.Pointer[rest.Server]
+	selfBuildMu sync.Mutex
 
 	// stores memoizes the host composition (hostStores). Unlike the
 	// service and REST memos it must be built exactly once -- building the
