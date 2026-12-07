@@ -567,11 +567,24 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 
 	// The record is written only while the stored one is still the record
 	// read and this rotation still holds the claim; otherwise it fails with
-	// a *keyversion.VersionConflictError. The new key is then left in place
-	// and not removed: once the claim may have passed to another rotation,
-	// the name is that rotation's, which removes the key as an orphan.
+	// a *keyversion.VersionConflictError. The claim then expired and passed
+	// to another rotation or to a purge, which may already have listed the
+	// key's versions -- a purge deletes the record and never lists them
+	// again -- so the new key is removed here, or it would outlive the key
+	// as an orphan. The name is this rotation's alone: a holder that takes
+	// an expired claim over reserves a higher version, so no other rotation
+	// creates or records a key under it. Only a definite conflict removes
+	// the key; a store error may hide a write that went through.
 	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
 	if err := store.CompareAndPut(ctx, k.tenant, token, read, k.record); err != nil {
+		var conflict *keyversion.VersionConflictError
+		if errors.As(err, &conflict) {
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+			defer cancel()
+			if derr := b.DeleteKey(dctx, attrs); derr != nil && !errors.Is(derr, backend.ErrKeyNotFound) {
+				err = errors.Join(err, &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: name, Err: derr})
+			}
+		}
 		return nil, release(err)
 	}
 	if err := s.keyRotated(ctx, k); err != nil {
