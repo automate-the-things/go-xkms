@@ -97,6 +97,10 @@ var (
 	// form.
 	ErrAlreadyRevoked = errors.New("ca: certificate already revoked")
 
+	// ErrInvalidRevocationReason indicates a revocation reason RFC 5280
+	// §5.3.1 does not assign. It is refused before anything is written.
+	ErrInvalidRevocationReason = errors.New("ca: invalid revocation reason")
+
 	// ErrTransparencyLogAppend indicates an issued certificate's cert-issued
 	// entry could not be appended to the CA's transparency log. Issuance
 	// fails closed: the certificate is neither stored nor returned.
