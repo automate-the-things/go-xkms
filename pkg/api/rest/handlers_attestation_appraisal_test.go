@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -280,6 +281,58 @@ func TestAttestationAppraisalREST_WithoutAnAppraiser(t *testing.T) {
 	client := appraisalClient(t, appraisalRouter(&xkms.XKMSService{}, acmeIdentity()))
 	_, err := client.ListAttestationReferenceValues(context.Background())
 	assert.Equal(t, http.StatusServiceUnavailable, statusOf(err))
+}
+
+// appraisalRefusingRBAC refuses every authorization check with err.
+type appraisalRefusingRBAC struct{ err error }
+
+func (r appraisalRefusingRBAC) Authorize(context.Context, *qrdbtransport.Identity, string, string) error {
+	return r.err
+}
+
+func (appraisalRefusingRBAC) ListPermissions(context.Context, *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {
+	return nil, nil
+}
+
+func (appraisalRefusingRBAC) ListOwnPermissions(context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	return nil, nil
+}
+
+// TestAttestationAppraisalREST_ServiceDenial covers a refusal the service's
+// own authorization check returns when the route itself admitted the call:
+// an authenticated caller without the permission is 403, a caller the
+// service finds unauthenticated is 401, and neither body carries the
+// authorizer's reason.
+func TestAttestationAppraisalREST_ServiceDenial(t *testing.T) {
+	const reason = "no grant for tenant acme-secret-detail"
+	cases := map[string]struct {
+		refusal error
+		code    int
+	}{
+		"permission denied": {&qrdbsdk.PermissionDeniedError{Resource: auth.ResourceAttestationEndorsements, Action: auth.ActionList, Reason: reason}, http.StatusForbidden},
+		"unauthenticated":   {fmt.Errorf("%s: %w", reason, auth.ErrUnauthenticated), http.StatusUnauthorized},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := signingKeyXKMS(t)
+			svc.SetAuthorizer(auth.NewAuthorizer(appraisalRefusingRBAC{err: c.refusal}))
+			var body string
+			router := appraisalRouter(svc, acmeIdentity())
+			client := wire.AttestationAppraisalClient{Do: func(_ context.Context, method, path string, _ any) ([]byte, error) {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+				body = w.Body.String()
+				if w.Code >= 300 {
+					return nil, &errAppraisalStatus{code: w.Code}
+				}
+				return w.Body.Bytes(), nil
+			}}
+			_, err := client.ListAttestationEndorsements(context.Background(), nil)
+			assert.Equal(t, c.code, statusOf(err))
+			assert.NotEmpty(t, body)
+			assert.NotContains(t, body, reason)
+		})
+	}
 }
 
 func TestAttestationAppraisalREST_NotServedWithoutHandlers(t *testing.T) {
