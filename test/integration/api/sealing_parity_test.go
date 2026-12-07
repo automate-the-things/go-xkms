@@ -94,11 +94,13 @@ func TestProtocolParity_SealUnsealLifecycle(t *testing.T) {
 	runner = runner.WithKeyDir(keyDir).WithBackend("software")
 
 	testPlaintext := "secret-data-to-protect-12345"
-	sealKeyName := "seal-test-key"
-	// Use just the key name - the backend/type/algo are specified via separate flags
-	sealKeyID := sealKeyName
-
 	for _, protocol := range protocols {
+		// Delete schedules deletion and the name stays taken until purge, so
+		// each protocol generates its own key.
+		sealKeyName := "seal-test-key-" + string(protocol)
+		// Use just the key name - the backend/type/algo are specified via separate flags
+		sealKeyID := sealKeyName
+
 		t.Run(string(protocol), func(t *testing.T) {
 			if !isProtocolAvailable(t, runner, protocol) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
