@@ -31,7 +31,7 @@ import (
 // newFactoryEmbeddedTransport builds the embedded transport with the same arguments newEmbedded passes.
 func newFactoryEmbeddedTransport(t *testing.T) *embedded.Transport {
 	t.Helper()
-	fsm := &syncStateMachine{kv: qrdbsm.NewKVStateMachine(qrdbsm.NewDiskBackend(qrdbstorage.NewMemoryStorage()))}
+	fsm := newSyncStateMachine(qrdbsm.NewKVStateMachine(qrdbsm.NewDiskBackend(qrdbstorage.NewMemoryStorage())))
 	host := qrdbbackend.NewLocalBackend(fsm)
 	tr, err := embedded.New(qrdbsdk.NewKVService(host, 1), qrdbsdk.NewAdminService(host))
 	require.NoError(t, err)

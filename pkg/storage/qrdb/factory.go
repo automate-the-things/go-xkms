@@ -25,7 +25,6 @@ import (
 	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
 	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
-	raftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // GUARDED WRITES (PutIfAbsent, CompareAndSwap, CompareAndDelete) ARE
@@ -145,7 +144,7 @@ func newEmbedded(store qrdbstorage.Storage, engine string) (*Backend, error) {
 	// acknowledged write survives SIGKILL (#2252). FastStateMachine is not
 	// used here: it acknowledges from its cache and flushes to storage in the
 	// background, so a crash after the ack lost the write.
-	fsm := &syncStateMachine{kv: qrdbsm.NewKVStateMachine(qrdbsm.NewDiskBackend(store))}
+	fsm := newSyncStateMachine(qrdbsm.NewKVStateMachine(qrdbsm.NewDiskBackend(store)))
 	host := qrdbbackend.NewLocalBackend(fsm)
 	kvSvc := qrdbsdk.NewKVService(host, 1)
 	adminSvc := qrdbsdk.NewAdminService(host)
@@ -175,25 +174,41 @@ func newEmbedded(store qrdbstorage.Storage, engine string) (*Backend, error) {
 	return newOwnedBackend(kv, &embeddedCloser{client: client, fsm: fsm, store: store}, guardedWrites), nil
 }
 
-// syncStateMachine adapts a KVStateMachine to the context-taking state machine
-// interface LocalBackend drives. It adds no buffering: Update returns only once
-// the backend has committed every entry's writes to storage.
-type syncStateMachine struct {
-	kv *qrdbsm.KVStateMachine
+// newSyncStateMachine adapts a KVStateMachine to the context-taking state
+// machine interface LocalBackend drives. It adds no buffering: Update returns
+// only once the backend has committed every entry's writes to storage.
+//
+// The entry and result types are inferred from KVStateMachine.Update, so this
+// package reaches the replication stack only through the go-qrdb SDK and never
+// names the consensus library's types.
+func newSyncStateMachine(kv *qrdbsm.KVStateMachine) qrdbbackend.SMAdapter {
+	return adaptSync(kv, kv.Update)
+}
+
+// adaptSync binds kv and its Update method into a syncStateMachine whose
+// entry and result types are those of the method.
+func adaptSync[E, R any](kv *qrdbsm.KVStateMachine, update func([]E, []R) error) *syncStateMachine[E, R] {
+	return &syncStateMachine[E, R]{kv: kv, update: update}
+}
+
+// syncStateMachine applies entries synchronously through a KVStateMachine.
+type syncStateMachine[E, R any] struct {
+	kv     *qrdbsm.KVStateMachine
+	update func([]E, []R) error
 }
 
 // Update applies entries synchronously and returns the first storage error.
-func (s *syncStateMachine) Update(_ context.Context, entries []raftsm.Entry, results []raftsm.Result) error {
-	return s.kv.Update(entries, results)
+func (s *syncStateMachine[E, R]) Update(_ context.Context, entries []E, results []R) error {
+	return s.update(entries, results)
 }
 
 // Lookup reads committed state.
-func (s *syncStateMachine) Lookup(_ context.Context, query interface{}) (interface{}, error) {
+func (s *syncStateMachine[E, R]) Lookup(_ context.Context, query interface{}) (interface{}, error) {
 	return s.kv.Lookup(query)
 }
 
 // Close releases the state machine; the storage is closed by embeddedCloser.
-func (s *syncStateMachine) Close(_ context.Context) error {
+func (s *syncStateMachine[E, R]) Close(_ context.Context) error {
 	return s.kv.Close()
 }
 
