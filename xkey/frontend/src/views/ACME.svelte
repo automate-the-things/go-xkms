@@ -24,6 +24,10 @@
   let accountKeyPath = '';
   let trustedRoots = '';
   let systemRoots = false;
+  // External account binding: the key ID and the path of the file that
+  // holds the base64url HMAC key; the key itself never enters the view.
+  let eabKeyId = '';
+  let eabHmacKeyPath = '';
 
   let contact = '';
   let contactsText = '';
@@ -68,6 +72,8 @@
       accountKeyPath: accountKeyPath.trim(),
       trustedRootPaths: trustedRoots.split('\n').map((l) => l.trim()).filter((l) => l !== ''),
       systemRoots,
+      ...(eabKeyId.trim() !== '' ? { eabKeyId: eabKeyId.trim() } : {}),
+      ...(eabHmacKeyPath.trim() !== '' ? { eabHmacKeyPath: eabHmacKeyPath.trim() } : {}),
     };
   }
 
@@ -211,6 +217,8 @@
       <input type="checkbox" bind:checked={systemRoots} />
       System roots
     </label>
+    <Input id="acme-eab-kid" label="EAB key ID" bind:value={eabKeyId} monospace />
+    <Input id="acme-eab-hmac" label="EAB HMAC key file" bind:value={eabHmacKeyPath} monospace />
   </Card>
 
   <Card>

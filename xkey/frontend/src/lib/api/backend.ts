@@ -863,6 +863,8 @@ export interface ACMEConnection {
   accountKeyPath: string;
   trustedRootPaths: string[];
   systemRoots: boolean;
+  eabKeyId?: string;
+  eabHmacKeyPath?: string;
 }
 
 export interface ACMEAccountInfo {

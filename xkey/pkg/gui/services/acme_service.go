@@ -38,6 +38,11 @@ type ACMEConnection struct {
 	AccountKeyPath   string   `json:"accountKeyPath"`
 	TrustedRootPaths []string `json:"trustedRootPaths"`
 	SystemRoots      bool     `json:"systemRoots"`
+	// EABKeyID and EABHMACKeyPath name the external account binding a
+	// server that requires one issued: the key ID and the file holding the
+	// base64url HMAC key (the view handles the path, never the key).
+	EABKeyID       string `json:"eabKeyId,omitempty"`
+	EABHMACKeyPath string `json:"eabHmacKeyPath,omitempty"`
 }
 
 // ACMEAccountInfo is the account as the server reports it.
@@ -139,6 +144,10 @@ func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(AC
 	if conn.AccountKeyPath == "" {
 		return errors.New("acme: account key path is required")
 	}
+	eabKID, eabKey, err := LoadACMEEAB(conn.EABKeyID, conn.EABHMACKeyPath, "the EAB key ID", "the EAB HMAC key file")
+	if err != nil {
+		return err
+	}
 	signer, err := LoadACMEAccountKey(conn.AccountKeyPath)
 	if err != nil {
 		return err
@@ -158,6 +167,8 @@ func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(AC
 		TrustedRoots: roots,
 		SystemRoots:  conn.SystemRoots,
 		Logger:       s.log,
+		EABKeyID:     eabKID,
+		EABHMACKey:   eabKey,
 	})
 	if err != nil {
 		return err

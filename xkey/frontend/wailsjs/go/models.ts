@@ -899,6 +899,8 @@ export namespace services {
 	    accountKeyPath: string;
 	    trustedRootPaths: string[];
 	    systemRoots: boolean;
+	    eabKeyId?: string;
+	    eabHmacKeyPath?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ACMEConnection(source);
@@ -910,6 +912,8 @@ export namespace services {
 	        this.accountKeyPath = source["accountKeyPath"];
 	        this.trustedRootPaths = source["trustedRootPaths"];
 	        this.systemRoots = source["systemRoots"];
+	        this.eabKeyId = source["eabKeyId"];
+	        this.eabHmacKeyPath = source["eabHmacKeyPath"];
 	    }
 	}
 	export class ACMEEnrollRequest {
