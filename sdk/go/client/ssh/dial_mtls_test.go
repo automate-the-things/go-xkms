@@ -208,6 +208,63 @@ func TestNewClientForServerWith_ClientCertificateOnREST(t *testing.T) {
 	}
 }
 
+// TestNewClientForServerWith_FilePairOverridesCertificateCallback: the file
+// pair is the selected client identity; a GetClientCertificate callback on
+// the caller's TLS config, which Go TLS prefers to Certificates, must not
+// present another one.
+func TestNewClientForServerWith_FilePairOverridesCertificateCallback(t *testing.T) {
+	cred := writeClientCredential(t, t.TempDir(), "admin")
+	other := writeClientCredential(t, t.TempDir(), "other")
+	otherPair, err := tls.LoadX509KeyPair(other.certFile, other.keyFile)
+	if err != nil {
+		t.Fatalf("LoadX509KeyPair: %v", err)
+	}
+	serverCert, serverPool := selfSignedLoopbackCert(t)
+
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		for _, c := range r.TLS.PeerCertificates {
+			seen = append(seen, c.Subject.CommonName)
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	pool := cred.pool.Clone()
+	srvTLS := mtlsServerConfig(serverCert, pool)
+	srvTLS.ClientAuth = tls.RequireAnyClientCert
+	srv.TLS = srvTLS
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	client, err := sdkssh.NewClientForServerWith(srv.URL, sdkssh.ServerOptions{
+		TLSConfig: &tls.Config{
+			RootCAs:    serverPool,
+			MinVersion: tls.VersionTLS13,
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return &otherPair, nil
+			},
+		},
+		TLSCertFile: cred.certFile,
+		TLSKeyFile:  cred.keyFile,
+	})
+	if err != nil {
+		t.Fatalf("NewClientForServerWith: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	_ = listKeysErr(client)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || seen[0] != "admin" {
+		t.Fatalf("server saw client certificates %v, want [admin]", seen)
+	}
+}
+
 // TestNewClientForServerWith_ClientCertificateRefusals proves a half pair, an
 // unreadable file and a mismatched pair are refused with a typed error when
 // the client is constructed, before any connection (the server address is
