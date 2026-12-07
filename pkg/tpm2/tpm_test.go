@@ -529,7 +529,7 @@ func TestSign_WithCustomKeyBackend(t *testing.T) {
 	srkAttrs := childKeyAttrs.Parent
 
 	// Create a memory backend for testing
-	storageFactory, err := store.NewStorageFactory(slog.Default(), "")
+	storageFactory, err := store.NewMemoryStorageFactory(slog.Default())
 	require.NoError(t, err)
 
 	backend := storageFactory.KeyBackend()
