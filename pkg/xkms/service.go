@@ -77,6 +77,9 @@ type XKMSService struct {
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
 
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
+
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
 	// tenant lifecycle: entitlement-gated isolation modes, system-managed
