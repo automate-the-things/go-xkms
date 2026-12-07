@@ -125,7 +125,9 @@ type refusingReference struct {
 	*registeredDevices
 }
 
-func (refusingReference) RegisteredApplicationReference(context.Context, string) ([]byte, error) {
+var _ deviceattest01.RegisteredDeviceVerifier = refusingReference{}
+
+func (refusingReference) RegisteredApplicationReference(context.Context, *deviceattest01.ProvisionedDevice, string) ([]byte, error) {
 	return nil, deviceattest01.ErrDeviceNotAuthorized
 }
 

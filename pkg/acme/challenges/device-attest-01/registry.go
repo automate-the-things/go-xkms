@@ -111,10 +111,11 @@ type RegisteredDeviceVerifier interface {
 	// no longer matches. A nil record re-queries the registry for ueid.
 	ConfirmRegisteredDevice(ctx context.Context, record *ProvisionedDevice, ueid string, attestedSPKI []byte, leaf *x509.Certificate) error
 
-	// RegisteredApplicationReference re-queries the registry at
-	// finalization for the device's registered application reference: nil
-	// for none, unless the policy requires one.
-	RegisteredApplicationReference(ctx context.Context, ueid string) ([]byte, error)
+	// RegisteredApplicationReference selects, at finalization, the device's
+	// registered application reference from record, the provisioning record
+	// the finalization read once (VerifiedAttestation.RegistrySnapshot), or
+	// refuses the device. A nil record re-queries the registry for ueid.
+	RegisteredApplicationReference(ctx context.Context, record *ProvisionedDevice, ueid string) ([]byte, error)
 
 	// RegisteredDevice reads the device's provisioning record once, for a
 	// finalization to check the possession request and the leaf against the
@@ -229,14 +230,18 @@ func (v *TrustAnchorVerifier) resolve(ctx context.Context, ueid string) (*Provis
 	return record, nil
 }
 
-// RegisteredApplicationReference re-queries the registry at finalization
-// for the application reference the device's possession request must
-// carry. A device registered without one is refused: docs/SPEC.md:41
-// matches the evidence against the registered reference, always.
-func (v *TrustAnchorVerifier) RegisteredApplicationReference(ctx context.Context, ueid string) ([]byte, error) {
-	record, err := v.resolve(ctx, ueid)
-	if err != nil {
-		return nil, err
+// RegisteredApplicationReference selects, at finalization, the application
+// reference the device's possession request must carry from record, the
+// finalization's one RegistrySnapshot, re-querying the registry for ueid
+// when record is nil. A device registered without one is refused:
+// docs/SPEC.md matches the evidence against the registered reference,
+// always.
+func (v *TrustAnchorVerifier) RegisteredApplicationReference(ctx context.Context, record *ProvisionedDevice, ueid string) ([]byte, error) {
+	if record == nil {
+		var err error
+		if record, err = v.resolve(ctx, ueid); err != nil {
+			return nil, err
+		}
 	}
 	return recordApplicationReference(record)
 }
@@ -428,7 +433,7 @@ func (v *VerifiedAttestation) ApplicationReference(ctx context.Context, verifier
 	if err != nil {
 		return nil, notAuthorized(err)
 	}
-	return registry.RegisteredApplicationReference(ctx, ueid)
+	return registry.RegisteredApplicationReference(ctx, nil, ueid)
 }
 
 // RegistrySnapshot reads, for FormatDICE, the attested device's provisioning
@@ -454,9 +459,11 @@ func (v *VerifiedAttestation) RegistrySnapshot(ctx context.Context, verifier Att
 	return registry.RegisteredDevice(ctx, ueid)
 }
 
-// ApplicationReferenceIn is ApplicationReference read from record, a
-// RegistrySnapshot.
-func (v *VerifiedAttestation) ApplicationReferenceIn(record *ProvisionedDevice) ([]byte, error) {
+// ApplicationReferenceIn is ApplicationReference selected from record, a
+// RegistrySnapshot: verifier's RegisteredApplicationReference decides it from
+// that record, so a verifier that refuses the device refuses it on the same
+// snapshot the finalization confirms the key against.
+func (v *VerifiedAttestation) ApplicationReferenceIn(ctx context.Context, verifier AttestationVerifier, record *ProvisionedDevice) ([]byte, error) {
 	if v == nil {
 		return nil, ErrNoVerifiedAttestation
 	}
@@ -466,5 +473,13 @@ func (v *VerifiedAttestation) ApplicationReferenceIn(record *ProvisionedDevice) 
 	if record == nil {
 		return nil, notAuthorized(ErrNoDeviceResolver)
 	}
-	return recordApplicationReference(record)
+	registry, ok := verifier.(RegisteredDeviceVerifier)
+	if !ok {
+		return nil, notAuthorized(ErrNoDeviceResolver)
+	}
+	ueid, err := v.DeviceIdentity()
+	if err != nil {
+		return nil, notAuthorized(err)
+	}
+	return registry.RegisteredApplicationReference(ctx, record, ueid)
 }
