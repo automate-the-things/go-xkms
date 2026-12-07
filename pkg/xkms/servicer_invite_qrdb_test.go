@@ -61,6 +61,24 @@ func (h *hookedUserClient) AddCertBinding(ctx context.Context, userID uint64, th
 	return h.UserClient.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+// ActivateWithCertBinding fires beforeBind, as AddCertBinding does: the
+// PIV activation binds and activates in this one call, so the race a test
+// injects before the bind lands before this conditional commit.
+func (h *hookedUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	if h.beforeBind != nil {
+		h.beforeBindOnce.Do(h.beforeBind)
+	}
+	return h.UserClient.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
+// ActivatePending fires beforeActivate, as an UpdateUser to active does.
+func (h *hookedUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	if h.beforeActivate != nil {
+		h.beforeActiveOnce.Do(h.beforeActivate)
+	}
+	return h.UserClient.ActivatePending(ctx, userID)
+}
+
 func (h *hookedUserClient) UpdateUser(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
 	if h.beforeActivate != nil && req != nil && req.Lifecycle == string(qrdbsdk.LifecycleActive) {
 		h.beforeActiveOnce.Do(h.beforeActivate)
