@@ -245,6 +245,11 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
+	// initializedService is the xkms singleton initializeBackends created
+	// over s.backends, nil when it found one already there. closeBackends
+	// releases it, so the singleton never outlives the backends it serves.
+	initializedService *xkms.XKMSService
+
 	// webauthnService is the single WebAuthn relying-party service shared
 	// between the REST browser ceremony and the SDK ceremony (via
 	// XKMSService.SetWebAuthn). It is non-nil only when WebAuthn is enabled.
@@ -874,6 +879,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
 	}
 
+	// Build the attestation Verifier's tenant-scoped store and Appraiser;
+	// the XKMSService composition below wires it.
+	appraiserService, _ := xkms.Get()
+	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	if err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
+	}
+
 	// Initialize the TPM policy service
 	if err := s.initTPMPolicyService(); err != nil {
 		cancel()
@@ -1006,6 +1021,10 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			}
 			svc.SetInviteConfig(inviteCfg)
 		}
+		// The attestation Verifier (endorsements, reference values,
+		// appraise), built with the other record stores above, so a
+		// normally started xkmsd serves it.
+		svc.SetAttestationAppraiser(attestationAppraiser)
 		// Wire the hardware-attestation trust anchors. Without them,
 		// attestation-gated CSR signing fails closed, so a broken anchor
 		// configuration is fatal at startup rather than silently permissive.
@@ -1282,19 +1301,23 @@ func (s *Server) initializeKeyStore() error {
 		return ErrNoKeystoresInitialized
 	}
 
-	// Determine the default backend by the one shared rule, so the same
-	// configuration resolves to the same store on every start. Ranging
-	// s.backends to take "the first" entry read Go's randomized map iteration
-	// order, so a config with no default_backend — or one naming a backend
-	// that is not compiled into this build — selected a different store on
-	// each start, and nothing said so (#171).
+	// A configured default that did not load (its hardware is absent or its
+	// keystore failed) stops startup: substituting another backend would put
+	// every key created without an explicit backend in that store, such as
+	// software.
 	configuredDefault := string(s.config.Default)
-	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
-	if configuredDefault != "" && defaultBackend != configuredDefault {
-		s.logger.Warn("configured default backend is not loaded, using resolved default",
-			"configured", configuredDefault,
-			"resolved", defaultBackend)
+	if configuredDefault != "" {
+		if _, ok := s.backends[configuredDefault]; !ok {
+			return fmt.Errorf("%w: %s", xkms.ErrDefaultBackendNotFound, configuredDefault)
+		}
 	}
+
+	// With no default configured, pick one by the one shared rule, so the
+	// same configuration resolves to the same store on every start. Ranging
+	// s.backends to take "the first" entry read Go's randomized map iteration
+	// order, so a config with no default_backend selected a different store
+	// on each start, and nothing said so (#171).
+	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
 	// Initialize the global xkms service with the keystores. The resolved
@@ -1304,8 +1327,13 @@ func (s *Server) initializeKeyStore() error {
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
+	_, noService := xkms.Get()
 	if err := xkms.Initialize(serviceConfig); err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
+	}
+	if noService != nil {
+		// No service before this call: the one Initialize built is ours.
+		s.initializedService, _ = xkms.Get()
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -3820,6 +3848,13 @@ func (s *Server) closeBackends() {
 	s.closePlatformStoreTPM()
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
+	}
+	// The singleton this server initialized serves the backends closed
+	// above: release it, so a failed New or a shutdown leaves no service
+	// pointing at closed backends.
+	if s.initializedService != nil {
+		xkms.Release(s.initializedService)
+		s.initializedService = nil
 	}
 }
 
