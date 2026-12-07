@@ -198,11 +198,13 @@ func (ca *CA) getOrGenerateKey(ctx context.Context, request *CertificateRequest)
 	// Try to get existing key first
 	// A revocation cleanup checks this key and deletes it under issuedMu;
 	// reading or generating it under the same lock keeps a reissuance from
-	// reusing the revoked key or having its new key deleted.
-	ca.issuedMu.Lock()
+	// reusing the revoked key or having its new key deleted. Issuers share
+	// the lock, so concurrent get-or-generate callers never wait on each
+	// other.
+	ca.issuedMu.RLock()
 	signer, err := ca.keyStore.Signer(ctx, attrs)
 	if err == nil {
-		ca.issuedMu.Unlock()
+		ca.issuedMu.RUnlock()
 		return signer, nil
 	}
 
@@ -224,7 +226,7 @@ func (ca *CA) getOrGenerateKey(ctx context.Context, request *CertificateRequest)
 		attrs.KeyAlgorithm = x509.ECDSA
 		privKey, err = ca.keyStore.GenerateECDSA(ctx, attrs)
 	}
-	ca.issuedMu.Unlock()
+	ca.issuedMu.RUnlock()
 
 	if err != nil {
 		// Lost get-or-generate race: on a cluster, a sibling node generated
