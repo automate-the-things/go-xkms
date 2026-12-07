@@ -320,8 +320,11 @@ func TestKeyUseAudit_BatchRecordsTheItemVersions(t *testing.T) {
 			_, err := svc.DecryptBatch(ctx, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead", Items: tc.items})
 			require.NoError(t, err)
 			events := keyUseEvents(rec, "aead")
-			require.Len(t, events, before+1)
-			assert.Equal(t, tc.want, events[before].Details["version"])
+			// Each item is a use of its own, with its own event.
+			require.Len(t, events, before+len(tc.items))
+			for _, ev := range events[before:] {
+				assert.Equal(t, tc.want, ev.Details["version"])
+			}
 		})
 	}
 }
