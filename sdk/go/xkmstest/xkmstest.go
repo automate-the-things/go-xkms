@@ -18,6 +18,7 @@
 package xkmstest
 
 import (
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/enclavetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/pkcs11test"
@@ -65,6 +66,18 @@ var NewPKCS11Suite = pkcs11test.NewSuite
 // simulator or swtpm. Provision creates only the TCG-standard keys, and xkms
 // seals under the Platform SRK.
 var EnrollPlatformSRK = tpm2test.EnrollPlatformSRK
+
+// AttestationAuthority is a self-signed test CA that issues attestation chains.
+type AttestationAuthority = appraisaltest.Authority
+
+// NewAttestationAuthority creates a self-signed attestation test CA.
+var NewAttestationAuthority = appraisaltest.NewAuthority
+
+// AndroidKeyAttestation issues an Android key-attestation chain under a test CA.
+var AndroidKeyAttestation = appraisaltest.AndroidKeyAttestation
+
+// AndroidLockedVerifiedBoot is the boot claim of a locked, verified-boot handset.
+var AndroidLockedVerifiedBoot = appraisaltest.LockedVerifiedBoot
 
 // OutsideFIPS reports whether the test may use a non-approved algorithm; under
 // fips140=only it reruns the test with fips140=off and returns false.
