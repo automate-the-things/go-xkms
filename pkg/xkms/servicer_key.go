@@ -954,15 +954,16 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	// record, fixed when the key was created, so clearing the client's copy
 	// changes nothing here.
 	//
-	// The refusal is part of the audited decision: it is checked under the
-	// gate, on the version selected there and before any material leaves the
-	// backend, and is recorded as a policy denial.
+	// The refusal is part of the audited decision: the export runs inside
+	// the decision, on the version selected there, so the sensitivity check
+	// and the backend's own refusal of a key that is not exportable are each
+	// recorded as a policy denial, never as an allow followed by the error.
 	//
 	// The material released is the version selected under the gate, so a
 	// rotation between resolution and admission releases, and audits, the
 	// new version.
 	var keyMaterial []byte
-	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{check: refuseSensitiveExport}, func() (string, error) {
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
 		cur, err := k.current()
 		if err != nil {
 			return "", err
@@ -1297,9 +1298,11 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
 	}
 	// The wrapped key's material leaves the keystore under the wrapping key:
-	// the version released is the one selected under the gate.
+	// the version released is the one selected under the gate. The export
+	// runs inside the decision, so the backend's refusal of a key that is
+	// not exportable is audited as a denial.
 	var keyMaterial []byte
-	err = s.admitKeyRun(ctx, targetKey, keypolicy.OpExportKey, keyUse{}, func() (string, error) {
+	err = s.admitKeyRun(ctx, targetKey, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
 		v, err := targetKey.current()
 		if err != nil {
 			return "", err
