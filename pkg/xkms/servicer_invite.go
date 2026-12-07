@@ -488,11 +488,16 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
-			// A definite refusal: nothing was bound, so the claim is
-			// freed and a later activation, by either method, may claim
-			// afresh.
+			// A definite refusal: nothing was bound by this request. The
+			// claim is freed so a later activation, by either method, may
+			// claim afresh, unless the account is active: a concurrent
+			// PIV activation that adopted the same fence won, and its
+			// certificate is bound under it. An unreadable account keeps
+			// the fence too.
 			if claim != nil {
-				_ = claim.Release(context.WithoutCancel(ctx))
+				if cur, getErr := s.inviteUserClient().GetUser(ctx, req.TenantID, userID); getErr == nil && cur.Lifecycle != string(qrdbsdk.LifecycleActive) {
+					_ = claim.Release(context.WithoutCancel(ctx))
+				}
 			}
 			return nil, ErrInviteUnusable
 		}
