@@ -560,10 +560,10 @@ var KeyVersionsClient = class {
   disableAll(id, backend) {
     return this.http.request("POST", versionsPath(id, "/disable-all"), { query: { backend } });
   }
-  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, or of tenantId (system callers only). */
-  rotateAll(tenantId) {
+  /** POST /api/v1/keys/rotate-all — rotates every key of the caller's tenant, taken from the caller's identity. */
+  rotateAll() {
     return this.http.request("POST", `${BASE5}/rotate-all`, {
-      body: tenantId ? { tenant_id: tenantId } : {}
+      body: {}
     });
   }
 };
