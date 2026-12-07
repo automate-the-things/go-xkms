@@ -56,7 +56,7 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 		}, http.MethodGet, "/api/v1/attestation/endorsements", nil},
 		{"delete endorsement", func() error {
 			return c.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{Name: "a/b"})
-		}, http.MethodDelete, "/api/v1/attestation/endorsements/a%2Fb", nil},
+		}, http.MethodDelete, "/api/v1/attestation/endorsements?name=a%2Fb", nil},
 		{"put reference values", func() error {
 			_, err := c.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{
 				Name: "fw", SignedCoRIM: []byte("corim"), Repository: "acme/fw",
@@ -67,14 +67,14 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 		{"get reference values", func() error {
 			_, err := c.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{Name: "fw 1"})
 			return err
-		}, http.MethodGet, "/api/v1/attestation/reference-values/fw%201", nil},
+		}, http.MethodGet, "/api/v1/attestation/reference-values/entry?name=fw+1", nil},
 		{"list reference values", func() error {
 			_, err := c.ListAttestationReferenceValues(ctx)
 			return err
 		}, http.MethodGet, "/api/v1/attestation/reference-values", nil},
 		{"delete reference values", func() error {
 			return c.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{Name: "fw"})
-		}, http.MethodDelete, "/api/v1/attestation/reference-values/fw", nil},
+		}, http.MethodDelete, "/api/v1/attestation/reference-values/entry?name=fw", nil},
 		{"appraise quote", func() error {
 			_, err := c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{
 				AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
@@ -157,16 +157,6 @@ func TestAttestationAppraisalClient_Errors(t *testing.T) {
 				return err
 			},
 		},
-		"list endorsements": {
-			func(c AttestationAppraisalClient) error {
-				_, err := c.ListAttestationEndorsements(ctx, nil)
-				return err
-			},
-			func(c AttestationAppraisalClient) error {
-				_, err := c.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
-				return err
-			},
-		},
 		"put reference values": {
 			func(c AttestationAppraisalClient) error {
 				_, err := c.PutAttestationReferenceValues(ctx, nil)
@@ -203,9 +193,15 @@ func TestAttestationAppraisalClient_Errors(t *testing.T) {
 		})
 	}
 
-	_, err := failing.ListAttestationReferenceValues(ctx)
+	// A nil list request lists every kind, so it reaches the server.
+	_, err := failing.ListAttestationEndorsements(ctx, nil)
 	assert.ErrorIs(t, err, errRequestFailed)
 	var decodeErr *DecodeError
+	_, err = garbled.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{})
+	assert.ErrorAs(t, err, &decodeErr)
+
+	_, err = failing.ListAttestationReferenceValues(ctx)
+	assert.ErrorIs(t, err, errRequestFailed)
 	_, err = garbled.ListAttestationReferenceValues(ctx)
 	assert.ErrorAs(t, err, &decodeErr)
 

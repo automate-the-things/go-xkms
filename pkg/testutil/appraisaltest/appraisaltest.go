@@ -63,15 +63,12 @@ func Calls(ctx context.Context, svc transport.AttestationAppraisalService) map[s
 }
 
 // NilRequestCalls returns a call of every Verifier method of svc that takes
-// a request, each passing a nil request and returning only its error.
+// a required request, each passing a nil request and returning only its
+// error. ListAttestationEndorsements is absent: a nil filter lists every kind.
 func NilRequestCalls(ctx context.Context, svc transport.AttestationAppraisalService) map[string]func() error {
 	return map[string]func() error{
 		"PutAttestationEndorsement": func() error {
 			_, err := svc.PutAttestationEndorsement(ctx, nil)
-			return err
-		},
-		"ListAttestationEndorsements": func() error {
-			_, err := svc.ListAttestationEndorsements(ctx, nil)
 			return err
 		},
 		"DeleteAttestationEndorsement": func() error {
