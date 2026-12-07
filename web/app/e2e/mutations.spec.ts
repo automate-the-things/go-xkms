@@ -51,7 +51,9 @@ test.describe('Mutations — request shape and success feedback', () => {
     await expect(page.getByText('Key "e2e-test-key" generated.')).toBeVisible();
     expect(captured).toEqual({
       key_id: 'e2e-test-key',
+      backend: 'soft',
       key_type: 'ecdsa',
+      algorithm: 'ecdsa',
       exportable: false,
       curve: 'P-256',
     });
