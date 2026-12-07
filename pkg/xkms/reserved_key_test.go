@@ -49,20 +49,20 @@ func TestLoginCAKey_RefusedToUserAddressableOperations(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			ctx := identityCtx(tenant, role)
 
-			_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: loginCA, Data: []byte("tbs"), TenantID: tenant})
+			_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: loginCA, Data: []byte("tbs")})
 			assert.ErrorContains(t, err, "reserved for internal use", "sign")
 
 			err = svc.SaveCertificate(ctx, &transport.SaveCertificateRequest{Backend: "software", KeyID: loginCA, CertificatePEM: certPEM, TenantID: tenant})
 			assert.ErrorContains(t, err, "reserved for internal use", "certificate replacement")
 
-			_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: loginCA, TenantID: tenant})
+			_, err = svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: loginCA})
 			assert.ErrorContains(t, err, "reserved for internal use", "rotate")
 
 			err = svc.DeleteKey(ctx, "software", loginCA)
 			assert.ErrorContains(t, err, "reserved for internal use", "delete")
 
 			_, err = svc.GenerateKey(identityCtx("globex", role), &transport.GenerateKeyRequest{
-				Backend: "software", KeyID: loginCA, KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
+				Backend: "software", KeyID: loginCA, KeyType: "signing", Algorithm: "ecdsa",
 			})
 			assert.ErrorContains(t, err, "reserved for internal use", "a caller may not create the name ahead of provisioning")
 		})

@@ -36,24 +36,24 @@ func TestLoginCAPrefix_ExistingApplicationKeyUsableWithoutFactory(t *testing.T) 
 	require.NoError(t, err)
 
 	ctx := identityCtx(tenant, "operator")
-	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: appKey, Data: []byte("tbs"), TenantID: tenant})
+	_, err = svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: appKey, Data: []byte("tbs")})
 	assert.NoError(t, err, "an existing application key with the prefix signs")
 
 	err = svc.SaveCertificate(ctx, &transport.SaveCertificateRequest{Backend: "software", KeyID: appKey, CertificatePEM: selfSignedPEM(t), TenantID: tenant})
 	assert.NoError(t, err, "an existing application key with the prefix takes a certificate")
 
 	_, err = svc.GenerateKey(identityCtx("globex", "operator"), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "qrdb-login-ca-other", KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
+		Backend: "software", KeyID: "qrdb-login-ca-other", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	assert.NoError(t, err, "a caller may create a prefixed name while no factory owns the namespace")
 
 	const bare = "qrdb-login-ca"
 	initech := identityCtx("initech", "operator")
 	_, err = svc.GenerateKey(initech, &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: bare, KeyType: "signing", Algorithm: "ecdsa", TenantID: "initech",
+		Backend: "software", KeyID: bare, KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err, "an application key may take the bare name while no factory runs")
-	_, err = svc.Sign(initech, &transport.SignRequest{Backend: "software", KeyID: bare, Data: []byte("tbs"), TenantID: "initech"})
+	_, err = svc.Sign(initech, &transport.SignRequest{Backend: "software", KeyID: bare, Data: []byte("tbs")})
 	assert.NoError(t, err, "an application key with the bare name signs")
 	err = svc.SaveCertificate(initech, &transport.SaveCertificateRequest{Backend: "software", KeyID: bare, CertificatePEM: selfSignedPEM(t), TenantID: "initech"})
 	assert.NoError(t, err, "an application key with the bare name takes a certificate")
@@ -67,7 +67,7 @@ func TestLoginCAPrefix_ReservedWhileFactoryRuns(t *testing.T) {
 	t.Cleanup(loginca.Own())
 
 	_, err := svc.GenerateKey(identityCtx("globex", "operator"), &transport.GenerateKeyRequest{
-		Backend: "software", KeyID: "qrdb-login-ca-globex", KeyType: "signing", Algorithm: "ecdsa", TenantID: "globex",
+		Backend: "software", KeyID: "qrdb-login-ca-globex", KeyType: "signing", Algorithm: "ecdsa",
 	})
 	assert.ErrorContains(t, err, "reserved for internal use")
 }
