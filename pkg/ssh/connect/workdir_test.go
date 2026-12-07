@@ -3,8 +3,10 @@ package connect
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -299,5 +301,73 @@ func TestDefaultWorkDirBase_MeasuresARelativeTMPDIRAbsolutely(t *testing.T) {
 	}
 	if n := len(sshagent.SocketPath(abs)); n > maxSocketPathLen {
 		t.Errorf("agent socket under the default work dir is %d bytes, want at most %d", n, maxSocketPathLen)
+	}
+}
+
+// TestDefaultWorkDirBase_ReturnsTheValidatedFallbackTarget pins that a
+// fallback base reached through a symlink is handed back as the resolved
+// directory the safety checks validated, not the symlink, which another
+// user could re-point between the check and MkdirTemp.
+func TestDefaultWorkDirBase_ReturnsTheValidatedFallbackTarget(t *testing.T) {
+	t.Setenv("TMPDIR", longTempDir(t))
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatalf("chmod sticky: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(shared, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(shared)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	orig := shortWorkDirBase
+	shortWorkDirBase = link
+	t.Cleanup(func() { shortWorkDirBase = orig })
+
+	if got, err := defaultWorkDirBase(); err != nil || got != want {
+		t.Errorf("defaultWorkDirBase() with a symlinked fallback = %q, %v; want the validated target %q", got, err, want)
+	}
+}
+
+// TestDefaultWorkDirBase_KeepsATMPDIRWhoseSocketFits pins that the temp dir
+// is kept when the agent socket under the longest work dir MkdirTemp can
+// create fits sun_path, even with no room to spare.
+func TestDefaultWorkDirBase_KeepsATMPDIRWhoseSocketFits(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	base := shortTempDir(t)
+	longest := workDirPattern + strconv.FormatUint(math.MaxUint32, 10)
+	socketLen := func(pad string) int {
+		return len(sshagent.SocketPath(filepath.Join(base, pad, longest)))
+	}
+	pad := "p"
+	for socketLen(pad) < maxSocketPathLen {
+		pad += "p"
+	}
+	if socketLen(pad) != maxSocketPathLen {
+		t.Fatalf("cannot build a TMPDIR whose socket path is exactly %d bytes", maxSocketPathLen)
+	}
+	tmp := filepath.Join(base, pad)
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	t.Setenv("TMPDIR", tmp)
+
+	if got, err := defaultWorkDirBase(); err != nil || got != "" {
+		t.Errorf("defaultWorkDirBase() with a TMPDIR that fits = %q, %v; want the default temp dir", got, err)
+	}
+	dir, err := os.MkdirTemp(tmp, workDirPattern)
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	if n := len(sshagent.SocketPath(dir)); n > maxSocketPathLen {
+		t.Errorf("agent socket under the kept TMPDIR is %d bytes, want at most %d", n, maxSocketPathLen)
 	}
 }
