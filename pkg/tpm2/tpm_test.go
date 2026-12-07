@@ -176,14 +176,14 @@ func createSim(t testing.TB, entropy bool) (*slog.Logger, TrustedPlatformModule)
 	hexVal := hex.EncodeToString(buf)
 	_ = fmt.Sprintf("%s/%s", TEST_DIR, hexVal)
 
-	// Create storage backend
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	// Create storage backend: in memory, as no caller reopens it, so no
+	// test waits on the file store's per-write fsync.
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	if err != nil {
 		logger.Error("failed to create storage factory", "error", err)
 		panic(err)
 	}
-	// Note: In a real test, we'd defer storageFactory.Close() but this helper
-	// doesn't return a cleanup function. The temp dir will be cleaned up on program exit.
+	t.Cleanup(func() { _ = storageFactory.Close() })
 
 	fileBackend := storageFactory.KeyBackend()
 
