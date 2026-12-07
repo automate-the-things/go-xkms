@@ -114,6 +114,39 @@ func TestRevokeCert_DeleteKeysAfterPendingAppendFault(t *testing.T) {
 	}
 }
 
+// TestRevokeCert_UnassignedReasonWritesNothing pins that a reason RFC 5280
+// §5.3.1 does not assign (7) is refused before either the revocation or its
+// pending log append is written, so a corrected retry can still revoke.
+func TestRevokeCert_UnassignedReasonWritesNothing(t *testing.T) {
+	f := newTLogFixture(t)
+	cn := "unassigned-reason.example.com"
+	issued, err := f.ca.IssueCertificate(f.ctx, &CertificateRequest{
+		TenantID: testTenant, Subject: Subject{CommonName: cn}, Valid: 30,
+		KeyAttributes: &types.KeyAttributes{
+			CN:            cn,
+			StoreType:     types.StoreSoftware,
+			KeyType:       types.KeyTypeTLS,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		},
+	})
+	require.NoError(t, err)
+	cert := issued.Certificate
+
+	err = f.ca.RevokeCert(f.ctx, cert, RevokeOptions{Reason: 7})
+	require.ErrorIs(t, err, ErrInvalidRevocationReason)
+	revoked, err := f.ca.IsRevoked(cert.SerialNumber)
+	require.NoError(t, err)
+	require.False(t, revoked, "no revocation is recorded for an unassigned reason")
+	_, err = f.ca.revocationStore.Get(f.ctx, revocationPendingAppendKey(cert.SerialNumber))
+	require.ErrorIs(t, err, storage.ErrNotFound, "no pending append is recorded")
+
+	require.NoError(t, f.ca.RevokeCert(f.ctx, cert, RevokeOptions{Reason: ReasonKeyCompromise}))
+	revoked, err = f.ca.IsRevoked(cert.SerialNumber)
+	require.NoError(t, err)
+	require.True(t, revoked, "a corrected retry revokes")
+}
+
 // TestRevokeCert_FaultedRetryKeepsReplacementCertificate covers Codex round 8
 // P1 1: with the pending-marker deletion fault still active, a retried
 // RevokeCert of certificate A reports the fault without ErrAlreadyRevoked.
