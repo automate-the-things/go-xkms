@@ -377,7 +377,7 @@ func TestKeyRotatorTick_SystemPolicyKeepsToSystemKey(t *testing.T) {
 			assert.Equal(t, []uint32{1}, tick.Results[0].Retired)
 			assert.Equal(t, uint32(2), versionOf(t, svc, "", "k"))
 			assert.Equal(t, uint32(2), versionOf(t, svc, tenant, "k"), "the tenant key is untouched")
-			listed, err := svc.ListKeyVersions(ctxFor(tenant), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k", TenantID: tenant})
+			listed, err := svc.ListKeyVersions(ctxFor(tenant), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
 			require.NoError(t, err)
 			for _, v := range listed.Versions {
 				assert.Equal(t, string(transport.KeyVersionEnabled), string(v.State), "tenant version %d", v.Version)
