@@ -235,7 +235,7 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 	if ca.certStore == nil {
 		return errors.Join(keyStoreErr, ErrCertStoreRequired)
 	}
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificate(cert); err != nil {
 		return errors.Join(keyStoreErr, &errs.Wrapped{Msg: "ca: certstore store certificate failed", Err: err})
 	}
 	return keyStoreErr
@@ -267,7 +267,7 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if ca.certStore == nil {
 		return errors.Join(keyStoreErr, ErrCertStoreRequired)
 	}
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificate(cert); err != nil {
 		return errors.Join(keyStoreErr, &errs.Wrapped{Msg: "ca: certstore store certificate failed", Err: err})
 	}
 	return keyStoreErr
@@ -667,6 +667,15 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// issued before this recording existed -- has no such record: the CA
 	// never held that key, so deletion is correctly a no-op rather than a
 	// failure.
+	//
+	// Each check below and the delete it gates run under issuedMu, the lock
+	// issuance holds while it reads or generates a key and stores a
+	// certificate. A concurrent cleanup of this serial, or a reissuance
+	// under the same name, therefore never lands between a check and its
+	// delete: a later cleanup finds the record gone, and a reissued key or
+	// certificate no longer matches the revoked public key or serial.
+	ca.issuedMu.Lock()
+	defer ca.issuedMu.Unlock()
 	attrs, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
 	switch {
 	case err != nil:
@@ -741,6 +750,15 @@ func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attr
 		return &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err}
 	}
 	return nil
+}
+
+// storeCertificate stores cert in certStore under issuedMu, so a revocation
+// cleanup's serial check and delete of the same name never straddle it.
+// The caller must not hold issuedMu.
+func (ca *CA) storeCertificate(cert *x509.Certificate) error {
+	ca.issuedMu.Lock()
+	defer ca.issuedMu.Unlock()
+	return ca.certStore.StoreCertificate(cert)
 }
 
 // sameRevokedPublicKey reports whether held is the public key certified.
