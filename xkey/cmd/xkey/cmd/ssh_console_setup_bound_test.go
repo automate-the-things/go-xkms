@@ -89,13 +89,13 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 	signer, err := gossh.NewSignerFromKey(clientKey)
 	require.NoError(t, err)
 	saved := sshConnectClient
-	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, func(), error) {
+	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
 		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, sshConnectRelease{}, err
 		}
 		owners := []string{}
-		return pinOwnerClient{keys: pinOwnerKeys{signer: signer, owners: &owners}}, hostKeys, closeHostKeys, nil
+		return pinOwnerClient{keys: pinOwnerKeys{signer: signer, owners: &owners}}, hostKeys, sshConnectRelease{hostKeys: closeHostKeys}, nil
 	}
 	t.Cleanup(func() { sshConnectClient = saved })
 

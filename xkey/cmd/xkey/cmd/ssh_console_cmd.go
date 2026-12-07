@@ -210,18 +210,18 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 	setupCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
 	defer cancel()
 	cmd.SetContext(setupCtx)
-	client, hostKeys, closer, err := sshConnectClient(cmd)
+	client, hostKeys, release, err := sshConnectClient(cmd)
 	cmd.SetContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	signer, err := client.Keys().Signer(setupCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
 	if err != nil {
-		closer()
+		release.all()
 		return nil, err
 	}
 	if err := checkConsoleRemoteSigner(signer); err != nil {
-		closer()
+		release.all()
 		return nil, err
 	}
 	// The remote signer outlives setupCtx; its handshake signatures are
@@ -231,11 +231,15 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 		Host: r.host, Port: r.port, User: r.user,
 		HostKeys: hostKeys, Scope: r.keyScope, Owner: sshHostPinOwner(r.keyOwner),
 	}, cfg)
+	// The pin store is only needed to verify the host key during the
+	// handshake: release it now, so a second command on the same xkey home
+	// can open it while this shell runs.
+	release.releaseHostKeys()
 	if err != nil {
-		closer()
+		release.all()
 		return nil, err
 	}
-	return &closingConsole{ConsoleSession: cons, release: closer}, nil
+	return &closingConsole{ConsoleSession: cons, release: release.all}, nil
 }
 
 // contextSigner is a remote signer whose signatures can run under a
