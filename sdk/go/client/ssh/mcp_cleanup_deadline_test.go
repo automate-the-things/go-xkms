@@ -82,3 +82,38 @@ func TestNewMCPContext_StalledHealthAndDeleteKeepTheSetupDeadline(t *testing.T) 
 		t.Errorf("setup returned after %v; the cleanup outlived the 300ms caller deadline", elapsed)
 	}
 }
+
+// closeWithin returns ctx's error once ctx is done, even while the close it
+// runs is still blocked, and returns the close's own error when it finishes
+// first.
+func TestCloseWithin_StalledCloseKeepsTheCallerDeadline(t *testing.T) {
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	defer func() {
+		close(release)
+		<-finished
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := closeWithin(ctx, func() error {
+		defer close(finished)
+		<-release
+		return nil
+	})
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed > time.Second {
+		t.Errorf("closeWithin returned after %v; want it bounded by the 100ms deadline", elapsed)
+	}
+
+	closeErr := errors.New("close failed")
+	if got := closeWithin(context.Background(), func() error { return closeErr }); !errors.Is(got, closeErr) {
+		t.Errorf("closeWithin = %v, want the close error %v", got, closeErr)
+	}
+}
