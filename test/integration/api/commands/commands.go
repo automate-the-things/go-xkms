@@ -1201,25 +1201,32 @@ func UserCommands() []CommandDefinition {
 func AuthCommands() []CommandDefinition {
 	user := ArgDefinition{Flag: "user", Value: "1", Description: "Numeric user id"}
 	factor := pos("it-factor", "Factor ID")
+	credential := func(value string) ArgDefinition {
+		return ArgDefinition{Flag: "credential-hex", Value: value, Description: "Credential bytes"}
+	}
 	def := func(name string, command []string, desc string, args ...ArgDefinition) CommandDefinition {
 		return CommandDefinition{
 			Name: name, Category: CategoryAuth, Command: command, Description: desc,
-			RequiresServer: true, RequiresSetup: true, RequiredArgs: args,
+			RequiresServer: true, Workflow: WorkflowAuth,
+			Transports: qrdbControlTransports, TransportSkip: ReasonQRDBControlPlane,
+			RequiredArgs: args,
 		}
 	}
+	// Workflow order: add binds the factor every later verb lists, rotates,
+	// relabels, logs in with and removes.
 	return []CommandDefinition{
-		def("auth-login", []string{"auth", "login"}, "Log in with a bound factor",
-			ArgDefinition{Flag: "method", Value: "mtls", Description: "Auth method"},
-			ArgDefinition{Flag: "cert", Value: "it-user.pem", Description: "Certificate PEM path"}),
-		def("auth-factor-list", []string{"auth", "factor", "list"}, "List a user's factors", user),
 		def("auth-factor-add", []string{"auth", "factor", "add"}, "Add a factor", user,
 			ArgDefinition{Flag: "type", Value: "fido2", Description: "Factor type"},
 			ArgDefinition{Flag: "label", Value: "it-factor", Description: "Factor label"},
-			ArgDefinition{Flag: "credential-hex", Value: "00ff", Description: "Credential bytes"}),
+			credential("00ff")),
+		def("auth-factor-list", []string{"auth", "factor", "list"}, "List a user's factors", user),
 		def("auth-factor-rotate", []string{"auth", "factor", "rotate"}, "Rotate a factor", factor, user,
-			ArgDefinition{Flag: "credential-hex", Value: "ff00", Description: "Credential bytes"}),
+			credential("ff00")),
 		def("auth-factor-relabel", []string{"auth", "factor", "relabel"}, "Relabel a factor", factor,
 			ArgDefinition{Flag: "label", Value: "it-factor-2", Description: "New label"}),
+		def("auth-login", []string{"auth", "login"}, "Log in with a bound factor",
+			ArgDefinition{Flag: "method", Value: "fido2", Description: "Auth method"},
+			credential("ff00")),
 		def("auth-factor-remove", []string{"auth", "factor", "remove"}, "Remove a factor", factor,
 			ArgDefinition{Flag: "force", Description: "Allow removing the last factor", IsBoolean: true}),
 	}

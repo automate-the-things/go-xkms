@@ -19,6 +19,7 @@ const (
 	WorkflowPlatform  = "TestCLIPlatformMatrix"
 	WorkflowCluster   = "TestCLIClusterMatrix"
 	WorkflowBootstrap = "TestCLIBootstrapMatrix"
+	WorkflowAuth      = "TestCLIAuthMatrix"
 )
 
 // ReasonNoTLSAZone: verify-tlsa and show-tlsa resolve TLSA records over
