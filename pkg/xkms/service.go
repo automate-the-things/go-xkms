@@ -2266,7 +2266,13 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		// in the caller's tenant, Exportable included (#925); a lookup by
 		// name on the unscoped backend could reach another tenant's key.
 		if destAttrs == nil {
-			destAttrs = attrs
+			// The copy is the logical key, not the backend key of the
+			// version copied: a rotated key's "K--v2" is copied as "K".
+			d := *attrs
+			if base, _, ok := keyversion.Parse(d.CN); ok {
+				d.CN = base
+			}
+			destAttrs = &d
 		}
 		var err error
 		wrappedKey, err = exportForCopy(ctx, sourceExporter, destImporter, attrs, destAttrs)
