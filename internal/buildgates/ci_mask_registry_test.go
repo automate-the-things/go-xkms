@@ -102,17 +102,15 @@ func TestCIRegistryConsumersMaskTheRegistry(t *testing.T) {
 // each address the runner resolves it to, the form a Docker dial error
 // prints. A stub getent stands in for the runner's resolver.
 func TestCIMaskLANScriptSecretRegistry(t *testing.T) {
-	script, err := filepath.Abs(filepath.Join(maskLANRoot, maskLANScript))
+	root, err := filepath.Abs(maskLANRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stub := t.TempDir()
-	getent := "#!/bin/sh\n[ \"$1\" = ahosts ] && [ \"$2\" = registry.example.test ] || exit 2\n" +
-		"echo '10.20.30.40     STREAM registry.example.test'\necho '10.20.30.40     DGRAM'\necho 'fd00::7         STREAM'\n" // lab-string-ok: placeholder private addresses; the test proves the resolved registry address is masked
-	if err := os.WriteFile(filepath.Join(stub, "getent"), []byte(getent), 0o755); err != nil { // #nosec G306 -- an executable test stub
-		t.Fatal(err)
-	}
-	path := "PATH=" + stub + string(os.PathListSeparator) + os.Getenv("PATH")
+	// bash imports an exported function from BASH_FUNC_<name>%%, and a
+	// function takes precedence over any getent on PATH.
+	getent := "BASH_FUNC_getent%%=() { [ \"$1\" = ahosts ] && [ \"$2\" = registry.example.test ] || return 2; " +
+		"printf '%s\\n' '10.20.30.40     STREAM registry.example.test' '10.20.30.40     DGRAM' 'fd00::7         STREAM'; }" // lab-string-ok: placeholder private addresses; the test proves the resolved registry address is masked
+	path := "PATH=" + os.Getenv("PATH")
 
 	for _, tc := range []struct {
 		name, env string
@@ -128,8 +126,9 @@ func TestCIMaskLANScriptSecretRegistry(t *testing.T) {
 			nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("bash", script) // #nosec G204 -- the repository's own script
-			cmd.Env = []string{path, tc.env}
+			cmd := exec.Command("bash", maskLANScript)
+			cmd.Dir = root
+			cmd.Env = []string{path, getent, tc.env}
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%s: %v\n%s", maskLANScript, err, out)
