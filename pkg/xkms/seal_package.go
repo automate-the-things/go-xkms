@@ -37,6 +37,17 @@ func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendN
 	return k, err
 }
 
+// withCallerPassword returns a copy of a resolved version's attributes that
+// carries the caller's key password: the stored record never holds one, and
+// the resolved record is shared, so it is never written to.
+func withCallerPassword(resolved, caller *types.KeyAttributes) *types.KeyAttributes {
+	a := *resolved
+	if caller != nil && caller.Password != nil {
+		a.Password = caller.Password
+	}
+	return &a
+}
+
 // sealWith is the package-level Seal on b: a keyed seal passes the same
 // key gate as XKMSService.Seal, audited and charged before the backend
 // call, and seals under the key's current version.
@@ -65,7 +76,7 @@ func (s *XKMSService) sealWith(ctx context.Context, b Backend, backendName strin
 	if opts != nil {
 		o = *opts
 	}
-	o.KeyAttributes = cur.attrs
+	o.KeyAttributes = withCallerPassword(cur.attrs, attrs)
 	sealed, err := b.Seal(ctx, data, &o)
 	if err != nil {
 		return nil, err
@@ -105,7 +116,7 @@ func (s *XKMSService) unsealWith(ctx context.Context, b Backend, backendName str
 			if opts != nil {
 				o = *opts
 			}
-			o.KeyAttributes = v.attrs
+			o.KeyAttributes = withCallerPassword(v.attrs, attrs)
 			return b.Unseal(ctx, sealed, &o)
 		})
 		if err != nil {
