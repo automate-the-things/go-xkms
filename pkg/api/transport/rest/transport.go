@@ -48,6 +48,10 @@ var (
 	// ErrTooManyRedirects is returned when a request is redirected more than
 	// maxRedirects times.
 	ErrTooManyRedirects = errors.New("too many redirects")
+	// ErrCrossOriginRedirect is returned when a redirect points at a host
+	// other than the one the request was sent to; the request carries the
+	// caller's credentials and body, so it is never replayed elsewhere.
+	ErrCrossOriginRedirect = errors.New("redirect to another host refused")
 )
 
 // maxRedirects is the redirect limit of the HTTP client, the same limit the
@@ -144,6 +148,9 @@ func (t *Transport) requireSecureURL(rawURL string) error {
 func (t *Transport) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return ErrTooManyRedirects
+	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return ErrCrossOriginRedirect
 	}
 	return t.requireSecureURL(req.URL.String())
 }
