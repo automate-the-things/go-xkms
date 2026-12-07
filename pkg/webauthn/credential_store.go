@@ -79,6 +79,10 @@ type firstCredentialClaimEntity struct {
 	Pending   bool   `json:"pending,omitempty"`
 	Token     string `json:"token,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
+	// Fenced marks a claim guarding an activation write that may still
+	// commit after the lease runs out. A claim recovered from it stays
+	// fenced: it never commits a credential, only an activation without one.
+	Fenced bool `json:"fenced,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -210,6 +214,9 @@ func (s *daoCredentialStore) ClaimFirstCredential(ctx context.Context, userID []
 		// Saved under an older claim that lost: never readable, ignored.
 	}
 	claim.ID = held.ID
+	// An expired fence's activation write may still land: its recoverer
+	// inherits the fence.
+	claim.Fenced = held.Fenced
 	swapped, err := s.claims.CompareAndSwap(ctx, held, claim)
 	if err != nil && !qrdbsdk.IsDAONotFound(err) {
 		return nil, WrapError("recover first-credential claim", err)
@@ -236,7 +243,15 @@ func (c *daoFirstCredentialClaim) Commit(ctx context.Context, cred *Credential) 
 	ctx = credentialScope(ctx)
 	// The committed claim keeps the token: it is what makes the credential
 	// saved under this claim readable.
-	committed := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	if cred != nil && c.claim.Fenced {
+		// Recovered from an expired fence whose activation write may still
+		// commit: a passkey stored under it could log in once it does.
+		if err := c.store.removeFencedCredential(ctx, cred, c.claim.Token); err != nil {
+			return err
+		}
+		return ErrFirstCredentialClaimed
+	}
+	committed := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token, Fenced: c.claim.Fenced}
 	if cred == nil {
 		// An activation that stores no credential keeps a lease until Finalize.
 		committed.ExpiresAt = c.store.now().Add(firstCredentialClaimLease).UnixNano()
@@ -300,7 +315,7 @@ func (c *daoFirstCredentialClaim) Finalize(ctx context.Context) error {
 // restores the displaced claim when the activation does not commit.
 func (c *daoFirstCredentialClaim) Fence(ctx context.Context) error {
 	ctx = credentialScope(ctx)
-	fenced := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token}
+	fenced := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: c.claim.UserID, Token: c.claim.Token, Fenced: true}
 	for attempt := 0; attempt < 3; attempt++ {
 		fenced.ExpiresAt = c.store.now().Add(firstCredentialClaimLease).UnixNano()
 		held, err := c.store.claims.GetByNaturalKey(ctx, c.claim.UserID)
@@ -387,7 +402,7 @@ func (c *daoFirstCredentialClaim) Release(ctx context.Context) error {
 	ctx = credentialScope(ctx)
 	if d := c.displaced; d != nil {
 		// The guarded activation never committed: give the fenced claim back.
-		restored := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: d.UserID, Pending: d.Pending, Token: d.Token, ExpiresAt: d.ExpiresAt}
+		restored := &firstCredentialClaimEntity{ID: c.claim.ID, UserID: d.UserID, Pending: d.Pending, Token: d.Token, ExpiresAt: d.ExpiresAt, Fenced: d.Fenced}
 		swapped, err := c.store.claims.CompareAndSwap(ctx, c.claim, restored)
 		if err != nil && !qrdbsdk.IsDAONotFound(err) {
 			return WrapError("restore fenced first-credential claim", err)
