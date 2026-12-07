@@ -45,11 +45,16 @@ func (h *Handler) WithTenants(router *webauthn.TenantRouter) *Handler {
 
 // loginService returns the relying party a login request reaches.
 func (h *Handler) loginService(r *http.Request, tenantID string) (*webauthn.Service, error) {
-	if h.tenants == nil {
-		return h.service, nil
-	}
 	if tenantID == "" {
 		tenantID = r.Header.Get(HeaderTenantID)
+	}
+	if h.tenants == nil {
+		// No router: a named tenant is honoured only when it is the one
+		// the installed relying party serves, never answered by it.
+		if tenantID != "" && h.service != nil && tenantID != h.service.TenantID() {
+			return nil, webauthn.ErrTenantNotRouted
+		}
+		return h.service, nil
 	}
 	return h.tenants.ForRequest(r.Context(), r.Host, tenantID)
 }
@@ -391,6 +396,8 @@ func (h *Handler) handleServiceError(w http.ResponseWriter, err error) {
 		h.writeError(w, http.StatusNotFound, ErrorCodeUserNotFound, "user not found")
 	case errors.Is(err, webauthn.ErrNoCredentials):
 		h.writeError(w, http.StatusBadRequest, ErrorCodeNoCredentials, "user has no registered credentials")
+	case errors.Is(err, webauthn.ErrTenantNotRouted):
+		h.writeError(w, http.StatusBadRequest, ErrorCodeInvalidRequest, webauthn.ErrTenantNotRouted.Error())
 	case errors.Is(err, webauthn.ErrInvalidRequest):
 		h.writeError(w, http.StatusBadRequest, ErrorCodeInvalidRequest, err.Error())
 	case errors.Is(err, webauthn.ErrInvalidResponse):
