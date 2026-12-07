@@ -78,6 +78,9 @@ func (s *XKMSService) sealWith(ctx context.Context, b Backend, backendName strin
 // same key gate as XKMSService.Unseal, trying the versions the blob allows
 // and auditing the one that opened it.
 func (s *XKMSService) unsealWith(ctx context.Context, b Backend, backendName string, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	if sealed == nil {
+		return nil, ErrInvalidSealedData
+	}
 	// A package-level unseal is an in-process use, as every package helper's.
 	ctx = auth.WithLocalCaller(ctx)
 	var attrs *types.KeyAttributes
