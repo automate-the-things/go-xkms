@@ -65,14 +65,14 @@ const (
 	arduinoGenericMeasurements = "81821901025855a500505eec7874aaa557fdaaaef3f9fe0ccfb4016561672d667702a2181f62616718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
 )
 
-// The signing vector is the possession vector's claims and nonce under a key
-// whose private half is public, the P-256 key of RFC 6979 appendix A.2.5. Its
-// signature is the deterministic one RFC 6979 gives for that key over the
-// request info, so any implementation can reproduce every byte.
+// The signing vector is the possession vector's claims and nonce under a P-256
+// key derived at test time from signingVectorSeed (signingKey). Its signature
+// is the deterministic one RFC 6979 gives for that key over the request info,
+// so any implementation can reproduce every byte.
 const (
-	signingPrivateKey = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"
-	signingSignature  = "3045022100988e2c169e224acc501b7d6726feab417d9a122279f0cc5af3e90469a3bf77fb02202804c18ee8905d81103b627d87606da1d074b1a01faaa05044fa99b0725f0956"
-	signingCSRSHA256  = "4dfccbaa3825ba37a3378621efff198ddc58b00a0bb52111cde87519f4dab6d2"
+	signingVectorSeed = "go-xkms possession signing vector"
+	signingSignature  = "3046022100fba9a36b9d460448afb50defb43d10224b20e3c7bc9eb9f869f4023a5c88cc50022100efe4cea1a96591f50b8f24d9032a95497735a8300b0085df83cab2e1f15895d0"
+	signingCSRSHA256  = "b15c58d279d204033d10397e92e75152be3c72caff7e8f8524a93d2f83c29996"
 )
 
 func mustHex(t *testing.T, s string) []byte {
@@ -84,7 +84,10 @@ func mustHex(t *testing.T, s string) []byte {
 
 func signingKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), mustHex(t, signingPrivateKey))
+	// The scalar is SHA-256 of the seed: the same key on every run, and no
+	// private key held in the source.
+	scalar := sha256.Sum256([]byte(signingVectorSeed))
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar[:])
 	require.NoError(t, err)
 	return key
 }
@@ -167,6 +170,8 @@ func TestPossessionSigningVector(t *testing.T) {
 	signature, err := key.Sign(nil, digest[:], crypto.SHA256)
 	require.NoError(t, err)
 	assert.Equal(t, signingSignature, hex.EncodeToString(signature))
+	assert.True(t, ecdsa.VerifyASN1(&key.PublicKey, digest[:], mustHex(t, signingSignature)),
+		"the pinned signature verifies under the derived key")
 
 	csrDER, err := AssemblePossessionCSR(cri, signature)
 	require.NoError(t, err)

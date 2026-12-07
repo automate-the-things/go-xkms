@@ -36,9 +36,9 @@ const (
 	possessionVectorNonce               = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	possessionVectorClaims              = "a30a5820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f1901005101a1b2c3d4e5f60718293a4b5c6d7e8f9019011181821901025854a50050bcc710071a6653c1967ef0d3d5ede421016374667702a2181f6374667718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
 	possessionVectorApplicationEvidence = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-	possessionSigningPrivateKey         = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721" // gitleaks:allow RFC 6979 A.2.5 public P-256 test key
-	possessionSigningSignature          = "3045022100988e2c169e224acc501b7d6726feab417d9a122279f0cc5af3e90469a3bf77fb02202804c18ee8905d81103b627d87606da1d074b1a01faaa05044fa99b0725f0956"
-	possessionSigningCSRSHA256          = "4dfccbaa3825ba37a3378621efff198ddc58b00a0bb52111cde87519f4dab6d2"
+	possessionSigningSeed               = "go-xkms possession signing vector"
+	possessionSigningSignature          = "3046022100fba9a36b9d460448afb50defb43d10224b20e3c7bc9eb9f869f4023a5c88cc50022100efe4cea1a96591f50b8f24d9032a95497735a8300b0085df83cab2e1f15895d0"
+	possessionSigningCSRSHA256          = "b15c58d279d204033d10397e92e75152be3c72caff7e8f8524a93d2f83c29996"
 )
 
 // The SDK names are the deviceattest01 values themselves.
@@ -62,7 +62,10 @@ func possessionHex(t *testing.T, s string) []byte {
 
 func possessionVector(t *testing.T) (*ecdsa.PrivateKey, *dice.ClaimsSet, []byte) {
 	t.Helper()
-	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), possessionHex(t, possessionSigningPrivateKey))
+	// The signing key is derived at test time: its scalar is SHA-256 of the
+	// seed, the same key the device-attest-01 package derives.
+	scalar := sha256.Sum256([]byte(possessionSigningSeed))
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar[:])
 	if err != nil {
 		t.Fatalf("ParseRawPrivateKey: %v", err)
 	}
@@ -88,6 +91,9 @@ func TestAssemblePossessionCSR_SigningVector(t *testing.T) {
 	}
 	if got := hex.EncodeToString(signature); got != possessionSigningSignature {
 		t.Fatalf("signature = %s, want %s", got, possessionSigningSignature)
+	}
+	if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], possessionHex(t, possessionSigningSignature)) {
+		t.Fatal("the pinned signature does not verify under the derived key")
 	}
 
 	csrDER, err := AssemblePossessionCSR(cri, signature)
