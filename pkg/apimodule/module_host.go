@@ -243,6 +243,14 @@ func (m *Module) hostStores(x *xkms.XKMSService) *compose.Stores {
 	if err != nil {
 		st = &compose.Stores{Disabled: []error{err}}
 	}
+	if client != nil && st.KeyPolicies == nil {
+		// The host configured a policy store and it failed to open: a
+		// live key-use sink without it would admit every use unchecked,
+		// so key use stays unavailable (the gate refuses without a sink).
+		deps.Logger.Error("key use unavailable: key-policy store did not open")
+		st.KeyUseAudit = nil
+		x.SetKeyUseAuditLogger(nil)
+	}
 	st.Wire(x)
 	m.stores.Store(st)
 	return st
