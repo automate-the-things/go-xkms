@@ -112,6 +112,16 @@ func TestWebAuthnTenantExists_ActiveRecordIsFound(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestWebAuthnTenantExists_SuspendedRecordIsNotFound(t *testing.T) {
+	svc := &XKMSService{}
+	svc.SetTenantService(&lookupTenantServicer{info: &qrdbsdk.ServiceTenantInfo{ID: "acme"}})
+	svc.SetTenantRecords(&recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusSuspended}})
+
+	ok, err := svc.WebAuthnTenantExists(context.Background(), "acme")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestWebAuthnTenantExists_RecordReadFailurePropagates(t *testing.T) {
 	failure := errors.New("records unavailable")
 	svc := &XKMSService{}
