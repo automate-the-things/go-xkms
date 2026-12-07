@@ -198,15 +198,6 @@ func keyUseVersions(k *versionedKey, uses []keyUse) string {
 	return strings.Join(names, ",")
 }
 
-// refuseSensitiveExport refuses the export of a sensitive key's material,
-// a denial by the key's own policy.
-func refuseSensitiveExport(v keyVersion) error {
-	if v.attrs != nil && v.attrs.Sensitive {
-		return &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: ErrKeySensitive}
-	}
-	return nil
-}
-
 // refuseUnexportable refuses the export of a key whose backend record is not
 // exportable, a denial by the key's own policy.
 // keyVersionList is the audit record of the versions ns, each listed once in
