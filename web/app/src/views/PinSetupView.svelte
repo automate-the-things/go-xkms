@@ -125,11 +125,11 @@
     <div class="card-body space-y-3">
       <h2 class="card-title text-base">Set SO PIN</h2>
       {#if soErr}<Alert kind="error"><span>{soErr}</span></Alert>{/if}
-      <input class="input input-bordered w-full" type="password" autocomplete="off" aria-label="Current SO PIN" placeholder="Current (default) SO PIN" bind:value={soCurrent} />
+      <input class="input input-bordered w-full" type="password" autocomplete="off" aria-label="Current SO PIN" placeholder="Current SO PIN (empty on first setup)" bind:value={soCurrent} />
       <input class="input input-bordered w-full" type="password" autocomplete="off" aria-label="New SO PIN" placeholder="New SO PIN" bind:value={soNew} />
       <input class="input input-bordered w-full" type="password" autocomplete="off" aria-label="Confirm new SO PIN" placeholder="Confirm new SO PIN" bind:value={soConfirm} />
       <div class="card-actions justify-end">
-        <button class="btn btn-primary btn-sm" onclick={setSO} disabled={soBusy || soCurrent === "" || soNew === "" || soConfirm === ""}>Set SO PIN</button>
+        <button class="btn btn-primary btn-sm" onclick={setSO} disabled={soBusy || soNew === "" || soConfirm === ""}>Set SO PIN</button>
       </div>
     </div>
   </section>
