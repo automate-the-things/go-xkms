@@ -97,7 +97,12 @@ const (
 	// ReasonEmbeddedNoAdmin, ReasonEmbeddedNoTenant, ReasonEmbeddedNoUser and
 	// ReasonEmbeddedNoCredential name the account and credential services
 	// sdk/go/embedded.go does not install.
-	ReasonEmbeddedNoAdmin      = "embedded service installs no admin store (sdk/go/embedded.go)"
+	ReasonEmbeddedNoAdmin = "embedded service installs no admin store (sdk/go/embedded.go)"
+
+	// ReasonACMENoTransport: xkmsctl acme takes --acme-transport rest, grpc,
+	// quic or mcp (cmd/xkmsctl/acme.go), so unix and embedded cannot reach
+	// the ACME admin API.
+	ReasonACMENoTransport      = "the acme CLI reaches the ACME admin API over rest, grpc, quic or mcp only (cmd/xkmsctl/acme.go)"
 	ReasonEmbeddedNoTenant     = "embedded service installs no tenant store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoUser       = "embedded service installs no user store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoCredential = "embedded service installs no credential service (sdk/go/embedded.go)"
@@ -151,6 +156,12 @@ func SkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags []stri
 		return "runs in order in " + cmd.Workflow, true
 	}
 	return "", false
+}
+
+// CellRequiredArgs returns cmd's RequiredArgs as the protocol cell passes
+// them to the CLI.
+func CellRequiredArgs(cmd CommandDefinition, protocol ProtocolType) []ArgDefinition {
+	return cmd.RequiredArgs
 }
 
 // MatrixSkipReason reports whether cmd's (family, protocol) cell runs it at
