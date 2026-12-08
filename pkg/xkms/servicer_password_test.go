@@ -1285,6 +1285,17 @@ func TestPasswordDelete_SharedOverrideByPermission(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// NewSharedPasswordServiceForTest returns a service with a password manager
+// and checkSharedPasswordOwnership as a function, for the external test
+// package: it imports pkg/apimodule, which imports this package, to run the
+// shared-password override through the real authorizer
+// (servicer_password_owner_test.go).
+func NewSharedPasswordServiceForTest(t *testing.T) (*XKMSService, func(context.Context, *staticpw.StaticPassword) error) {
+	t.Helper()
+	svc, _ := setupServiceWithPasswordManager(t)
+	return svc, svc.checkSharedPasswordOwnership
+}
+
 // --- Shared password ownership enforcement in PasswordUpdate/PasswordDelete ---
 
 // addAlicesSharedPassword unlocks sharedPasswordTenant's store and has alice
