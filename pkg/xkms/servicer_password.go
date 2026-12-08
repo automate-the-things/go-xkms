@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -96,6 +97,12 @@ func scopedTenantIDFromContext(ctx context.Context) string {
 	return identity.TenantID
 }
 
+// ErrOwnerSharedOverride refuses the shared-password override to a caller
+// whose only claim to passwords:administer_shared is the Owner role.
+// go-qrdb's Owner holds every registered permission; the shared-password
+// override stays with Admin and SO until the owner decides otherwise.
+var ErrOwnerSharedOverride = errors.New("xkms: Owner does not hold the shared-password override")
+
 // checkSharedPasswordOwnership verifies that the caller is authorized to
 // modify a shared password. Shared passwords can only be modified by their
 // owner, or by a holder of the permission passwords:administer_shared.
@@ -108,6 +115,12 @@ func scopedTenantIDFromContext(ctx context.Context) string {
 // identity confers nothing by itself. With authorization disabled no override
 // is granted and a non-owner is refused; a refusal wraps staticpw.ErrNotOwner
 // and the authorizer's error.
+//
+// go-qrdb gives Owner every registered permission, so the authorizer allows
+// Owner too. The override is refused (ErrOwnerSharedOverride) when the
+// identity holds its tenant's Owner system role id and neither that tenant's
+// Admin nor SO system role id, the ids being go-qrdb's deterministic ones. A
+// custom role granted the permission explicitly still passes.
 func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *staticpw.StaticPassword) error {
 	if !pw.Shared {
 		return nil // personal passwords are scoped by key prefix
@@ -126,7 +139,34 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 	if err := s.AuthorizeCaller(ctx, auth.ResourcePasswords, auth.ActionAdministerShared); err != nil {
 		return fmt.Errorf("%w: %w", staticpw.ErrNotOwner, err)
 	}
+	if ownerOnlySharedOverride(identity) {
+		return fmt.Errorf("%w: %w", staticpw.ErrNotOwner, ErrOwnerSharedOverride)
+	}
 	return nil
+}
+
+// ownerOnlySharedOverride reports whether identity holds its tenant's Owner
+// system role id and neither its Admin nor SO system role id: the override
+// the authorizer allowed can then only come from Owner. The tenant defaults
+// to the system tenant as in auth.HoldsSystemRole.
+func ownerOnlySharedOverride(identity *auth.Identity) bool {
+	tenant := identity.TenantID
+	if tenant == "" {
+		tenant = qrdbsdk.SystemTenantID
+	}
+	owner := qrdbsdk.SystemRoleID(tenant, qrdbsdk.RoleNameOwner)
+	admin := qrdbsdk.SystemRoleID(tenant, qrdbsdk.RoleNameAdmin)
+	so := qrdbsdk.SystemRoleID(tenant, qrdbsdk.RoleNameSO)
+	holdsOwner := false
+	for _, role := range identity.Roles {
+		switch role {
+		case admin, so:
+			return false
+		case owner:
+			holdsOwner = true
+		}
+	}
+	return holdsOwner
 }
 
 // PasswordAdd adds a new password entry to the encrypted store.
