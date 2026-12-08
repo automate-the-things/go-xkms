@@ -109,6 +109,10 @@ type App struct {
 	config *GUIConfig
 	log    *slog.Logger
 
+	// auditIdentity is the go-qrdb identity audit reads decide with, set by
+	// BindAuditIdentity. nil until bound: the read is refused ("no identity").
+	auditIdentity atomic.Pointer[xkmssdk.QRDBIdentity]
+
 	// Services bound to Wails.
 	appService               *services.AppService
 	phoneService             *services.PhoneService
@@ -2946,6 +2950,29 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	return false // allow quit
 }
 
+// BindAuditIdentity binds the go-qrdb identity the audit and admin services
+// decide audit reads with: it is kept on the App, so a later startup does
+// not drop it, and the services get ctx carrying it at once. Which identity
+// the desktop runs as is not chosen here.
+func (a *App) BindAuditIdentity(ctx context.Context, id xkmssdk.QRDBIdentity) {
+	a.auditIdentity.Store(&id)
+	a.setAuditServicesContext(ctx)
+}
+
+// setAuditServicesContext hands the audit and admin services ctx plus the
+// identity bound by BindAuditIdentity, if any.
+func (a *App) setAuditServicesContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if id := a.auditIdentity.Load(); id != nil {
+		bound := *id
+		ctx = xkmssdk.QRDBWithIdentity(ctx, &bound)
+	}
+	a.auditService.SetContext(ctx)
+	a.adminService.SetContext(ctx)
+}
+
 // startup is the Wails OnStartup lifecycle callback.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
@@ -2965,8 +2992,7 @@ func (a *App) startup(ctx context.Context) {
 	a.staticPWService.SetContext(ctx)
 	a.pivService.SetContext(ctx)
 	a.tpmService.SetContext(ctx)
-	a.auditService.SetContext(ctx)
-	a.adminService.SetContext(ctx)
+	a.setAuditServicesContext(ctx)
 	a.connectionService.SetContext(ctx)
 	a.keyService.SetContext(ctx)
 	a.sshService.SetContext(ctx)

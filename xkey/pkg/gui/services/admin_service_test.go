@@ -39,7 +39,7 @@ func TestNewAdminService(t *testing.T) {
 func TestAdminService_SetContext(t *testing.T) {
 	svc := NewAdminService()
 	svc.SetContext(context.Background())
-	assert.Equal(t, context.Background(), svc.ctx)
+	assert.Equal(t, context.Background(), svc.loadContext())
 }
 
 // recordingAuthorizer is a go-qrdb Authorizer that renders a fixed decision
