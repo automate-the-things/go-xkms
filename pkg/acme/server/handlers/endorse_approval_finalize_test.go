@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
 // approvalKey indexes fakeApprovals by tenant and EK digest.
@@ -32,15 +35,51 @@ type fakeApprovals struct {
 	err       error
 }
 
-func (f *fakeApprovals) ApprovalFor(_ context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error) {
+func (f *fakeApprovals) TakeApproval(_ context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	approval, ok := f.approvals[approvalKey{tenant: tenant, ek: ekSHA256}]
+	key := approvalKey{tenant: tenant, ek: ekSHA256}
+	approval, ok := f.approvals[key]
 	if !ok {
 		return nil, endorsement.ErrNoApproval
 	}
+	delete(f.approvals, key)
 	return approval, nil
+}
+
+func (f *fakeApprovals) Put(_ context.Context, a endorsement.Approval) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.approvals[approvalKey{tenant: a.Tenant, ek: a.EKSHA256}] = &a
+	return nil
+}
+
+// The go-qrdb store is an EndorsementApprovals; the check lives here because
+// the endorsement package must not import handlers.
+var _ EndorsementApprovals = (*endorsement.ApprovalStore)(nil)
+
+// newMemoryApprovalStore returns an endorsement.ApprovalStore over an
+// in-memory DAO factory.
+func newMemoryApprovalStore(t *testing.T) *endorsement.ApprovalStore {
+	t.Helper()
+	store, err := endorsement.NewApprovalStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	return store
+}
+
+// nextEndorse01Order makes the fixture finalize a new ready endorse-01 order
+// of the same account for the same EK.
+func nextEndorse01Order(t *testing.T, f *endorse01Fixture) {
+	t.Helper()
+	order := createTestOrderSimple(t, f.service, f.account.ID)
+	order.Status = common.StatusReady
+	order.Identifiers = append([]entities.ACMEIdentifier(nil), f.order.Identifiers...)
+	require.NoError(t, f.orderDAO.Save(context.Background(), order))
+	authorizeOrder(t, f.service, f.account, order, order.Identifiers[0], common.ChallengeTypeEndorse01)
+	f.order = order
+	f.mockCA.lastEKRequest = nil
 }
 
 // endorse01EKDigest returns the SHA-256 of the fixture order's EK PKIX DER.
@@ -141,4 +180,76 @@ func TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused(t *testing.T) {
 			assert.Equal(t, common.StatusReady, updated.Status)
 		})
 	}
+}
+
+// endorserExtensions returns the endorser extensions of the last EK request
+// the mock CA received.
+func endorserExtensions(f *endorse01Fixture) []pkix.Extension {
+	var endorsers []pkix.Extension
+	for _, ext := range f.mockCA.lastEKRequest.ExtraExtensions {
+		if ext.Id.Equal(endorsement.OIDEndorser) {
+			endorsers = append(endorsers, ext)
+		}
+	}
+	return endorsers
+}
+
+func TestOrderFinalizeHandler_Endorse01ApprovalIsConsumedOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newEndorse01Fixture(t)
+	store := newMemoryApprovalStore(t)
+	approval := approvalFor(t, f, issuanceTenant(f.account))
+	require.NoError(t, store.Put(ctx, *approval))
+	f.service.endorsementApprovals = store
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastEKRequest)
+	want, err := approval.Extension()
+	require.NoError(t, err)
+	endorsers := endorserExtensions(f)
+	require.Len(t, endorsers, 1)
+	assert.Equal(t, want.Value, endorsers[0].Value)
+
+	_, err = store.ApprovalFor(ctx, approval.Tenant, approval.EKSHA256)
+	require.ErrorIs(t, err, endorsement.ErrNoApproval)
+
+	nextEndorse01Order(t, f)
+	resp = f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assert.Nil(t, f.mockCA.lastEKRequest)
+	updated, err := f.orderDAO.Get(ctx, f.order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusReady, updated.Status)
+}
+
+func TestOrderFinalizeHandler_Endorse01CAFailureKeepsTheApproval(t *testing.T) {
+	ctx := context.Background()
+	f := newEndorse01Fixture(t)
+	store := newMemoryApprovalStore(t)
+	approval := approvalFor(t, f, issuanceTenant(f.account))
+	require.NoError(t, store.Put(ctx, *approval))
+	f.service.endorsementApprovals = store
+	f.mockCA.shouldFailIssueEK = true
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+	require.NotEqual(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.NotNil(t, f.mockCA.lastEKRequest, "the CA was called")
+	got, err := store.ApprovalFor(ctx, approval.Tenant, approval.EKSHA256)
+	require.NoError(t, err, "the approval is back in the store")
+	assert.Equal(t, approval.Principal, got.Principal)
+	assert.Equal(t, approval.Tenant, got.Tenant)
+	assert.Equal(t, approval.EKSHA256, got.EKSHA256)
+
+	// The order can be retried with the returned approval.
+	nextEndorse01Order(t, f)
+	f.mockCA.shouldFailIssueEK = false
+	resp = f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Len(t, endorserExtensions(f), 1)
 }
