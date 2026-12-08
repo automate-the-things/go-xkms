@@ -596,7 +596,7 @@ var errOutOfStep = errors.New("an interrupted command left the stream out of ste
 // exchange that a context end interrupts, or that fails, leaves the stream
 // out of step until reopen.
 type streamTransport struct {
-	rw    io.ReadWriteCloser // replaced only by reopen, under mu
+	rw    io.ReadWriteCloser // replaced only by reopen, under mu; nil after a reopen whose dial failed
 	path  string
 	rsp   []byte
 	alloc allocator
@@ -690,7 +690,12 @@ func (t *streamTransport) reopen(ctx context.Context) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_ = t.rw.Close()
+	// The old stream is closed once and dropped, so neither a later reopen
+	// nor close closes it again.
+	if t.rw != nil {
+		_ = t.rw.Close()
+		t.rw = nil
+	}
 	rw, err := t.dial(ctx)
 	if err != nil {
 		return &DeviceError{Path: t.path, Op: opOpen, Err: err}
@@ -735,5 +740,8 @@ func (t *streamTransport) close() error {
 	t.wipe()
 	t.alloc.free(t.rsp)
 	t.rsp = nil
+	if t.rw == nil {
+		return nil
+	}
 	return t.rw.Close()
 }

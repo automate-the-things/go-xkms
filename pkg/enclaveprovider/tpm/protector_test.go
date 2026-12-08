@@ -917,3 +917,81 @@ func TestStreamTransport(t *testing.T) {
 		})
 	}
 }
+
+// closeCountingRW counts Close calls and, as *os.File does, fails every
+// close after the first.
+type closeCountingRW struct {
+	chunkedRW
+	closes int
+}
+
+func (c *closeCountingRW) Close() error {
+	c.closes++
+	if c.closes > 1 {
+		return errors.New("file already closed")
+	}
+	return nil
+}
+
+func TestStreamTransport_FailedReopen(t *testing.T) {
+	ctx := context.Background()
+	dialErr := errors.New("dial refused")
+	t.Run("dial_keeps_failing", func(t *testing.T) {
+		rw := &closeCountingRW{}
+		tr, err := newStreamTransport(rw, "test", newFakeAllocator())
+		if err != nil {
+			t.Fatalf("newStreamTransport: %v", err)
+		}
+		tr.dial = func(context.Context) (io.ReadWriteCloser, error) { return nil, dialErr }
+		tr.interrupt()
+		if err := tr.reopen(ctx); !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("reopen = %v, want ErrDeviceUnavailable", err)
+		}
+		if rw.closes != 1 {
+			t.Fatalf("after reopen: %d closes, want 1", rw.closes)
+		}
+		if err := tr.reopen(ctx); !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("second reopen = %v, want ErrDeviceUnavailable", err)
+		}
+		if rw.closes != 1 {
+			t.Fatalf("after second reopen: %d closes, want 1", rw.closes)
+		}
+		if err := tr.close(); err != nil {
+			t.Fatalf("close = %v, want nil", err)
+		}
+		if rw.closes != 1 {
+			t.Fatalf("after close: %d closes, want 1", rw.closes)
+		}
+	})
+	t.Run("dial_recovers", func(t *testing.T) {
+		old, fresh := &closeCountingRW{}, &closeCountingRW{}
+		tr, err := newStreamTransport(old, "test", newFakeAllocator())
+		if err != nil {
+			t.Fatalf("newStreamTransport: %v", err)
+		}
+		dials := 0
+		tr.dial = func(context.Context) (io.ReadWriteCloser, error) {
+			dials++
+			if dials == 1 {
+				return nil, dialErr
+			}
+			return fresh, nil
+		}
+		tr.interrupt()
+		if err := tr.reopen(ctx); !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("reopen = %v, want ErrDeviceUnavailable", err)
+		}
+		if err := tr.reopen(ctx); err != nil {
+			t.Fatalf("second reopen = %v, want nil", err)
+		}
+		if old.closes != 1 || fresh.closes != 0 {
+			t.Fatalf("after reopen: old %d, fresh %d closes; want 1, 0", old.closes, fresh.closes)
+		}
+		if err := tr.close(); err != nil {
+			t.Fatalf("close = %v, want nil", err)
+		}
+		if old.closes != 1 || fresh.closes != 1 {
+			t.Fatalf("after close: old %d, fresh %d closes; want 1, 1", old.closes, fresh.closes)
+		}
+	})
+}
