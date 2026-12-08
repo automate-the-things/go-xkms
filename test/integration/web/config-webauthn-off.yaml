@@ -21,6 +21,9 @@ logging:
 tls:
   enabled: true
   server_cn: "localhost"
+  # As config.yaml: the init mTLS administrator needs its certificate
+  # requested; "verify" still lets clients without one connect (issue #2254).
+  client_auth: verify
 
 auth:
   enabled: true
