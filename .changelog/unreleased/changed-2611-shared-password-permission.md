@@ -1,0 +1,1 @@
+- **Shared password-vault override is a permission (#2611)** — updating or deleting another user's shared password-vault entry requires the new permission `passwords:administer_shared` (tenant-scoped, governance duty, held by the Admin, SO and Owner roles), decided by the authorizer instead of Admin/SO role membership; with authorization disabled no override is granted.
