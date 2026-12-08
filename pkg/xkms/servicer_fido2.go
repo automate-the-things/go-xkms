@@ -47,7 +47,10 @@ func (s *XKMSService) BeginRegistration(ctx context.Context, req *transport.Begi
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	// One load per request: a concurrent SetWebAuthn must not change the
+	// instance between this check and its use.
+	wa := s.webAuthn()
+	if wa == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -56,7 +59,7 @@ func (s *XKMSService) BeginRegistration(ctx context.Context, req *transport.Begi
 		displayName = req.Email
 	}
 
-	options, sessionID, err := s.webauthnService.BeginRegistration(ctx, req.Email, displayName)
+	options, sessionID, err := wa.BeginRegistration(ctx, req.Email, displayName)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "begin registration", Err: err}
 	}
@@ -83,7 +86,10 @@ func (s *XKMSService) FinishRegistration(ctx context.Context, req *transport.Fin
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	// One load per request: a concurrent SetWebAuthn must not change the
+	// instance between this check and its use.
+	wa := s.webAuthn()
+	if wa == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -92,7 +98,7 @@ func (s *XKMSService) FinishRegistration(ctx context.Context, req *transport.Fin
 		return nil, &ErrWebAuthnCeremony{Operation: "parse attestation", Err: err}
 	}
 
-	token, _, err := s.webauthnService.FinishRegistration(ctx, req.SessionID, parsed)
+	token, _, err := wa.FinishRegistration(ctx, req.SessionID, parsed)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "finish registration", Err: err}
 	}
@@ -116,14 +122,17 @@ func (s *XKMSService) BeginAuthentication(ctx context.Context, req *transport.Be
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	// One load per request: a concurrent SetWebAuthn must not change the
+	// instance between this check and its use.
+	wa := s.webAuthn()
+	if wa == nil {
 		return nil, ErrNotConfigured
 	}
 
 	// BeginLoginForEmail answers an unknown email, or an account without
 	// credentials, with decoy options rather than an error, so this verb
 	// does not reveal whether the account exists (go-xkms#1296).
-	assertion, sessionID, err := s.webauthnService.BeginLoginForEmail(ctx, req.Email)
+	assertion, sessionID, err := wa.BeginLoginForEmail(ctx, req.Email)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "begin authentication", Err: err}
 	}
@@ -149,7 +158,10 @@ func (s *XKMSService) FinishAuthentication(ctx context.Context, req *transport.F
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	if s.webauthnService == nil {
+	// One load per request: a concurrent SetWebAuthn must not change the
+	// instance between this check and its use.
+	wa := s.webAuthn()
+	if wa == nil {
 		return nil, ErrNotConfigured
 	}
 
@@ -166,7 +178,7 @@ func (s *XKMSService) FinishAuthentication(ctx context.Context, req *transport.F
 	// The session begun by BeginAuthentication records the account; the
 	// email is not resolved again, so an unknown email fails exactly like a
 	// wrong assertion instead of revealing that it names no account.
-	token, loggedIn, err := s.webauthnService.FinishLogin(ctx, req.SessionID, nil, parsed)
+	token, loggedIn, err := wa.FinishLogin(ctx, req.SessionID, nil, parsed)
 	if err != nil {
 		return nil, &ErrWebAuthnCeremony{Operation: "finish authentication", Err: err}
 	}

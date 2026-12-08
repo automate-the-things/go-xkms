@@ -40,6 +40,8 @@ const (
 	// on github.com, whatever the hosted pool's load.
 	splitHostedRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}`
 	buildStepID       = "build"
+	// coverageAfterBuild skips a coverage step after a failed build step.
+	coverageAfterBuild = "steps.build.outcome != 'failure'"
 	// scheduleBranch opens the guard's chain of branches for a schedule run.
 	scheduleBranch = `elif [ "$EVENT" != schedule ]; then`
 )
@@ -171,6 +173,21 @@ func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 	build := jobs[splitBuildJob]
 	if i := slices.IndexFunc(build.Steps, func(s splitStep) bool { return s.ID == buildStepID }); i < 0 || !strings.Contains(build.Steps[i].Run, "make build") {
 		t.Errorf("%s has no make build step with id: %s", splitBuildJob, buildStepID)
+	}
+	// The unit suite runs in the coverage shard jobs, so image-build carries
+	// no make coverage step; one that comes back must follow make build and
+	// skip after a failed build.
+	buildIdx := slices.IndexFunc(build.Steps, func(s splitStep) bool { return s.ID == buildStepID })
+	for i, s := range build.Steps {
+		if !strings.Contains(s.Run, "make coverage") {
+			continue
+		}
+		if i < buildIdx {
+			t.Errorf("%s runs make coverage (step %d) before step %s", splitBuildJob, i, buildStepID)
+		}
+		if !strings.Contains(s.If, coverageAfterBuild) {
+			t.Errorf("%s coverage step if: %q lacks %q", splitBuildJob, s.If, coverageAfterBuild)
+		}
 	}
 }
 

@@ -154,6 +154,7 @@ func TestInvitationErrorStatus(t *testing.T) {
 		{"undecodable certificate", &xkms.ErrPIVCertDecode{Reason: "no PEM block"}, codes.InvalidArgument, "invite: piv certificate decode: no PEM block"},
 		{"rejected certificate", &xkms.ErrPIVCertRejected{Err: errors.New("unknown issuer")}, codes.FailedPrecondition, "invite: piv certificate chain verification failed: unknown issuer"},
 		{"not configured", xkms.ErrNotConfigured, codes.Unavailable, xkms.ErrNotConfigured.Error()},
+		{"tenant not served", fmt.Errorf("begin: %w", xkms.ErrInviteTenantNotServed), codes.PermissionDenied, "begin: " + xkms.ErrInviteTenantNotServed.Error()},
 		{"unclassified", errTPMPolicyUnclassified, codes.Internal, errTPMPolicyUnclassified.Error()},
 	}
 	for _, tt := range tests {

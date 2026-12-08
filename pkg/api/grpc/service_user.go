@@ -259,6 +259,10 @@ func createUserErrorCode(err error) codes.Code {
 	if errors.Is(err, xkms.ErrEmailRequired) {
 		return codes.InvalidArgument
 	}
+	// An invited account outside the system tenant is refused by policy.
+	if errors.Is(err, xkms.ErrInviteUnusable) {
+		return codes.PermissionDenied
+	}
 	// The service's users:invite decision is made below the users:create
 	// gate; its refusal is the caller's missing grant, not a server fault.
 	if errors.Is(err, auth.ErrUnauthenticated) {

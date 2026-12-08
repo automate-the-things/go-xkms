@@ -9,6 +9,8 @@
 set -eu
 
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=test/integration/api/scripts/unseal-barrier.sh
+. "${SCRIPTS}/unseal-barrier.sh"
 XKMSD="${XKMSD:-/app/xkmsd}"
 STATE_DIR="${XKMS_STATE_DIR:-/data}"
 STORAGE="${STATE_DIR}/storage"
@@ -73,10 +75,8 @@ boot() {
 		sleep 2
 	done
 	[ -n "$status" ] || fail "${URL}/v1/barrier/status did not answer"
-	code=$(printf '{"secret":"%s"}' "$(printf '%s' "$SO_PIN" | base64 -w0)" |
-		curl -s --cacert "$CA" -o /tmp/unseal-reply -w '%{http_code}' -X POST \
-			-H 'Content-Type: application/json' --data-binary @- "${URL}/v1/barrier/unseal")
-	[ "$code" = 204 ] || fail "POST /v1/barrier/unseal returned HTTP ${code}: $(cat /tmp/unseal-reply)"
+	# The suite's TestMain may unseal first: unseal_barrier reconciles that.
+	unseal_barrier || fail "the barrier refused the SO PIN and stays sealed"
 	for _ in $(seq 1 60); do
 		kill -0 "$pid" 2>/dev/null || fail "xkmsd exited after the unseal"
 		if get /health >/dev/null; then

@@ -16,6 +16,7 @@ package webauthn
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"testing"
 
@@ -81,7 +82,7 @@ func (f *enrollFixture) attest(t *testing.T, options *protocol.CredentialCreatio
 // with options/sessionID using credential, returning FinishInviteRegistration's
 // result. Unlike attest, it does not mint a token: invite redemption does not
 // authenticate a session, it enrolls a credential.
-func (f *enrollFixture) attestInvite(t *testing.T, options *protocol.CredentialCreation, sessionID string, credential virtualwebauthn.Credential) (User, error) {
+func (f *enrollFixture) attestInvite(t *testing.T, invitedHandle []byte, options *protocol.CredentialCreation, sessionID string, credential virtualwebauthn.Credential) (User, error) {
 	t.Helper()
 	optionsJSON, err := json.Marshal(options.Response)
 	require.NoError(t, err)
@@ -90,7 +91,7 @@ func (f *enrollFixture) attestInvite(t *testing.T, options *protocol.CredentialC
 	attestation := virtualwebauthn.CreateAttestationResponse(f.rp, virtualwebauthn.NewAuthenticator(), credential, *parsedOptions)
 	parsed, err := parseAttestationResponse(attestation)
 	require.NoError(t, err)
-	return f.svc.FinishInviteRegistration(context.Background(), sessionID, parsed)
+	return f.svc.FinishInviteRegistration(context.Background(), sessionID, invitedHandle, parsed)
 }
 
 // enroll registers a first passkey for email through the public ceremony.
@@ -240,11 +241,43 @@ func TestBeginInviteRegistration_EnrollsPendingAccount(t *testing.T) {
 	require.NoError(t, err)
 	f.setStanding(t, "new@example.com", qrdbsdk.LifecyclePending, nil)
 
-	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, "new@example.com")
+	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, provisioned.WebAuthnID())
 	require.NoError(t, err)
-	enrolled, err := f.attestInvite(t, options, sessionID, newEC2Credential(t))
+	enrolled, err := f.attestInvite(t, provisioned.WebAuthnID(), options, sessionID, newEC2Credential(t))
 	require.NoError(t, err)
 	assert.Equal(t, provisioned.WebAuthnID(), enrolled.WebAuthnID())
+}
+
+// TestFinishInviteRegistration_RefusesAnotherAccountsSessionBeforeStoring
+// pins that a session begun for account A, finished under the invitation of
+// account B, is refused before a credential is stored: A still holds no
+// credential, so a fresh invite ceremony for A opens and completes.
+func TestFinishInviteRegistration_RefusesAnotherAccountsSessionBeforeStoring(t *testing.T) {
+	f := newEnrollFixture(t, false)
+	ctx := context.Background()
+	a, err := f.users.Create(ctx, "a@example.com", "A")
+	require.NoError(t, err)
+	f.setStanding(t, "a@example.com", qrdbsdk.LifecyclePending, nil)
+	b, err := f.users.Create(ctx, "b@example.com", "B")
+	require.NoError(t, err)
+	f.setStanding(t, "b@example.com", qrdbsdk.LifecyclePending, nil)
+
+	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, a.WebAuthnID())
+	require.NoError(t, err)
+	_, err = f.attestInvite(t, b.WebAuthnID(), options, sessionID, newEC2Credential(t))
+	require.ErrorIs(t, err, ErrRegistrationRefused)
+
+	creds, err := f.creds.GetByUserID(ctx, a.WebAuthnID())
+	require.NoError(t, err)
+	assert.Empty(t, creds, "a refused mismatched finish must store no credential")
+
+	for _, u := range []User{a, b} {
+		options, sessionID, err := f.svc.BeginInviteRegistration(ctx, u.WebAuthnID())
+		require.NoError(t, err)
+		enrolled, err := f.attestInvite(t, u.WebAuthnID(), options, sessionID, newEC2Credential(t))
+		require.NoError(t, err)
+		assert.Equal(t, u.WebAuthnID(), enrolled.WebAuthnID())
+	}
 }
 
 // TestBeginRegistration_RefusalsAreIndistinguishable is go-xkms#1296: with
@@ -276,6 +309,38 @@ func TestSessionAccountFromIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, handle, acct.UserID)
 	assert.Equal(t, "a@example.com", acct.Email)
+}
+
+// TestBeginAddCredential_RefusesOtherTenantSession: a bearer session binds a
+// tenant-local account id, so a session from one tenant must not open an
+// add-passkey ceremony on the relying party of another tenant, even when the
+// account id and email coincide there.
+func TestBeginAddCredential_RefusesOtherTenantSession(t *testing.T) {
+	f := newEnrollFixture(t, true)
+	ctx := context.Background()
+	user, _ := f.enroll(t, "owner@example.com")
+	require.Len(t, user.WebAuthnID(), 8)
+	f.svc.users = tenantStore{UserStore: f.svc.users, tenant: "tenant-a"}
+
+	identity := func(tenant string) *auth.Identity {
+		return &auth.Identity{
+			Subject:  "owner",
+			UserID:   binary.BigEndian.Uint64(user.WebAuthnID()),
+			TenantID: tenant,
+			Metadata: map[string]string{"email": "owner@example.com"},
+		}
+	}
+
+	acct, err := SessionAccountFromIdentity(identity("tenant-b"))
+	require.NoError(t, err)
+	_, _, err = f.svc.BeginAddCredential(ctx, acct)
+	require.ErrorIs(t, err, ErrSessionAccountMismatch)
+
+	acct, err = SessionAccountFromIdentity(identity("tenant-a"))
+	require.NoError(t, err)
+	_, sessionID, err := f.svc.BeginAddCredential(ctx, acct)
+	require.NoError(t, err)
+	assert.NotEmpty(t, sessionID)
 }
 
 // TestSessionAccountFromIdentity_Rejects covers identities that name no
