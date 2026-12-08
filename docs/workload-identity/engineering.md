@@ -1,6 +1,6 @@
 # Workload Identity — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-10-25
+> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-08
 
 The contract is `docs/SPEC.md` row `workload-identity`. The tenant is the SPIFFE
 trust domain: a tenant identity is `spiffe://<tenant>/<kind>/<name>`, and the
@@ -36,7 +36,16 @@ login verifies under, and no tenant may be that trust domain.
   subordinate whose URI name constraint is that tenant's trust domain
   (`(*CA).IssueSubordinateCA`). Another tenant's bundle does not chain them
   (`x509.UnknownAuthorityError`), and that tenant's CA cannot issue them: the CA
-  refuses with `ErrNameConstraintViolation` before signing.
+  refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
+  through the ACME admin service carry the tenant as their only permitted URI
+  domain (`CreateTenantRootCA`, `CreateTenantIntermediateCA`,
+  `pkg/acme/admin/tenant_service.go:801`, `:968`), under the tenant's own root
+  or the platform root, so a tenant CA cannot issue another trust domain's
+  SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
+  names stay unconstrained
+  (`TestCreateTenantRootCA_ConstrainsURIsToTenantTrustDomain`,
+  `TestCreateTenantIntermediateCA_ConstrainsURIsToTenantTrustDomain`,
+  `TestTenantCA_RefusesOtherTenantSPIFFEID`).
 - **The control plane is the `system` tenant.** The SO and admin certificates
   are `spiffe://system/user/<CN>` with OU[0] `system` when the adapter has a
   trust domain (`pkg/init/firstboot_adapter.go:101`, `:123`); without one they
@@ -69,19 +78,27 @@ login verifies under, and no tenant may be that trust domain.
   `XKMSService.CreateTenantDetail` (`pkg/xkms/servicer_tenant.go:104`, `:108`;
   `TestCreateTenantDetail_RefusesNonTrustDomainID`), and the ACME admin path,
   `TenantAwareAdminService.CreateTenant`
-  (`pkg/acme/admin/tenant_service.go:222`, `:226`), as a malformed input error
-  on field `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
-  `TestCreateTenant_RefusesClusterTrustDomain`). The admin service learns the
-  cluster trust domain through `SetClusterTrustDomain`
-  (`pkg/acme/admin/tenant_service.go:131`), wired from `Server.TrustDomain()`
+  (`pkg/acme/admin/tenant_service.go:236`, through
+  `refuseNonTrustDomainTenant`, `:64`), as a malformed input error on field
+  `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
+  `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
+  `CreateTenantRootCA` and `CreateTenantIntermediateCA`
+  (`pkg/acme/admin/tenant_service.go:733`, `:870`), refuses the same IDs as a
+  malformed input on field `tenant_id` before any key is generated, which
+  covers a tenant created directly in go-qrdb
+  (`TestCreateTenantCA_RefusesNonTrustDomainID`,
+  `TestCreateTenantCA_RefusesClusterTrustDomain`). The admin service learns
+  the cluster trust domain through `SetClusterTrustDomain`
+  (`pkg/acme/admin/tenant_service.go:145`), wired from `Server.TrustDomain()`
   in `cmd/xkmsd/admin.go:142`; the core path reads `SPIFFETrustDomain()`.
   With no trust domain set the equality check is skipped.
-  go-qrdb's own create path is still open: v0.51.0-alpha refuses only control
-  bytes, `/` and `\` (`ValidateTenantIDShape`, `pkg/tenant/reserved.go:132`,
-  `:41`), so a tenant created directly in go-qrdb can still hold a
-  non-trust-domain ID; go-xkms refuses its SVID before signing. v0.58.2-alpha
-  adds `ValidateTenantIDTrustDomain` (`pkg/tenant/reserved.go:146`), which
-  comes with the go-qrdb bump.
+  go-qrdb's own plain create path is still open: go-qrdb v0.58.5-alpha (the
+  version go-xkms pins) refuses such an ID on its onboarding path
+  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:347`,
+  `tenant.ValidateTenantIDTrustDomain`) but not on
+  `TenantService.CreateTenant` (`pkg/tenant/service.go:923`), which checks
+  only the ID shape. go-xkms refuses such a tenant's CA and its SVID before
+  signing; the go-qrdb create path closes upstream.
 - **go-quicbaas** receives SVIDs and verifies them against the tenant's bundle.
 
 ## ACME issuance
@@ -133,3 +150,4 @@ profile (draft-aaron-acme-profiles).
 | `pkg/spiffe/spiffe_test.go` | Build/parse round trip, cluster-trust-domain refusal, fail-closed tenant matching |
 | `pkg/acme/linter/linter_test.go` | The `SVID` admission excludes only the URI-SAN lints |
 | `pkg/acme/server/handlers/order_svid_test.go` | `x509-svid` through ACME: directory profile, an SVID with the tenant URI and OU[0] signed by the tenant CA, each refusal above, finalize CSR and lost-CA refusals |
+| `pkg/acme/admin/tenant_ca_trust_domain_test.go` | Tenant root and intermediate CAs carry the tenant as their permitted URI domain, refuse another tenant's SPIFFE ID, and refuse a non-trust-domain or cluster-trust-domain tenant ID |
