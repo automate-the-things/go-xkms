@@ -1,0 +1,1 @@
+- **A retried PIV invite activation redeems the invitation after a lost answer.** When the certificate binding and activation committed but the answer was lost, a retry with the same certificate now redeems the invitation instead of answering "link is not valid"; a retry with any other certificate is still refused.
