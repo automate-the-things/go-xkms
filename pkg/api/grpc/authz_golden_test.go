@@ -25,8 +25,10 @@ import (
 // authzSeams are the authorization gates this package exposes.
 //
 //   - (*Service).authorize(ctx, resource, action, resourceID)
+//   - (*Service).authorizePermission(ctx, qrdbsdk.Permission*, resourceID)
 var authzSeams = []authzscan.Seam{
 	{Method: "authorize", Args: 4, ResourceArg: 1, ActionArg: 2},
+	{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 }
 
 // goldenRPCPermissions is the complete, literal resource:action pair every
