@@ -225,10 +225,10 @@ func TestRequest_SizeBound(t *testing.T) {
 	for n := MinNonceSize; n < MaxPayloadSize && overBound == nil; n++ {
 		r := Request{EKPublic: base.EKPublic, MAC: base.MAC, Nonce: bytes.Repeat([]byte{0xa5}, n)}
 		size := len(RequestPrefix) + base64.RawURLEncoding.EncodedLen(encodedLen(t, r))
-		switch {
-		case size == MaxPayloadSize:
+		switch size {
+		case MaxPayloadSize:
 			atBound = &r
-		case size == MaxPayloadSize+1:
+		case MaxPayloadSize + 1:
 			overBound = &r
 		}
 	}

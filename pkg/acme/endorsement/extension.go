@@ -49,7 +49,7 @@ func ParseEndorser(cert *x509.Certificate) (Endorser, bool, error) {
 		if v.Principal == "" || v.Tenant == "" {
 			return Endorser{}, false, fmt.Errorf("%w: empty principal or tenant", ErrMalformedEndorserExtension)
 		}
-		return Endorser{Tenant: v.Tenant, Principal: v.Principal}, true, nil
+		return Endorser(v), true, nil
 	}
 	return Endorser{}, false, nil
 }
