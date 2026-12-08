@@ -33,6 +33,10 @@ type Principal struct {
 	// Subject is the caller's principal ID within its tenant.
 	Subject string
 
+	// UserID is the bound account's immutable id, 0 when the identity
+	// resolved to no account. The personal-object owner rule decides on it.
+	UserID uint64
+
 	// Authenticated is true for a principal built from an identity. Without
 	// one there is no caller to authorize, so Authorize refuses every object.
 	Authenticated bool
@@ -51,7 +55,7 @@ func PrincipalOf(id *qrdbsdk.Identity) Principal {
 	if id == nil {
 		return Principal{}
 	}
-	return Principal{TenantID: TenantName(id.TenantID), Subject: id.Subject, Authenticated: true}
+	return Principal{TenantID: TenantName(id.TenantID), Subject: id.Subject, UserID: id.UserID, Authenticated: true}
 }
 
 // PrincipalFromContext returns the principal of the identity ctx carries.
@@ -82,7 +86,8 @@ type Target struct {
 //   - every caller, the system tenant's included, reaches only its own tenant
 //     (go-qrdb's qrdbsdk.OwnTenant rule);
 //   - Tenant scope: every user of the tenant;
-//   - User scope: only the owner;
+//   - User scope: only the bound account that owns the object (go-qrdb's
+//     qrdbsdk.OwnObject rule), never an identity with no bound account;
 //   - Service scope: only a caller holding the service-scope permission.
 func (p Principal) Authorize(t Target) error {
 	if !t.Scope.Valid() {
@@ -97,8 +102,8 @@ func (p Principal) Authorize(t Target) error {
 	}
 	switch t.Scope {
 	case User:
-		if t.Owner != p.Subject || p.Subject == "" {
-			return &CrossUserError{TenantID: target, CallerSubject: p.Subject, Owner: t.Owner}
+		if err := ownObject(p, t.Owner); err != nil {
+			return &CrossUserError{TenantID: target, CallerSubject: p.Subject, Owner: t.Owner, err: err}
 		}
 	case Service:
 		if !p.ServiceAccess {
@@ -116,6 +121,32 @@ func ownTenant(callerTenantID, targetTenantID string) error {
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbTenantID(callerTenantID))
 	_, err := qrdbsdk.OwnTenant(ctx, qrdbTenantID(targetTenantID), "scope.authorize")
 	return err
+}
+
+// ownObject applies go-qrdb's OwnObject rule (only the bound account whose
+// UserSubject is the object's recorded owner acts on it) to a caller and a
+// personal object's owner. It decides on p.UserID, never on a presented name:
+// an identity with no bound account, or an object with no owner, is refused.
+func ownObject(p Principal, owner string) error {
+	ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
+		Subject:  p.Subject,
+		UserID:   p.UserID,
+		TenantID: qrdbTenantID(p.TenantID),
+	})
+	return qrdbsdk.OwnObject(ctx, owner, "scope.authorize")
+}
+
+// OwnerContext returns ctx carrying t's owner for go-qrdb's ABAC
+// (qrdbsdk.WithResourceOwner) when t is a personal (User-scope) object, and
+// ctx unchanged otherwise. A store that has loaded a personal object calls it
+// before asking a qrdbsdk.Authorizer, so an ABAC policy can read
+// resource.owner and subject.owns_resource. The owner always comes from the
+// stored object, never from a request field.
+func OwnerContext(ctx context.Context, t Target) context.Context {
+	if t.Scope != User {
+		return ctx
+	}
+	return qrdbsdk.WithResourceOwner(ctx, t.Owner)
 }
 
 // qrdbTenantID returns go-qrdb's tenant ID for a scope tenant: "" and every

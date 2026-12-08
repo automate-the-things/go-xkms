@@ -190,8 +190,8 @@ func TestPrincipalOf_NoIdentity(t *testing.T) {
 }
 
 func TestAuthorize(t *testing.T) {
-	alice := scope.Principal{TenantID: "a", Subject: "alice", Authenticated: true}
-	root := scope.PrincipalOf(&auth.Identity{Subject: "root", TenantID: scope.SystemTenant})
+	alice := scope.Principal{TenantID: "a", Subject: "7", UserID: 7, Authenticated: true}
+	root := scope.PrincipalOf(boundIdentity(scope.SystemTenant, 1, "root"))
 
 	allowed := []struct {
 		name string
@@ -199,10 +199,10 @@ func TestAuthorize(t *testing.T) {
 		t    scope.Target
 	}{
 		{"tenant user sees shared", alice, scope.Target{TenantID: "a", Scope: scope.Tenant}},
-		{"user sees own personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "alice"}},
+		{"user sees own personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}},
 		{"system sees own shared", root, scope.Target{TenantID: "", Scope: scope.Tenant}},
 		{"system sees own shared by name", root, scope.Target{TenantID: scope.SystemTenant, Scope: scope.Tenant}},
-		{"system sees own personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "root"}},
+		{"system sees own personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "1"}},
 		{"service permission", withService(alice), scope.Target{TenantID: "a", Scope: scope.Service, Owner: "ci"}},
 	}
 	for _, tc := range allowed {
@@ -217,12 +217,12 @@ func TestAuthorize(t *testing.T) {
 	}{
 		{"other tenant shared", alice, scope.Target{TenantID: "b", Scope: scope.Tenant}, &scope.CrossTenantError{}},
 		{"tenant to system", alice, scope.Target{TenantID: "", Scope: scope.Tenant}, &scope.CrossTenantError{}},
-		{"other user personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "bob"}, &scope.CrossUserError{}},
-		{"same subject other tenant", alice, scope.Target{TenantID: "b", Scope: scope.User, Owner: "alice"}, &scope.CrossTenantError{}},
+		{"other user personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "8"}, &scope.CrossUserError{}},
+		{"same subject other tenant", alice, scope.Target{TenantID: "b", Scope: scope.User, Owner: "7"}, &scope.CrossTenantError{}},
 		{"system to tenant shared", root, scope.Target{TenantID: "a", Scope: scope.Tenant}, &scope.CrossTenantError{}},
 		{"system to tenant service", withService(root), scope.Target{TenantID: "a", Scope: scope.Service, Owner: "ci"}, &scope.CrossTenantError{}},
-		{"system to user personal", root, scope.Target{TenantID: "a", Scope: scope.User, Owner: "root"}, &scope.CrossTenantError{}},
-		{"system to other personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "admin2"}, &scope.CrossUserError{}},
+		{"system to user personal", root, scope.Target{TenantID: "a", Scope: scope.User, Owner: "1"}, &scope.CrossTenantError{}},
+		{"system to other personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "2"}, &scope.CrossUserError{}},
 		{"service without permission", alice, scope.Target{TenantID: "a", Scope: scope.Service, Owner: "alice"}, &scope.ServiceScopeError{}},
 		{"unauthenticated", scope.Principal{TenantID: "a", Subject: "alice"}, scope.Target{TenantID: "a", Scope: scope.Tenant}, &scope.UnauthenticatedError{}},
 	}
