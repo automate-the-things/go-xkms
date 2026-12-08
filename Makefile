@@ -4010,6 +4010,26 @@ docker-build-toolchain: stage-gomodauth
 			docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; \
 	fi
 
+.PHONY: docker-build-node-ci
+## docker-build-node-ci: Build the CI-only Node image (toolchain image + Node.js/npm), never pushed
+# The published toolchain image carries no Node.js or npm. make build's
+# build-xkey-local and coverage-extras' test-web need them, so CI builds this
+# image from the job's toolchain image in the job, removes it at teardown and
+# never pushes it. NODE_CI_BASE may be a registry reference or a bare image
+# ID: it is tagged locally first, so only the local tag reaches the build, and
+# the default builder (docker driver) sees local images without a pull.
+NODE_CI_BASE ?= $(TOOLCHAIN_IMAGE)
+NODE_CI_IMAGE ?= go-xkms-ci-node:local
+docker-build-node-ci:
+	$(REQUIRE_BUILDX)
+	docker tag "$(NODE_CI_BASE)" "$(NODE_CI_IMAGE)-base"
+	DOCKER_BUILDKIT=1 docker buildx build --builder default --load \
+		--build-arg GO_IMAGE=$(GO_IMAGE) \
+		--build-arg NODE_CI_BASE="$(NODE_CI_IMAGE)-base" \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-f $(DEVCONTAINER_DIR)/Dockerfile --target node-ci -t "$(NODE_CI_IMAGE)" .; \
+	rc=$$?; docker image rm "$(NODE_CI_IMAGE)-base" >/dev/null; exit $$rc
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the hardened integration image (compose service `integration`)
 # A content-addressed IT_IMAGE (`make -s it-image`) that is present is already
@@ -4143,7 +4163,9 @@ docker-build-all: docker-build-server docker-build-rest docker-build-grpc docker
 # posture: make docker-run CMD='make lint'. It gets a bridge network, as CI's
 # make build and make test do, because build-xkey-local and test-web run
 # `npm ci`; DOCKER_RUN_NETWORK=none runs CMD offline. A workstation target; CI
-# copies the checkout in instead (scripts/in-toolchain-image.sh).
+# copies the checkout in instead (scripts/in-toolchain-image.sh). The toolchain
+# image carries no Node, so a CMD that needs npm (make build's xkey frontend,
+# test-web) runs in the devcontainer or the Node CI image (docker-build-node-ci).
 CMD ?= make build
 DOCKER_RUN_NETWORK ?= bridge
 .PHONY: docker-run
