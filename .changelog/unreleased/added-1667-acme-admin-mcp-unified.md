@@ -1,0 +1,1 @@
+- **xkmsd serves the ACME admin plane as MCP tools on its unified mTLS listener.** The admin module registers one tool per `trustedca.admin.v1.AdminService` RPC (`params_json` in protojson form), served by the same admin service as gRPC and authorized by each RPC's `qrdb.v1.permission` option through qrdb's MCP authorization.
