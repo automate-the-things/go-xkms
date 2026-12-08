@@ -1302,6 +1302,88 @@ func TestCheckSharedPasswordOwnership_RoleResolutionFailure(t *testing.T) {
 	assert.Equal(t, sharedPasswordTenant, resErr.TenantID)
 }
 
+// TestCheckSharedPasswordOwnership_AdministerSharedGrantAllows proves a
+// non-owner holding passwords:administer_shared may change a shared entry,
+// and that the authorizer is asked for that permission for the caller in its
+// own tenant.
+func TestCheckSharedPasswordOwnership_AdministerSharedGrantAllows(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+	rbac := &recordingRBAC{grant: "passwords:administer_shared"}
+	svc.SetAuthorizer(auth.NewAuthorizer(rbac))
+
+	require.NoError(t, svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), alicesSharedPassword()))
+	assert.Equal(t, "passwords", rbac.resource)
+	assert.Equal(t, "administer_shared", rbac.action)
+	require.NotNil(t, rbac.identity)
+	assert.Equal(t, "bob", rbac.identity.Subject)
+	assert.Equal(t, sharedPasswordTenant, rbac.identity.TenantID)
+}
+
+// TestCheckSharedPasswordOwnership_WithoutAdministerSharedDenied proves
+// passwords:write does not imply the override, and the refusal keeps the
+// authorizer's error.
+func TestCheckSharedPasswordOwnership_WithoutAdministerSharedDenied(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:write"}))
+
+	err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), alicesSharedPassword())
+	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+	assert.ErrorIs(t, err, errGrantMissing)
+}
+
+// TestCheckSharedPasswordOwnership_NoAuthorizerDenied proves the override is
+// never granted by authorization being off: with no authorizer, or a disabled
+// one, a non-owner is refused.
+func TestCheckSharedPasswordOwnership_NoAuthorizerDenied(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+	err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), alicesSharedPassword())
+	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+
+	svc.SetAuthorizer(auth.NewAuthorizer(nil))
+	err = svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), alicesSharedPassword())
+	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+}
+
+// TestPasswordUpdate_SharedOverrideByPermission proves PasswordUpdate lets a
+// holder of passwords:administer_shared rename another user's shared entry
+// and refuses a caller without it.
+func TestPasswordUpdate_SharedOverrideByPermission(t *testing.T) {
+	svc, _ := setupServiceWithPasswordManager(t)
+	id := addAlicesSharedPassword(t, svc, "Alice Team Secret")
+
+	newName := "Hijacked"
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:write"}))
+	_, err := svc.PasswordUpdate(sharedPasswordCtx("bob"), &transport.PasswordUpdateRequest{ID: id, Name: &newName})
+	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+
+	newName = "Admin Updated"
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:administer_shared"}))
+	_, err = svc.PasswordUpdate(sharedPasswordCtx("bob"), &transport.PasswordUpdateRequest{ID: id, Name: &newName})
+	require.NoError(t, err)
+
+	// ID is deterministic from name+folder, so renaming changes the ID.
+	getResp, err := svc.PasswordGet(sharedPasswordCtx("alice"), &transport.PasswordGetRequest{ID: staticpw.GenerateID("Admin Updated", "")})
+	require.NoError(t, err)
+	assert.Equal(t, "Admin Updated", getResp.Name)
+}
+
+// TestPasswordDelete_SharedOverrideByPermission proves PasswordDelete lets a
+// holder of passwords:administer_shared delete another user's shared entry
+// and refuses a caller without it.
+func TestPasswordDelete_SharedOverrideByPermission(t *testing.T) {
+	svc, _ := setupServiceWithPasswordManager(t)
+	id := addAlicesSharedPassword(t, svc, "Alice Retired Secret")
+
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:delete"}))
+	err := svc.PasswordDelete(sharedPasswordCtx("bob"), &transport.PasswordDeleteRequest{ID: id})
+	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:administer_shared"}))
+	require.NoError(t, svc.PasswordDelete(sharedPasswordCtx("bob"), &transport.PasswordDeleteRequest{ID: id}))
+	_, err = svc.PasswordGet(sharedPasswordCtx("alice"), &transport.PasswordGetRequest{ID: id})
+	assert.Error(t, err)
+}
+
 // --- Shared password ownership enforcement in PasswordUpdate/PasswordDelete ---
 
 // addAlicesSharedPassword unlocks sharedPasswordTenant's store and has alice
