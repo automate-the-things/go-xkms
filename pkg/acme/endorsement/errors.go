@@ -37,4 +37,8 @@ var (
 	// extension cannot be built or parsed: bad ASN.1, trailing data, or an
 	// empty principal or tenant.
 	ErrMalformedEndorserExtension = errors.New("endorsement: malformed endorser extension")
+
+	// ErrNoApproval is returned by an approvals source that holds no
+	// approval for the requested tenant and EK.
+	ErrNoApproval = errors.New("endorsement: no approval for the EK")
 )

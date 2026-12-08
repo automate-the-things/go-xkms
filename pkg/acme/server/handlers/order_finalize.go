@@ -16,7 +16,9 @@ package handlers
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -32,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/issuance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -348,6 +351,32 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 	return account.TenantID
 }
 
+// endorse01Endorser looks up the admin approval of the endorse-01 EK (the
+// base64url PKIX DER of the order's identifier) for the account's tenant and
+// returns its endorser extension for the EK certificate. It returns nil when
+// no approval is held.
+func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier string) (*pkix.Extension, *entities.Error) {
+	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
+	if err != nil {
+		return nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
+	}
+	tenant := issuanceTenant(account)
+	approval, err := s.endorsementApprovals.ApprovalFor(ctx, tenant, sha256.Sum256(ekDER))
+	if errors.Is(err, endorsement.ErrNoApproval) {
+		return nil, nil
+	}
+	if err != nil {
+		s.logger.Error("Failed to look up endorse-01 approval", "error", fmt.Errorf("endorse-01 approval lookup: %w", err))
+		return nil, common.ServerInternal("Failed to look up the EK approval")
+	}
+	ext, err := approval.Extension()
+	if err != nil {
+		s.logger.Error("Failed to build endorser extension", "error", fmt.Errorf("endorse-01 endorser extension: %w", err))
+		return nil, common.ServerInternal("Failed to record the approving admin")
+	}
+	return &ext, nil
+}
+
 // resolveTenantComplianceConfig retrieves the effective compliance configuration
 // for certificate issuance based on tenant settings and global configuration.
 //
@@ -612,6 +641,15 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	var endorse01Endorser *pkix.Extension
+	if isEndorse01 && s.endorsementApprovals != nil {
+		var problem *entities.Error
+		endorse01Endorser, problem = s.endorse01Endorser(ctx, account, order.Identifiers[0].Value)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+	}
 
 	// A permanent-identifier order that is not endorse-01 is a
 	// device-attest-01 order: enroll-01 never reaches this point (its CSR is
@@ -810,6 +848,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 		// Validated with the CSR, before the order moved to processing.
 		ekRequest.TPMManufacturer = endorse01Manufacturer
+		// The approving admin, looked up before the order moved to processing.
+		if endorse01Endorser != nil {
+			ekRequest.ExtraExtensions = append(ekRequest.ExtraExtensions, *endorse01Endorser)
+		}
 
 		// Copy organization info from CSR if available. The organizational
 		// unit is the account's tenant, never the CSR's.
