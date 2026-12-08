@@ -83,7 +83,7 @@ func methodPermission(method protoreflect.MethodDescriptor) (qrdbsdk.Permission,
 //
 //  1. An identity already on the context, published by an upstream
 //     authenticating interceptor (UnaryMTLSIdentityInterceptor for TLS/TCP).
-//  2. Unix peer credentials (SO_PEERCRED), mapped to canonical qrdb role names
+//  2. Unix peer credentials (SO_PEERCRED), mapped to go-qrdb system role IDs
 //     by roleMapping. The kernel supplies these and the peer cannot forge them.
 //
 // A call with neither is Unauthenticated. This replaces the previous behavior
@@ -131,7 +131,7 @@ func UnaryAuthorizationInterceptor(roleMapping *RoleMapping, gate *admin.Permiss
 
 // withResolvedIdentity returns a context carrying the caller's canonical
 // identity. An identity published upstream (mTLS) wins; otherwise Unix peer
-// credentials are mapped to qrdb role names. When neither is available the
+// credentials are mapped to go-qrdb system role IDs. When neither is available the
 // context is returned unchanged and the gate denies for want of an identity.
 func withResolvedIdentity(ctx context.Context, roleMapping *RoleMapping) context.Context {
 	if auth.GetIdentity(ctx) != nil {
