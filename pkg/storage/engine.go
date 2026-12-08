@@ -172,6 +172,55 @@ func (b *engineBackend) PutIfAllAbsent(_ context.Context, key string, value []by
 	return true, nil
 }
 
+// PutAllIfAllUnchanged implements GuardedBatcher. Guards are evaluated and
+// the writes committed as one engine batch under the backend's write lock, so
+// no other write through this backend lands between the check and the commit.
+func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+
+	for _, g := range guards {
+		exists, err := b.eng.Exists([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if g.Value == nil {
+			if exists {
+				return false, nil
+			}
+			continue
+		}
+		if !exists {
+			return false, nil
+		}
+		current, err := b.eng.Get([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+
+	batch := b.eng.Batch()
+	for _, w := range writes {
+		var err error
+		if w.Delete {
+			err = batch.Delete([]byte(w.Key))
+		} else {
+			err = batch.Set([]byte(w.Key), w.Value)
+		}
+		if err != nil {
+			_ = batch.Rollback()
+			return false, mapErr("put-all-if-all-unchanged", w.Key, err)
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		return false, mapErr("put-all-if-all-unchanged", "", err)
+	}
+	return true, nil
+}
+
 // CompareAndSwap atomically stores newValue at key only if the key exists and
 // its current value equals expected exactly, returning the current value when
 // it does not swap.
