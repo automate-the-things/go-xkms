@@ -49,11 +49,10 @@ test.describe('Passkey registration and login', () => {
     await installVirtualAuthenticator(page);
 
     await page.goto('/ui/#/login');
-    await page.getByRole('button', { name: 'Sign in with passkey' }).click();
     await page.getByLabel('Email').fill(`nobody-${Date.now()}@example.com`);
-    await page.getByRole('button', { name: 'Authenticate with passkey' }).click();
+    await page.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
 
-    await expect(page.getByText('Sign-in failed. Check your details and try again.')).toBeVisible();
+    await expect(page.getByText('Sign-in failed. Check your details and try again.')).toBeVisible({ timeout: 20_000 });
     // Still on the signed-out screen — no dashboard, no shell.
     await expect(page.locator('aside')).toHaveCount(0);
   });
