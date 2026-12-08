@@ -71,6 +71,13 @@ var (
 // When optional subsystem setters are called (SetBarrier, SetWebAuthn, etc.),
 // XKMSService implements the full transport.XKMSServicer interface, enabling
 // direct in-process access via the SDK's embedded transport.
+// DEKStatusSource reports the versions of the caller's data-encryption key
+// keyring, kept per tenant by go-qrdb. A go-qrdb transport.DEKClient is one.
+// It never returns key material.
+type DEKStatusSource interface {
+	TenantDEKStatus(ctx context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error)
+}
+
 type XKMSService struct {
 	backends       map[string]Backend // full-service backend name -> Backend
 	keyProviders   map[string]Backend // partial key provider name -> Backend
@@ -117,6 +124,7 @@ type XKMSService struct {
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
+	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	webauthnService *webauthn.Service
 
 	// tokenIssuer mints and revokes the browser/desktop session token
@@ -307,6 +315,10 @@ func (s *XKMSService) SetTokenIssuer(issuer *token.Issuer) { s.tokenIssuer = iss
 
 // SetPlatformStore sets the sealed platform credential store subsystem.
 func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.store(p) }
+
+// SetDEKStatusSource wires the tenant DEK keyring status source SafetyReport
+// counts; nil wires none.
+func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
 
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.

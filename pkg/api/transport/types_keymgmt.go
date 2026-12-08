@@ -301,8 +301,9 @@ type SafetyReportRequest struct {
 }
 
 // SafetyReportResponse is the usage of every key with usage limits.
-// TotalDEKs and the DEK counts are zero: data encryption keys are go-qrdb's
-// (DEKClient), which reports their usage itself.
+// TotalDEKs counts the caller's live data-encryption key versions when the
+// server has a DEK status source, else zero; the DEK warning and critical
+// counts are zero.
 type SafetyReportResponse struct {
 	AllItems       []SafetyWarning `json:"all_items"`
 	TotalKeys      int32           `json:"total_keys"`
