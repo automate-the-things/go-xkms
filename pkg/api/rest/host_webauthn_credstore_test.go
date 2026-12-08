@@ -220,6 +220,44 @@ func TestBuildWebAuthnService_CredentialStoreDecoratorSeesInviteEnrollment(t *te
 	assert.Equal(t, authenticator.CredentialID, persisted.ID)
 }
 
+// pivFenceStore is the undecorated store's PIV fence claim.
+type pivFenceStore interface {
+	ClaimPIVFirstCredential(ctx context.Context, userID []byte) (webauthn.FirstCredentialClaim, error)
+}
+
+// A decorator that embeds CredentialStore hides the store's PIV fence
+// claim; the service still adopts a committed PIV fence through the
+// undecorated store, so a crashed PIV activation stays resumable.
+func TestBuildWebAuthnService_DecoratedStoreAdoptsPIVFence(t *testing.T) {
+	ctx := context.Background()
+	client, _ := newFakeQRDBClient(t)
+	factory := testutil.NewMemoryDAOFactory()
+
+	var inner webauthn.CredentialStore
+	svc, err := BuildWebAuthnService(WebAuthnServiceParams{
+		Config:     qrdbWebAuthnConfig(),
+		QRDBClient: client,
+		DAOFactory: factory,
+		CredentialStoreDecorator: func(in webauthn.CredentialStore) webauthn.CredentialStore {
+			inner = in
+			return &recordingCredentialStore{CredentialStore: in}
+		},
+	})
+	require.NoError(t, err)
+	piv, ok := inner.(pivFenceStore)
+	require.True(t, ok, "the qrdb-backed store claims PIV fences")
+
+	handle := webauthn.HandleFromUserID(4242)
+	crashed, err := piv.ClaimPIVFirstCredential(ctx, handle)
+	require.NoError(t, err)
+	require.NoError(t, crashed.Commit(ctx, nil))
+	// crash: the activation the fence guards never commits.
+
+	adopted, err := svc.ClaimInviteFirstCredential(ctx, handle)
+	require.NoError(t, err, "the decorated service must adopt the committed PIV fence")
+	require.NoError(t, adopted.Commit(ctx, nil))
+}
+
 // TestBuildWebAuthnService_NoDecoratorPersistsToQRDBStore pins the default:
 // an unset seam leaves the qrdb-backed store BuildWebAuthnService derives in
 // place, and a registration lands there exactly as before.
