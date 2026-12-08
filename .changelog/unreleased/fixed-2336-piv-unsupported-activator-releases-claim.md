@@ -1,0 +1,1 @@
+- **A PIV invite activation refused before any write no longer blocks passkey enrolment.** When the user service cannot activate with a certificate binding, the activation releases the account's first-credential claim and answers a user-operation error, so the invitation can still be finished with a passkey.
