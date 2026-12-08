@@ -41,4 +41,8 @@ var (
 	// ErrNoApproval is returned by an approvals source that holds no
 	// approval for the requested tenant and EK.
 	ErrNoApproval = errors.New("endorsement: no approval for the EK")
+
+	// ErrApprovalExists is returned by ApprovalStore.Put when the tenant
+	// already holds an approval for the EK.
+	ErrApprovalExists = errors.New("endorsement: approval for the EK already exists")
 )
