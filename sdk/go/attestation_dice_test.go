@@ -148,6 +148,29 @@ func TestDICERootTypeIsReachableFromTheSDK(t *testing.T) {
 	})
 }
 
+func TestDICEClaimsSetV2IsReachableFromTheSDK(t *testing.T) {
+	t.Run("the claim keys and names are the canonical ones", func(t *testing.T) {
+		assert.EqualValues(t, dice.ClaimEatProfile, int64(xkms.DICEClaimEatProfile))
+		assert.EqualValues(t, dice.ClaimSubmods, int64(xkms.DICEClaimSubmods))
+		assert.Equal(t, dice.ProfileAliasClaimsSetV2, xkms.DICEProfileAliasClaimsSetV2)
+		assert.Equal(t, dice.SubmodSecurityEvent, xkms.DICESubmodSecurityEvent)
+	})
+
+	t.Run("the errors are the dice errors", func(t *testing.T) {
+		assert.ErrorIs(t, xkms.ErrDICEClaimsSetV2Unanchored, dice.ErrClaimsSetV2Unanchored)
+		assert.ErrorIs(t, xkms.ErrDICEMalformedEatProfile, dice.ErrMalformedEatProfile)
+		assert.ErrorIs(t, xkms.ErrDICEUnknownEatProfile, dice.ErrUnknownEatProfile)
+		assert.ErrorIs(t, xkms.ErrDICEMalformedSubmods, dice.ErrMalformedSubmods)
+		assert.ErrorIs(t, xkms.ErrDICEUnknownSubmodule, dice.ErrUnknownSubmodule)
+		assert.ErrorIs(t, xkms.ErrDICESubmoduleInvalid, dice.ErrSubmoduleInvalid)
+	})
+
+	t.Run("the evidence carries the version-2 claims", func(t *testing.T) {
+		evidence := &xkms.DICEEvidence{ClaimsV2: &xkms.DICEClaimsSetV2{Profile: xkms.DICEProfileAliasClaimsSetV2}}
+		assert.Equal(t, dice.ProfileAliasClaimsSetV2, evidence.ClaimsV2.Profile)
+	})
+}
+
 // And the property a consumer actually relies on: an error out of the SDK's own
 // entry point is classifiable through the SDK's own sentinel.
 func TestDICEVerifyFailureIsClassifiableThroughTheSDK(t *testing.T) {
