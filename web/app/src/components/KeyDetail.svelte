@@ -166,7 +166,10 @@
   }
 </script>
 
-<div class="drawer drawer-end drawer-open">
+<div class="drawer drawer-end">
+  <!-- daisyUI shows .drawer-side only after a checked .drawer-toggle; this
+       component is mounted only while the drawer is open. -->
+  <input type="checkbox" class="drawer-toggle" checked aria-hidden="true" tabindex="-1" />
   <div class="drawer-side">
     <button class="drawer-overlay" aria-label="Close" onclick={onClose}></button>
     <div
