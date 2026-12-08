@@ -353,21 +353,26 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 
 // endorse01Endorser looks up the admin approval of the endorse-01 EK (the
 // base64url PKIX DER of the order's identifier) for the account's tenant and
-// returns its endorser extension for the EK certificate. It returns nil when
-// no approval is held.
+// returns its endorser extension for the EK certificate. An EK the tenant
+// has not approved is refused: the approval is the admin's endorsement of
+// the device.
 func (s *RestService) endorse01Endorser(ctx context.Context, account *entities.ACMEAccount, identifier string) (*pkix.Extension, *entities.Error) {
 	ekDER, err := base64.RawURLEncoding.DecodeString(identifier)
 	if err != nil {
 		return nil, common.BadCSR("endorse-01 identifier is not a base64url EK")
 	}
 	tenant := issuanceTenant(account)
-	approval, err := s.endorsementApprovals.ApprovalFor(ctx, tenant, sha256.Sum256(ekDER))
+	ekSHA256 := sha256.Sum256(ekDER)
+	approval, err := s.endorsementApprovals.ApprovalFor(ctx, tenant, ekSHA256)
 	if errors.Is(err, endorsement.ErrNoApproval) {
-		return nil, nil
+		return nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
 	}
 	if err != nil {
 		s.logger.Error("Failed to look up endorse-01 approval", "error", fmt.Errorf("endorse-01 approval lookup: %w", err))
 		return nil, common.ServerInternal("Failed to look up the EK approval")
+	}
+	if approval == nil || approval.Tenant != tenant || approval.EKSHA256 != ekSHA256 {
+		return nil, common.Unauthorized("No admin of the account's tenant has approved this EK")
 	}
 	ext, err := approval.Extension()
 	if err != nil {
