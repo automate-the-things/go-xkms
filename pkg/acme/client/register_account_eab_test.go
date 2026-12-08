@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -163,6 +164,80 @@ func TestClient_RegisterAccount_ExternalAccountBinding(t *testing.T) {
 	t.Run("key ID without key", func(t *testing.T) {
 		if _, err := eabTestClient(t, server, kid, nil); err == nil {
 			t.Fatal("NewClient accepted an EAB key ID without an HMAC key")
+		}
+	})
+}
+
+// TestClient_EABKeyWipedWhenBindingEnds: the client holds its own copy of
+// the external account binding HMAC key and zeroes it once the account
+// binding is done (registration succeeded) or at Close, whichever comes
+// first; the caller's slice is never touched.
+func TestClient_EABKeyWipedWhenBindingEnds(t *testing.T) {
+	kid := "kid-endorse"
+	hmacKey := []byte("0123456789abcdef0123456789abcdef")
+	server := eabRequiredServer(t, kid, hmacKey)
+	zeroed := func(b []byte) bool { return len(b) > 0 && bytes.Equal(b, make([]byte, len(b))) }
+
+	t.Run("caller slice is not the client copy", func(t *testing.T) {
+		callerKey := bytes.Clone(hmacKey)
+		client, err := eabTestClient(t, server, kid, callerKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := client.eab.Key
+		if &held[0] == &callerKey[0] {
+			t.Fatal("NewClient kept the caller's slice instead of a copy")
+		}
+		if _, err := client.RegisterAccount(); err != nil {
+			t.Fatalf("registration with EAB failed: %v", err)
+		}
+		if !bytes.Equal(callerKey, hmacKey) {
+			t.Fatal("registration changed the caller's key bytes")
+		}
+	})
+	t.Run("wiped when registration succeeds", func(t *testing.T) {
+		client, err := eabTestClient(t, server, kid, bytes.Clone(hmacKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := client.eab.Key
+		if _, err := client.RegisterAccount(); err != nil {
+			t.Fatalf("registration with EAB failed: %v", err)
+		}
+		if !zeroed(held) {
+			t.Fatal("the EAB key is not zeroed after a successful registration")
+		}
+		if client.eab != nil {
+			t.Fatal("the client still holds the external account binding after registration")
+		}
+	})
+	t.Run("wiped at Close after a failed registration", func(t *testing.T) {
+		client, err := eabTestClient(t, server, kid, []byte("another-key-another-key-another!!"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := client.eab.Key
+		if _, err := client.RegisterAccount(); err == nil {
+			t.Fatal("registration with a wrong EAB key succeeded")
+		}
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !zeroed(held) {
+			t.Fatal("the EAB key is not zeroed at Close after a failed registration")
+		}
+	})
+	t.Run("wiped at Close without registration", func(t *testing.T) {
+		client, err := eabTestClient(t, server, kid, bytes.Clone(hmacKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := client.eab.Key
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !zeroed(held) {
+			t.Fatal("the EAB key is not zeroed at Close")
 		}
 	})
 }
