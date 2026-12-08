@@ -210,11 +210,11 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 	// No roots: the signature check above is the anchor. It is not a trusted
 	// root, so the root type reads unreported (CA m452); only the endorsed
 	// DeviceID path below reports one.
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, keyAuthorization, record.ApplicationReference)
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceIDKey), RootType: rootType}, nil
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceIDKey), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyEndorsedDevice is the endorsement path: the provisioned DeviceID
@@ -236,14 +236,14 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 	if endorsed != ueid {
 		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid})
 	}
-	rootType, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, keyAuthorization, record.ApplicationReference)
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		if errors.Is(err, dice.ErrChainVerificationFailed) {
 			return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err})
 		}
 		return nil, err
 	}
-	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType}, nil
+	return &VerifiedAttestation{Leaf: leaf, AttestedSPKI: bytes.Clone(deviceID.RawSubjectPublicKeyInfo), RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // verifyDICEClaims runs dice.Verify over chain with the configured DICE policy
@@ -256,7 +256,7 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 // base64url characters -- so the raw form cannot be carried by a conforming
 // UCCS claims set at all. Hashing is what Apple's device-attest-01 profile
 // does, for the same reason.
-func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, keyAuthorization string, applicationReference []byte) (dice.RootType, error) {
+func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
 		ApplicationReference: applicationReference,
@@ -270,9 +270,9 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 		PermittedFlags:          v.dice.PermittedFlags,
 	})
 	if err != nil {
-		return dice.RootTypeUnreported, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
+		return dice.RootTypeUnreported, nil, &errs.Joined{Lead: ErrCertificateChainInvalid, Detail: "the dice evidence does not satisfy the configured DICE policy", Cause: err}
 	}
-	return evidence.RootType, nil
+	return evidence.RootType, evidence.ClaimsV2, nil
 }
 
 // deviceIDSPKI is the DER SubjectPublicKeyInfo the record vouches for: the
