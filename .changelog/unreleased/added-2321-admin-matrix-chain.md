@@ -1,0 +1,1 @@
+- **CLI protocol matrix: admin chain.** The matrix runs `xkmsctl admin create`, `get`, `disable`, `enable` and `delete` on unix, REST, gRPC, QUIC and MCP with a per-transport username and a client certificate generated at test time; embedded skips because it installs no admin store.
