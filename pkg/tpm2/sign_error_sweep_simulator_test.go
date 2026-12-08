@@ -20,7 +20,7 @@ import (
 // path (TPM2_Hash for the ticket, then TPM2_Sign) proving no TPM failure
 // yields a signature.
 func TestSign_IAK_EveryCommandFailurePropagates(t *testing.T) {
-	sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
+	sweepEachCommandFailureOnOneFixture(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
 		h := newSignHarness(t)
 
 		return h.TPM.transport, func(tr transport.TPM) error {
@@ -37,7 +37,7 @@ func TestSign_IAK_EveryCommandFailurePropagates(t *testing.T) {
 // TestSign_IDevID_EveryCommandFailurePropagates sweeps the persistent
 // IDevID signing path proving no TPM failure yields a signature.
 func TestSign_IDevID_EveryCommandFailurePropagates(t *testing.T) {
-	sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
+	sweepEachCommandFailureOnOneFixture(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
 		h := newSignHarness(t)
 		digest := sha256.Sum256([]byte("payload"))
 
@@ -85,7 +85,7 @@ func TestSign_ChildKey_EveryCommandFailurePropagates(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
+			sweepEachCommandFailureOnOneFixture(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
 				tpm, srkAttrs, backend := deleteKeyRegressionFixture(t)
 				tpmImpl := tpm.(*TPM2)
 				attrs := tt.attrs(srkAttrs)
