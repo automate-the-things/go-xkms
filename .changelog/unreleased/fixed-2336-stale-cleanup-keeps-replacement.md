@@ -1,0 +1,1 @@
+- **A stale passkey cleanup no longer deletes a replacement passkey.** Removing an account's credentials deletes only the exact records it listed, so a re-enrolment that lands between the list and the deletes keeps its passkey and its first-credential claim.

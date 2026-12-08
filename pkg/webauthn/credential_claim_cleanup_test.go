@@ -26,6 +26,14 @@ func (p *pausingCredentialDAO) Delete(ctx context.Context, e *credentialEntity) 
 	return err
 }
 
+func (p *pausingCredentialDAO) DeleteIfMatch(ctx context.Context, e *credentialEntity) (bool, error) {
+	deleted, err := p.GenericDAO.DeleteIfMatch(ctx, e)
+	if err == nil {
+		p.once.Do(p.afterDelete)
+	}
+	return deleted, err
+}
+
 // Two cleanups read the same committed claim. One deletes it (with the
 // account's last credential), an invite retry claims, saves and commits a
 // replacement, and only then does the stale cleanup act on what it read. The
