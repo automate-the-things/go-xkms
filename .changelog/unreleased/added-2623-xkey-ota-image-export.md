@@ -1,0 +1,1 @@
+- **xkey OTA image public-key export (#2623)** — `xkey key ota-image export <board-id>` prints a board's OTA image public key (raw X||Y and COSE_Key, the current version) through the xkms SDK on every transport, under `keys:get`; `--json` prints the response as JSON.
