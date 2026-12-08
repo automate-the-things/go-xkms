@@ -1,0 +1,2 @@
+# Gitleaks findings that are public test vectors, not secrets.
+# Format: <file>:<rule>:<line> (commit-free, so bot copies of a commit match too).
