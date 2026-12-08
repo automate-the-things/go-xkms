@@ -1,0 +1,1 @@
+Under go-qrdb v0.58.7 a node configured for the manual credential strategy starts again: it no longer hands go-qrdb a typed-nil barrier ("credentials: nil barrier"). The barrier credential strategy stores credentials again: the engine storage backends now offer the guarded batch go-qrdb's barrier credential store writes through (#2606).
