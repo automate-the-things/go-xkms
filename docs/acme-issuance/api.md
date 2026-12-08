@@ -288,10 +288,11 @@ allowed (`server.go:96-106`, `pkg/acme/admin/authz.go:47-57`).
   `PermissionDenied` (`ErrOperationUnmapped`, `:95-130`).
 - **gRPC over the Unix socket** has no TLS. The caller is identified by
   `SO_PEERCRED`, and on platforms without it the socket refuses to start
-  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into qrdb
-  roles (`role_mapper.go:47-65`). `DefaultRoleMapping` grants `admin` to UID 0
-  and GID 0, and `operator` to GIDs 10 and 80 (`:73-79`). A peer that matches
-  no rule gets no role and is denied (`:42-46`).
+  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into
+  go-qrdb system role IDs (`qrdbsdk.SystemRoleID`, `role_mapper.go:36-54`,
+  `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
+  `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
+  no role and is denied (`:31-35`).
 - **MCP** has 27 methods, such as `admin.getStatus` and
   `admin.listCertificates` (`server.go:219`). Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
