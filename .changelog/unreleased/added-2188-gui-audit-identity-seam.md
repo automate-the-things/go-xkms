@@ -1,0 +1,1 @@
+- **xkey GUI audit identity seam (#2188)** — the xkey GUI binds the audit-read identity through one App seam, `BindAuditIdentity`, which survives startup, and its audit and admin services no longer race on context or authorizer updates.
