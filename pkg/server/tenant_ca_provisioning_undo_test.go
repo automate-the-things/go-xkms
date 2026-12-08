@@ -4,15 +4,11 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
-	"log/slog"
 	"sync/atomic"
 	"testing"
 
-	tenantpkg "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/seal"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
@@ -41,29 +37,25 @@ func (k *cancellingTenantCAKeys) ReviveTenant(context.Context, string) error { r
 
 // newRealTenantService builds go-qrdb's own tenant service over an
 // initialized in-memory system barrier.
-func newRealTenantService(t *testing.T) seal.TenantService {
+func newRealTenantService(t *testing.T) qrdbsdk.ServiceTenantServicer {
 	t.Helper()
-	logger := slog.New(slog.DiscardHandler)
-	barrier, err := seal.NewBarrier(logger, storage.NewMemory(), seal.BarrierConfig{
-		RootKeyPath:     "core/seal",
-		PreferenceOrder: []seal.StrategyID{seal.StrategyPassphrase},
-	}, seal.NewSoftwareStrategy())
+	// The production path: the embedded node builds the tenant service (and
+	// its undo gate and cleanup roster) and the server adopts it.
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+
+	s, err := New(cfg)
 	require.NoError(t, err)
-	creds := seal.MustCredentials(t.Context(), []byte("test-password"))
-	defer creds.Secret.Destroy()
-	require.NoError(t, barrier.Initialize(context.Background(), creds))
-	registry, err := seal.NewBarrierRegistry(barrier)
-	require.NoError(t, err)
-	// Tenant undo active, with this node the whole serving roster, as on a
-	// node whose cluster has the feature on.
-	const nodeID = "node-1"
-	svc, err := seal.NewHardwareTenantService(barrier, registry, logger, nil,
-		tenantpkg.WithNodeID(nodeID),
-		tenantpkg.WithTenantUndoGate(func() error { return nil }),
-		tenantpkg.WithUndoCleanupRoster(func(context.Context) ([]string, error) { return []string{nodeID}, nil }),
-	)
-	require.NoError(t, err)
-	return svc
+	t.Cleanup(func() { _ = s.Shutdown() })
+
+	require.NotNil(t, s.qrdbNode, "the server must run an embedded node")
+	services := s.qrdbNode.Services()
+	require.NotNil(t, services, "the embedded node must expose its services")
+	require.NotNil(t, services.Tenant, "the embedded node must expose its tenant service")
+	return services.Tenant
 }
 
 // A create whose login CA provisioning fails after the request context is
@@ -83,14 +75,21 @@ func TestProvisioningTenantService_CancelledCreateRollsBackForRetry(t *testing.T
 	_, err = p.GetTenant(context.Background(), "tenant-a")
 	require.Error(t, err, "the failed create must leave no tenant behind")
 
-	// The ID is undone, not retired: a retry is told to come back once the
-	// serving nodes have acknowledged the cleanup (this in-memory node has no
-	// volume pool, so its acknowledgement never lands here), never that the ID
-	// can no longer be used.
-	_, err = p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
+	// The ID is undone, not retired: a retry either is told to come back once
+	// the serving nodes have acknowledged the cleanup, or, once the embedded
+	// node has acknowledged it, re-creates the tenant under the same ID. It is
+	// never told that the ID can no longer be used.
+	retry, err := p.CreateTenant(context.Background(), "tenant-a", "Tenant A", "")
 	var pending *qrdbsdk.TenantUndoPendingError
-	require.ErrorAs(t, err, &pending, "a retry with the same tenant ID must stay possible, got: %v", err)
-	require.Equal(t, "tenant-a", pending.TenantID)
+	if errors.As(err, &pending) {
+		require.Equal(t, "tenant-a", pending.TenantID)
+		return
+	}
+	require.NoError(t, err, "a retry with the same tenant ID must stay possible")
+	require.NotNil(t, retry)
+	require.Equal(t, "tenant-a", retry.ID, "the retry must re-create the same tenant ID")
+	_, err = p.GetTenant(context.Background(), "tenant-a")
+	require.NoError(t, err, "the re-created tenant must be readable")
 }
 
 // failingEnsureTenantCAKeys runs the real factory's EnsureTenant and then
