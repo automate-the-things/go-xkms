@@ -17,11 +17,7 @@
 // authenticator and lands signed in; the spent link then reads as unusable.
 import { test, expect } from '@playwright/test';
 import { installVirtualAuthenticator } from './support/virtualAuthenticator.ts';
-import { uniqueOperator } from './support/operator.ts';
-import path from 'node:path';
-
-// run-server.sh's default runtime directory (config.yaml datastore.path).
-const ADMIN_DIR = path.resolve(__dirname, '..', '.runtime', 'storage');
+import { adminContext, uniqueOperator } from './support/operator.ts';
 
 interface CreatedUser {
   invite?: { token: string; url: string; expires_at: string };
@@ -34,15 +30,7 @@ test.describe('Invite link redemption', () => {
     // run-server.sh's `xkmsd init --admin-factor mtls` wrote beside the
     // daemon's storage (pkg/server/firstboot.go adminCertFilename).
     const baseURL = test.info().project.use.baseURL!;
-    const opContext = await browser.newContext({
-      clientCertificates: [
-        {
-          origin: new URL(baseURL).origin,
-          certPath: path.join(ADMIN_DIR, 'admin-cert.pem'),
-          keyPath: path.join(ADMIN_DIR, 'admin-key.pem'),
-        },
-      ],
-    });
+    const opContext = await adminContext(browser, baseURL);
 
     const invitee = uniqueOperator('invitee');
     const created = await opContext.request.post('/api/v1/users/', {
