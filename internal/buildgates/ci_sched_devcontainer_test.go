@@ -130,46 +130,24 @@ func TestCIImageSplitRouting(t *testing.T) {
 	}
 }
 
-// integrationRunsOn is the runs-on of the integration job and of
-// integration-images (Tenant order 2026-11-27 17:18Z): the preflight
-// runner_integration output, which is bigdisk-docker on a push to main or a
-// same-repository pull request whatever the balance picks; 'bigdisk' off
-// github.com. #2690: a merge_group run takes ubuntu-latest instead, after its
-// Free up disk space step, since the bigdisk-docker path held approved PRs
-// in the queue 70 to 120 min.
-const integrationRunsOn = `${{ github.server_url == 'https://github.com' && (github.event_name == 'merge_group' && 'ubuntu-latest' || fromJSON(needs.preflight.outputs.runner_integration)) || 'bigdisk' }}`
+// integrationRunsOn is the integration job's runs-on (Tenant order
+// 2026-11-27 17:18Z): the preflight runner_integration output, which is
+// bigdisk-docker on a push to main or a same-repository pull request
+// whatever the balance picks, so the integration image build never lands on
+// a hosted runner's small disk; 'bigdisk' off github.com.
+const integrationRunsOn = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}`
 
 func TestCIIntegrationKeepsBigdiskDocker(t *testing.T) {
 	wf := readDigestWorkflow(t)
-	for _, name := range []string{"integration-images", "integration"} {
-		j, ok := wf.Jobs[name]
-		if !ok {
-			t.Fatalf("ci.yml has no %s job", name)
-		}
-		if j.RunsOn != integrationRunsOn {
-			t.Errorf("%s runs-on = %q, want %q", name, j.RunsOn, integrationRunsOn)
-		}
-		if !slices.Contains(j.Needs, preflightJob) {
-			t.Errorf("%s reads needs.preflight.outputs.runner_integration but does not need %s", name, preflightJob)
-		}
-		// #2690: the hosted disk is freed before the build, on a hosted
-		// runner only, and never by a prune (host-global on a shared daemon).
-		freed := false
-		for _, s := range j.Steps {
-			if !strings.Contains(s.Run, "rm -rf /usr/share/dotnet") {
-				continue
-			}
-			freed = true
-			if s.If != "${{ runner.environment == 'github-hosted' }}" {
-				t.Errorf("%s frees disk with if: %q; want the hosted runner only", name, s.If)
-			}
-			if strings.Contains(s.Run, "prune") {
-				t.Errorf("%s frees disk with a prune: %q", name, s.Run)
-			}
-		}
-		if !freed {
-			t.Errorf("%s has no Free up disk space step for its merge_group run on a hosted runner", name)
-		}
+	j, ok := wf.Jobs["integration"]
+	if !ok {
+		t.Fatal("ci.yml has no integration job")
+	}
+	if j.RunsOn != integrationRunsOn {
+		t.Errorf("integration runs-on = %q, want %q", j.RunsOn, integrationRunsOn)
+	}
+	if !slices.Contains(j.Needs, preflightJob) {
+		t.Errorf("integration reads needs.preflight.outputs.runner_integration but does not need %s", preflightJob)
 	}
 }
 
