@@ -34,10 +34,6 @@ export function SetTPMSource(arg1) {
   return window['go']['services']['ACMEService']['SetTPMSource'](arg1);
 }
 
-export function Shutdown(arg1) {
-  return window['go']['services']['ACMEService']['Shutdown'](arg1);
-}
-
 export function UpdateAccount(arg1, arg2) {
   return window['go']['services']['ACMEService']['UpdateAccount'](arg1, arg2);
 }

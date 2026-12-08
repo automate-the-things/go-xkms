@@ -3659,7 +3659,7 @@ func (a *App) shutdown(ctx context.Context) {
 		// TPM closes; an enrollment holds the TPM until it returns.
 		shutdownStep(a.log, "acme-operations", acmeShutdownTimeout+time.Second, func() error {
 			if a.acmeService != nil {
-				return a.acmeService.Shutdown(acmeShutdownTimeout)
+				return services.ShutdownACMEService(a.acmeService, acmeShutdownTimeout)
 			}
 			return nil
 		})

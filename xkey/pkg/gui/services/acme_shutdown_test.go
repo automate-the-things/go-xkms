@@ -68,7 +68,7 @@ func TestACMEService_ShutdownDrainsEnrollment(t *testing.T) {
 		t.Fatal("enrollment never took the TPM")
 	}
 
-	require.NoError(t, fx.svc.Shutdown(5*time.Second))
+	require.NoError(t, ShutdownACMEService(fx.svc, 5*time.Second))
 	record("tpm closed")
 
 	select {
@@ -91,7 +91,7 @@ func TestACMEService_ShutdownRefusesNewOperations(t *testing.T) {
 		taken++
 		return stubACMETPM{}, func() {}, nil
 	})
-	require.NoError(t, fx.svc.Shutdown(time.Second))
+	require.NoError(t, ShutdownACMEService(fx.svc, time.Second))
 
 	_, err := fx.svc.EnrollDevice(fx.conn, shutdownTestEnrollRequest())
 	require.ErrorIs(t, err, ErrACMEShutDown)
@@ -120,7 +120,7 @@ func TestACMEService_ShutdownTimeoutIsCapped(t *testing.T) {
 	<-acquired
 
 	start := time.Now()
-	err := fx.svc.Shutdown(100 * time.Millisecond)
+	err := ShutdownACMEService(fx.svc, 100*time.Millisecond)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Less(t, time.Since(start), 5*time.Second)
 

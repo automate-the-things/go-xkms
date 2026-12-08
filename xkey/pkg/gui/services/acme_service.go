@@ -100,7 +100,7 @@ type ACMEService struct {
 	tpmSource func() (sdkacme.ACMETPMModule, func(), error)
 
 	// opMu guards opCtx, opCancel and shut. Every operation runs under
-	// opCtx, which Shutdown cancels, and is counted in ops until it returns.
+	// opCtx, which ShutdownACMEService cancels, and is counted in ops until it returns.
 	opMu     sync.Mutex
 	opCtx    context.Context
 	opCancel context.CancelFunc
@@ -108,7 +108,8 @@ type ACMEService struct {
 	ops      sync.WaitGroup
 }
 
-// ErrACMEShutDown is returned by an ACME operation started after Shutdown.
+// ErrACMEShutDown is returned by an ACME operation started after
+// ShutdownACMEService.
 var ErrACMEShutDown = errors.New("acme: the service is shut down")
 
 // NewACMEService returns a service that builds sdk/go ACME clients.
@@ -151,7 +152,7 @@ func (s *ACMEService) contextLocked() context.Context {
 }
 
 // opContext is the context of the operations in flight: the Wails runtime
-// context, cancelled by Shutdown.
+// context, cancelled by ShutdownACMEService.
 func (s *ACMEService) opContext() context.Context {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -166,7 +167,7 @@ func (s *ACMEService) opContextLocked() context.Context {
 }
 
 // begin counts an operation in flight until the returned end runs; after
-// Shutdown it refuses with ErrACMEShutDown.
+// ShutdownACMEService it refuses with ErrACMEShutDown.
 func (s *ACMEService) begin() (end func(), err error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -178,11 +179,19 @@ func (s *ACMEService) begin() (end func(), err error) {
 	return s.ops.Done, nil
 }
 
-// Shutdown refuses new operations, cancels those in flight and waits for
-// them to return, at most timeout; past it, it returns an error wrapping
-// context.DeadlineExceeded. The GUI calls it before the TPM closes, so no
-// enrollment sees the TPM close under it.
-func (s *ACMEService) Shutdown(timeout time.Duration) error {
+// ShutdownACMEService refuses new operations of s, cancels those in flight
+// and waits for them to return, at most timeout; past it, it returns an
+// error wrapping context.DeadlineExceeded. The GUI calls it before the TPM
+// closes, so no enrollment sees the TPM close under it. It is a package
+// function, not a method: Wails binds every exported method of
+// ACMEService, and a package function is never a binding, so the frontend
+// cannot shut the service down.
+func ShutdownACMEService(s *ACMEService, timeout time.Duration) error {
+	return s.shutdown(timeout)
+}
+
+// shutdown is ShutdownACMEService.
+func (s *ACMEService) shutdown(timeout time.Duration) error {
 	s.opMu.Lock()
 	s.shut = true
 	s.opContextLocked()
@@ -653,7 +662,7 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 	if s.tpmSource == nil {
 		return ErrTPMNotAvailable
 	}
-	// The TPM is taken inside the operation, so Shutdown waits for its
+	// The TPM is taken inside the operation, so ShutdownACMEService waits for its
 	// release before the TPM closes.
 	end, err := s.begin()
 	if err != nil {
