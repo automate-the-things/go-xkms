@@ -7,12 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"testing"
 )
-
-// TestMain keeps t.TempDir() short so unix socket paths fit in sun_path on
-// runners with a deep TMPDIR (#2248).
-func TestMain(m *testing.M) { os.Exit(shortTMPDIR(m.Run)) }
 
 // shortTMPDIR is internal/testtmp.Short for this module, which requires a
 // go-xkms release without that package. It makes one short directory
