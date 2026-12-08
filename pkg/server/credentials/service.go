@@ -129,7 +129,18 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	if strategy == StrategyBarrier && barrier == nil {
 		return nil, ErrNilBarrier
 	}
-	store, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+	// go-qrdb refuses a typed-nil store, so the manual strategy, which keeps
+	// no records, gets no store at all rather than a nil *seal.Barrier.
+	credCfg := &qrdbsdk.CredentialConfig{Strategy: strategy}
+	var (
+		store *qrdbsdk.VersionedCredentialService
+		err   error
+	)
+	if barrier == nil {
+		store, err = qrdbsdk.NewVersionedCredentialService(credCfg, nil, logger)
+	} else {
+		store, err = qrdbsdk.NewVersionedCredentialService(credCfg, barrier, logger)
+	}
 	if err != nil {
 		return nil, err
 	}
