@@ -164,6 +164,13 @@ const (
 	// on process-wide state, so they are cross-scoped like trust_roots.
 	ResourceTrust = "trust"
 
+	// ResourceDevice is the paired-device registry (pkg/devicereg) and its
+	// sharing. One permission family governs pairing, revoking, sharing and
+	// syncing a paired device. go-qrdb's canonical registry has no device
+	// family, so xkms owns the name and declares its scope and duty
+	// (pkg/apimodule/module_scopes.go, module_grants.go).
+	ResourceDevice = "device"
+
 	// ResourceBackup is whole-node backup and restore: capturing shard
 	// snapshots of the embedded go-qrdb node's replicated state, listing and
 	// inspecting them, verifying their integrity, and restoring from one.
@@ -231,6 +238,13 @@ const (
 	// by trust_roots:import, which takes a root the caller supplies.
 	ActionPublishDANE   = "publish_dane"
 	ActionAutoImportAIA = "auto_import_aia"
+
+	// Device actions (ResourceDevice), with ActionRevoke. ActionPair adds a
+	// device record; ActionShare grants another identity use of a paired
+	// device; ActionSync distributes the device record and its policy.
+	ActionPair  = "pair"
+	ActionShare = "share"
+	ActionSync  = "sync"
 
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct

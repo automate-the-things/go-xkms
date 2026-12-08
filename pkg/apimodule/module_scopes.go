@@ -169,6 +169,16 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
+
+		// device:pair, device:revoke, device:share and device:sync are the
+		// device-share-policy family over the paired-device registry
+		// (pkg/devicereg). The registry binds every record to the caller's
+		// tenant (tenantPrefix), so each is ScopeSelf; qrdb does not declare
+		// these names, xkms owns them.
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionPair),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionRevoke),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionShare),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionSync),
 	}
 }
 
