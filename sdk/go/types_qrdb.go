@@ -309,6 +309,12 @@ type (
 type (
 	QRDBAuditEvent  = qrdb.AuditEvent
 	QRDBAuditLogger = qrdb.AuditLogger
+
+	// QRDBNodeAuditEvent is one audited service decision.
+	QRDBNodeAuditEvent = qrdb.NodeAuditEvent
+	// QRDBNodeAuditLogger is the sink every audited service decision goes
+	// to; nil leaves auditing off.
+	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
 )
 
 // Node audit store types: go-qrdb's compliance-grade audit sink (Emit, Query,
