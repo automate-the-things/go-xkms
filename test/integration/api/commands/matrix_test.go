@@ -189,15 +189,15 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 // ACME admin API on; grpc, quic and mcp skip with ReasonACMEAdminRESTOnly,
 // unix and embedded (no --acme-transport for them) with ReasonACMENoTransport.
 func TestMatrix_ACMECellsRunOnACMETransports(t *testing.T) {
-	// The read cells need no identifier and run; the chained cells need a
-	// server-generated EAB key ID or a seeded ACME order, which the matrix
-	// runner does not pass between steps.
+	// The read cells need no identifier and run; the EAB chain runs with the
+	// key ID eab create prints; the account and certificate cells need an
+	// ACME order, which the stack does not place.
 	cells := map[string]string{
 		"acme-account-list": "", "acme-cert-list": "", "acme-status": "", "acme-stats": "",
-		"acme-account-get": ReasonACMEChainNoIDs, "acme-account-disable": ReasonACMEChainNoIDs,
-		"acme-cert-get": ReasonACMEChainNoIDs, "acme-cert-revoke": ReasonACMEChainNoIDs,
-		"acme-eab-create": ReasonACMEChainNoIDs, "acme-eab-get": ReasonACMEChainNoIDs,
-		"acme-eab-list": ReasonACMEChainNoIDs, "acme-eab-delete": ReasonACMEChainNoIDs,
+		"acme-account-get": ReasonACMENoOrder, "acme-account-disable": ReasonACMENoOrder,
+		"acme-cert-get": ReasonACMENoOrder, "acme-cert-revoke": ReasonACMENoOrder,
+		"acme-eab-create": "", "acme-eab-get": "",
+		"acme-eab-list": "", "acme-eab-delete": "",
 	}
 	found := map[string]bool{}
 	for _, cmd := range ACMECommands() {
@@ -248,6 +248,57 @@ func TestMatrix_ACMECellsRunOnACMETransports(t *testing.T) {
 			if r, skip := SkipReason(cmd, p, nil); !skip || r == ReasonACMENoTransport || r == "" {
 				t.Errorf("acme-gui on %s: skip=%v reason=%q, want its own reason", p, skip, r)
 			}
+		}
+	}
+}
+
+// TestMatrix_ACMEEABChainOrder checks one ordered pass makes the tenant, then
+// the EAB key, then reads and deletes that key, before the tenant goes.
+func TestMatrix_ACMEEABChainOrder(t *testing.T) {
+	pos := map[string]int{}
+	defs := map[string]CommandDefinition{}
+	for i, cmd := range AllCommands() {
+		pos[cmd.Name] = i
+		defs[cmd.Name] = cmd
+	}
+	for _, name := range []string{"tenant-create", "tenant-delete", "acme-eab-create", "acme-eab-get", "acme-eab-list", "acme-eab-delete"} {
+		if _, ok := pos[name]; !ok {
+			t.Fatalf("%s is not in AllCommands", name)
+		}
+	}
+	for _, name := range []string{"acme-eab-get", "acme-eab-list", "acme-eab-delete"} {
+		if pos[name] <= pos["acme-eab-create"] {
+			t.Errorf("%s runs before acme-eab-create", name)
+		}
+		if name != "acme-eab-delete" && pos[name] >= pos["acme-eab-delete"] {
+			t.Errorf("%s runs after acme-eab-delete", name)
+		}
+	}
+	if pos["acme-eab-create"] <= pos["tenant-create"] {
+		t.Errorf("acme-eab-create runs before tenant-create")
+	}
+	if pos["acme-eab-delete"] >= pos["tenant-delete"] {
+		t.Errorf("acme-eab-delete runs after tenant-delete")
+	}
+	wantSteps := map[string][]string{
+		"acme-eab-create": {"tenant-create"},
+		"acme-eab-get":    {"tenant-create", "acme-eab-create"},
+		"acme-eab-list":   {"tenant-create", "acme-eab-create"},
+		"acme-eab-delete": {"tenant-create", "acme-eab-create"},
+	}
+	for name, steps := range wantSteps {
+		def := defs[name]
+		hasTenant := false
+		for _, arg := range append(append([]ArgDefinition{}, def.RequiredArgs...), def.OptionalArgs...) {
+			if arg.Flag == "tenant" && arg.Value == "it-tenant" {
+				hasTenant = true
+			}
+		}
+		if !hasTenant {
+			t.Errorf("%s carries no --tenant it-tenant", name)
+		}
+		if strings.Join(def.SetupSteps, ",") != strings.Join(steps, ",") {
+			t.Errorf("%s SetupSteps = %v, want %v", name, def.SetupSteps, steps)
 		}
 	}
 }
