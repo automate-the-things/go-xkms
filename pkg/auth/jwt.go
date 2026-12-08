@@ -272,7 +272,7 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata[SubjectKindMetadataKey] = k
 	}
 
-	if err := a.bindUserRecord(identity); err != nil {
+	if err := a.bindUserRecord(identity, claims); err != nil {
 		return nil, err
 	}
 	return identity, nil
@@ -280,7 +280,13 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 
 // bindUserRecord sets identity's roles from the go-qrdb user record its
 // username (or, without one, its subject) names; no record means no role.
-func (a *JWTAuthenticator) bindUserRecord(identity *Identity) error {
+// An authenticator with no user-record lookup has no user plane to bind
+// to: the roles the issuer signed into the token are kept as they are.
+func (a *JWTAuthenticator) bindUserRecord(identity *Identity, claims jwt.MapClaims) error {
+	if a.users == nil {
+		identity.Roles = extractRolesClaim(claims)
+		return nil
+	}
 	return bindToUserRecord(context.Background(), a.users, identity)
 }
 
