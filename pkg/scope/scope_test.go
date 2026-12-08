@@ -281,6 +281,34 @@ func TestAuthorize_OwnerIsTheBoundAccount(t *testing.T) {
 	}
 }
 
+// TestAuthorize_UnboundOwnerReachesOwnPersonal: a caller with no bound
+// account (UserID 0) whose personal objects are recorded under its Subject,
+// as the SSH and credential stores record them, reaches its own objects;
+// another name, an empty owner and an account-id owner stay refused.
+func TestAuthorize_UnboundOwnerReachesOwnPersonal(t *testing.T) {
+	bob := scope.PrincipalOf(&auth.Identity{Subject: "bob", TenantID: "a"})
+	require.Zero(t, bob.UserID)
+
+	assert.NoError(t, bob.Authorize(scope.Target{TenantID: "a", Scope: scope.User, Owner: "bob"}))
+
+	for _, tc := range []struct {
+		name string
+		p    scope.Principal
+		t    scope.Target
+		want error
+	}{
+		{"other name", bob, scope.Target{TenantID: "a", Scope: scope.User, Owner: "alice"}, &scope.CrossUserError{}},
+		{"no recorded owner", bob, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}, &scope.CrossUserError{}},
+		{"empty subject", scope.Principal{TenantID: "a", Authenticated: true}, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}, &scope.CrossUserError{}},
+		{"same name other tenant", bob, scope.Target{TenantID: "b", Scope: scope.User, Owner: "bob"}, &scope.CrossTenantError{}},
+	} {
+		err := tc.p.Authorize(tc.t)
+		require.Error(t, err, tc.name)
+		assert.IsType(t, tc.want, err, tc.name)
+		assert.ErrorIs(t, err, scope.ErrRefused, tc.name)
+	}
+}
+
 func TestPrincipalOf_CarriesUserID(t *testing.T) {
 	assert.Equal(t, uint64(7), scope.PrincipalOf(boundIdentity("a", 7, "alice")).UserID)
 	assert.Zero(t, scope.PrincipalOf(&auth.Identity{Subject: "alice", TenantID: "a"}).UserID)
