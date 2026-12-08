@@ -55,6 +55,25 @@ func TestDirectoryHandler_Success(t *testing.T) {
 	assert.NotNil(t, directory.Meta.CAAIdentities)
 }
 
+// TestDirectoryHandler_RenewalInfo checks that the directory advertises the
+// RFC 9773 renewalInfo resource, which is how a client learns that the
+// server supports ACME Renewal Information.
+func TestDirectoryHandler_RenewalInfo(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/acme/directory", nil)
+	w := httptest.NewRecorder()
+
+	service.DirectoryHandler(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.Equal(t, service.baseRESTURI+"/acme/renewal-info", raw["renewalInfo"])
+}
+
 func TestDirectoryHandler_HTTPMethods(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
