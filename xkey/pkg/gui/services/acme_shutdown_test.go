@@ -15,6 +15,9 @@ package services
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -123,4 +126,17 @@ func TestACMEService_ShutdownTimeoutIsCapped(t *testing.T) {
 
 	close(unblock)
 	<-done
+}
+
+// TestACMEService_ShutdownNotBound: Wails binds every exported method of a
+// bound struct, and the app binds ACMEService, so the shutdown hook must not
+// be an exported method and the generated bindings must not offer it to the
+// frontend.
+func TestACMEService_ShutdownNotBound(t *testing.T) {
+	_, found := reflect.TypeOf(&ACMEService{}).MethodByName("Shutdown")
+	require.False(t, found, "ACMEService exports Shutdown, which Wails binds to JavaScript")
+
+	bindings, err := os.ReadFile(filepath.Join("..", "..", "..", "frontend", "wailsjs", "go", "services", "ACMEService.d.ts"))
+	require.NoError(t, err)
+	require.NotContains(t, string(bindings), "function Shutdown", "the generated bindings let the frontend shut the ACME service down")
 }
