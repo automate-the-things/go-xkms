@@ -39,10 +39,10 @@ func TestBarrierService_CompleteAutoUnsealRefusesBoundBarrier(t *testing.T) {
 	svc := newTestBarrierService(t)
 	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
 	backend := svc.GetBackend()
-	require.NoError(t, svc.CompleteAutoUnseal(func() error { return nil }))
+	require.NoError(t, CompleteAutoUnseal(svc, func() error { return nil }))
 
 	ran := false
-	err := svc.CompleteAutoUnseal(func() error {
+	err := CompleteAutoUnseal(svc, func() error {
 		ran = true
 		return errors.New("start failed")
 	})
@@ -59,7 +59,7 @@ func TestBarrierService_CompleteAutoUnsealRefusesHookBoundBarrier(t *testing.T) 
 	svc.SetPostUnsealHook(func() error { return nil })
 	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
 
-	err := svc.CompleteAutoUnseal(func() error { return nil })
+	err := CompleteAutoUnseal(svc, func() error { return nil })
 	require.ErrorIs(t, err, ErrBarrierAlreadyBound)
 	assert.True(t, svc.IsUnsealed())
 }
@@ -72,23 +72,23 @@ func TestBarrierService_CompleteAutoUnsealFailureDropsUnboundBarrier(t *testing.
 	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
 
 	startErr := errors.New("audit store did not start")
-	err := svc.CompleteAutoUnseal(func() error { return startErr })
+	err := CompleteAutoUnseal(svc, func() error { return startErr })
 	require.ErrorIs(t, err, ErrBarrierPostUnsealFailed)
 	require.ErrorIs(t, err, startErr)
 	assert.Nil(t, svc.GetBarrier(), "a failed pass drops the barrier")
 
 	require.NoError(t, svc.Unseal("bind-test-password", "passphrase"))
-	require.NoError(t, svc.CompleteAutoUnseal(func() error { return nil }))
+	require.NoError(t, CompleteAutoUnseal(svc, func() error { return nil }))
 }
 
 // Start-up work needs an unsealed barrier.
 func TestBarrierService_CompleteAutoUnsealNeedsUnsealedBarrier(t *testing.T) {
 	svc := newTestBarrierService(t)
-	require.ErrorIs(t, svc.CompleteAutoUnseal(func() error { return nil }), ErrBarrierNotInitialized)
+	require.ErrorIs(t, CompleteAutoUnseal(svc, func() error { return nil }), ErrBarrierNotInitialized)
 
 	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
 	require.NoError(t, svc.Seal())
-	require.ErrorIs(t, svc.CompleteAutoUnseal(func() error { return nil }), ErrBarrierSealed)
+	require.ErrorIs(t, CompleteAutoUnseal(svc, func() error { return nil }), ErrBarrierSealed)
 }
 
 // The seal-state hook fires once per successful transition, after the state
