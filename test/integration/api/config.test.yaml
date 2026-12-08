@@ -148,3 +148,25 @@ pin:
 bootstrap:
   noise:
     enabled: true
+
+# The ACME (RFC 8555) server, modelled on test/integration/acmeadmin/xkmsd.yaml.
+# Enabling it is what makes cmd/xkmsd/admin.go finalizeAdminModule publish the
+# ACME admin routes on the unified REST listener (server.rest_port), which the
+# matrix acme cells reach with --acme-server https://xkms-server:8443
+# --acme-transport rest and the first-boot admin credential. The protocol
+# listener below is its own HTTPS listener, dialled by no suite; it needs
+# explicit TLS material (pkg/config/acme.go ErrACMEMissingTLS), the stack's
+# server certificate.
+acme:
+  enabled: true
+  https_addr: ":8555"
+  external_url: "https://xkms-server:8555"
+  keystore_backend: "software"
+  data_dir: "/data/acme"
+  caa_identities:
+    - "ca.kms.example.com"
+  challenges:
+    http01: true
+  tls:
+    cert_file: "/etc/xkms/certs/server.crt"
+    key_file: "/etc/xkms/certs/server.key"

@@ -966,16 +966,19 @@ func expectPolicyName(def CommandDefinition) CommandDefinition {
 	return def
 }
 
-// acmeNoAdminAPI is the skip reason of every acme cell: the integration
-// compose stack runs no ACME server, so --acme-server has nothing to reach.
-const acmeNoAdminAPI = "integration stack serves no ACME admin API (--acme-server); needs an ACME service in docker-compose.yml (#2321)"
+// acmeAdminServer is where the api stack's xkmsd mounts the ACME admin
+// routes: its unified REST listener (config.test.yaml server.rest_port,
+// acme.enabled; cmd/xkmsd/admin.go finalizeAdminModule). The runner's
+// first-boot admin credential (--tls-cert/--tls-key) authenticates them.
+const acmeAdminServer = "https://xkms-server:8443"
 
 // adminFirstUser is the skip reason of the mutating admin cells: the stack's
 // adaptive auth is anonymous only until the first user exists, so admin
 // create would lock every other suite out of the shared server.
 const adminFirstUser = "admin create provisions the first user, which ends the stack's anonymous adaptive auth for every other suite; needs a dedicated stack with an mTLS operator cert (#2321)"
 
-// acmeCmd builds one acme matrix entry, skipped with acmeNoAdminAPI.
+// acmeCmd builds one acme matrix entry: it runs over --acme-transport rest
+// (MatrixSkipReason skips the other transports, acmeTransportSkip).
 func acmeCmd(name string, parts []string, desc string, positional ...ArgDefinition) CommandDefinition {
 	return CommandDefinition{
 		Name:           name,
@@ -984,9 +987,9 @@ func acmeCmd(name string, parts []string, desc string, positional ...ArgDefiniti
 		Description:    desc,
 		RequiresServer: true,
 		RequiredArgs: append([]ArgDefinition{
-			{Flag: "acme-server", Value: "https://acme:8443", Description: "ACME admin API address"},
+			{Flag: "acme-server", Value: acmeAdminServer, Description: "ACME admin API address"},
+			{Flag: "acme-transport", Value: "rest", Description: "ACME admin transport"},
 		}, positional...),
-		Skip: acmeNoAdminAPI,
 	}
 }
 
@@ -1017,6 +1020,10 @@ func ACMECommands() []CommandDefinition {
 		case "acme-account-get", "acme-account-disable", "acme-cert-get", "acme-cert-revoke",
 			"acme-eab-get", "acme-eab-list", "acme-eab-delete":
 			cmds[i].RequiresSetup = true
+			cmds[i].Unsupported = ReasonACMEChainNoIDs
+		case "acme-eab-create":
+			// eab create needs --tenant naming an existing tenant.
+			cmds[i].Unsupported = ReasonACMEChainNoIDs
 		}
 	}
 
