@@ -18,13 +18,13 @@ import (
 	"io"
 	"sync/atomic"
 
+	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
+	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbbackend "github.com/jeremyhahn/go-qrdb/sdk/go/backend"
-	qrdbsm "github.com/jeremyhahn/go-qrdb/sdk/go/statemachine"
-	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // GUARDED WRITES (PutIfAbsent, CompareAndSwap, CompareAndDelete) ARE

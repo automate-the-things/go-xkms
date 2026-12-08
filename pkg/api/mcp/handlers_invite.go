@@ -53,6 +53,8 @@ func mapInviteError(err error) error {
 	switch {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		return &KeyOpError{Code: sdkssh.JSONRPCCodeNotFound, Err: err, Classified: true}
+	case errors.Is(err, xkms.ErrInviteTenantNotServed):
+		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	case errors.As(err, &certDecode), errors.As(err, &certRejected):
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	case errors.Is(err, xkms.ErrNotConfigured):

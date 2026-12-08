@@ -15,6 +15,7 @@ package webauthn
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
@@ -27,6 +28,11 @@ type SessionAccount struct {
 
 	// Email is the account's email login key.
 	Email string
+
+	// TenantID is the tenant of the authenticated identity. A bearer
+	// account id is tenant-local, so a relying party scoped to another
+	// tenant must refuse the session.
+	TenantID string
 }
 
 // SessionAccountFromIdentity maps an authenticated identity onto the WebAuthn
@@ -40,13 +46,21 @@ func SessionAccountFromIdentity(id *auth.Identity) (SessionAccount, error) {
 	if id == nil || id.Subject == "" {
 		return SessionAccount{}, ErrSessionAccountMismatch
 	}
-	handle, err := base64.RawURLEncoding.DecodeString(id.Subject)
-	if err != nil || len(handle) == 0 {
-		return SessionAccount{}, ErrSessionAccountMismatch
-	}
 	email := id.Metadata["email"]
 	if email == "" {
 		return SessionAccount{}, ErrSessionAccountMismatch
 	}
-	return SessionAccount{UserID: handle, Email: email}, nil
+	// Bearer authentication binds a handle that encodes an account id to
+	// that account (auth.JWTAuthenticator): the handle is then the account
+	// id, rendered as the 8-byte big-endian value the adapter encodes.
+	if id.UserID != 0 {
+		handle := make([]byte, 8)
+		binary.BigEndian.PutUint64(handle, id.UserID)
+		return SessionAccount{UserID: handle, Email: email, TenantID: id.TenantID}, nil
+	}
+	handle, err := base64.RawURLEncoding.DecodeString(id.Subject)
+	if err != nil || len(handle) == 0 {
+		return SessionAccount{}, ErrSessionAccountMismatch
+	}
+	return SessionAccount{UserID: handle, Email: email, TenantID: id.TenantID}, nil
 }
