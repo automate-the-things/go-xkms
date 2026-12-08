@@ -541,8 +541,11 @@ func (s *daoCredentialStore) DeleteByUserID(ctx context.Context, userID []byte) 
 	if err != nil {
 		return WrapError("list user credentials", err)
 	}
+	// Remove only the exact records listed: a replacement enrolment that
+	// lands after the list (even one reusing a credential ID) differs from
+	// the listed record and survives.
 	for _, e := range entities {
-		if err := s.creds.Delete(ctx, e); err != nil {
+		if _, err := s.creds.DeleteIfMatch(ctx, e); err != nil && !qrdbsdk.IsDAONotFound(err) {
 			return WrapError("delete credential", err)
 		}
 	}
