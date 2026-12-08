@@ -102,6 +102,7 @@ func TestCheckSharedPasswordOwnership_OwnerRefused(t *testing.T) {
 		"the authorizer must grant Owner the override for this test to prove the service refusal")
 	err := s.check(ctx, alicesEntry())
 	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
+	assert.ErrorIs(t, err, xkms.ErrOwnerSharedOverride)
 }
 
 // TestCheckSharedPasswordOwnership_OwnerAndAdminAllowed: holding Owner does
