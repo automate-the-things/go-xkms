@@ -421,7 +421,10 @@ func TestSharedPasswordOverrideIsSelfScopedAdminAndSO(t *testing.T) {
 		}
 	}
 
-	// Owner holds it through go-qrdb's registration, not a role grant.
+	// Owner holds it through go-qrdb's registration, not a role grant. The
+	// service refuses the override to Owner all the same (it stays with Admin
+	// and SO): TestCheckSharedPasswordOwnership_OwnerRefused in
+	// pkg/xkms/servicer_password_owner_test.go.
 	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm) {
 		t.Fatalf("Owner must hold %s through registration, not a role grant", perm)
 	}
