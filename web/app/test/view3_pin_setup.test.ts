@@ -90,6 +90,22 @@ describe("PinSetupView", () => {
     assertNoPinLeak();
   });
 
+  it("sets the first SO PIN with an empty current SO PIN", async () => {
+    setSO.mockResolvedValue({ success: true });
+    render(PinSetupView);
+
+    await type("New SO PIN", NEW_SO);
+    await type("Confirm new SO PIN", NEW_SO);
+    const submit = screen.getByRole("button", { name: "Set SO PIN" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    await fireEvent.click(submit);
+
+    await waitFor(() => expect(setSO).toHaveBeenCalledOnce());
+    expect(setSO).toHaveBeenCalledWith({ current_so_pin: "", new_so_pin: NEW_SO });
+    await waitFor(() => expect(toasts).toContainEqual({ kind: "success", message: "SO PIN set." }));
+    assertNoPinLeak();
+  });
+
   it("refuses an SO PIN confirm mismatch inline and calls nothing", async () => {
     render(PinSetupView);
 
