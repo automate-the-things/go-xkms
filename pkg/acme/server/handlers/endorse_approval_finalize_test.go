@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
@@ -81,4 +83,60 @@ func TestOrderFinalizeHandler_Endorse01CarriesTheApprovingAdmin(t *testing.T) {
 	require.Len(t, endorsers, 1)
 	assert.False(t, endorsers[0].Critical)
 	assert.Equal(t, want.Value, endorsers[0].Value)
+}
+
+// TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused covers the error
+// paths: with approvals configured, an EK the account's tenant has not
+// approved is refused before the CA is called, and the order stays ready.
+func TestOrderFinalizeHandler_Endorse01WithoutApprovalIsRefused(t *testing.T) {
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+
+	cases := []struct {
+		name      string
+		approvals func(f *endorse01Fixture) *fakeApprovals
+		errType   string
+		status    int
+	}{
+		{
+			name: "no approval",
+			approvals: func(*endorse01Fixture) *fakeApprovals {
+				return &fakeApprovals{approvals: map[approvalKey]*endorsement.Approval{}}
+			},
+			errType: common.ErrTypeUnauthorized,
+			status:  http.StatusUnauthorized,
+		},
+		{
+			name: "approval of another tenant",
+			approvals: func(f *endorse01Fixture) *fakeApprovals {
+				approval := approvalFor(t, f, "other-tenant")
+				return &fakeApprovals{approvals: map[approvalKey]*endorsement.Approval{
+					{tenant: approval.Tenant, ek: approval.EKSHA256}: approval,
+				}}
+			},
+			errType: common.ErrTypeUnauthorized,
+			status:  http.StatusUnauthorized,
+		},
+		{
+			name: "lookup error",
+			approvals: func(*endorse01Fixture) *fakeApprovals {
+				return &fakeApprovals{err: errors.New("approval store unavailable")}
+			},
+			errType: common.ErrTypeServerInternal,
+			status:  http.StatusInternalServerError,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEndorse01Fixture(t)
+			f.service.endorsementApprovals = tc.approvals(f)
+
+			resp := f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+
+			assertErrorType(t, resp, tc.errType, tc.status)
+			assert.Nil(t, f.mockCA.lastEKRequest)
+			updated, err := f.orderDAO.Get(context.Background(), f.order.ID)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusReady, updated.Status)
+		})
+	}
 }
