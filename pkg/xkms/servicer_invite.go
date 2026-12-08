@@ -33,6 +33,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
@@ -517,6 +518,14 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 				}
 			}
 			return nil, ErrInviteUnusable
+		}
+		if errors.Is(err, auth.ErrNodeUsersNoCertActivator) {
+			// Refused before any write: nothing was bound, so the claim
+			// is freed and passkey enrolment stays possible.
+			if claim != nil {
+				_ = claim.Release(context.WithoutCancel(ctx))
+			}
+			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
 		}
 		// Any other error is ambiguous: the binding may have committed
 		// with its answer lost. The fence is kept, so no WebAuthn finish
