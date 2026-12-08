@@ -254,7 +254,12 @@ jobs:
     # Ruling 999, measured reason: the integration image build does not fit a
     # hosted runner's disk, so on GitHub this job takes bigdisk-docker, as
     # ci.yml's runner_integration does (Tenant order 2026-11-27 17:18Z, #2434).
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
+    # Except for a `schedule` or `workflow_dispatch` run (#2688): the
+    # self-hosted runners' job-started hook allows only push to main,
+    # same-repository pull_request and merge_group, so it refuses those two
+    # events and the shards never started. They take ubuntu-latest, and the
+    # hosted-only step below frees the disk the image build needs.
+    runs-on: ${{ github.server_url == 'https://github.com' && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","bigdisk-docker"]')) || 'bigdisk' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -301,6 +306,23 @@ jobs:
           sudo rm -rf /usr/local/lib/android
           sudo rm -rf /opt/ghc
           sudo rm -rf /opt/hostedtoolcache/CodeQL
+          df -h
+
+      # #2688: a schedule or workflow_dispatch run takes ubuntu-latest (see
+      # runs-on). ci.yml's hosted integration legs free nothing beyond the
+      # runner image, so this step frees more of the hosted image's preloaded
+      # toolchains this job never uses (it takes Go from the integration image,
+      # no setup-go) and the swap file. Hosted only: the self-hosted path is
+      # unchanged, and it prunes nothing (see the comment above).
+      - name: Free more disk space (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 15
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo rm -rf /opt/hostedtoolcache /usr/local/.ghcup /usr/local/share/boost \
+            /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+            /usr/share/swift /usr/lib/jvm /opt/microsoft /opt/google /opt/az /opt/pipx
           df -h
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
