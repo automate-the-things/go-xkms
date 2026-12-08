@@ -161,8 +161,14 @@ func newInviteFixtureIn(t *testing.T, tenant string) *inviteFixture {
 			beforeWrite(userID)
 		}
 	}
+	// snapshot copies an account under mu with its certificate bindings,
+	// as qrdb's user read lists them.
 	snapshot := func(u *qrdbtransport.User) *qrdbtransport.User {
 		c := *u
+		c.CertBindings = nil
+		for _, tp := range bindings[u.ID] {
+			c.CertBindings = append(c.CertBindings, qrdbtransport.CertBinding{Thumbprint: tp})
+		}
 		return &c
 	}
 	// notPending is qrdb's refusal of a conditional activation.
