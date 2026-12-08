@@ -102,6 +102,11 @@ type DICEUeid = dice.Ueid
 // verifier's report of what the device said stays true.
 type DICEClaimsSet = dice.ClaimsSet
 
+// DICEClaimsSetV2 is what a verified version-2 alias claims set states beyond
+// the version-1 set: its eat_profile and its security-event submodule. It is
+// DICEEvidence.ClaimsV2.
+type DICEClaimsSetV2 = dice.ClaimsSetV2
+
 // DICEVerify verifies a DICE certificate chain and returns its evidence.
 //
 // Freshness is the nonce and nothing else: a DICE device has no clock, so
@@ -134,6 +139,24 @@ var DICEDeviceUeid = dice.DeviceUeid
 
 // DICEClaimUeid is the CWT claim key (256) of the ueid in a claims set.
 const DICEClaimUeid = dice.ClaimUeid
+
+const (
+	// DICEClaimEatProfile is the CWT claim key (265) of the eat_profile a
+	// version-2 alias claims set names.
+	DICEClaimEatProfile = dice.ClaimEatProfile
+
+	// DICEClaimSubmods is the CWT claim key (266) of the submodules a
+	// version-2 alias claims set carries.
+	DICEClaimSubmods = dice.ClaimSubmods
+
+	// DICEProfileAliasClaimsSetV2 is the eat_profile value of a version-2
+	// alias claims set.
+	DICEProfileAliasClaimsSetV2 = dice.ProfileAliasClaimsSetV2
+
+	// DICESubmodSecurityEvent is the submods name of the security-event
+	// record's Detached Submodule Digest.
+	DICESubmodSecurityEvent = dice.SubmodSecurityEvent
+)
 
 // DICEHasExtensions reports whether a certificate carries any DICE evidence
 // extension at all, for a caller deciding which verifier to route to.
@@ -281,4 +304,28 @@ var (
 	// ErrDICEUnknownRootType reports a root type with no vendorInfo value:
 	// DICERootTypeUnreported or an undefined one.
 	ErrDICEUnknownRootType = dice.ErrUnknownRootType
+
+	// ErrDICEClaimsSetV2Unanchored reports a version-2 claims set read from
+	// a chain verified to no trusted root.
+	ErrDICEClaimsSetV2Unanchored = dice.ErrClaimsSetV2Unanchored
+
+	// ErrDICEMalformedEatProfile reports an eat_profile that is absent or not
+	// a CBOR text string.
+	ErrDICEMalformedEatProfile = dice.ErrMalformedEatProfile
+
+	// ErrDICEUnknownEatProfile reports an eat_profile this verifier does not
+	// know.
+	ErrDICEUnknownEatProfile = dice.ErrUnknownEatProfile
+
+	// ErrDICEMalformedSubmods reports a submods claim that is absent, not a
+	// map, empty or keyed by something other than text.
+	ErrDICEMalformedSubmods = dice.ErrMalformedSubmods
+
+	// ErrDICEUnknownSubmodule reports a submodule this verifier does not
+	// know.
+	ErrDICEUnknownSubmodule = dice.ErrUnknownSubmodule
+
+	// ErrDICESubmoduleInvalid reports a known submodule whose value fails its
+	// check.
+	ErrDICESubmoduleInvalid = dice.ErrSubmoduleInvalid
 )
