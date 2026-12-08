@@ -16,10 +16,9 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -97,23 +96,18 @@ func scopedTenantIDFromContext(ctx context.Context) string {
 	return identity.TenantID
 }
 
-// sharedPasswordAdministratorRoles are the qrdb built-in roles whose members
-// may modify a shared password they do not own.
-var sharedPasswordAdministratorRoles = []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO}
-
 // checkSharedPasswordOwnership verifies that the caller is authorized to
 // modify a shared password. Shared passwords can only be modified by their
-// owner, or by a member of the Admin or SO built-in role of the caller's
-// tenant. Personal passwords (Shared=false) are not checked -- they are
-// inherently scoped to their owner by key prefix.
+// owner, or by a holder of the permission passwords:administer_shared.
+// Personal passwords (Shared=false) are not checked -- they are inherently
+// scoped to their owner by key prefix.
 //
-// The override is a role-membership decision, not a resource:action one: the
-// transports already required passwords:write or passwords:delete, which the
-// Operator role holds exactly as Admin does, so no permission separates the
-// administrator from any other vault writer. Membership is resolved through
-// auth.HoldsSystemRole against the role identifiers the identity carries; a
-// role NAME on the identity confers nothing (go-xkms#1074). Without a role
-// client membership cannot be established and a non-owner is refused.
+// The override is decided by the qrdb-backed authorizer for the caller's
+// tenant (AuthorizeCaller): passwords:write and passwords:delete, which the
+// transports already required, never imply it. A role name or role ID on the
+// identity confers nothing by itself. With authorization disabled no override
+// is granted and a non-owner is refused; a refusal wraps staticpw.ErrNotOwner
+// and the authorizer's error.
 func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *staticpw.StaticPassword) error {
 	if !pw.Shared {
 		return nil // personal passwords are scoped by key prefix
@@ -126,19 +120,13 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 	if identity.Subject == pw.OwnerID {
 		return nil
 	}
-	if s.roles == nil {
+	if !s.authorizer.Enabled() {
 		return staticpw.ErrNotOwner
 	}
-	for _, roleName := range sharedPasswordAdministratorRoles {
-		held, err := auth.HoldsSystemRole(ctx, s.roles, identity, roleName)
-		if err != nil {
-			return err
-		}
-		if held {
-			return nil
-		}
+	if err := s.AuthorizeCaller(ctx, auth.ResourcePasswords, auth.ActionAdministerShared); err != nil {
+		return fmt.Errorf("%w: %w", staticpw.ErrNotOwner, err)
 	}
-	return staticpw.ErrNotOwner
+	return nil
 }
 
 // PasswordAdd adds a new password entry to the encrypted store.
