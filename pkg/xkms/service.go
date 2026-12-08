@@ -64,13 +64,6 @@ var (
 	initMu   sync.RWMutex
 )
 
-// XKMSService provides a simplified API for xkms operations
-// across multiple backends. Applications and services use this instead of managing
-// Backend instances directly, preventing leaky abstractions.
-//
-// When optional subsystem setters are called (SetBarrier, SetWebAuthn, etc.),
-// XKMSService implements the full transport.XKMSServicer interface, enabling
-// direct in-process access via the SDK's embedded transport.
 // DEKStatusSource reports the versions of the caller's data-encryption key
 // keyring, kept per tenant by go-qrdb. A go-qrdb transport.DEKClient is one.
 // It never returns key material.
@@ -78,6 +71,13 @@ type DEKStatusSource interface {
 	TenantDEKStatus(ctx context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error)
 }
 
+// XKMSService provides a simplified API for xkms operations
+// across multiple backends. Applications and services use this instead of managing
+// Backend instances directly, preventing leaky abstractions.
+//
+// When optional subsystem setters are called (SetBarrier, SetWebAuthn, etc.),
+// XKMSService implements the full transport.XKMSServicer interface, enabling
+// direct in-process access via the SDK's embedded transport.
 type XKMSService struct {
 	backends       map[string]Backend // full-service backend name -> Backend
 	keyProviders   map[string]Backend // partial key provider name -> Backend
