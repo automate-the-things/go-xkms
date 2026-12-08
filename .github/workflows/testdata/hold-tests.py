@@ -298,7 +298,8 @@ def run_restart(script, event, replies, pr="7", head=HEAD, run_id="100", branch=
                "HEAD_SHA": head, "RUN_ID": run_id if event == "workflow_run" else "",
                "HEAD_BRANCH": branch if event == "workflow_run" else "",
                "HOLD_LABELS": "needs-owner", "MAX_ATTEMPT": "3"}
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        # v13.8: the runner runs a step as `bash -e {0}`; so does this harness.
+        r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
     return r.stdout + r.stderr, calls
 
