@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/goodkey"
@@ -186,6 +187,10 @@ type RestServicer interface {
 
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
+
+	// OrderDeviceConfigurationHandler returns the device configuration of
+	// an enroll-01 order's device to the account that owns the order
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
 
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
@@ -344,6 +349,12 @@ type Params struct {
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
+
+	// DeviceConfigurations holds the configurations tenants defined for
+	// their devices. An enroll-01 device downloads its own from its order
+	// (OrderDeviceConfigurationHandler). When nil no device has a
+	// configuration.
+	DeviceConfigurations *deviceconfig.Store
 
 	// AuditLogger records the security-relevant decisions this service makes:
 	// account creation, order creation, certificate issuance and revocation,
@@ -526,15 +537,16 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks  *OrderFinalizeHookRegistry
-	orderCommitHooks    *OrderFinalizeCommitHookRegistry
-	params              *Params
-	preIssuanceHooks    *PreIssuanceHookRegistry
-	preSignHooks        *OrderPreSignHookRegistry
-	rejectReservedIPs   bool
-	requirePublicSuffix bool
-	storageFactory      storage.Factory
-	termsOfService      string
+	orderFinalizeHooks   *OrderFinalizeHookRegistry
+	orderCommitHooks     *OrderFinalizeCommitHookRegistry
+	params               *Params
+	preIssuanceHooks     *PreIssuanceHookRegistry
+	preSignHooks         *OrderPreSignHookRegistry
+	deviceConfigurations *deviceconfig.Store
+	rejectReservedIPs    bool
+	requirePublicSuffix  bool
+	storageFactory       storage.Factory
+	termsOfService       string
 
 	// Resilience: nil breakers and caches when Params.Breakers is nil, which
 	// is the default. See serveOrDegrade and serveCachedWhenOpen in
@@ -887,6 +899,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		deviceConfigurations:    params.DeviceConfigurations,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
 		storageFactory:          params.StorageFactory,
