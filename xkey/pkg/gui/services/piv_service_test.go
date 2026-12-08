@@ -55,10 +55,6 @@ type mockPIVClient struct {
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
 
-	// AttestationAppraisalService completes transport.Client; these tests
-	// never call it.
-	transport.AttestationAppraisalService
-
 	listPIVSlotsResp *transport.ListPIVSlotsResponse
 	listPIVSlotsErr  error
 
