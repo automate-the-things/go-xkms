@@ -39,7 +39,7 @@ func TestAuditService_SetContext(t *testing.T) {
 	svc := newAuditReaderService(nil)
 	ctx := context.Background()
 	svc.SetContext(ctx)
-	assert.Equal(t, ctx, svc.ctx)
+	assert.Equal(t, ctx, svc.loadContext())
 }
 
 func TestAuditService_GetEntries_Empty(t *testing.T) {
