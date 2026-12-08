@@ -1,0 +1,1 @@
+- The FIDO2 HID handler no longer panics when a report (such as a CTAPHID_CANCEL) reaches it while the handler is closing: a report that arrives after Close cleared the channel state is dropped.

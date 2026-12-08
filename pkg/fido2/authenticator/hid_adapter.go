@@ -408,6 +408,11 @@ func (h *CTAPHIDHandler) Close() error {
 func (h *CTAPHIDHandler) handleInitPacket(cid uint32, cmd byte, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A report that passed HandleMessage's closed check while Close ran
+	// finds the channel state cleared: drop it.
+	if h.closed.Load() {
+		return
+	}
 
 	// Get payload length from bytes 5-6 (big-endian)
 	payloadLen := int(binary.BigEndian.Uint16(data[5:7]))
@@ -465,6 +470,11 @@ func (h *CTAPHIDHandler) handleInitPacket(cid uint32, cmd byte, data []byte) {
 func (h *CTAPHIDHandler) handleContPacket(cid uint32, seq byte, data []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A report that passed HandleMessage's closed check while Close ran
+	// finds the channel state cleared: drop it.
+	if h.closed.Load() {
+		return
+	}
 
 	debugHIDLog("handleContPacket: CID=0x%08x, seq=%d", cid, seq)
 
