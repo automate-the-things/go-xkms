@@ -102,7 +102,21 @@ const (
 	// ReasonACMENoTransport: xkmsctl acme takes --acme-transport rest, grpc,
 	// quic or mcp (cmd/xkmsctl/acme.go), so unix and embedded cannot reach
 	// the ACME admin API.
-	ReasonACMENoTransport      = "the acme CLI reaches the ACME admin API over rest, grpc, quic or mcp only (cmd/xkmsctl/acme.go)"
+	ReasonACMENoTransport = "the acme CLI reaches the ACME admin API over rest, grpc, quic or mcp only (cmd/xkmsctl/acme.go)"
+
+	// ReasonACMEAdminRESTOnly: xkmsd mounts the ACME admin routes on its
+	// unified REST listener only (cmd/xkmsd/admin.go finalizeAdminModule);
+	// the grpc, quic and mcp ACME admin adapters have no server in xkmsd
+	// (docs/acme-issuance/api.md, "Transport adapters").
+	ReasonACMEAdminRESTOnly = "xkmsd serves the ACME admin API on its REST listener only; grpc, quic and mcp have no ACME admin server in xkmsd (docs/acme-issuance/api.md)"
+
+	// ReasonACMEChainNoIDs: the eab, account get/disable and cert get/revoke
+	// cells need the key ID eab create generates, a tenant to hold it, or an
+	// account and certificate from an ACME order; the matrix runner passes
+	// no output of one step to the next and the stack places no ACME order.
+	// test/integration/acmeadmin runs these chains (TestXkmsctlAdminCLI).
+	ReasonACMEChainNoIDs = "needs a server-generated EAB key ID, its tenant, or an ACME order's account and certificate; the matrix runner passes no step output to the next step (chain runs in test/integration/acmeadmin)"
+
 	ReasonEmbeddedNoTenant     = "embedded service installs no tenant store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoUser       = "embedded service installs no user store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoCredential = "embedded service installs no credential service (sdk/go/embedded.go)"
@@ -158,12 +172,6 @@ func SkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags []stri
 	return "", false
 }
 
-// CellRequiredArgs returns cmd's RequiredArgs as the protocol cell passes
-// them to the CLI.
-func CellRequiredArgs(cmd CommandDefinition, protocol ProtocolType) []ArgDefinition {
-	return cmd.RequiredArgs
-}
-
 // MatrixSkipReason reports whether cmd's (family, protocol) cell runs it at
 // all, in the standalone run or in its Workflow test, and why not.
 // optionalFamilyTags maps each optional build tag a command definition can
@@ -196,6 +204,9 @@ func MatrixSkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags 
 	if cmd.Skip != "" {
 		return cmd.Skip, true
 	}
+	if reason, skip := acmeTransportSkip(cmd, protocol); skip {
+		return reason, true
+	}
 	if cmd.Unsupported != "" {
 		return cmd.Unsupported, true
 	}
@@ -209,6 +220,23 @@ func MatrixSkipReason(cmd CommandDefinition, protocol ProtocolType, enabledTags 
 		return skipChain, true
 	}
 	return "", false
+}
+
+// acmeTransportSkip reports why an acme cell cannot run on protocol: the
+// CLI has no unix or embedded ACME admin transport, and xkmsd serves the
+// ACME admin API on REST only.
+func acmeTransportSkip(cmd CommandDefinition, protocol ProtocolType) (string, bool) {
+	if cmd.Category != CategoryACME {
+		return "", false
+	}
+	switch protocol {
+	case ProtocolREST:
+		return "", false
+	case ProtocolUnix, ProtocolEmbedded:
+		return ReasonACMENoTransport, true
+	default:
+		return ReasonACMEAdminRESTOnly, true
+	}
 }
 
 // failedSetupStep returns the first SetupSteps entry of cmd that has not
