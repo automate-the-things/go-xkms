@@ -223,6 +223,30 @@ func TestJWTAuthenticator_UnknownSubjectKindRefused(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestJWTAuthenticator_NoUserLookupKeepsSignedRolesClaim proves an
+// authenticator with no user-record lookup (no go-qrdb user plane to bind
+// to) keeps the roles the issuer signed into the token, while one with a
+// lookup still takes them only from the bound record.
+func TestJWTAuthenticator_NoUserLookupKeepsSignedRolesClaim(t *testing.T) {
+	want := []string{"role-id-a", "role-id-b"}
+
+	a := newUserRecordJWTAuthenticator(t, nil)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+signUserRecordTestJWT(t, "dana", want))
+	id, err := a.AuthenticateHTTP(req)
+	require.NoError(t, err)
+	require.Equal(t, want, id.Roles)
+
+	bound := newUserRecordJWTAuthenticator(t, UserServiceRecords(newFixedQRDBAuthenticator(&qrdbsdk.Identity{
+		Subject: "dana", TenantID: qrdbsdk.SystemTenantID,
+	}).Users()))
+	req = httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+signUserRecordTestJWT(t, "dana", want))
+	id, err = bound.AuthenticateHTTP(req)
+	require.NoError(t, err)
+	require.Empty(t, id.Roles, "a bound record holding no role grants none, whatever the token claims")
+}
+
 func TestBindUserRecords_StaticTokenRolesComeOnlyFromRecord(t *testing.T) {
 	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
 	owner := Identity{Subject: "desktop-owner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}}
