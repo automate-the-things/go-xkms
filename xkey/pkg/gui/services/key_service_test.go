@@ -52,10 +52,6 @@ type mockClient struct {
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
 
-	// AttestationAppraisalService completes transport.Client; these tests
-	// never call it.
-	transport.AttestationAppraisalService
-
 	listBackendsFn func(ctx context.Context) (*transport.ListBackendsResponse, error)
 	getBackendFn   func(ctx context.Context, id string) (*transport.BackendInfo, error)
 	listKeysFn     func(ctx context.Context, backend string) (*transport.ListKeysResponse, error)
