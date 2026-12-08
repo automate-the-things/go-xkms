@@ -154,6 +154,14 @@ func (f *faultyUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return f.inner.EnableUser(ctx, id)
 }
 
+func (f *faultyUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return f.inner.ActivatePending(ctx, userID)
+}
+
+func (f *faultyUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.inner.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
 func (f *faultyUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return f.inner.DisableUser(ctx, id)
 }
