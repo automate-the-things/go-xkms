@@ -94,7 +94,7 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 				if reason, skip := MatrixSkipReason(cmd, p, nil); skip {
 					t.Errorf("%s on %s skips: %s", name, p, reason)
 				}
-				overrides := commandOverrides(cmd, p, runID, uniqueKeyIDs(runID), dir)
+				overrides := commandOverrides(cmd, p, runID, uniqueKeyIDs(runID), dir, nil)
 				argv := strings.Join(runner.BuildCommandArgs(cmd, overrides), " ")
 				argvs[p] = argv
 				names := resolvedChainNames(cmd, overrides)
@@ -111,7 +111,7 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 					}
 				}
 				// (b) every verb acts on the create verb's identifier.
-				created := resolvedChainNames(createDef, commandOverrides(createDef, p, runID, uniqueKeyIDs(runID), dir))
+				created := resolvedChainNames(createDef, commandOverrides(createDef, p, runID, uniqueKeyIDs(runID), dir, nil))
 				for base, got := range names {
 					if want, ok := created[base]; !ok || got != want {
 						t.Errorf("%s on %s: %s = %q, create verb %s has %q", name, p, base, got, chain.create, want)

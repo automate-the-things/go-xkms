@@ -110,12 +110,11 @@ const (
 	// (docs/acme-issuance/api.md, "Transport adapters").
 	ReasonACMEAdminRESTOnly = "xkmsd serves the ACME admin API on its REST listener only; grpc, quic and mcp have no ACME admin server in xkmsd (docs/acme-issuance/api.md)"
 
-	// ReasonACMEChainNoIDs: the eab, account get/disable and cert get/revoke
-	// cells need the key ID eab create generates, a tenant to hold it, or an
-	// account and certificate from an ACME order; the matrix runner passes
-	// no output of one step to the next and the stack places no ACME order.
-	// test/integration/acmeadmin runs these chains (TestXkmsctlAdminCLI).
-	ReasonACMEChainNoIDs = "needs a server-generated EAB key ID, its tenant, or an ACME order's account and certificate; the matrix runner passes no step output to the next step (chain runs in test/integration/acmeadmin)"
+	// ReasonACMENoOrder: account get/disable and cert get/revoke need the
+	// account and certificate of an ACME order; the integration stack places
+	// none, so no account ID or certificate serial exists to name (the order
+	// flow runs in test/integration/acmeadmin).
+	ReasonACMENoOrder = "needs an ACME order's account and certificate; the integration stack places no ACME order, so no account ID or certificate serial exists (order flow runs in test/integration/acmeadmin)"
 
 	ReasonEmbeddedNoTenant     = "embedded service installs no tenant store (sdk/go/embedded.go)"
 	ReasonEmbeddedNoUser       = "embedded service installs no user store (sdk/go/embedded.go)"

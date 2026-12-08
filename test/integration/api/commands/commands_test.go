@@ -41,7 +41,7 @@ func TestPolicyFollowUpsUseCreatedPolicyName(t *testing.T) {
 				continue
 			}
 			if cmd.Name == "tpm-policy-create" {
-				created = commandOverrides(cmd, protocol, runID, keyIDs, workDir)[policyArg]
+				created = commandOverrides(cmd, protocol, runID, keyIDs, workDir, nil)[policyArg]
 				continue
 			}
 			followUps = append(followUps, cmd)
@@ -50,7 +50,7 @@ func TestPolicyFollowUpsUseCreatedPolicyName(t *testing.T) {
 		require.NotEmpty(t, followUps, "no named TPM policy follow-up command")
 
 		for _, cmd := range followUps {
-			overrides := commandOverrides(cmd, protocol, runID, keyIDs, workDir)
+			overrides := commandOverrides(cmd, protocol, runID, keyIDs, workDir, nil)
 			assert.Equal(t, created, overrides[policyArg],
 				"%s on %s names a policy tpm-policy-create did not make", cmd.Name, protocol)
 			assert.Contains(t, runner.BuildCommandArgs(cmd, overrides), created,
