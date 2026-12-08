@@ -651,16 +651,16 @@ board's record is its key ID, `OTAImageKeyID(boardID)`; the response,
 
 The check is `requireES256KeyVersion` (`:145-166`), which also returns the
 version number; a board with no key returns `ErrKeyNotFound`, and after a
-rotate the export follows the new version (`ota_image_keys_test.go:514`).
+rotate the export follows the new version (`ota_image_keys_test.go:515`).
 Every transport carries the export: REST
 (`GET /api/v1/ota-image-keys/{board}/public-key`), MCP
 (`xkms.exportOTAImagePublicKey`), the gRPC and Unix RPC
-`ExportOTAImagePublicKey`, QUIC, the embedded SDK and `xkmsctl key ota-image
-export`, all under `keys:get` ([api.md](api.md#per-board-ota-image-keys)).
+`ExportOTAImagePublicKey`, QUIC, the embedded SDK, `xkmsctl key ota-image
+export` and `xkey key ota-image export`, all under `keys:get` ([api.md](api.md#per-board-ota-image-keys)).
 
 **One key per board.** A second create for the same board returns
 `ErrKeyAlreadyExists`. That holds after a rotate too
-(`ota_image_keys.go:63`, `ota_image_keys_test.go:79-92`).
+(`ota_image_keys.go:63`, `ota_image_keys_test.go:88-101`).
 
 **Rotate.** `RotateOTAImageKey` creates the key's next version through
 `RotateKey` and makes it current (`ota_image_keys.go:79-94`). The response
@@ -668,7 +668,7 @@ carries the new `KeyVersion` and `CertificateReissueRequired`
 (`pkg/api/transport/types.go:674-679`). Earlier versions stay, and an image
 signed with one still verifies:
 `TestRotateOTAImageKey_OldVersionStillVerifies`
-(`ota_image_keys_test.go:116-147`) signs under version 1, rotates, signs
+(`ota_image_keys_test.go:125-157`) signs under version 1, rotates, signs
 under version 2, and both signatures verify against their own version.
 
 **Sign.** `SignOTAImage` signs with the current version. The hash is
@@ -683,9 +683,17 @@ converts the backend's ASN.1 DER signature (`:125-128`,
 `fixedWidthECDSASignature` at `:162`). Every other signature the service
 returns, the generic `Sign` on the same key included, stays DER.
 
-**Tenancy.** Each request's `TenantID` scopes the key
-(`pkg/api/transport/types.go:649-650`, `:661-662`). REST fills it from the
-caller (`pkg/api/rest/handlers_ota_image.go:114`, `:146`).
+**Tenancy.** The requests carry no tenant field. Each transport puts the
+caller's tenant in the request context, and the service resolves the board
+key in that tenant's scoped backend: `resolveKeyIn`
+(`pkg/xkms/key_versions.go:268-274`) reads the tenant with
+`scopedTenantIDFromContext` (`pkg/xkms/servicer_password.go:92`). Each
+tenant therefore has its own key per board, and another tenant's board key
+answers as not found (404 over REST).
+`TestOTAImageKeyHandlers_BoardKeyIsPerTenant`
+(`pkg/api/rest/handlers_ota_image_test.go:225-275`) pins it: tenant B
+cannot rotate, sign with or export tenant A's key, creates its own key for
+the same board, and tenant A's key and version are unchanged.
 
 **Errors.** Both sentinels are in `pkg/xkms/errors.go`, and both are
 wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
@@ -695,7 +703,7 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 | `ErrInvalidBoardID` (`errors.go:185`) | malformed board id (`ota_image_keys.go:46`) | 400 | `InvalidArgument` | `-32602` |
 | `ErrOTAImageAlgorithm` (`errors.go:189`) | algorithm other than ES256 (`:57`), or the board key is not P-256 (`:154`) | 400 | `InvalidArgument` | `-32602` |
 | `ErrOTASignatureEncoding` (`errors.go:948`), matches `ErrInvalidSignature` | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]` (`ota_image_keys.go:162-182`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:185`) | error object |
-| unknown board key | rotate or sign for a board with no key | 404 (`pkg/api/rest/handlers_ota_image_test.go:153-159`) | `NotFound` (`pkg/api/grpc/service_ota_image_test.go:142-148`) | not `-32602` (`pkg/api/mcp/handlers_ota_image_test.go:166-173`) |
+| unknown board key | rotate or sign for a board with no key | 404 (`pkg/api/rest/handlers_ota_image_test.go:163-170`) | `NotFound` (`pkg/api/grpc/service_ota_image_test.go:152-159`) | not `-32602` (`pkg/api/mcp/handlers_ota_image_test.go:176-184`) |
 | `ErrKeyAlreadyExists` | create for a board that has a key | 409 | `AlreadyExists` | error object |
 
 - The `ErrValidation` rows map in each transport's `mapKeyOpError`
@@ -713,8 +721,9 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
   and exits 1.
 
 **Permissions.** OTA activate and confirm are go-qrdb's permissions
-`ota:activate` and `ota:confirm`, not go-xkms's. The pinned
-`github.com/jeremyhahn/go-qrdb/sdk/go v0.51.0-alpha` registers both and
+`ota:activate` and `ota:confirm`, not go-xkms's. go-qrdb v0.51.0-alpha
+first registered both; the pin today is
+`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha` (`go.mod:40`), which
 grants them to the built-in Admin role only, in go-qrdb's
 `pkg/permission/builtin_role_grants.go` (`registerAdminGrants`). Neither is
 a role of its own, and `pkg/auth/permissions.go` declares no OTA resource,
@@ -730,12 +739,16 @@ declaring an OTA name.
 
 | Layer | Tests |
 |---|---|
-| Service | `pkg/xkms/ota_image_keys_test.go:35-200` |
+| Service | `pkg/xkms/ota_image_keys_test.go:44-475`: create, rotate, sign |
+| Service export | `TestOTAImageKeys_ExportPublicKey` (`pkg/xkms/ota_image_keys_test.go:515-565`) |
 | go-qrdb grants | `pkg/xkms/ota_image_keys_qrdb_grant_test.go`: Admin holds `ota:activate` and `ota:confirm`, Operator, User and Auditor do not; `pkg/auth` has no OTA name |
-| REST | `pkg/api/rest/handlers_ota_image_test.go:67-159`: 201/400/404 |
-| gRPC | `pkg/api/grpc/service_ota_image_test.go:48-160`: `InvalidArgument`, `NotFound`, `Unavailable` |
-| MCP | `pkg/api/mcp/handlers_ota_image_test.go:71-173` |
-| xkmsctl | `cmd/xkmsctl/key_ota_image_test.go:114-211`: a refused board id or algorithm exits 1 with the typed sentinel |
+| REST | `pkg/api/rest/handlers_ota_image_test.go:77-170`: 201/400/404 |
+| REST export | `TestOTAImageKeyHandlers_ExportPublicKey` (`pkg/api/rest/handlers_ota_image_test.go:172-211`), `TestOTAImageKeyRoutes_ExportPublicKeyNeedsKeysGet` (`:213-223`) |
+| REST tenancy | `TestOTAImageKeyHandlers_BoardKeyIsPerTenant` (`pkg/api/rest/handlers_ota_image_test.go:225-275`): another tenant's board key is 404; each tenant has its own key per board |
+| gRPC | `pkg/api/grpc/service_ota_image_test.go:58-215`: `InvalidArgument`, `NotFound`, `PermissionDenied`, `Unavailable`, export |
+| MCP | `pkg/api/mcp/handlers_ota_image_test.go:80-184`; export `TestOTAImageKeyMethods_ExportPublicKey` (`:186-215`) |
+| xkmsctl | `cmd/xkmsctl/key_ota_image_test.go:136-233`: a refused board id or algorithm exits 1 with the typed sentinel; export `cmd/xkmsctl/key_ota_image_export_test.go:27-54` |
+| xkey | `xkey/cmd/xkey/cmd/key_ota_image_test.go:150-355`: create, rotate, export and sign send the board id and backend; an empty board id is refused before connecting; a server error is wrapped in the verb's sentinel |
 
 ## Error semantics
 
