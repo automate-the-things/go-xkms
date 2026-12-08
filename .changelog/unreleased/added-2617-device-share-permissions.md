@@ -1,0 +1,1 @@
+- **Device permission family (#2617)** — go-xkms registers the `device:pair`, `device:revoke`, `device:share` and `device:sync` permissions (`auth.ResourceDevice`), tenant-scoped (ScopeSelf) and of governance duty, held by the Admin and Owner roles only. No route names them yet; the device-registry verbs that enforce them follow.
