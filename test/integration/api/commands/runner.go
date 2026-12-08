@@ -454,6 +454,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	if err := SeedTLSCertificates(workDir); err != nil {
 		t.Fatalf("seed TLS certificates: %v", err)
 	}
+	if err := SeedAdminCertificate(workDir); err != nil {
+		t.Fatalf("seed admin certificate: %v", err)
+	}
 
 	// Commands that passed in this run; a SetupSteps command runs only after
 	// all its steps passed.
@@ -694,7 +697,7 @@ func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
 	names := map[string]string{
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
-	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential"} {
+	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin"} {
 		names[base] = fmt.Sprintf("%s-%s-%d", base, protocol, runID)
 	}
 	return names

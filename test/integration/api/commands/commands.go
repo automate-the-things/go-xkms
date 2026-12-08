@@ -992,11 +992,6 @@ func expectPolicyName(def CommandDefinition) CommandDefinition {
 // first-boot admin credential (--tls-cert/--tls-key) authenticates them.
 const acmeAdminServer = "https://xkms-server:8443"
 
-// adminFirstUser is the skip reason of the mutating admin cells: the stack's
-// adaptive auth is anonymous only until the first user exists, so admin
-// create would lock every other suite out of the shared server.
-const adminFirstUser = "admin create provisions the first user, which ends the stack's anonymous adaptive auth for every other suite; needs a dedicated stack with an mTLS operator cert (#2321)"
-
 // acmeCmd builds one acme matrix entry: it runs over --acme-transport rest
 // (MatrixSkipReason skips the other transports, acmeTransportSkip).
 func acmeCmd(name string, parts []string, desc string, positional ...ArgDefinition) CommandDefinition {
@@ -1083,28 +1078,33 @@ func captureEABKeyID(stdout string) (string, error) {
 }
 
 // AdminCommands returns the admin family (cmd/xkmsctl/admin.go). list and
-// status are read-only and run on every transport; the create -> get ->
-// disable -> enable -> delete chain is skipped with adminFirstUser.
+// status are read-only; the create -> get -> disable -> enable -> delete
+// chain creates a per-transport admin bound to a certificate the runner
+// seeds into the work dir (SeedAdminCertificate) and deletes it again. The
+// runner presents the init admin's credential on every remote transport, so
+// creating a second admin changes no other suite's authentication. Every
+// admin cell runs on the server transports; embedded installs no admin store.
 func AdminCommands() []CommandDefinition {
 	user := ArgDefinition{Flag: "", Value: "it-admin", Description: "Admin username", IsPositional: true}
 	chained := func(name, verb, desc string) CommandDefinition {
-		return CommandDefinition{
+		return limitToServer(CommandDefinition{
 			Name:           name,
 			Category:       CategoryAdmin,
 			Command:        []string{"admin", verb},
 			Description:    desc,
 			RequiresServer: true,
 			RequiresSetup:  true,
+			SetupSteps:     []string{"admin-create"},
 			RequiredArgs:   []ArgDefinition{user},
-			Skip:           adminFirstUser,
-		}
+		}, ReasonEmbeddedNoAdmin)
 	}
 
 	create := chained("admin-create", "create", "Create an mTLS administrator")
 	create.RequiresSetup = false
+	create.SetupSteps = nil
 	create.RequiredArgs = append(create.RequiredArgs,
 		ArgDefinition{Flag: "method", Value: "mtls", Description: "Enrollment method"},
-		ArgDefinition{Flag: "cert-file", Value: "/etc/xkms/certs/operator.crt", Description: "Operator certificate"},
+		ArgDefinition{Flag: "cert-file", Value: MatrixWorkDir + "/" + MatrixAdminCertFile, Description: "Operator certificate"},
 	)
 
 	return []CommandDefinition{
