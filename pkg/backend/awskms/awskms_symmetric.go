@@ -70,6 +70,13 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
+	if attrs != nil {
+		lease, err := b.lockLifecycle(ctx, attrs.CN)
+		if err != nil {
+			return nil, err
+		}
+		defer lease.unlock(ctx)
+	}
 
 	if err := attrs.Validate(); err != nil {
 		return nil, &errs.Joined{Lead: backend.ErrInvalidAttributes, Cause: err}

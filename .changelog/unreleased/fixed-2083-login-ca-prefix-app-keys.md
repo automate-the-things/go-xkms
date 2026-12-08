@@ -1,0 +1,1 @@
+- Application keys named with the `qrdb-login-ca-` prefix keep working: the prefix is reserved, and PKCS#11 tenant login CA keys take tenant-scoped token IDs, only while the tenant login CA key provider runs in the process, so such keys still sign, decrypt, rotate and delete and keep their existing token address (#2083).
