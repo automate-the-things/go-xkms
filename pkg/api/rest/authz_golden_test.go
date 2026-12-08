@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -323,4 +324,30 @@ func TestRESTPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every permission-gated route must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
+}
+
+// TestRESTPermissions_UserRoutesNameQRDBPermissions pins that every
+// /api/v1/users route gates on a go-qrdb permission constant
+// (qrdbsdk.PermissionUsers*), not a local pkg/auth resource:action pair:
+// only a permission seam over the user closure may find these routes, and
+// it must find exactly the users entries of the wire contract.
+func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the user routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.Contains(route, " /api/v1/users/") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }
