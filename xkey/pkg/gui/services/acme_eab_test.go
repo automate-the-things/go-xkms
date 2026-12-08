@@ -14,7 +14,9 @@
 package services
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,7 +76,54 @@ func TestACMEService_PassesEAB(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, fx.opts)
 	assert.Equal(t, "kid-1", fx.opts.EABKeyID)
-	assert.Equal(t, key, fx.opts.EABHMACKey)
+	assert.Equal(t, key, fx.eabKey)
+}
+
+// TestACMEService_WipesEABKey: the service zeroes the EAB HMAC key it
+// loaded once the operation ends, whether the operation succeeds, fails,
+// or the client cannot be built.
+func TestACMEService_WipesEABKey(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	zeroed := func(b []byte) bool { return len(b) > 0 && bytes.Equal(b, make([]byte, len(b))) }
+	setup := func(t *testing.T) (*acmeFixture, ACMEConnection) {
+		fx := newACMEFixture(t)
+		path, _ := writeACMEEABKey(t, key)
+		conn := fx.conn
+		conn.EABKeyID = "kid-1"
+		conn.EABHMACKeyPath = path
+		return fx, conn
+	}
+
+	t.Run("operation succeeds", func(t *testing.T) {
+		fx, conn := setup(t)
+		_, err := fx.svc.RegisterAccount(conn, "")
+		require.NoError(t, err)
+		require.NotNil(t, fx.opts)
+		assert.Equal(t, key, fx.eabKey)
+		assert.True(t, zeroed(fx.opts.EABHMACKey), "the EAB key is not zeroed after a successful operation")
+	})
+	t.Run("operation fails", func(t *testing.T) {
+		fx, conn := setup(t)
+		fx.fake.err = errors.New("server said no")
+		_, err := fx.svc.RegisterAccount(conn, "")
+		require.Error(t, err)
+		require.NotNil(t, fx.opts)
+		assert.Equal(t, key, fx.eabKey)
+		assert.True(t, zeroed(fx.opts.EABHMACKey), "the EAB key is not zeroed after a failed operation")
+	})
+	t.Run("client construction fails", func(t *testing.T) {
+		fx, conn := setup(t)
+		fx.svc.newClient = func(o ACMEClientOptions) (ACMEClient, error) {
+			fx.opts = &o
+			fx.eabKey = bytes.Clone(o.EABHMACKey)
+			return nil, errors.New("no client")
+		}
+		_, err := fx.svc.RegisterAccount(conn, "")
+		require.Error(t, err)
+		require.NotNil(t, fx.opts)
+		assert.Equal(t, key, fx.eabKey)
+		assert.True(t, zeroed(fx.opts.EABHMACKey), "the EAB key is not zeroed after the client could not be built")
+	})
 }
 
 // TestACMEService_EABNeedsBoth: a key ID without a key file, or a key file

@@ -14,6 +14,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -122,9 +123,12 @@ func (f *fakeACMEClient) Close() error {
 // acmeFixture is a service wired to a fake client, with an account key,
 // a trusted root and a certificate on disk.
 type acmeFixture struct {
-	svc      *ACMEService
-	fake     *fakeACMEClient
-	opts     *ACMEClientOptions
+	svc  *ACMEService
+	fake *fakeACMEClient
+	opts *ACMEClientOptions
+	// eabKey is a copy of the EAB HMAC key the client was built with,
+	// taken before the service wipes the key it loaded.
+	eabKey   []byte
 	builds   int
 	conn     ACMEConnection
 	keyBody  string
@@ -183,6 +187,7 @@ func newACMEFixture(t *testing.T) *acmeFixture {
 	fx.svc.newClient = func(o ACMEClientOptions) (ACMEClient, error) {
 		fx.builds++
 		fx.opts = &o
+		fx.eabKey = bytes.Clone(o.EABHMACKey)
 		return fx.fake, nil
 	}
 	return fx

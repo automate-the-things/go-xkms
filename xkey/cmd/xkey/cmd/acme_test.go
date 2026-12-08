@@ -125,8 +125,11 @@ func (f *fakeACMEClient) Close() error {
 }
 
 type acmeTestEnv struct {
-	fake    *fakeACMEClient
-	opts    acmeClientOptions
+	fake *fakeACMEClient
+	opts acmeClientOptions
+	// eabKey is a copy of the EAB HMAC key the client was built with,
+	// taken before the command wipes the key it loaded.
+	eabKey  []byte
 	keyFile string
 	keyPEM  []byte
 }
@@ -155,6 +158,7 @@ func newACMETestEnv(t *testing.T) *acmeTestEnv {
 			return nil, errors.New("nil signer")
 		}
 		env.opts = opts
+		env.eabKey = bytes.Clone(opts.EABHMACKey)
 		return env.fake, nil
 	}
 	t.Cleanup(func() { newACMEClientFunc = prev })
