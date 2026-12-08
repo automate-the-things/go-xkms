@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -237,6 +238,71 @@ func TestAuthorize(t *testing.T) {
 	err := alice.Authorize(scope.Target{TenantID: "a", Scope: "bogus"})
 	require.ErrorAs(t, err, &invalid)
 	assert.False(t, errors.Is(err, scope.ErrRefused))
+}
+
+// boundIdentity returns an identity of tenantID bound to account userID, as
+// go-qrdb binds a resolved account: Subject becomes UserSubject(userID).
+func boundIdentity(tenantID string, userID uint64, username string) *auth.Identity {
+	id := &auth.Identity{TenantID: tenantID}
+	id.BindUser(userID, username)
+	return id
+}
+
+// TestAuthorize_OwnerIsTheBoundAccount: a personal object is reached only by
+// the bound account that owns it (go-qrdb's OwnObject rule), never by a
+// presented name, and the refusal carries go-qrdb's ObjectOwnerDeniedError.
+func TestAuthorize_OwnerIsTheBoundAccount(t *testing.T) {
+	alice := scope.PrincipalOf(boundIdentity("a", 7, "alice"))
+	require.Equal(t, "7", alice.Subject)
+
+	assert.NoError(t, alice.Authorize(scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}))
+
+	// A holder with no bound account whose presented name reads "7".
+	holder := scope.PrincipalOf(&auth.Identity{Subject: "7", TenantID: "a"})
+
+	refused := []struct {
+		name string
+		p    scope.Principal
+		t    scope.Target
+	}{
+		{"other account", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "8"}},
+		{"no recorded owner", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}},
+		{"unbound holder named as the owner", holder, scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}},
+	}
+	for _, tc := range refused {
+		err := tc.p.Authorize(tc.t)
+		require.Error(t, err, tc.name)
+		assert.IsType(t, &scope.CrossUserError{}, err, tc.name)
+		assert.ErrorIs(t, err, scope.ErrRefused, tc.name)
+		var denied *qrdbsdk.ObjectOwnerDeniedError
+		require.ErrorAs(t, err, &denied, tc.name)
+		assert.Equal(t, tc.t.Owner, denied.Owner, tc.name)
+		assert.Equal(t, "scope.authorize", denied.Op, tc.name)
+	}
+}
+
+func TestPrincipalOf_CarriesUserID(t *testing.T) {
+	assert.Equal(t, uint64(7), scope.PrincipalOf(boundIdentity("a", 7, "alice")).UserID)
+	assert.Zero(t, scope.PrincipalOf(&auth.Identity{Subject: "alice", TenantID: "a"}).UserID)
+}
+
+// TestOwnerContext: a User-scope target's owner is put on the context for
+// go-qrdb's ABAC resource.owner; other scopes carry none.
+func TestOwnerContext(t *testing.T) {
+	ctx := context.Background()
+
+	user := scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}
+	owner, ok := qrdbsdk.ResourceOwnerFromContext(scope.OwnerContext(ctx, user))
+	assert.True(t, ok)
+	assert.Equal(t, user.Owner, owner)
+
+	for _, tgt := range []scope.Target{
+		{TenantID: "a", Scope: scope.Tenant, Owner: "7"},
+		{TenantID: "a", Scope: scope.Service, Owner: "ci"},
+	} {
+		_, ok := qrdbsdk.ResourceOwnerFromContext(scope.OwnerContext(ctx, tgt))
+		assert.False(t, ok, string(tgt.Scope))
+	}
 }
 
 func withService(p scope.Principal) scope.Principal {
