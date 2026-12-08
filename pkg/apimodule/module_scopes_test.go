@@ -343,6 +343,76 @@ func TestUnknownTrustActionIsNotRegistered(t *testing.T) {
 	}
 }
 
+// TestDevicePermissionsAreSelfScopedAndAdminOnly pins the device-share-policy
+// family: each device:* permission is registered, ScopeSelf (the device
+// registry is tenant-scoped), governance duty, and granted to Admin only.
+// Owner holds it through go-qrdb's registration, not through an xkms grant;
+// the Security Officer who seals xkey's policy is the tenant Admin role, so SO
+// carries no grant.
+func TestDevicePermissionsAreSelfScopedAndAdminOnly(t *testing.T) {
+	RegisterRoleGrants()
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+
+	registered := map[qrdbsdk.Permission]bool{}
+	for _, p := range modulePermissions() {
+		registered[p] = true
+	}
+	all := map[qrdbsdk.Permission]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		all[p] = true
+	}
+
+	for _, perm := range []qrdbsdk.Permission{"device:pair", "device:revoke", "device:share", "device:sync"} {
+		if !registered[perm] {
+			t.Fatalf("modulePermissions() omits %s", perm)
+		}
+		scope, err := resolver.Scope(context.Background(), perm)
+		if err != nil {
+			t.Fatalf("Scope(%s): %v", perm, err)
+		}
+		if scope != qrdbsdk.PermissionScopeSelf {
+			t.Fatalf("%s scope = %v, want self", perm, scope)
+		}
+		if duty := qrdbsdk.LookupPermissionDuty(perm); duty != qrdbsdk.PermissionDutyGovernance {
+			t.Fatalf("%s duty = %v, want governance", perm, duty)
+		}
+		if !qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+			t.Fatalf("Admin does not hold %s", perm)
+		}
+		for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionRoleSO} {
+			if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+				t.Fatalf("%s must not hold %s", role, perm)
+			}
+		}
+		if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm) {
+			t.Fatalf("Owner must not carry an xkms grant for %s", perm)
+		}
+		if !all[perm] {
+			t.Fatalf("AllPermissions() omits %s: Owner does not hold it through go-qrdb", perm)
+		}
+	}
+}
+
+// TestUnknownDeviceActionIsNotRegistered pins that only the declared device
+// actions are registered: an undeclared one has no scope and no grant.
+func TestUnknownDeviceActionIsNotRegistered(t *testing.T) {
+	RegisterRoleGrants()
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	perm := qrdbsdk.Permission("device:delete")
+	if _, err := resolver.Scope(context.Background(), perm); err == nil {
+		t.Fatalf("Scope(%s) succeeded for an undeclared permission", perm)
+	}
+	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+		t.Fatalf("Admin holds undeclared %s", perm)
+	}
+}
+
 // TestCertsIssueServiceIsSelfScopedAndAdminOnly proves certs:issue_service,
 // the below-gate permission SignCSR requires for the svc SPIFFE kind
 // (go-xkms#1659), is registered, self-scoped, held by Admin, and granted to
