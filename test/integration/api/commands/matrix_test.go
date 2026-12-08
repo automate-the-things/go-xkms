@@ -184,50 +184,59 @@ func TestMatrix_ACMEAndAdminFamilies(t *testing.T) {
 	}
 }
 
-// TestMatrix_ACMECellsRunOnACMETransports: the acme admin cells run on the
-// transports --acme-transport takes (rest, grpc, quic, mcp) and pass that
-// transport to the CLI; unix and embedded skip with ReasonACMENoTransport.
+// TestMatrix_ACMECellsRunOnACMETransports: the acme admin cells pass
+// --acme-transport rest and run on REST, the one transport xkmsd serves the
+// ACME admin API on; grpc, quic and mcp skip with ReasonACMEAdminRESTOnly,
+// unix and embedded (no --acme-transport for them) with ReasonACMENoTransport.
 func TestMatrix_ACMECellsRunOnACMETransports(t *testing.T) {
-	acmeTransports := map[ProtocolType]string{
-		ProtocolREST: "rest", ProtocolGRPC: "grpc", ProtocolQUIC: "quic", ProtocolMCP: "mcp",
+	// The read cells need no identifier and run; the chained cells need a
+	// server-generated EAB key ID or a seeded ACME order, which the matrix
+	// runner does not pass between steps.
+	cells := map[string]string{
+		"acme-account-list": "", "acme-cert-list": "", "acme-status": "", "acme-stats": "",
+		"acme-account-get": ReasonACMEChainNoIDs, "acme-account-disable": ReasonACMEChainNoIDs,
+		"acme-cert-get": ReasonACMEChainNoIDs, "acme-cert-revoke": ReasonACMEChainNoIDs,
+		"acme-eab-create": ReasonACMEChainNoIDs, "acme-eab-get": ReasonACMEChainNoIDs,
+		"acme-eab-list": ReasonACMEChainNoIDs, "acme-eab-delete": ReasonACMEChainNoIDs,
 	}
-	cells := map[string]bool{
-		"acme-account-list": false, "acme-account-get": false, "acme-account-disable": false,
-		"acme-cert-list": false, "acme-cert-get": false, "acme-cert-revoke": false,
-		"acme-eab-create": false, "acme-eab-get": false, "acme-eab-list": false, "acme-eab-delete": false,
-		"acme-status": false, "acme-stats": false,
-	}
+	found := map[string]bool{}
 	for _, cmd := range ACMECommands() {
-		if _, ok := cells[cmd.Name]; !ok {
+		wantREST, ok := cells[cmd.Name]
+		if !ok {
 			continue
 		}
-		cells[cmd.Name] = true
+		found[cmd.Name] = true
+		transport := ""
+		for _, arg := range cmd.RequiredArgs {
+			if arg.Flag == "acme-transport" {
+				transport = arg.Value
+			}
+		}
+		if transport != "rest" {
+			t.Errorf("%s: --acme-transport %q, want rest", cmd.Name, transport)
+		}
 		for _, p := range CLIProtocols() {
 			r, skip := SkipReason(cmd, p, nil)
-			name, served := acmeTransports[p]
-			if !served {
-				if !skip || r != ReasonACMENoTransport {
-					t.Errorf("%s on %s: skip=%v reason=%q, want %q", cmd.Name, p, skip, r, ReasonACMENoTransport)
+			want := ReasonACMEAdminRESTOnly
+			switch p {
+			case ProtocolREST:
+				want = wantREST
+			case ProtocolUnix, ProtocolEmbedded:
+				want = ReasonACMENoTransport
+			}
+			if want == "" {
+				if skip {
+					t.Errorf("%s skipped on %s: %s", cmd.Name, p, r)
 				}
 				continue
 			}
-			if skip {
-				t.Errorf("%s skipped on %s: %s", cmd.Name, p, r)
-				continue
-			}
-			got := ""
-			for _, arg := range CellRequiredArgs(cmd, p) {
-				if arg.Flag == "acme-transport" {
-					got = arg.Value
-				}
-			}
-			if got != name {
-				t.Errorf("%s on %s: --acme-transport %q, want %q", cmd.Name, p, got, name)
+			if !skip || r != want {
+				t.Errorf("%s on %s: skip=%v reason=%q, want %q", cmd.Name, p, skip, r, want)
 			}
 		}
 	}
-	for name, found := range cells {
-		if !found {
+	for name := range cells {
+		if !found[name] {
 			t.Errorf("%s has no ACMECommands entry", name)
 		}
 	}
