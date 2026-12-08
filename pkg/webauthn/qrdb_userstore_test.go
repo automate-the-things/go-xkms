@@ -197,6 +197,14 @@ func (f *fakeUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }
 
+func (f *fakeUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
+func (f *fakeUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
 func (f *fakeUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return nil
 }
