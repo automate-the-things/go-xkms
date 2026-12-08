@@ -45,7 +45,7 @@ request → authenticator → auth.WithIdentity(ctx, id)
 | Piece | Where | Owner |
 |---|---|---|
 | `auth.Authorizer` — the only authorization seam | `pkg/auth/authorize.go` | go-xkms |
-| `auth.HoldsSystemRole` — the only role-membership check, for the one decision that is membership rather than a permission | `pkg/auth/rolemembership.go:71` | go-xkms (resolves through qrdb's `ResolveSystemRoleID`) |
+| `qrdbsdk.HoldsSystemRole` — the only role-membership check, for the one decision that is membership rather than a permission; go-xkms supplies only the role-store lookup, `auth.NewRoleNameResolver` | `pkg/auth/rolemembership.go:62` | go-qrdb (go-xkms keeps the lookup adapter) |
 | Resource / action identifiers | `pkg/auth/permissions.go` — "the ONLY authorization vocabulary in the xkms process" (doc comment) | go-xkms (mirrors qrdb's canonical strings; registers no parallel vocabulary) |
 | Role definitions, grants, permission registry, scope declarations | go-qrdb's identity plane (`pkg/permission`, `pkg/role` in go-qrdb) | **go-qrdb** |
 | The 5 self-scoped permission exceptions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
@@ -227,8 +227,9 @@ Each was replaced by the model the operation already declared:
 - **The shared-password override** is genuinely role membership: Admin and
   Operator hold the same `passwords:*` grants, so no permission separates
   the vault administrator from any other writer. It resolves membership with
-  `auth.HoldsSystemRole` against the identity's own tenant
-  (`pkg/xkms/servicer_password.go:113`, `:144`).
+  go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
+  against the identity's own tenant (`pkg/xkms/servicer_password.go:117`,
+  `:133`).
 - **The tenant gate** has no role exemption. It only selects the tenant
   barrier a request runs under; a nil or system-tenant identity passes with
   none (`pkg/api/tenantgate/tenantgate.go:116`), and passing grants no reach

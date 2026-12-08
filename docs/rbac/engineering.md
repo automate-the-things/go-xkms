@@ -124,32 +124,38 @@ The full contract is in
 
 ### `pkg/auth/rolemembership.go` — role membership
 
-var ErrRoleClientRequired error
+var ErrRoleNotResolved error
 
 type RoleResolutionError struct {
 	TenantID string
 	Role     string
 	Err      error
 
-func HoldsSystemRole(ctx context.Context, roles qrdbtransport.RoleClient, identity *Identity, roleName string) (bool, error)
+func NewRoleNameResolver(roles qrdbtransport.RoleClient) qrdbsdk.RoleNameResolver
 
-`HoldsSystemRole` (`pkg/auth/rolemembership.go:71`) reports whether the
-identity holds the named qrdb system role of **its own** tenant. It resolves
-the name to the identifier the role is persisted under with
-`qrdbsdk.ResolveSystemRoleID` over the node's role store (`:88`). Then it
-matches that identifier against `identity.Roles`. A role name on the
-identity matches nothing. An empty `TenantID` resolves in the system tenant.
+Role membership is go-qrdb's decision: `qrdbsdk.HoldsSystemRole(ctx, svc,
+tenantID, roleIDs, roleName)` reports whether the role identifiers hold the
+named qrdb system role of the tenant. It resolves the name to the identifier
+the role is persisted under through `svc` and matches identifiers, never
+names, so a role name on the identity matches nothing. An empty tenant is the
+system tenant, empty role identifiers and an unknown role are not a member,
+and a nil `svc` is `*qrdbsdk.RoleResolverRequiredError`.
 
-A nil or roleless identity is not a member. A nil role client returns
-`ErrRoleClientRequired` (`:29`). A store failure, including a store that
-returns neither a role nor an error, returns `*RoleResolutionError` (`:35`).
-Both mean membership is unknown, and the caller must fail closed.
+go-xkms keeps only the name lookup. `NewRoleNameResolver`
+(`pkg/auth/rolemembership.go:62`) adapts the node's role client to
+`qrdbsdk.RoleNameResolver`. Its `GetRoleByName` (`:81`) runs the lookup
+under the tenant being asked about, returns `*qrdbsdk.RoleNotFoundError`
+unchanged (not a member), and answers any other store failure, and a store
+that returns no role or a role with no identifier (`ErrRoleNotResolved`,
+`:27`), with `*RoleResolutionError` (`:34`). A nil role client yields a nil
+resolver, so go-qrdb answers `*qrdbsdk.RoleResolverRequiredError`. Both
+errors mean membership is unknown, and the caller must fail closed.
 
 Use it only where the decision is role membership. The one such call site is
 the shared-password administrator override,
 `XKMSService.checkSharedPasswordOwnership`
-(`pkg/xkms/servicer_password.go:128`). It admits the owner, or a member of
-`sharedPasswordAdministratorRoles` (Admin, SO; `:113`), and refuses everyone
+(`pkg/xkms/servicer_password.go:117`, the call at `:133`). It admits the
+owner, or a member of `sharedPasswordAdministratorRoles` (Admin, SO; `:102`), and refuses everyone
 else with `staticpw.ErrNotOwner`, including every caller when no role
 client is wired. Every other decision is a resource:action through
 `Authorizer`.
@@ -385,7 +391,8 @@ specific permission before assuming a non-Admin role holds it.
   matches a real grant and does match an unverified token claim
   (go-xkms#1074). `Identity.HasRole` is go-qrdb's and does exactly that, so
   the `forbidigo` rule at `.golangci.yml:115` forbids calling it anywhere in
-  the module. Role membership goes through `HoldsSystemRole`.
+  the module. Role membership goes through go-qrdb's
+  `qrdbsdk.HoldsSystemRole`.
 - **Servicers do not authorize.** The permission is enforced once, at the
   transport, before dispatch. `XKMSService.SignCSR` used to run its own
   role check on top of `certs:generate`; it no longer does
@@ -437,8 +444,8 @@ specific permission before assuming a non-Admin role holds it.
 | qrdb's `PermissionDeniedError` | returned by `rbac.Authorize` | grant missing, or tenant scope gate rejects the request |
 | `ErrAuthorizerRequired` | `pkg/api/rest/errors.go` | `rest.NewServer` refuses to construct when `EnableRBAC` is true but no usable authorizer was supplied — fails closed at construction, never falls back to allow-all |
 | `*ErrUnknownRole{Role}` | `pkg/xkms/errors.go` | `CreateUser`'s role name does not match any existing qrdb role, wrapped in `*ErrUserOperation{Operation: "resolve role"}` |
-| `ErrRoleClientRequired` | `pkg/auth/rolemembership.go:29` | `HoldsSystemRole` called without a role client: membership unknown, fail closed |
-| `*RoleResolutionError{TenantID, Role, Err}` | `pkg/auth/rolemembership.go:35` | the role store could not resolve the system role's identifier; surfaces from `PasswordUpdate` / `PasswordDelete` on a non-owner's shared entry |
+| `*qrdbsdk.RoleResolverRequiredError` | go-qrdb sdk/go | `qrdbsdk.HoldsSystemRole` given no resolver (`NewRoleNameResolver(nil)`): membership unknown, fail closed |
+| `*RoleResolutionError{TenantID, Role, Err}` | `pkg/auth/rolemembership.go:34` | the role store could not resolve the system role's identifier; surfaces from `PasswordUpdate` / `PasswordDelete` on a non-owner's shared entry |
 
 **The client never sees the error text above verbatim** (go-xkms#1103). Every
 transport's gate translates a denial into a fixed, generic message —
