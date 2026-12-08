@@ -175,8 +175,10 @@ func auditorPermissions() []qrdbsdk.Permission {
 // governancePermissions returns the xkms-owned permissions of the governance
 // duty: key-store state, TPM policy and trust-root administration, the trust
 // write verbs (DANE TLSA publication, AIA issuer import), the
-// tenant TPM mode, and the reads of that state, which qrdb also files under
-// governance (seal:status, ca:read, keys:get). None of them uses a key. The
+// tenant TPM mode, device administration (pairing, revoking, sharing and
+// syncing a tenant's device records), and the reads of that state, which qrdb
+// also files under governance (seal:status, ca:read, keys:get). None of them
+// uses a key. The
 // rest xkms owns -- oidc_credentials, peer_attestation and ssh:service --
 // stay undeclared, like qrdb's own password, SSH and credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
@@ -199,6 +201,10 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionPair),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionRevoke),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionShare),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionSync),
 	}
 }
 
@@ -229,12 +235,26 @@ func trustWritePermissions() []qrdbsdk.Permission {
 	}
 }
 
+// devicePermissions returns the device-share-policy permissions xkms owns:
+// device:pair, device:revoke, device:share and device:sync. No xkms route,
+// MCP method or RPC names them yet; the device-registry verbs that do will
+// gate on these names, and without the registration no role could hold them.
+func devicePermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionPair),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionRevoke),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionShare),
+		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionSync),
+	}
+}
+
 // modulePermissions returns, sorted and de-duplicated, every permission the
 // xkms module declares across its three declaration surfaces: the REST route
 // table, the MCP method specs, and the qrdb.v1.permission options on its gRPC
 // method descriptors; plus the permissions it checks below the gate
-// (belowGatePermissions) and the trust write permissions its consumer gates
-// (trustWritePermissions).
+// (belowGatePermissions), the trust write permissions its consumer gates
+// (trustWritePermissions) and the device-share-policy family
+// (devicePermissions).
 //
 // It is DERIVED rather than hand-copied so a new RPC, route, or tool is
 // granted — and scope-checked — the moment it is declared, and so the
@@ -274,6 +294,10 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range trustWritePermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range devicePermissions() {
 		set[string(p)] = struct{}{}
 	}
 
