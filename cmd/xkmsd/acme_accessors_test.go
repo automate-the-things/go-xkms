@@ -78,6 +78,13 @@ func TestAcmeServer_StorageFactory_ReturnsTheStoredFactory(t *testing.T) {
 	}
 }
 
+func TestAcmeServer_DeviceConfigurations_NilReceiver(t *testing.T) {
+	var as *acmeServer
+	if got := as.DeviceConfigurations(); got != nil {
+		t.Fatalf("(*acmeServer)(nil).DeviceConfigurations() = %v, want nil", got)
+	}
+}
+
 // ============================================================================
 // clusterACMEIssuerCN
 // ============================================================================
