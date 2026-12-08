@@ -270,7 +270,16 @@ func (tpm *TPM2) sealKeyInternal(
 // writes back to keyAttrs whatever the operation recorded on the copy, with
 // keyAttrs' own Password and Parent left as they were.
 func (tpm *TPM2) lockSeal(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	// Snapshot the caller's value under keyAttrsMu only; the platform
+	// password reads below run without it.
+	tpm.keyAttrsMu.Lock()
 	local := *keyAttrs
+	var parentSnap *types.KeyAttributes
+	if keyAttrs.Parent != nil {
+		p := *keyAttrs.Parent
+		parentSnap = &p
+	}
+	tpm.keyAttrsMu.Unlock()
 	var resolved []types.Password
 	resolve := func(p types.Password) (types.Password, error) {
 		pp, ok := p.(*PlatformPassword)
@@ -299,25 +308,27 @@ func (tpm *TPM2) lockSeal(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, 
 	}
 
 	var err error
-	if local.Password, err = resolve(keyAttrs.Password); err != nil {
+	callerPassword, callerParent := local.Password, local.Parent
+	if local.Password, err = resolve(callerPassword); err != nil {
 		clearResolved()
 		return nil, nil, err
 	}
-	if keyAttrs.Parent != nil {
-		parent := *keyAttrs.Parent
-		if parent.Password, err = resolve(parent.Password); err != nil {
+	if parentSnap != nil {
+		if parentSnap.Password, err = resolve(parentSnap.Password); err != nil {
 			clearResolved()
 			return nil, nil, err
 		}
-		local.Parent = &parent
+		local.Parent = parentSnap
 	}
 
 	tpm.sealMu.Lock()
 	return &local, func() {
 		tpm.sealMu.Unlock()
 		clearResolved()
-		local.Password = keyAttrs.Password
-		local.Parent = keyAttrs.Parent
+		tpm.keyAttrsMu.Lock()
+		defer tpm.keyAttrsMu.Unlock()
+		local.Password = callerPassword
+		local.Parent = callerParent
 		*keyAttrs = local
 	}, nil
 }

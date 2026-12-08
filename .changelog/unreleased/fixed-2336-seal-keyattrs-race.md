@@ -1,0 +1,1 @@
+- **Concurrent TPM seals sharing one key attributes value no longer race on its snapshot and write-back.** The copy a seal takes before the seal mutex and the write-back after it are serialised by a dedicated mutex that is never held across a platform password read, and the write-back keeps the caller's own password and parent.
