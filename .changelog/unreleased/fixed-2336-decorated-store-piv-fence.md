@@ -1,0 +1,1 @@
+- **A decorated WebAuthn credential store keeps PIV fence recovery.** `ServiceParams.UndecoratedCredentialStore` names the store a host's decorator wraps, and the REST host sets it, so a PIV invite activation still adopts a committed PIV fence left by a crashed or answerless activation instead of refusing the invitation.

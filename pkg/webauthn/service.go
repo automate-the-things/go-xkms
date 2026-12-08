@@ -56,11 +56,15 @@ func sessionClaimError(op string, err error) error {
 
 // Service provides WebAuthn registration and authentication operations.
 type Service struct {
-	webauthn    *webauthn.WebAuthn
-	config      *Config
-	users       UserStore
-	sessions    SessionStore
-	creds       CredentialStore
+	webauthn *webauthn.WebAuthn
+	config   *Config
+	users    UserStore
+	sessions SessionStore
+	creds    CredentialStore
+	// pivClaim adopts a committed PIV fence; it is the configured store's
+	// or, behind a decorator, the undecorated store's. Nil when neither
+	// can.
+	pivClaim    pivFenceClaimer
 	jwtGen      JWTGenerator // optional
 	logger      *slog.Logger
 	auditLogger qrdbsdk.NodeAuditLogger // optional
@@ -105,6 +109,12 @@ type ServiceParams struct {
 
 	// CredentialStore is the credential persistence layer (required).
 	CredentialStore CredentialStore
+
+	// UndecoratedCredentialStore is the store CredentialStore decorates,
+	// when a host wraps it (optional). A decorator that embeds
+	// CredentialStore hides the store's PIV fence claim; the service finds
+	// it here so a committed PIV fence is still adopted.
+	UndecoratedCredentialStore CredentialStore
 
 	// JWTGenerator is an optional token generator for post-auth tokens.
 	// If nil, the service returns the base64-encoded user ID after auth.
@@ -157,12 +167,20 @@ func NewService(params ServiceParams) (*Service, error) {
 		return nil, err
 	}
 
+	var pivClaim pivFenceClaimer
+	if piv, ok := params.CredentialStore.(pivFenceClaimer); ok {
+		pivClaim = piv
+	} else if piv, ok := params.UndecoratedCredentialStore.(pivFenceClaimer); ok {
+		pivClaim = piv
+	}
+
 	return &Service{
 		webauthn:    wa,
 		config:      params.Config,
 		users:       params.UserStore,
 		sessions:    params.SessionStore,
 		creds:       params.CredentialStore,
+		pivClaim:    pivClaim,
 		jwtGen:      params.JWTGenerator,
 		logger:      logger,
 		auditLogger: params.AuditLogger,
@@ -674,10 +692,10 @@ func (s *Service) ClaimInviteFirstCredential(ctx context.Context, invitedHandle 
 		return nil, ErrNotConfigured
 	}
 	claimFn := s.creds.ClaimFirstCredential
-	if piv, ok := s.creds.(pivFenceClaimer); ok {
+	if s.pivClaim != nil {
 		// A committed PIV fence left by a crashed or answerless PIV
 		// activation is adopted, so the invitation stays activatable.
-		claimFn = piv.ClaimPIVFirstCredential
+		claimFn = s.pivClaim.ClaimPIVFirstCredential
 	}
 	claim, err := claimFn(ctx, invitedHandle)
 	if errors.Is(err, ErrFirstCredentialClaimed) {
