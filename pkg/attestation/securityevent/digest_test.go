@@ -144,6 +144,62 @@ func TestVerifyDetached_Refusals(t *testing.T) {
 	}
 }
 
+// TestParseDetachedDigest checks that a Detached Submodule Digest built by
+// DetachedDigest parses back to its algorithm and digest, and that the
+// shape refusals VerifyDetached runs are the parser's.
+func TestParseDetachedDigest(t *testing.T) {
+	cs := encodedRecord(t)
+	for _, tc := range []struct {
+		alg  int
+		size int
+	}{
+		{securityevent.AlgSHA256, 32},
+		{securityevent.AlgSHA384, 48},
+		{securityevent.AlgSHA512, 64},
+	} {
+		dsd, err := securityevent.DetachedDigest(cs, tc.alg)
+		if err != nil {
+			t.Fatalf("DetachedDigest(%d): %v", tc.alg, err)
+		}
+		alg, digest, err := securityevent.ParseDetachedDigest(dsd)
+		if err != nil {
+			t.Fatalf("ParseDetachedDigest(%d): %v", tc.alg, err)
+		}
+		if alg != tc.alg {
+			t.Fatalf("alg = %d, want %d", alg, tc.alg)
+		}
+		if len(digest) != tc.size || !bytes.HasSuffix(dsd, digest) {
+			t.Fatalf("alg %d: digest %x is not the trailing %d bytes of %x", tc.alg, digest, tc.size, dsd)
+		}
+	}
+
+	good, err := securityevent.DetachedDigest(cs, securityevent.AlgSHA256)
+	if err != nil {
+		t.Fatalf("DetachedDigest: %v", err)
+	}
+	short := append([]byte{0x82, 0x2F, 0x58, 0x1F}, good[4:35]...)
+	three := append([]byte{0x83, 0x2F, 0x58, 0x20}, append(append([]byte(nil), good[4:]...), 0x00)...)
+	textDigest := append([]byte{0x82, 0x2F, 0x78, 0x20}, good[4:]...)
+	unknownAlg := append([]byte{0x82, 0x20, 0x58, 0x20}, good[4:]...) // alg -1: not a hash
+	for _, tc := range []struct {
+		name string
+		dsd  []byte
+		want error
+	}{
+		{"not an array", good[2:], securityevent.ErrMalformedDigest},
+		{"three elements", three, securityevent.ErrMalformedDigest},
+		{"digest not a bstr", textDigest, securityevent.ErrMalformedDigest},
+		{"digest wrong length", short, securityevent.ErrMalformedDigest},
+		{"unknown algorithm", unknownAlg, securityevent.ErrUnsupportedAlgorithm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := securityevent.ParseDetachedDigest(tc.dsd); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestVerifyDetached_DigestBeforeDecode: a record whose digest matches but
 // which is not a valid Claims-Set is still refused by Decode.
 func TestVerifyDetached_DigestBeforeDecode(t *testing.T) {
