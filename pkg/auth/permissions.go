@@ -36,6 +36,12 @@ package auth
 // transport must never declare its own resource or action string: two tables
 // expressing the same vocabulary drift silently, because a retyped pair simply
 // stops matching the grant with no compile error and no test failure.
+//
+// Where go-qrdb's SDK re-exports a permission, the gate names the
+// qrdbsdk.Permission* constant instead of a pair from this file, so the name
+// is go-qrdb's own: the REST and gRPC users:* gates do so far.
+// ResourceUsers and ResourceRoles stay until the MCP and ACME admin gates
+// move to the SDK constants as well.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
