@@ -487,12 +487,18 @@ type CAAValidatorInterface interface {
 // nonce store used.
 const DefaultNonceLifetime = 10 * time.Minute
 
-// EndorsementApprovals looks up the admin approval that endorses an EK.
+// EndorsementApprovals holds the admin approvals that endorse EKs. An
+// approval endorses one EK certificate: endorse-01 finalize takes it, and
+// puts it back when the CA fails to issue the certificate.
 type EndorsementApprovals interface {
-	// ApprovalFor returns the approval of the EK whose PKIX DER has the
-	// given SHA-256, made by an admin of tenant, or an error wrapping
-	// endorsement.ErrNoApproval when it holds none.
-	ApprovalFor(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// TakeApproval removes and returns the approval of the EK whose PKIX
+	// DER has the given SHA-256, made by an admin of tenant, or an error
+	// wrapping endorsement.ErrNoApproval when it holds none. Of concurrent
+	// callers at most one gets a given approval.
+	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// Put stores an approval; finalize uses it to return an approval it
+	// took when the EK certificate was not issued.
+	Put(ctx context.Context, a endorsement.Approval) error
 }
 
 // RestService implements the ACME REST service handlers.
