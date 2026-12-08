@@ -1,0 +1,1 @@
+- **A PIV invite activation and a WebAuthn invite finish that race for one account leave exactly one activation.** A fresh WebAuthn enrolment that finds the account already activated removes its passkey and is refused, so the account never holds both a PIV binding and a passkey from the race. A TPM2 duplicate of software RSA material below 2048 bits is refused.

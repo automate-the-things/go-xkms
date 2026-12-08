@@ -44,6 +44,12 @@ type UserStore interface {
 	// Delete removes a user by their WebAuthn ID.
 	// Returns ErrUserNotFound if the user does not exist.
 	Delete(ctx context.Context, userID []byte) error
+
+	// TenantID is the tenant the store resolves accounts in: the relying
+	// party's served tenant. It must never be empty; an empty tenant is
+	// refused (UserStoreTenantUnsetError), never read as the system tenant
+	// (ruling 1041 (1)).
+	TenantID() string
 }
 
 // SessionCleaner is implemented by session stores that keep expired
@@ -125,6 +131,73 @@ type CredentialStore interface {
 
 	// DeleteByUserID removes all credentials for a user.
 	DeleteByUserID(ctx context.Context, userID []byte) error
+
+	// ClaimFirstCredential claims, for userID, the right to store the
+	// account's first credential. The claim is a create-if-absent in the
+	// shared store, so across sessions and replicas exactly one caller wins
+	// it; every other caller gets ErrFirstCredentialClaimed and must store
+	// nothing. The winner saves its credential and then calls Commit; if the
+	// save fails it calls Release so a later attempt can claim again. A claim
+	// that is neither committed nor released (the ceremony crashed) is
+	// recovered by a later claimer once its lease has expired, provided the
+	// account still has no credential. The committed claim stays in place
+	// while the account holds credentials; removing its last credential
+	// drops it.
+	ClaimFirstCredential(ctx context.Context, userID []byte) (FirstCredentialClaim, error)
+}
+
+// firstCredentialClaimKey is the context key WithFirstCredentialClaim uses.
+type firstCredentialClaimKey struct{}
+
+// WithFirstCredentialClaim returns ctx carrying claim. The Service saves an
+// account's first credential with CredentialStore.Save under such a ctx, so a
+// decorator over the store keeps its Save side effects for claimed saves; the
+// store that won the claim then persists through claim.Save, keeping the
+// claim's fence. A store that persists credentials itself, instead of
+// delegating Save, must do the same. A nil claim clears it.
+func WithFirstCredentialClaim(ctx context.Context, claim FirstCredentialClaim) context.Context {
+	return context.WithValue(ctx, firstCredentialClaimKey{}, claim)
+}
+
+// FirstCredentialClaimFrom returns the claim WithFirstCredentialClaim put in
+// ctx, or nil.
+func FirstCredentialClaimFrom(ctx context.Context) FirstCredentialClaim {
+	claim, _ := ctx.Value(firstCredentialClaimKey{}).(FirstCredentialClaim)
+	return claim
+}
+
+// FirstCredentialClaim is a won CredentialStore.ClaimFirstCredential.
+type FirstCredentialClaim interface {
+	// Save persists cred, the account's first credential, bound to this
+	// claim: no read returns it until Commit succeeds, so a ceremony that
+	// outlived its claim and crashed before Commit leaves no usable
+	// credential.
+	Save(ctx context.Context, cred *Credential) error
+	// Commit makes the claim permanent once cred, the account's first
+	// credential, is saved. If the claim was recovered by another ceremony
+	// meanwhile (this one outlived the claim's lease), Commit removes cred
+	// and returns ErrFirstCredentialClaimed: only the recoverer's credential
+	// stays.
+	Commit(ctx context.Context, cred *Credential) error
+	// Finalize makes a claim committed without a credential permanent once
+	// the activation it guards has committed; until then the claim is
+	// recoverable after its lease. It returns ErrFirstCredentialClaimed when
+	// another ceremony recovered the claim meanwhile.
+	Finalize(ctx context.Context) error
+	// Fence makes this claim the account's committed claim again, with a
+	// fresh lease, before the activation it guards commits: a credential
+	// another ceremony committed after recovering the claim stops being
+	// readable before that activation publishes the account as active.
+	// Release after Fence gives a displaced claim back.
+	Fence(ctx context.Context) error
+	// Reclaim makes this claim the account's final claim again after its
+	// activation committed but Finalize found it recovered by another
+	// ceremony: a credential that ceremony saved stops being readable.
+	Reclaim(ctx context.Context) error
+	// Release drops the claim after a failed save. It drops only this
+	// claim, never one another ceremony recovered from it; a claim Fence
+	// displaced is restored.
+	Release(ctx context.Context) error
 }
 
 // JWTGenerator is an optional interface for generating tokens after

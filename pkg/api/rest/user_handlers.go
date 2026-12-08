@@ -72,6 +72,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err, http.StatusBadRequest)
 			return
 		}
+		// An invited account outside the system tenant (named, or resolved
+		// from the caller's context) is refused by policy: a client error.
+		if errors.Is(err, xkms.ErrInviteUnusable) {
+			writeError(w, err, http.StatusForbidden)
+			return
+		}
 		// The service's users:invite decision is made below the
 		// users:create gate; its refusal is the caller's missing grant,
 		// answered as the RBAC gate answers its own.

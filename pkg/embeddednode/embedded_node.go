@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 )
 
 // KeyDirSubdir is the fixed subdirectory, under the configured datastore
@@ -325,6 +326,18 @@ func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qr
 	// it in clusterkeys. Left empty, qrdb would fall back to its own
 	// "qrdb.cluster" while go-xkms issues node names under this one.
 	qcfg.Auth.ClusterTrustDomain = TrustDomain(cfg)
+
+	// go-qrdb wraps the unified REST handler in DaemonConfig.CORS outside
+	// its auth middleware: with go-xkms's CORS policy there, a 401/403 the
+	// node's auth chain answers for a module route carries the policy too.
+	if cfg.CORS.Enabled && len(cfg.CORS.AllowedOrigins) > 0 {
+		qcfg.CORS = qrdbsdk.DaemonCORSConfig{
+			AllowedOrigins:   append([]string(nil), cfg.CORS.AllowedOrigins...),
+			AllowedHeaders:   webauthnhttp.CORSAllowedHeaders(),
+			AllowCredentials: cfg.CORS.AllowCredentials,
+			MaxAge:           cfg.CORS.MaxAgeSeconds,
+		}
+	}
 
 	// qrdb refuses a relative volume pool path, so a relative datastore path
 	// (resolved against the working directory) reaches qrdb absolute.

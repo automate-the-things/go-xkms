@@ -1,0 +1,1 @@
+- A WebAuthn invite finish that recovers a PIV activation's first-credential fence after its lease ran out no longer commits a passkey: the recovered claim stays fenced, so a delayed PIV activation cannot leave a second usable sign-in method. A retried PIV activation still recovers it.

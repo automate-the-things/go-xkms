@@ -73,6 +73,9 @@ type hostMount struct {
 func mountLikeHost(t *testing.T, client *qrdbsdk.Client, opts ...Option) *hostMount {
 	t.Helper()
 	svc := hostdeps.NewService(t)
+	// The embedding host wires the invite user client from its node's user
+	// source; WithNodeUsers in opts replaces this one at composition.
+	svc.SetInviteUserClient(fixtureInviteUsers{})
 	registry := hostdeps.NewBarrierRegistry(t)
 	all := append([]Option{WithQRDBClient(func() *qrdbsdk.Client { return client })}, opts...)
 	m, err := NewModule(func() *xkms.XKMSService { return svc }, all...)

@@ -22,6 +22,27 @@ import (
 // caller holding users:create but not users:invite must not be handed an
 // invitation. The module wires the host's qrdb RBAC into the resolved
 // service; without it the service authorizer is nil and allows the mint.
+// errFixtureInviteActivation is fixtureInviteUsers' answer to every call:
+// these fixtures mint invitations and never redeem one.
+var errFixtureInviteActivation = errors.New("apimodule test: invite user client does not redeem invitations")
+
+// fixtureInviteUsers stands in for the invite user client an embedding host
+// wires from its node's user source (WithNodeUsers). CreateUser refuses an
+// invited account unless one is wired, as it cannot be redeemed otherwise.
+type fixtureInviteUsers struct{}
+
+func (fixtureInviteUsers) GetUser(context.Context, string, uint64) (*qrdbtransport.User, error) {
+	return nil, errFixtureInviteActivation
+}
+
+func (fixtureInviteUsers) ActivatePendingUser(context.Context, string, uint64) (*qrdbtransport.User, error) {
+	return nil, errFixtureInviteActivation
+}
+
+func (fixtureInviteUsers) ActivateWithCertBinding(context.Context, string, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, errFixtureInviteActivation
+}
+
 func TestModule_HostMount_InviteNeedsUsersInvite(t *testing.T) {
 	client := newHostNodeClient(t)
 	ctx := context.Background()
@@ -236,6 +257,7 @@ func TestModule_HostMount_TenantTargetEnforcedWithoutQRDBClient(t *testing.T) {
 	invites, err := invitetest.New(singleStoreResolver{store: qrdbsdk.NewMemoryKVStore()})
 	require.NoError(t, err)
 	svc.SetInviteStore(invites)
+	svc.SetInviteUserClient(fixtureInviteUsers{})
 	m.hostStores(svc)
 	require.NotNil(t, svc.Authorizer(), "the host's authorizer is wired without a qrdb client")
 
