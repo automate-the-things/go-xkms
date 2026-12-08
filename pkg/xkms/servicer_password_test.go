@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -1154,23 +1153,6 @@ func TestPasswordStore_SystemTenantHasItsOwnStore(t *testing.T) {
 // setupServiceWithPasswordManager registers a barrier for.
 const sharedPasswordTenant = "tenant-1"
 
-// seedPasswordRoles wires svc to a first-boot-seeded qrdb node on which
-// sharedPasswordTenant has been provisioned, and returns a function resolving
-// a built-in role name to the identifier that tenant's role is persisted
-// under -- exactly what a real user record carries in RoleIDs.
-func seedPasswordRoles(t *testing.T, svc *XKMSService) func(string) string {
-	t.Helper()
-	n, err := testutil.NewFirstBootNode(t)
-	require.NoError(t, err)
-	require.NoError(t, n.ProvisionTenant(sharedPasswordTenant))
-	svc.SetUserClients(n.Client().Users(), n.Client().Roles())
-	return func(roleName string) string {
-		id, err := n.RoleID(sharedPasswordTenant, roleName)
-		require.NoError(t, err)
-		return id
-	}
-}
-
 // sharedPasswordCtx returns a context whose identity is subject in
 // sharedPasswordTenant holding exactly roles.
 func sharedPasswordCtx(subject string, roles ...string) context.Context {
@@ -1192,68 +1174,19 @@ func TestCheckSharedPasswordOwnership_OwnerAllowed(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestCheckSharedPasswordOwnership_AdministratorRoleIDsAllowed proves a member
-// of the tenant's Admin or SO role -- identified by the role IDs the identity
-// actually carries -- may modify a shared password it does not own.
-func TestCheckSharedPasswordOwnership_AdministratorRoleIDsAllowed(t *testing.T) {
-	svc := setupServiceWithPasswordStore(t)
-	roleID := seedPasswordRoles(t, svc)
-
-	for _, roleName := range []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO} {
-		ctx := sharedPasswordCtx("bob", roleID(qrdbsdk.RoleNameUser), roleID(roleName))
-		assert.NoError(t, svc.checkSharedPasswordOwnership(ctx, alicesSharedPassword()), roleName)
-	}
-}
-
-// TestCheckSharedPasswordOwnership_NonAdministratorDenied proves a non-owner
-// holding only non-administrator roles is refused. The administrator override
-// is resolved through the role store as the caller: a caller whose roles grant
-// roles:read (Auditor) learns it is not the owner, and one whose roles do not
-// (User, Operator) is refused with the typed resolution error -- membership
-// unknown fails closed, never "not a member".
-func TestCheckSharedPasswordOwnership_NonAdministratorDenied(t *testing.T) {
-	svc := setupServiceWithPasswordStore(t)
-	roleID := seedPasswordRoles(t, svc)
-
-	for _, roles := range [][]string{nil, {roleID(qrdbsdk.RoleNameAuditor)}} {
-		err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob", roles...), alicesSharedPassword())
-		assert.ErrorIs(t, err, staticpw.ErrNotOwner, "roles %v", roles)
-	}
-	for _, roles := range [][]string{{roleID(qrdbsdk.RoleNameUser)}, {roleID(qrdbsdk.RoleNameOperator)}} {
-		err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob", roles...), alicesSharedPassword())
-		var resErr *auth.RoleResolutionError
-		assert.ErrorAs(t, err, &resErr, "roles %v", roles)
-	}
-}
-
 // TestCheckSharedPasswordOwnership_RoleNameConfersNothing is the #1074
 // regression: an identity whose Roles spell "admin" or "so" -- the shape an
 // unverified token claim produces -- used to take the administrator override.
-// Role names are not role identifiers and confer nothing.
+// Roles on the identity confer nothing: only the authorizer decides, and this
+// one grants nothing.
 func TestCheckSharedPasswordOwnership_RoleNameConfersNothing(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	seedPasswordRoles(t, svc)
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{}))
 
-	for _, name := range []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO} {
+	for _, name := range []string{"admin", "so"} {
 		err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob", name), alicesSharedPassword())
 		assert.ErrorIs(t, err, staticpw.ErrNotOwner, name)
 	}
-}
-
-// TestCheckSharedPasswordOwnership_OtherTenantsAdminDenied proves the override
-// is scoped to the caller's tenant: the system tenant's Admin ID does not make
-// a tenant identity an administrator of that tenant's vault.
-func TestCheckSharedPasswordOwnership_OtherTenantsAdminDenied(t *testing.T) {
-	svc := setupServiceWithPasswordStore(t)
-	n, err := testutil.NewFirstBootNode(t)
-	require.NoError(t, err)
-	require.NoError(t, n.ProvisionTenant(sharedPasswordTenant))
-	svc.SetUserClients(n.Client().Users(), n.Client().Roles())
-	systemAdminID, err := n.RoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
-	require.NoError(t, err)
-
-	err = svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob", systemAdminID), alicesSharedPassword())
-	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
 }
 
 func TestCheckSharedPasswordOwnership_PersonalSkipped(t *testing.T) {
@@ -1268,38 +1201,6 @@ func TestCheckSharedPasswordOwnership_NilIdentity(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 	err := svc.checkSharedPasswordOwnership(context.Background(), alicesSharedPassword())
 	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
-}
-
-// TestCheckSharedPasswordOwnership_NoRoleClientDenied proves that without a
-// role store the override cannot be established, so a non-owner is refused
-// whatever it carries.
-func TestCheckSharedPasswordOwnership_NoRoleClientDenied(t *testing.T) {
-	svc := setupServiceWithPasswordStore(t)
-	n, err := testutil.NewFirstBootNode(t)
-	require.NoError(t, err)
-	adminID, err := n.RoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
-	require.NoError(t, err)
-
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminID}})
-	err = svc.checkSharedPasswordOwnership(ctx, alicesSharedPassword())
-	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
-}
-
-// TestCheckSharedPasswordOwnership_RoleResolutionFailure proves a role store
-// that cannot answer fails the request closed with the typed resolution error
-// rather than granting or silently refusing.
-func TestCheckSharedPasswordOwnership_RoleResolutionFailure(t *testing.T) {
-	svc, _, roles := setupServiceWithUserClients(t)
-	// A store that answers with neither a role nor an error cannot resolve
-	// Admin@tenant.
-	roles.getRoleByName = func(_ context.Context, _ *qrdbtransport.GetRoleByNameRequest) (*qrdbtransport.Role, error) {
-		return nil, nil
-	}
-
-	err := svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob", "some-role-id"), alicesSharedPassword())
-	var resErr *auth.RoleResolutionError
-	require.ErrorAs(t, err, &resErr)
-	assert.Equal(t, sharedPasswordTenant, resErr.TenantID)
 }
 
 // TestCheckSharedPasswordOwnership_AdministerSharedGrantAllows proves a
@@ -1401,67 +1302,32 @@ func addAlicesSharedPassword(t *testing.T, svc *XKMSService, name string) string
 }
 
 // TestPasswordUpdate_SharedOwnershipDenied proves PasswordUpdate refuses a
-// non-owner. An Operator cannot read roles, so its override check fails closed
-// with the typed resolution error (see
-// TestCheckSharedPasswordOwnership_NonAdministratorDenied).
+// non-owner holding passwords:write but not passwords:administer_shared,
+// whatever role names its identity carries.
 func TestPasswordUpdate_SharedOwnershipDenied(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
-	roleID := seedPasswordRoles(t, svc)
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:write"}))
 	id := addAlicesSharedPassword(t, svc, "Alice Shared Secret")
 
 	newName := "Hijacked"
-	for _, roles := range [][]string{nil, {qrdbsdk.RoleNameAdmin}} {
+	for _, roles := range [][]string{nil, {"admin"}} {
 		_, err := svc.PasswordUpdate(sharedPasswordCtx("bob", roles...), &transport.PasswordUpdateRequest{ID: id, Name: &newName})
 		assert.ErrorIs(t, err, staticpw.ErrNotOwner, "roles %v", roles)
 	}
-	_, err := svc.PasswordUpdate(sharedPasswordCtx("bob", roleID(qrdbsdk.RoleNameOperator)), &transport.PasswordUpdateRequest{ID: id, Name: &newName})
-	var resErr *auth.RoleResolutionError
-	assert.ErrorAs(t, err, &resErr)
 }
 
 // TestPasswordDelete_SharedOwnershipDenied proves PasswordDelete refuses a
-// non-owner, with the same per-role outcomes as PasswordUpdate.
+// non-owner holding passwords:delete but not passwords:administer_shared,
+// whatever role names its identity carries.
 func TestPasswordDelete_SharedOwnershipDenied(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
-	roleID := seedPasswordRoles(t, svc)
+	svc.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{grant: "passwords:delete"}))
 	id := addAlicesSharedPassword(t, svc, "Alice Shared DB Creds")
 
-	for _, roles := range [][]string{nil, {qrdbsdk.RoleNameSO}} {
+	for _, roles := range [][]string{nil, {"so"}} {
 		err := svc.PasswordDelete(sharedPasswordCtx("bob", roles...), &transport.PasswordDeleteRequest{ID: id})
 		assert.ErrorIs(t, err, staticpw.ErrNotOwner, "roles %v", roles)
 	}
-	err := svc.PasswordDelete(sharedPasswordCtx("bob", roleID(qrdbsdk.RoleNameOperator)), &transport.PasswordDeleteRequest{ID: id})
-	var resErr *auth.RoleResolutionError
-	assert.ErrorAs(t, err, &resErr)
-}
-
-func TestPasswordUpdate_SharedOwnershipAllowedForAdmin(t *testing.T) {
-	svc, _ := setupServiceWithPasswordManager(t)
-	roleID := seedPasswordRoles(t, svc)
-	id := addAlicesSharedPassword(t, svc, "Alice Team Secret")
-
-	// bob holds the tenant's Admin role by ID, as a seeded user record does.
-	newName := "Admin Updated"
-	_, err := svc.PasswordUpdate(sharedPasswordCtx("bob", roleID(qrdbsdk.RoleNameAdmin)), &transport.PasswordUpdateRequest{
-		ID:   id,
-		Name: &newName,
-	})
-	require.NoError(t, err)
-
-	// ID is deterministic from name+folder, so renaming changes the ID.
-	getResp, err := svc.PasswordGet(sharedPasswordCtx("alice"), &transport.PasswordGetRequest{ID: staticpw.GenerateID("Admin Updated", "")})
-	require.NoError(t, err)
-	assert.Equal(t, "Admin Updated", getResp.Name)
-}
-
-func TestPasswordDelete_SharedOwnershipAllowedForSO(t *testing.T) {
-	svc, _ := setupServiceWithPasswordManager(t)
-	roleID := seedPasswordRoles(t, svc)
-	id := addAlicesSharedPassword(t, svc, "Alice Retired Secret")
-
-	require.NoError(t, svc.PasswordDelete(sharedPasswordCtx("bob", roleID(qrdbsdk.RoleNameSO)), &transport.PasswordDeleteRequest{ID: id}))
-	_, err := svc.PasswordGet(sharedPasswordCtx("alice"), &transport.PasswordGetRequest{ID: id})
-	assert.Error(t, err)
 }
 
 // --- PasswordGenerate error coverage ---
