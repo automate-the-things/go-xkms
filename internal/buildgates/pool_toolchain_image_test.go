@@ -252,6 +252,37 @@ func TestTakeToolchainStepsAreBoundedAndPoolAware(t *testing.T) {
 	}
 }
 
+// TestAlwaysHostedConsumersTakeTheHostedToolchainRef: a job that runs on
+// ubuntu-latest on github.com whatever preflight picks (lint, image-build,
+// coverage-total) may run while the pool handoff ran for the other
+// consumers, so ci-images' toolchain_ref can be a LAN-only pool reference
+// that ci-registry.sh refuses on a hosted runner. Its take step must swap
+// in hosted_toolchain_ref on a hosted runner (PR #2392's coverage total
+// failed on exactly this).
+func TestAlwaysHostedConsumersTakeTheHostedToolchainRef(t *testing.T) {
+	src := readWorkflow(t)
+	alwaysHosted := regexp.MustCompile(`(?m)^    runs-on: \$\{\{ github\.server_url == 'https://github\.com' && 'ubuntu-latest' \|\|`)
+	found := 0
+	for _, name := range workflowJobs(src) {
+		block := jobBlock(src, name)
+		if !strings.Contains(block, "needs.ci-images.outputs.toolchain_ref") || !alwaysHosted.MatchString(block) {
+			continue
+		}
+		for _, s := range stepBlocks(block, takeToolchain) {
+			found++
+			if !strings.Contains(s, "HOSTED_TOOLCHAIN_REF: ${{ needs.ci-images.outputs.hosted_toolchain_ref }}") {
+				t.Errorf("job %s: %q does not read needs.ci-images.outputs.hosted_toolchain_ref", name, takeToolchain)
+			}
+			if !regexp.MustCompile(`if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = github-hosted \]; then\s+TOOLCHAIN_REF=\$HOSTED_TOOLCHAIN_REF\s+fi`).MatchString(s) {
+				t.Errorf("job %s: %q does not take HOSTED_TOOLCHAIN_REF on a hosted runner", name, takeToolchain)
+			}
+		}
+	}
+	if found < 3 {
+		t.Fatalf("found %d take steps in always-hosted toolchain consumers, want at least 3", found)
+	}
+}
+
 // workflowJobs returns the names of the jobs under ci.yml's top-level jobs:.
 func workflowJobs(src string) []string {
 	var out []string
