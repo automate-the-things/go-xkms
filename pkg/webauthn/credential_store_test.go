@@ -228,6 +228,66 @@ func TestCredentialStore_DeleteByUserID(t *testing.T) {
 	require.NoError(t, err, "another user's credential must survive")
 }
 
+// pausingCredsDAO runs pause once, at the first Delete, so a cleanup that has
+// already listed its records is overtaken by a replacement enrolment.
+type pausingCredsDAO struct {
+	qrdbsdk.GenericDAO[*credentialEntity]
+	pause func()
+}
+
+func (p *pausingCredsDAO) Delete(ctx context.Context, e *credentialEntity) error {
+	p.runPause()
+	return p.GenericDAO.Delete(ctx, e)
+}
+
+func (p *pausingCredsDAO) DeleteIfMatch(ctx context.Context, e *credentialEntity) (bool, error) {
+	p.runPause()
+	return p.GenericDAO.DeleteIfMatch(ctx, e)
+}
+
+func (p *pausingCredsDAO) runPause() {
+	if p.pause != nil {
+		pause := p.pause
+		p.pause = nil
+		pause()
+	}
+}
+
+// A stale bulk cleanup removes only the records it listed: a replacement
+// enrolment that lands between its list and its deletes keeps its passkey
+// (even one reusing a listed credential ID) and its claim.
+func TestCredentialStore_StaleDeleteByUserIDKeepsReplacement(t *testing.T) {
+	ctx := context.Background()
+	factory := newTestDAOFactory()
+	stale := newTestCredentialStore(t, factory)
+	fresh := newTestCredentialStore(t, factory)
+
+	require.NoError(t, stale.Save(ctx, &Credential{ID: []byte("old-a"), UserID: uniquenessOwner}))
+	require.NoError(t, stale.Save(ctx, &Credential{ID: []byte("old-b"), UserID: uniquenessOwner}))
+
+	replacement := &Credential{ID: []byte("old-a"), UserID: uniquenessOwner}
+	replacement.Authenticator.SignCount = 7
+	stale.creds = &pausingCredsDAO{GenericDAO: stale.creds, pause: func() {
+		require.NoError(t, fresh.DeleteByUserID(ctx, uniquenessOwner))
+		claim, err := fresh.ClaimFirstCredential(ctx, uniquenessOwner)
+		require.NoError(t, err)
+		require.NoError(t, claim.Save(ctx, replacement))
+		require.NoError(t, claim.Commit(ctx, replacement))
+	}}
+
+	require.NoError(t, stale.DeleteByUserID(ctx, uniquenessOwner))
+
+	owned, err := fresh.GetByUserID(ctx, uniquenessOwner)
+	require.NoError(t, err)
+	require.Len(t, owned, 1, "the replacement passkey must survive the stale cleanup")
+	assert.Equal(t, replacement.ID, owned[0].ID)
+	assert.Equal(t, uint32(7), owned[0].Authenticator.SignCount)
+	_, err = fresh.GetByCredentialID(ctx, []byte("old-b"))
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the old generation must be gone")
+	_, err = fresh.ClaimFirstCredential(ctx, uniquenessOwner)
+	require.ErrorIs(t, err, ErrFirstCredentialClaimed, "the replacement's claim must survive")
+}
+
 // atomicKVStore is the conditional-write surface of go-qrdb's in-process
 // store, named here so a test double can embed it and override one verb.
 type atomicKVStore interface {
