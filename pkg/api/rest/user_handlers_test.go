@@ -117,6 +117,16 @@ func (m *restMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
 }
 
+// ActivatePending answers the stored user: the mock models no pending lifecycle.
+func (m *restMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return m.GetUser(ctx, userID)
+}
+
+// ActivateWithCertBinding binds the thumbprint as AddCertBinding does.
+func (m *restMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return m.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
 func (m *restMockUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return m.disableUser(ctx, id)
 }

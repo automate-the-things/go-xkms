@@ -137,6 +137,16 @@ func (f *grpcFakeUserClient) EnableUser(_ context.Context, id uint64) error {
 	return nil
 }
 
+// ActivatePending answers the stored user: the fake models no pending lifecycle.
+func (f *grpcFakeUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return f.GetUser(ctx, userID)
+}
+
+// ActivateWithCertBinding binds the thumbprint as AddCertBinding does.
+func (f *grpcFakeUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
 func (f *grpcFakeUserClient) DisableUser(_ context.Context, id uint64) error {
 	u, ok := f.byID[id]
 	if !ok {

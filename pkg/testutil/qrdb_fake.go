@@ -357,6 +357,13 @@ func (f *QRDBFakeTransport) AddCertBinding(ctx context.Context, userID uint64, t
 	return u, nil
 }
 
+// ActivateWithCertBinding implements transport.UserClient. It binds the
+// thumbprint as AddCertBinding does: the fake models no pending-account
+// lifecycle.
+func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
 // RemoveCertBinding implements transport.UserClient. It withdraws the
 // thumbprint so GetUserByCertThumbprint stops resolving it.
 //
@@ -479,6 +486,18 @@ func (f *QRDBFakeTransport) SuspendUser(ctx context.Context, id uint64) error {
 // *qrdbsdk.LifecycleTransitionError.
 func (f *QRDBFakeTransport) UnsuspendUser(ctx context.Context, id uint64) error {
 	return f.transitionUser(id, qrdbsdk.LifecycleSuspended, qrdbsdk.LifecycleActive)
+}
+
+// ActivatePending implements transport.UserClient. It answers the stored
+// user as it is: the fake models no pending-account lifecycle.
+func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	return u, nil
 }
 
 // transitionUser moves user id from the from state to the to state. A user

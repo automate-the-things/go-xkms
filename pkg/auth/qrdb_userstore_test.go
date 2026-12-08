@@ -101,6 +101,16 @@ func (f *fakeQRDBUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return errors.New("not implemented in fake")
 }
 
+// ActivatePending answers the stored user: the fake models no pending lifecycle.
+func (f *fakeQRDBUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return f.GetUser(ctx, userID)
+}
+
+// ActivateWithCertBinding binds the thumbprint as AddCertBinding does.
+func (f *fakeQRDBUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return f.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
+}
+
 func (f *fakeQRDBUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return errors.New("not implemented in fake")
 }
