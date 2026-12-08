@@ -1,0 +1,1 @@
+- CI: code-review-claude.yml v1.1.2 and automerge.yml v13.8 from the current templates.
