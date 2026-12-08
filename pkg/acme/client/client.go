@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/tls"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 var (
@@ -99,7 +101,9 @@ type Params struct {
 
 	// EABKeyID and EABHMACKey are the external account binding the server
 	// issued (RFC 8555 §7.3.4); registration sends it when both are set.
-	// Neither is ever logged.
+	// Neither is ever logged. NewClient copies EABHMACKey and wipes its
+	// copy once the account binding is done (registration succeeded) or
+	// at Close; the caller wipes its own slice.
 	EABKeyID   string
 	EABHMACKey []byte
 }
@@ -135,9 +139,6 @@ func NewClient(params *Params) (*Client, error) {
 	if (params.EABKeyID == "") != (len(params.EABHMACKey) == 0) {
 		return nil, fmt.Errorf("%w: an external account binding needs both a key ID and an HMAC key", ErrInvalidConfiguration)
 	}
-	if params.EABKeyID != "" {
-		client.eab = &acme.ExternalAccountBinding{KID: params.EABKeyID, Key: params.EABHMACKey}
-	}
 
 	// Create HTTP client with custom transport
 	httpClient, err := client.createHTTPClient(params.Config.DirectoryURL)
@@ -145,6 +146,12 @@ func NewClient(params *Params) (*Client, error) {
 		return nil, caerrors.ConnectionFailureError("failed to create HTTP client: %v", err)
 	}
 	client.httpClient = httpClient
+
+	// The client keeps its own copy of the EAB HMAC key, taken last so no
+	// error return above leaves a copy behind; wipeEABLocked zeroes it.
+	if params.EABKeyID != "" {
+		client.eab = &acme.ExternalAccountBinding{KID: params.EABKeyID, Key: bytes.Clone(params.EABHMACKey)}
+	}
 
 	// Create ACME client
 	acmeClient := &acme.Client{
@@ -466,13 +473,39 @@ func (c *Client) ensureAccountRegistered(ctx context.Context) error {
 
 	c.mutex.Lock()
 	c.accountRegistered = true
+	c.wipeEABLocked()
 	c.mutex.Unlock()
 	return nil
 }
 
 // RegisterAccount registers a new account with the ACME server
 func (c *Client) RegisterAccount() (*acme.Account, error) {
-	return c.registerAccount(context.Background())
+	account, err := c.registerAccount(context.Background())
+	if err != nil {
+		// A failed registration keeps the key so a later call can retry;
+		// Close wipes it.
+		return nil, err
+	}
+	// The account is bound: later orders skip registration, so the
+	// dropped binding is never needed again.
+	c.mutex.Lock()
+	c.accountRegistered = true
+	c.wipeEABLocked()
+	c.mutex.Unlock()
+	return account, nil
+}
+
+// wipeEABLocked zeroes the client's copy of the external account binding
+// HMAC key and drops the binding: the account is bound, or the client is
+// closing. The caller holds c.mutex. registerAccount holds the read lock
+// for the whole Register call, the only place x/crypto/acme reads the key,
+// so a wipe under the write lock cannot race a registration in flight.
+func (c *Client) wipeEABLocked() {
+	if c.eab == nil {
+		return
+	}
+	secure.Wipe(c.eab.Key)
+	c.eab = nil
 }
 
 // registerAccount registers the account with every newAccount and account
@@ -1179,6 +1212,10 @@ func (c *Client) AccountKeyRollover(ctx context.Context, newKey crypto.Signer) e
 // Close closes the ACME client and releases resources
 func (c *Client) Close() error {
 	c.logger.Info("closing ACME client")
+
+	c.mutex.Lock()
+	c.wipeEABLocked()
+	c.mutex.Unlock()
 
 	// Close HTTP client if it has an idle connection closer
 	if c.httpClient != nil {

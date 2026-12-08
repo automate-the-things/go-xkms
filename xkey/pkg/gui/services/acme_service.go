@@ -27,6 +27,7 @@ import (
 	"time"
 
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"golang.org/x/crypto/acme"
 )
 
@@ -229,6 +230,9 @@ func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(AC
 	if err != nil {
 		return err
 	}
+	// The key is zeroed on every return from here: a load error below, a
+	// client that cannot be built, and fn's error or success.
+	defer secure.Wipe(eabKey)
 	signer, err := LoadACMEAccountKey(conn.AccountKeyPath)
 	if err != nil {
 		return err
