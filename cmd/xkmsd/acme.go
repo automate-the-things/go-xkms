@@ -34,6 +34,7 @@ import (
 	dns01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01"
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
@@ -137,6 +138,11 @@ type acmeServer struct {
 	// identical CA and storage state instead of standing up a second copy.
 	tcgCA          nativeca.TCGCA
 	storageFactory storage.Factory
+
+	// deviceConfigs is the device configuration store the handlers serve
+	// the order's device-configuration resource from, kept over the same
+	// datastore as storageFactory.
+	deviceConfigs *deviceconfig.Store
 
 	// routerLimiters holds the tenant-aware and per-category rate limiters
 	// mounted on the router. Several of these own a background cleanup
@@ -268,6 +274,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
+	// Device configurations live in the same datastore as the ACME state, so
+	// the configuration an enroll-01 device downloads is the one its tenant
+	// stored there.
+	deviceConfigurations, err := deviceconfig.NewStore(ds.DAOFactory())
+	if err != nil {
+		return nil, &acmeInitError{Stage: "create device configuration store", Err: err}
+	}
 
 	// The shared circuit breaker manager backs every wrapped ACME outbound
 	// dependency: the challenge verifiers wrapped below, and the storage
@@ -371,6 +384,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		ChallengeMap:                challengeMap,
 		ClusterCACN:                 clusterACMEIssuerCN(cfg),
 		CT:                          ctPolicy,
+		DeviceConfigurations:        deviceConfigurations,
 		CTBreaker:                   acmeCfg.Resilience.CTSubmitter.CircuitBreakerConfig("ct_submitter"),
 		EndorseEABOptional:          !acmeCfg.EndorseEABIsRequired(),
 		EndorseDeviceIDMetaKey:      acmeCfg.EndorseDeviceIDMetaKey,
@@ -442,6 +456,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		auditLog:       auditLogger,
 		tcgCA:          tcgCA,
 		storageFactory: storageFactory,
+		deviceConfigs:  deviceConfigurations,
 		routerLimiters: routerLimiters,
 		doneCh:         make(chan struct{}),
 	}
@@ -480,6 +495,16 @@ func (a *acmeServer) StorageFactory() storage.Factory {
 		return nil
 	}
 	return a.storageFactory
+}
+
+// DeviceConfigurations returns the device configuration store the ACME
+// server serves enroll-01 devices their configuration from, or nil for a
+// nil *acmeServer (ACME disabled). It is kept in the server's datastore.
+func (a *acmeServer) DeviceConfigurations() *deviceconfig.Store {
+	if a == nil {
+		return nil
+	}
+	return a.deviceConfigs
 }
 
 // Shutdown gracefully terminates the ACME HTTPS server and releases
@@ -695,6 +720,7 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.Handle(directoryPath+"/new-order", routerLimiters.wrapNewOrder(http.HandlerFunc(svc.NewOrderHandler))).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/order/{id:[0-9]+}", svc.OrderHandler).Methods(http.MethodPost)
 	r.Handle(directoryPath+"/order/{id:[0-9]+}/finalize", routerLimiters.wrapCertificate(http.HandlerFunc(svc.OrderFinalizeHandler))).Methods(http.MethodPost)
+	r.HandleFunc(directoryPath+"/order/{id:[0-9]+}/device-configuration", svc.OrderDeviceConfigurationHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/orders/{id:[0-9]+}", svc.OrdersListHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/authz/{id:[0-9]+}", svc.AuthorizationHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/challenge/{id:[0-9]+}", svc.ChallengeHandler).Methods(http.MethodPost)
