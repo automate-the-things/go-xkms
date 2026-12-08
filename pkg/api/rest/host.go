@@ -493,8 +493,10 @@ func BuildWebAuthnService(p WebAuthnServiceParams) (*webauthn.Service, error) {
 		UserStore:       userStore,
 		SessionStore:    webauthn.NewMemorySessionStore(),
 		CredentialStore: credentialStore,
-		Logger:          logger,
-		AuditLogger:     p.AuditLogger,
+		// The decorator may hide the qrdb store's PIV fence claim.
+		UndecoratedCredentialStore: credStore,
+		Logger:                     logger,
+		AuditLogger:                p.AuditLogger,
 	}
 	if p.TokenIssuer != nil {
 		params.JWTGenerator = NewWebAuthnTokenAdapter(p.TokenIssuer, tenantID)
