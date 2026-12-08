@@ -404,6 +404,53 @@ certificate chains to.
   verbs are served on REST, gRPC, Unix, QUIC, MCP and embedded; see
   [`api.md`](api.md#repository-signing-keys).
 
+## Continuous attestation
+
+A device appraised once, at enrollment, says nothing about the device an
+hour later. `pkg/attestation/continuous` re-attests enrolled devices and
+publishes each verdict (docs/SPEC.md:81). The composing product runs the
+engine in process; no transport serves a verdict verb. A remote re-attest
+verb is withheld pending a scope ruling, and reading stored verdicts back
+is a library call.
+
+- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
+  draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
+  sets the request's nonce to the one it issued, and appraises the evidence
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:528).
+- **Bound to the enrolled key.** Before appraisal, `bindDevice`
+  (pkg/attestation/continuous/engine.go:274) compares the public key of the
+  evidence's AK certificate with the key `EnrolledKeys`
+  (pkg/attestation/continuous/engine.go:37) names for the device; a quote
+  from another device's key is an unverified verdict.
+- **Baseline from the enrolment record.** The engine appraises against the
+  reference values `EnrolledKeys.ReferenceValues` names for the device and
+  overwrites whatever baseline the collected request names, so a device
+  cannot pick another of its tenant's baselines.
+- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:331)
+  makes one `Pass` (pkg/attestation/continuous/engine.go:299) per `Interval`
+  tick of an injected `Ticker`: every enrolled device of every tenant the
+  `Inventory` lists, once. Tests drive the ticker by hand; nothing sleeps.
+- **No silent skip.** A failed collection, a failed appraisal call or
+  evidence that fails appraisal is still a `Verdict`
+  (pkg/attestation/continuous/engine.go:62) with `Verified=false` and a
+  `Cause` (pkg/attestation/continuous/engine.go:77). The cause is one of the
+  stable `Cause*` phrases (`collection failed`, `enrolled key not found`,
+  `appraisal failed`, `timeout`, ...); backend error text goes only to
+  `Config.Logger`, never into a verdict.
+- **Stored per tenant.** `Store.SaveVerdict`
+  (pkg/attestation/continuous/store.go:103) keeps every verdict in the
+  `attestation_verdicts` DAO of the appraisal database, keyed under the
+  tenant's scope prefix like the appraisal records;
+  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
+  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
+  device of one tenant only; the latest is the newest appraisal by `At`,
+  not the last write. The composing product builds the store on its
+  own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host
+  opens it.
+- **Published.** Every `Publisher` receives each stored verdict. What a
+  consumer does with it (admit, quarantine, remediate, disconnect) is
+  outside xkms; this package names no consumer.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
