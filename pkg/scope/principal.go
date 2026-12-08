@@ -15,6 +15,7 @@ package scope
 
 import (
 	"context"
+	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -86,8 +87,9 @@ type Target struct {
 //   - every caller, the system tenant's included, reaches only its own tenant
 //     (go-qrdb's qrdbsdk.OwnTenant rule);
 //   - Tenant scope: every user of the tenant;
-//   - User scope: only the bound account that owns the object (go-qrdb's
-//     qrdbsdk.OwnObject rule), never an identity with no bound account;
+//   - User scope: only the owner: a bound account by go-qrdb's
+//     qrdbsdk.OwnObject rule, a caller with no bound account by its own
+//     Subject, never an owner in the bound-account form (see ownObject);
 //   - Service scope: only a caller holding the service-scope permission.
 func (p Principal) Authorize(t Target) error {
 	if !t.Scope.Valid() {
@@ -123,17 +125,36 @@ func ownTenant(callerTenantID, targetTenantID string) error {
 	return err
 }
 
-// ownObject applies go-qrdb's OwnObject rule (only the bound account whose
-// UserSubject is the object's recorded owner acts on it) to a caller and a
-// personal object's owner. It decides on p.UserID, never on a presented name:
-// an identity with no bound account, or an object with no owner, is refused.
+// ownObject decides whether p owns a personal object recorded under owner.
+// A bound account (UserID != 0) is judged by go-qrdb's OwnObject rule: only
+// the account whose UserSubject is the owner. A caller with no bound account
+// (a named principal: the SSH and credential stores record its objects under
+// its Subject) owns only objects recorded under its own non-empty Subject,
+// and never one recorded in the bound-account form, so a holder named "7"
+// does not reach account 7's objects. Every refusal is go-qrdb's
+// *ObjectOwnerDeniedError.
 func ownObject(p Principal, owner string) error {
-	ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
-		Subject:  p.Subject,
-		UserID:   p.UserID,
-		TenantID: qrdbTenantID(p.TenantID),
-	})
-	return qrdbsdk.OwnObject(ctx, owner, "scope.authorize")
+	if p.UserID != 0 {
+		ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
+			Subject:  p.Subject,
+			UserID:   p.UserID,
+			TenantID: qrdbTenantID(p.TenantID),
+		})
+		return qrdbsdk.OwnObject(ctx, owner, "scope.authorize")
+	}
+	if owner == "" || owner != p.Subject || isAccountOwner(owner) {
+		return &qrdbsdk.ObjectOwnerDeniedError{Subject: p.Subject, Owner: owner, Op: "scope.authorize"}
+	}
+	return nil
+}
+
+// isAccountOwner reports whether owner is recorded in go-qrdb's bound-account
+// form (UserSubject: a user id in base 10). Such an object belongs to that
+// account, so a caller with no bound account never owns it, whatever its
+// Subject reads.
+func isAccountOwner(owner string) bool {
+	_, err := strconv.ParseUint(owner, 10, 64)
+	return err == nil
 }
 
 // OwnerContext returns ctx carrying t's owner for go-qrdb's ABAC
