@@ -14,6 +14,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -23,12 +24,12 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"golang.org/x/crypto/acme"
 )
 
@@ -206,12 +207,18 @@ func LoadACMEEABKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("acme: EAB HMAC key %s: %w", path, err)
 	}
-	text := strings.TrimRight(strings.TrimSpace(string(data)), "=")
-	key, err := base64.RawURLEncoding.DecodeString(text)
-	if err != nil || len(key) == 0 {
+	// The file bytes and the decode buffer are wiped on every return the
+	// key does not leave by; a string could not be wiped, so the text is
+	// trimmed and decoded as bytes.
+	defer secure.Wipe(data)
+	text := bytes.TrimRight(bytes.TrimSpace(data), "=")
+	key := make([]byte, base64.RawURLEncoding.DecodedLen(len(text)))
+	n, err := base64.RawURLEncoding.Decode(key, text)
+	if err != nil || n == 0 {
+		secure.Wipe(key)
 		return nil, fmt.Errorf("acme: %s holds no base64url EAB HMAC key", path)
 	}
-	return key, nil
+	return key[:n], nil
 }
 
 // LoadACMEEAB returns the external account binding named by a key ID and

@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/acme"
@@ -89,10 +90,6 @@ func (f *acmeFlags) clientOptions(c *cobra.Command, contact string) (acmeClientO
 	if f.accountKey == "" {
 		return acmeClientOptions{}, errors.New("acme: --account-key is required")
 	}
-	eabKID, eabKey, err := services.LoadACMEEAB(f.eabKID, f.eabKeyFile, "--eab-kid", "--eab-hmac-key-file")
-	if err != nil {
-		return acmeClientOptions{}, err
-	}
 	signer, err := loadACMEAccountKey(f.accountKey)
 	if err != nil {
 		return acmeClientOptions{}, err
@@ -104,6 +101,12 @@ func (f *acmeFlags) clientOptions(c *cobra.Command, contact string) (acmeClientO
 			return acmeClientOptions{}, fmt.Errorf("acme: trusted root %s: %w", path, err)
 		}
 		roots = append(roots, string(data))
+	}
+	// The EAB key is loaded last so that no error return follows it: the
+	// caller wipes it once the options are returned.
+	eabKID, eabKey, err := services.LoadACMEEAB(f.eabKID, f.eabKeyFile, "--eab-kid", "--eab-hmac-key-file")
+	if err != nil {
+		return acmeClientOptions{}, err
 	}
 	return acmeClientOptions{
 		DirectoryURL: f.directory,
@@ -123,6 +126,9 @@ func (f *acmeFlags) withACMEClient(c *cobra.Command, contact string, fn func(acm
 	if err != nil {
 		return err
 	}
+	// The EAB key is zeroed on every return from here: a client that
+	// cannot be built, and fn's error or success.
+	defer secure.Wipe(opts.EABHMACKey)
 	client, err := newACMEClientFunc(opts)
 	if err != nil {
 		return err
