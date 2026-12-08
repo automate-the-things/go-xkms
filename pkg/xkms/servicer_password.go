@@ -111,7 +111,7 @@ var sharedPasswordAdministratorRoles = []string{qrdbsdk.RoleNameAdmin, qrdbsdk.R
 // transports already required passwords:write or passwords:delete, which the
 // Operator role holds exactly as Admin does, so no permission separates the
 // administrator from any other vault writer. Membership is resolved through
-// auth.HoldsSystemRole against the role identifiers the identity carries; a
+// qrdbsdk.HoldsSystemRole against the role identifiers the identity carries; a
 // role NAME on the identity confers nothing (go-xkms#1074). Without a role
 // client membership cannot be established and a non-owner is refused.
 func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *staticpw.StaticPassword) error {
@@ -130,7 +130,7 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 		return staticpw.ErrNotOwner
 	}
 	for _, roleName := range sharedPasswordAdministratorRoles {
-		held, err := auth.HoldsSystemRole(ctx, s.roles, identity, roleName)
+		held, err := qrdbsdk.HoldsSystemRole(ctx, auth.NewRoleNameResolver(s.roles), identity.TenantID, identity.Roles, roleName)
 		if err != nil {
 			return err
 		}
