@@ -23,10 +23,11 @@ import (
 // TestMain opts the package's tests out of the mandatory-TLS guard: they
 // drive the CLI against fake xkmsd servers on loopback over plain HTTP, the
 // one use the opt-out exists for (ruling 152). The refusal tests turn the
-// guard back on by clearing the variable.
+// guard back on by clearing the variable. It also keeps t.TempDir() short so
+// unix socket paths fit in sun_path on runners with a deep TMPDIR (#2248).
 func TestMain(m *testing.M) {
 	if err := os.Setenv(transport.EnvAllowInsecureTransport, "true"); err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	os.Exit(shortTMPDIR(m.Run))
 }
