@@ -61,6 +61,13 @@ var ScopePrincipalOf = scope.PrincipalOf
 // carries, with ScopePrincipalOf's rules.
 var ScopePrincipalFromContext = scope.PrincipalFromContext
 
+// ScopeOwnerContext returns a context carrying a personal (User-scope)
+// target's owner for go-qrdb's ABAC resource.owner (WithResourceOwner), and
+// the context unchanged for any other scope. A store calls it after loading
+// the object and before asking the authorizer; the owner comes from the
+// stored object, never from a request field.
+var ScopeOwnerContext = scope.OwnerContext
+
 // ScopeTenantName returns the scope name of a tenant ID: the empty tenant and
 // the reserved system tenant are both ScopeSystemTenant.
 var ScopeTenantName = scope.TenantName
@@ -109,7 +116,9 @@ type ScopeUnauthenticatedError = scope.UnauthenticatedError
 type ScopeCrossTenantError = scope.CrossTenantError
 
 // ScopeCrossUserError refuses a caller addressing a personal object it does
-// not own. It matches ErrScopeRefused.
+// not own. It matches ErrScopeRefused, and errors.As reaches go-qrdb's
+// ObjectOwnerDeniedError (the OwnObject rule) through Unwrap: only the bound
+// account that owns the object reaches it.
 type ScopeCrossUserError = scope.CrossUserError
 
 // ScopeServiceError refuses a caller without the service-scope permission
