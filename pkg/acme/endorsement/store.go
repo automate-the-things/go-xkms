@@ -173,6 +173,12 @@ func (s *ApprovalStore) Take(ctx context.Context, tenant string, ekSHA256 [sha25
 	return nil, &StoreError{Op: "take", Key: key, Err: errTakeConflict}
 }
 
+// TakeApproval is Take; it is the name the ACME finalize handler's
+// approval source uses.
+func (s *ApprovalStore) TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*Approval, error) {
+	return s.Take(ctx, tenant, ekSHA256)
+}
+
 // load returns the record under key, or ErrNoApproval when there is none.
 func (s *ApprovalStore) load(ctx context.Context, key string) (*approvalRecord, error) {
 	r, err := s.dao.GetByNaturalKey(ctx, key)
