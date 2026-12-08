@@ -117,6 +117,14 @@ type VerifyOptions struct {
 	// This is the verifier's clock and is used for nothing but certificate
 	// expiry. No value the device supplies is ever compared against it.
 	CurrentTime time.Time
+
+	// SecurityEventRecord is the device's encoded security-event record, an
+	// optional input that travels beside the evidence rather than in the
+	// certificate. When it is set and the leaf carries a version-2 claims
+	// set, the record is checked against the set's Detached Submodule Digest
+	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
+	// digest's shape is checked.
+	SecurityEventRecord []byte
 }
 
 // Evidence is what a verified DICE chain established.
@@ -146,6 +154,11 @@ type Evidence struct {
 	// certificates on the verified path declares it (RootTypeFromPaths), or
 	// RootTypeUnreported when they declare none or the chain was not anchored.
 	RootType RootType
+
+	// ClaimsV2 is what a version-2 claims set states beyond version 1, its
+	// eat_profile and its verified submodules (VerifyClaimsSetV2), or nil
+	// when the leaf carried a version-1 set.
+	ClaimsV2 *ClaimsSetV2
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -163,6 +176,10 @@ type Evidence struct {
 //  3. The leaf carries a readable DiceTcbInfo.
 //  4. The device echoed the verifier's nonce in the eat_nonce claim of its
 //     tcg-dice-UCCS-evidence extension.
+//     4a. A claims set that carries eat_profile (265) or submods (266) is a
+//     version-2 set. It is read only from a chain anchored to TrustedRoots
+//     (ErrClaimsSetV2Unanchored otherwise), and its profile and submodules
+//     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
 //     software vendorInfo -- on any certificate of the verified path.
@@ -247,6 +264,18 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	if err != nil {
 		return nil, err
 	}
+	var claimsV2 *ClaimsSetV2
+	if IsClaimsSetV2(claims) {
+		// The profile and submodules mean something only once the leaf
+		// that carries them descends from a root the operator configured.
+		if paths == nil {
+			return nil, ErrClaimsSetV2Unanchored
+		}
+		claimsV2, err = VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err
 	}
@@ -273,7 +302,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the

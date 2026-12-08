@@ -72,6 +72,30 @@ const ClaimUeid = 256
 // package does not model.
 const ClaimMeasurements = 273
 
+// ClaimEatProfile is the CWT claim key of the EAT eat_profile claim, 265
+// (RFC 9711 §4.3.2). A version-2 alias claims set names its profile here, as
+// a text URI; see ProfileAliasClaimsSetV2.
+const ClaimEatProfile = 265
+
+// ClaimSubmods is the CWT claim key of the EAT submods claim, 266 (RFC 9711
+// §4.2.18): a map of submodule names to the submodules' claims or digests. A
+// version-2 alias claims set carries the security-event record's Detached
+// Submodule Digest here, under SubmodSecurityEvent.
+const ClaimSubmods = 266
+
+// ProfileAliasClaimsSetV2 is the eat_profile URI of the version-2 alias
+// claims set: the nonce, ueid, eat_profile, submods and measurements.
+//
+// The value is set by the device's firmware project, which writes it as a
+// CBOR text string today. It is a placeholder until that project confirms
+// it, and this is the one place it is named.
+const ProfileAliasClaimsSetV2 = "https://github.com/jeremyhahn/trusted-firmware/uccs/2"
+
+// SubmodSecurityEvent is the submodule name under which a version-2 alias
+// claims set carries the security-event record's Detached Submodule Digest
+// (RFC 9711 §4.2.18.2, securityevent.DetachedDigest).
+const SubmodSecurityEvent = "a6"
+
 // nonceMinLen is the shortest nonce this verifier will read, 8 bytes, which is
 // the lower bound EAT places on eat_nonce.
 //

@@ -216,3 +216,36 @@ var (
 	// by this package.
 	ErrCriticalEvidenceUnreadable = errors.New("dice: critical DICE evidence could not be decoded")
 )
+
+// Version-2 claims set failures. A version-2 alias claims set adds
+// eat_profile (265) and submods (266) to the version-1 set; each of these
+// means one of them, or where it was read from, is not one this verifier
+// accepts.
+var (
+	// ErrClaimsSetV2Unanchored indicates a version-2 claims set was read from
+	// a chain that was not verified to a configured trusted root. Its profile
+	// and submodules mean nothing until the certificate that carries them is
+	// known to descend from a root the operator configured.
+	ErrClaimsSetV2Unanchored = errors.New("dice: version-2 claims set from a chain not anchored to a trusted root")
+
+	// ErrMalformedEatProfile indicates the eat_profile claim is absent from a
+	// version-2 set or is not a CBOR text string.
+	ErrMalformedEatProfile = errors.New("dice: eat_profile is not a text URI")
+
+	// ErrUnknownEatProfile indicates the eat_profile claim names a profile
+	// this verifier does not know.
+	ErrUnknownEatProfile = errors.New("dice: unknown eat_profile")
+
+	// ErrMalformedSubmods indicates the submods claim is absent from a
+	// version-2 set, or is not a non-empty map keyed by text names.
+	ErrMalformedSubmods = errors.New("dice: malformed submods claim")
+
+	// ErrUnknownSubmodule indicates the submods claim names a submodule this
+	// verifier has no verifier for. A submodule nobody checks is not accepted
+	// as if it had been.
+	ErrUnknownSubmodule = errors.New("dice: unknown submodule")
+
+	// ErrSubmoduleInvalid indicates a known submodule did not verify. The
+	// submodule verifier's own error is joined beside it.
+	ErrSubmoduleInvalid = errors.New("dice: submodule did not verify")
+)
