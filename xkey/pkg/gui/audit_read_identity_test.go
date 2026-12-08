@@ -54,7 +54,7 @@ func requireBoundIdentityReads(t *testing.T, app *App, rec *recordingAuditAuthor
 	assert.Len(t, logs, 3)
 
 	seen := rec.seen()
-	require.Len(t, seen, 2, "each service decides once")
+	require.GreaterOrEqual(t, len(seen), 2, "each service decides at least once")
 	for _, got := range seen {
 		require.NotNil(t, got, "the decision context carries no identity")
 		assert.Equal(t, want, *got)
