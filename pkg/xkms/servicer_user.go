@@ -148,9 +148,8 @@ func (s *XKMSService) CreateUser(ctx context.Context, req *transport.CreateUserR
 	// mint an invitation for is a pending account nothing can ever activate.
 	// Checked after the client-input validation above so a malformed
 	// request is still reported as one, not masked by a server
-	// misconfiguration that happens to be true at the same time. The invite
-	// user client is the guarded activation the invitation is redeemed through.
-	if !req.WithoutEmailLoginKey && (s.inviteStore == nil || s.inviteUserClient() == nil) {
+	// misconfiguration that happens to be true at the same time.
+	if !req.WithoutEmailLoginKey && s.inviteStore == nil {
 		return nil, ErrNotConfigured
 	}
 	// Minting the invitation is inviting a user into the requested tenant,
@@ -167,6 +166,13 @@ func (s *XKMSService) CreateUser(ctx context.Context, req *transport.CreateUserR
 			qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersInvite),
 			qrdbsdk.PermissionAction(qrdbsdk.PermissionUsersInvite)); err != nil {
 			return nil, err
+		}
+		// The invite user client is the guarded activation the invitation
+		// is redeemed through: without it the account could never activate.
+		// Checked once the caller is authorized, so a denied caller is
+		// refused as denied, and still before anything is created.
+		if s.inviteUserClient() == nil {
+			return nil, ErrNotConfigured
 		}
 	}
 	roleID, err := s.roleNameToID(ctx, req.TenantID, req.Role)
