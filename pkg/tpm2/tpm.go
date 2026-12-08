@@ -370,6 +370,10 @@ type TPM2 struct {
 	// flush a handle or session the first is still using, and the TPM then
 	// refuses the salted session start (TPM_RC_VALUE).
 	sealMu sync.Mutex
+	// keyAttrsMu guards a caller's *types.KeyAttributes while lockSeal
+	// copies it and writes the result back, so concurrent seals sharing one
+	// value do not race. It is never held across a platform password read.
+	keyAttrsMu sync.Mutex
 	TrustedPlatformModule
 }
 
