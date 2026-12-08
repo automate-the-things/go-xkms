@@ -37,7 +37,7 @@ test('generates, signs, and deletes a key through the console', async ({ page })
 
   const keyId = `e2e-key-${Date.now()}`;
 
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Keys' }).click();
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Keys', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Keys' })).toBeVisible();
 
   // Generate — default ECDSA P-256, matches the mock tier's request-shape

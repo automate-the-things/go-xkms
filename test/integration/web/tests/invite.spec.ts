@@ -17,7 +17,11 @@
 // authenticator and lands signed in; the spent link then reads as unusable.
 import { test, expect } from '@playwright/test';
 import { installVirtualAuthenticator } from './support/virtualAuthenticator.ts';
-import { registerOperator, uniqueOperator } from './support/operator.ts';
+import { uniqueOperator } from './support/operator.ts';
+import path from 'node:path';
+
+// run-server.sh's default runtime directory (config.yaml datastore.path).
+const ADMIN_DIR = path.resolve(__dirname, '..', '.runtime', 'storage');
 
 interface CreatedUser {
   invite?: { token: string; url: string; expires_at: string };
@@ -25,21 +29,23 @@ interface CreatedUser {
 
 test.describe('Invite link redemption', () => {
   test('redeems an invite with a passkey, signs in, and spends the link', async ({ browser }) => {
-    // Operator session: register, keep the bearer token from the finish call.
-    const opContext = await browser.newContext();
-    const opPage = await opContext.newPage();
-    await installVirtualAuthenticator(opPage);
-    const op = uniqueOperator('invite-admin');
-    const finish = opPage.waitForResponse(
-      (r) => r.url().includes('/registration/finish') && r.request().method() === 'POST',
-    );
-    await registerOperator(opPage, op);
-    const { token: opToken } = (await (await finish).json()) as { token: string };
-    expect(opToken).toBeTruthy();
+    // Administrator: a self-registered passkey account holds no right to
+    // create users, so the invite is minted by the mTLS administrator that
+    // run-server.sh's `xkmsd init --admin-factor mtls` wrote beside the
+    // daemon's storage (pkg/server/firstboot.go adminCertFilename).
+    const baseURL = test.info().project.use.baseURL!;
+    const opContext = await browser.newContext({
+      clientCertificates: [
+        {
+          origin: new URL(baseURL).origin,
+          certPath: path.join(ADMIN_DIR, 'admin-cert.pem'),
+          keyPath: path.join(ADMIN_DIR, 'admin-key.pem'),
+        },
+      ],
+    });
 
     const invitee = uniqueOperator('invitee');
-    const created = await opPage.request.post('/api/v1/users/', {
-      headers: { Authorization: `Bearer ${opToken}` },
+    const created = await opContext.request.post('/api/v1/users/', {
       data: { username: invitee.email, email: invitee.email, display_name: invitee.displayName },
     });
     expect(created.ok(), await created.text()).toBe(true);

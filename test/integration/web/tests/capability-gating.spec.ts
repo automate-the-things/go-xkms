@@ -34,16 +34,17 @@ test.describe('Console with passkeys off', () => {
       if (res.status() === 501) notImplemented.push(`${res.request().method()} ${res.url()}`);
     });
 
+    // Sign-in: neither passkey nor certificate sign-in is on, so the console
+    // says so and offers no passkey control.
     await page.goto('/ui/#/login');
-    const signInOff = page.getByTestId('svelte-auth-login-disabled-passkey');
-    await expect(signInOff).toBeVisible();
-    await expect(signInOff).toContainText('webauthn.enabled: true');
+    await expect(page.getByText('Sign-in is not turned on for this server.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign in with passkey' })).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'No passkey yet? Enroll one' }).click();
-    const signUpOff = page.getByTestId('svelte-auth-register-disabled');
-    await expect(signUpOff).toBeVisible();
-    await expect(signUpOff).toContainText('webauthn.enabled: true');
-    await expect(page.getByRole('button', { name: 'Create account with passkey' })).toHaveCount(0);
+    // Create account: the server takes no new passkeys, so the view says so
+    // and offers no create control.
+    await page.goto('/ui/#/register');
+    await expect(page.getByText("This server doesn't accept new passkeys.", { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create an account' })).toHaveCount(0);
 
     await page.waitForLoadState('networkidle');
     expect(notImplemented).toEqual([]);
