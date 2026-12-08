@@ -317,12 +317,11 @@ type (
 	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
 )
 
-// Node audit store types: go-qrdb's compliance-grade audit sink (Emit, Query,
-// Close) and its record, filter and page. A process that hosts no go-qrdb
-// node, such as xkey, writes its audit events to one of these sinks.
+// Node audit query types: the filter and page of go-qrdb's compliance-grade
+// audit sink (Emit, Query, Close; QRDBNodeAuditLogger and QRDBNodeAuditEvent
+// above). A process that hosts no go-qrdb node, such as xkey, writes its audit
+// events to one of these sinks.
 type (
-	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
-	QRDBNodeAuditEvent  = qrdb.NodeAuditEvent
 	QRDBNodeAuditFilter = qrdb.NodeAuditFilter
 	QRDBNodeAuditPage   = qrdb.NodeAuditPage
 )
