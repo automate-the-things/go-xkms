@@ -169,6 +169,17 @@ func (g guardedStorageBackend) PutIfAllAbsent(ctx context.Context, key string, v
 	return fc.PutIfAllAbsent(ctx, key, value, fences...)
 }
 
+// PutAllIfAllUnchanged forwards go-qrdb's guarded batch to a base that
+// implements storage.GuardedBatcher. The barrier credential store writes a
+// credential's records through it.
+func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	gb, ok := g.Backend.(storage.GuardedBatcher)
+	if !ok {
+		return false, storage.ErrGuardedBatchUnsupported
+	}
+	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
 // CompareAndSwap gives a barrier over an xkms backend its guarded swap.
 //
 // go-qrdb's StorageBarrier.CompareAndSwap compares the DECRYPTED value with the
