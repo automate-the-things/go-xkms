@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -60,7 +61,9 @@ import (
 //	        identifierValue = lower-case hex(ueid), no assigner
 //	    tcg-dice-UCCS-evidence, critical
 //	      uccs = the alias certificate's claims set with eat_nonce = b:
-//	        CBOR { 10 (eat_nonce): b, 256 (ueid), 273 (measurements) }
+//	        version 1: CBOR { 10 (eat_nonce): b, 256 (ueid), 273 (measurements) }
+//	        version 2: CBOR { 10 (eat_nonce): b, 256 (ueid), 265 (eat_profile),
+//	                          266 (submods), 273 (measurements) }
 //	  } } }
 //	}
 //
@@ -124,6 +127,11 @@ var (
 	// (273) is not the one shape that carries the application evidence.
 	ErrPossessionMeasurementsShape = errors.New("device-attest-01: the measurements claim is not the application evidence shape")
 
+	// ErrPossessionClaimsMismatch is returned when the possession request's
+	// claims set is not the same version as the verified alias certificate's,
+	// or its eat_profile (265) or submods (266) differ from the alias's.
+	ErrPossessionClaimsMismatch = errors.New("device-attest-01: the possession request's claims set is not the verified alias certificate's version")
+
 	// errPossessionEvidenceMismatch is returned by VerifyPossessionCSR when
 	// the request's application evidence is not the evidence of the alias
 	// certificate the challenge verified: finalization holds the alias's
@@ -154,6 +162,29 @@ func matchAliasEvidence(leaf *x509.Certificate, requested []byte) error {
 	}
 	if subtle.ConstantTimeCompare(evidence, requested) != 1 {
 		return errPossessionEvidenceMismatch
+	}
+	return nil
+}
+
+// matchAliasClaims refuses a possession request whose claims set is not the
+// verified alias certificate's version: the request's raw eat_profile (265)
+// and submods (266) must equal the alias's, and either both sets carry them
+// or neither does.
+func matchAliasClaims(leaf *x509.Certificate, requested *dice.ClaimsSet) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: ErrPossessionClaimsMismatch, Detail: "the alias certificate's claims set does not parse", Cause: err}
+	}
+	var other map[int64][]byte
+	if requested != nil {
+		other = requested.Other
+	}
+	for _, key := range []int64{dice.ClaimEatProfile, dice.ClaimSubmods} {
+		want, inAlias := claims.Other[key]
+		got, inRequest := other[key]
+		if inAlias != inRequest || !bytes.Equal(want, got) {
+			return &errs.Detail{Err: ErrPossessionClaimsMismatch, Detail: "claim " + strconv.FormatInt(key, 10) + " differs from the alias certificate's"}
+		}
 	}
 	return nil
 }
@@ -267,9 +298,11 @@ func possessionTemplate(pub *ecdsa.PublicKey, claims *dice.ClaimsSet, nonce []by
 }
 
 // possessionSet returns the ueid and the application evidence of a claims set
-// the template can carry: exactly the ueid and measurements claims beside the
-// nonce, the claims set a template-minting device's alias certificate
-// carries, its measurements in the one shape applicationEvidence reads.
+// the template can carry: beside the nonce, exactly the ueid and measurements
+// claims (version 1) or exactly the ueid, eat_profile, submods and
+// measurements claims (version 2, checked with dice.VerifyClaimsSetV2), the
+// claims sets a template-minting device's alias certificate carries, its
+// measurements in the one shape applicationEvidence reads.
 func possessionSet(claims *dice.ClaimsSet) (deviceID, evidence []byte, err error) {
 	if claims == nil {
 		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "no claims set"}
@@ -282,8 +315,19 @@ func possessionSet(claims *dice.ClaimsSet) (deviceID, evidence []byte, err error
 	if !present {
 		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries no measurements claim"}
 	}
-	if len(claims.Other) != 2 {
-		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid and measurements"}
+	switch {
+	case len(claims.Other) == 2:
+	case len(claims.Other) == 4 && dice.IsClaimsSetV2(claims):
+		_, profile := claims.Other[dice.ClaimEatProfile]
+		_, submods := claims.Other[dice.ClaimSubmods]
+		if !profile || !submods {
+			return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid, eat_profile, submods and measurements"}
+		}
+		if _, err := dice.VerifyClaimsSetV2(claims, nil); err != nil {
+			return nil, nil, &errs.Joined{Lead: ErrPossessionCSRMalformed, Detail: "the version-2 claims are not valid", Cause: err}
+		}
+	default:
+		return nil, nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "the claims set carries a claim beside the nonce, ueid and measurements, or beside those and eat_profile and submods"}
 	}
 	evidence, err = dice.ApplicationEvidence(measurements)
 	if err != nil {
@@ -451,6 +495,9 @@ func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, 
 		return ErrPossessionNonceMismatch
 	}
 	if err := matchAliasEvidence(leaf, request.ApplicationEvidence); err != nil {
+		return err
+	}
+	if err := matchAliasClaims(leaf, request.Claims); err != nil {
 		return err
 	}
 	if len(orderIdentifiers) != 1 || orderIdentifiers[0] != request.Identifier() {
