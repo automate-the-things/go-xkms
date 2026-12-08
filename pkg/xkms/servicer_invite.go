@@ -437,11 +437,23 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrPIVCertRejected{Err: err}
 	}
 
+	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	u, err := s.inviteUserClient().GetUser(ctx, req.TenantID, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
 	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
+		// A retry of an activation whose binding committed but whose
+		// answer was lost: the account is active under this very
+		// certificate, so the invitation is redeemed without claiming or
+		// binding anything. Any other non-pending account is refused.
+		if u.Lifecycle == string(qrdbsdk.LifecycleActive) && certTenant == req.TenantID &&
+			(u.TenantID == "" || u.TenantID == req.TenantID) && holdsCertBinding(u, thumbprint) {
+			if _, err := s.inviteStore.Redeem(inviteStoreContext(ctx), req.TenantID, req.Token); err != nil {
+				return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
+			}
+			return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
+		}
 		return nil, ErrInviteUnusable
 	}
 	if certTenant != req.TenantID || (u.TenantID != "" && u.TenantID != req.TenantID) {
@@ -491,7 +503,6 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// with nothing bound, so of concurrent requests only one binds. The
 	// invitation is redeemed only after that commit, so a failed activation
 	// leaves it redeemable.
-	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	if _, err := s.inviteUserClient().ActivateWithCertBinding(ctx, req.TenantID, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		if notPending := (*accountNotPendingError)(nil); errors.As(err, &notPending) {
 			// A definite refusal: nothing was bound by this request. The
@@ -519,6 +530,17 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
+}
+
+// holdsCertBinding reports whether u carries a certificate binding with
+// thumbprint.
+func holdsCertBinding(u *qrdbtransport.User, thumbprint string) bool {
+	for _, b := range u.CertBindings {
+		if b.Thumbprint == thumbprint {
+			return true
+		}
+	}
+	return false
 }
 
 // activateInviteUser transitions userID from pending to active, in a write
