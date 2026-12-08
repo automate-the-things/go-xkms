@@ -71,9 +71,11 @@ func goodClaimsV2(t *testing.T, dsd []byte) func(other map[int64][]byte) {
 }
 
 // mintAliasWithClaims mints an alias carrying claims under the fixture's
-// DeviceID, so the chain anchors to the configured DICE root.
+// DeviceID, so the chain anchors to the configured DICE root. The ueid claim
+// is set to diceUeid, the value of the alias's ueid extension.
 func mintAliasWithClaims(t *testing.T, fixture *diceFixture, claims *dice.ClaimsSet) *x509.Certificate {
 	t.Helper()
+	claims.Other[dice.ClaimUeid] = v2CBOR(t, diceUeid)
 	uccs, err := dice.CreateUccsEvidenceExtension(claims)
 	require.NoError(t, err)
 	template := &x509.Certificate{
