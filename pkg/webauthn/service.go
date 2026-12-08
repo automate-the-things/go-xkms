@@ -798,6 +798,12 @@ func (s *Service) runFinishRegistration(ctx context.Context, sessionID string, r
 		// recoverer's.
 		if err := claim.Commit(context.WithoutCancel(ctx), cred); err != nil {
 			if errors.Is(err, ErrFirstCredentialClaimed) {
+				// Commit removed the credential from the underlying
+				// store; removing it through the configured store too
+				// lets a decorator withdraw what its Save published.
+				if delErr := s.creds.Delete(context.WithoutCancel(ctx), cred.ID); delErr != nil && !errors.Is(delErr, ErrCredentialNotFound) {
+					s.logger.Error("remove a losing first credential through the credential store", "error", delErr)
+				}
 				return nil, ErrRegistrationRefused
 			}
 			return nil, WrapError("commit first credential", err)

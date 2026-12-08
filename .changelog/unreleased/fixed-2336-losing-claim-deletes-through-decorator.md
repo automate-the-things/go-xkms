@@ -1,0 +1,1 @@
+- **A passkey enrolment that loses its first-credential claim withdraws what a store decorator published.** The losing finish now also removes its credential through the configured credential store, so a decorator that published a login factor on Save sees the matching Delete.
