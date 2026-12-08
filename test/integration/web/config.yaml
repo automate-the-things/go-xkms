@@ -37,6 +37,16 @@ tls:
 auth:
   enabled: true
   type: "composite"
+  # The console's "Sign in with certificate" exchange, used by the specs
+  # that sign in as the init mTLS administrator. Its key is a software key,
+  # so nothing attests it.
+  piv_login:
+    enabled: true
+    allow_unattested: true
+  # Every spec signs in from 127.0.0.1, so the whole run shares one
+  # per-client sign-in budget; the default of 10 a minute trips mid-suite.
+  session:
+    login_rate_per_min: 120
 
 # A passphrase barrier, initialized the way a real deployment is: run-server.sh
 # runs `xkmsd init` with the SO PIN in the environment, then unseals through

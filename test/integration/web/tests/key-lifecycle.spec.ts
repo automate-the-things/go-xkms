@@ -16,24 +16,17 @@
  * through the browser against the live server — the software backend does
  * real ECDSA P-256 key generation and signing, not a stub.
  *
- * NOTE: this assumes a freshly self-registered operator (see
- * support/operator.ts) holds keys:create / keys:sign / keys:delete. That is
- * the expected default for the first-boot-adjacent RBAC role, but has not
- * been verified against a running daemon from this sandbox (which cannot
- * bind listening ports) — if the operator's default role turns out to be
- * read-only, the "Generate" / "Sign" / "Delete" controls this spec clicks
- * simply will not be in the DOM (they are can()-gated in KeysView.svelte /
- * KeyDetail.svelte) and this spec fails fast at the first missing control
- * rather than hanging.
+ * The spec signs in as the init mTLS administrator, because a self-registered
+ * account holds no key rights.
  */
 
 import { test, expect } from '@playwright/test';
-import { installVirtualAuthenticator } from './support/virtualAuthenticator.ts';
-import { registerOperator, uniqueOperator } from './support/operator.ts';
+import { adminContext, signInAdministrator } from './support/operator.ts';
 
-test('generates, signs, and deletes a key through the console', async ({ page }) => {
-  await installVirtualAuthenticator(page);
-  await registerOperator(page, uniqueOperator('keys'));
+test('generates, signs, and deletes a key through the console', async ({ browser }) => {
+  const context = await adminContext(browser, test.info().project.use.baseURL!);
+  const page = await context.newPage();
+  await signInAdministrator(page);
 
   const keyId = `e2e-key-${Date.now()}`;
 
@@ -65,4 +58,5 @@ test('generates, signs, and deletes a key through the console', async ({ page })
   await page.getByRole('button', { name: 'Delete' }).click();
   await expect(page.getByText(`Key "${keyId}" deleted.`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('cell', { name: keyId, exact: true })).toHaveCount(0);
+  await context.close();
 });
