@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -1016,7 +1015,7 @@ func ensureTestSessionUser(t *testing.T, s *Server) {
 	if _, err := svcs.User.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, testSessionSubject); err == nil {
 		return
 	}
-	_, err := svcs.User.CreateUser(ctx, &user.CreateUserRequest{
+	_, err := svcs.User.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
 		Username:             testSessionSubject,
 		WithoutEmailLoginKey: true,
 		TenantID:             qrdbsdk.SystemTenantID,
