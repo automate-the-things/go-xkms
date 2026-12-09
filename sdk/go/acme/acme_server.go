@@ -496,7 +496,9 @@ type ACMETrustAnchors = deviceattest01.TrustAnchors
 type ACMEDeviceResolver = deviceattest01.DeviceResolver
 
 // ACMEProvisionedDevice is a provisioning record: exactly one of the DeviceID
-// key (DER SubjectPublicKeyInfo) or the DeviceID certificate (DER).
+// key (DER SubjectPublicKeyInfo) or the DeviceID certificate (DER), plus an
+// optional 32-byte ApplicationReference that the alias certificate's
+// measurements claim must carry, at the challenge and again at finalization.
 type ACMEProvisionedDevice = deviceattest01.ProvisionedDevice
 
 // ACMEErrDeviceNotProvisioned is what an ACMEDeviceResolver returns for a UEID
@@ -510,6 +512,12 @@ var ACMEErrDeviceNotAuthorized = deviceattest01.ErrDeviceNotAuthorized
 // ACMEErrNoDeviceResolver is returned when a "dice" attestation is verified
 // with no ACMEDeviceResolver to anchor it.
 var ACMEErrNoDeviceResolver = deviceattest01.ErrNoDeviceResolver
+
+// ACMEErrProvisioningRecordInvalid is returned for a provisioning record that
+// sets neither or both DeviceID fields, holds an unusable key or certificate,
+// or holds an ApplicationReference that is not 32 bytes. It is joined under
+// ACMEErrDeviceNotAuthorized.
+var ACMEErrProvisioningRecordInvalid = deviceattest01.ErrProvisioningRecordInvalid
 
 // ACMEDICEPolicy is the policy a DICE alias certificate must meet beyond
 // anchoring: device-signed leaf, firmware measurement, DiceTcbInfo and
