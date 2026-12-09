@@ -114,6 +114,14 @@ service AdminService {
     option (qrdb.v1.permission) = "acme_accounts:disable";
   }
 
+  // Order operations
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
+    option (qrdb.v1.permission) = "acme_orders:list";
+  }
+  rpc GetOrder(GetOrderRequest) returns (OrderInfo) {
+    option (qrdb.v1.permission) = "acme_orders:read";
+  }
+
   // Status operations
   rpc GetStatus(google.protobuf.Empty) returns (CAStatus) {
     option (qrdb.v1.permission) = "admin:status";
@@ -439,6 +447,37 @@ message GetAccountRequest {
 
 message DisableAccountRequest {
   uint64 account_id = 1;
+}
+
+// Order messages
+
+message OrderInfo {
+  uint64 id = 1;
+  uint64 account_id = 2;
+  string status = 3;
+  repeated string identifiers = 4;
+  string not_before = 5;
+  string not_after = 6;
+  string expires = 7;
+  string certificate = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message ListOrdersRequest {
+  int32 page = 1;
+  int32 per_page = 2;
+  uint64 account_id = 3;
+  string status = 4;
+}
+
+message ListOrdersResponse {
+  repeated OrderInfo orders = 1;
+  Pagination pagination = 2;
+}
+
+message GetOrderRequest {
+  uint64 order_id = 1;
+  uint64 account_id = 2;
 }
 
 // Status messages
