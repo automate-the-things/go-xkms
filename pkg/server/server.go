@@ -1964,8 +1964,21 @@ func (s *Server) detachAEADNonceStore() {
 
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
+//
+// Under the barrier strategy on an embedded node whose own credential
+// service keeps barrier credentials, xkms goes through that service: the node
+// moves every credential it finds in the system barrier into its own store at
+// boot, so records written straight to the barrier vanish after a restart.
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if node := s.nodeBarrierCredentials(); node != nil {
+		svc, err = credentialspkg.NewNodeBacked(node)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -1973,6 +1986,24 @@ func (s *Server) initializeCredentialService() error {
 	s.credentialService = svc
 	s.logger.Info("Credential service initialized", "strategy", svc.Strategy())
 	return nil
+}
+
+// nodeBarrierCredentials returns the embedded node's credential service when
+// the barrier strategy is configured and that service keeps barrier
+// credentials; nil otherwise.
+func (s *Server) nodeBarrierCredentials() credentialspkg.NodeCredentialServicer {
+	if s.config.Credentials.SealStrategy != credentialspkg.StrategyBarrier || s.qrdbNode == nil {
+		return nil
+	}
+	svcNode := s.qrdbNode.Services()
+	if svcNode == nil || svcNode.Credential == nil {
+		return nil
+	}
+	strategy, err := svcNode.Credential.CredentialStrategy(context.Background())
+	if err != nil || strategy != credentialspkg.StrategyBarrier {
+		return nil
+	}
+	return svcNode.Credential
 }
 
 // initializeEscrow builds the external key-escrow agent registry

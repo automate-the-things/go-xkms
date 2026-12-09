@@ -291,6 +291,58 @@ func isPlatformStrategy(strategy string) bool {
 	return strategy != StrategyManual && strategy != StrategyBarrier
 }
 
+// NodeCredentialServicer is the part of a go-qrdb node's credential service
+// (lifecycle.Node.Credential) the barrier strategy needs.
+type NodeCredentialServicer interface {
+	CredentialStore(ctx context.Context, name string, value []byte) error
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
+	CredentialSubmit(ctx context.Context, name string, value []byte) error
+	CredentialDelete(ctx context.Context, name string) error
+	CredentialList(ctx context.Context) ([]string, error)
+}
+
+// NewNodeBacked returns a barrier-strategy Service that keeps its credentials
+// through the credential service of the embedded go-qrdb node. A node binds
+// that service to its own store and, at every boot, moves the credentials it
+// finds in the system barrier into it, so a second service writing straight
+// to the barrier would lose its records at the next restart.
+func NewNodeBacked(node NodeCredentialServicer) (*Service, error) {
+	if node == nil {
+		return nil, ErrNilNodeCredentialService
+	}
+	return &Service{store: nodeCredentials{node: node}, strategy: StrategyBarrier}, nil
+}
+
+// nodeCredentials adapts a NodeCredentialServicer to credentialStore.
+type nodeCredentials struct {
+	node NodeCredentialServicer
+}
+
+// StoreCredential stores value through the node's credential service.
+func (n nodeCredentials) StoreCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialStore(ctx, name, value)
+}
+
+// RetrieveCredentialBuffer reads a credential through the node's service.
+func (n nodeCredentials) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	return n.node.CredentialRetrieveBuffer(ctx, name)
+}
+
+// SubmitCredential submits a credential through the node's service.
+func (n nodeCredentials) SubmitCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialSubmit(ctx, name, value)
+}
+
+// DeleteCredential deletes a credential through the node's service.
+func (n nodeCredentials) DeleteCredential(ctx context.Context, name string) error {
+	return n.node.CredentialDelete(ctx, name)
+}
+
+// ListCredentials lists the credential names the node's service holds.
+func (n nodeCredentials) ListCredentials(ctx context.Context) ([]string, error) {
+	return n.node.CredentialList(ctx)
+}
+
 // validateInput checks that name and value are non-empty.
 func validateInput(name string, value []byte) error {
 	if strings.TrimSpace(name) == "" {
