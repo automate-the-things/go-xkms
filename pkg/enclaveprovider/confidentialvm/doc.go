@@ -7,7 +7,8 @@
 // program keeps its material in go-enclave's backends, as on any host. What
 // the platform adds is evidence about the guest, and this package gives it as
 // a standalone [Attester]: [NewAttester] returns a value whose one method,
-// Attest, returns the package's [Evidence]. Its evidence is the guest's SNP
+// Attest, returns go-enclave's enclave.Evidence, so the value is an
+// enclave.Attester. Its evidence is the guest's SNP
 // ATTESTATION_REPORT or TD quote, read through the Linux configfs-tsm report
 // interface (/sys/kernel/config/tsm/report).
 //
