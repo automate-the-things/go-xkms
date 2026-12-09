@@ -1,0 +1,1 @@
+- **WebAuthn registration refuses a credential ID that is already registered, whatever credential store is configured.** The service looks the new ID up and saves the credential as one step, so two concurrent registrations of one ID cannot both succeed, and fails closed when that lookup errors (go-xkms#2453).

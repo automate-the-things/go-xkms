@@ -63,6 +63,10 @@ func (e *TenantBindingError) Unwrap() error {
 // tenant, and like every other system-tenant caller it is confined to that
 // tenant.
 func callerTenant(ctx context.Context) string {
+	// A nil context carries no identity.
+	if ctx == nil {
+		return scope.SystemTenant
+	}
 	identity := auth.GetIdentity(ctx)
 	if identity == nil {
 		return scope.SystemTenant
@@ -72,6 +76,9 @@ func callerTenant(ctx context.Context) string {
 
 func refuseTenant(ctx context.Context, op, target string) error {
 	refusal := &TenantBindingError{Op: op, TargetTenantID: target}
+	if ctx == nil {
+		return refusal
+	}
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		refusal.CallerTenantID = identity.TenantID
 	}
@@ -106,6 +113,19 @@ func ownTenant(ctx context.Context, op, requested string) (string, error) {
 		return "", nil
 	}
 	return tenant, nil
+}
+
+// RefuseLegacyTenant checks a tenant an older client still sends on the wire
+// for a request whose tenant now comes only from the caller's identity. An
+// empty value, or the caller's own tenant, passes; any other tenant is
+// refused with the same TenantBindingError (not found at every transport)
+// the service returns for a foreign tenant, before any work starts.
+func RefuseLegacyTenant(ctx context.Context, op, requested string) error {
+	if requested == "" {
+		return nil
+	}
+	_, err := ownTenant(ctx, op, requested)
+	return err
 }
 
 // admitTenantRecord admits op on target's tenant-registry record -- reading,
