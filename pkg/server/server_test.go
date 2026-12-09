@@ -984,7 +984,7 @@ func mintTestSessionJWT(t *testing.T) string {
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
+		"sub":   testSessionOperator,
 		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 		"iss":   "test-issuer",
 		"aud":   []string{"test-audience"},
@@ -994,6 +994,31 @@ func mintTestSessionJWT(t *testing.T) string {
 	signed, err := token.SignedString(key)
 	require.NoError(t, err)
 	return signed
+}
+
+// testSessionOperator is the subject mintTestSessionJWT signs for.
+const testSessionOperator = "e2e-operator"
+
+// provisionTestSessionOperator records mintTestSessionJWT's subject as a
+// system-tenant user holding the admin role on s's embedded node. go-qrdb
+// takes a caller's roles only from its bound user record and discards the
+// token's role list (#1651), so the session JWT is an administrator only
+// once this record exists.
+func provisionTestSessionOperator(t *testing.T, s *Server) {
+	t.Helper()
+	require.NotNil(t, s.qrdbNode, "the session operator lives on the embedded node")
+	users := s.qrdbNode.UserService()
+	require.NotNil(t, users)
+	adminRole := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	caller := &qrdbsdk.Identity{Subject: "test-provisioner", TenantID: qrdbsdk.SystemTenantID, Roles: []string{adminRole}}
+	ctx := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(context.Background(), caller), qrdbsdk.SystemTenantID)
+	_, err := users.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username:             testSessionOperator,
+		WithoutEmailLoginKey: true,
+		TenantID:             qrdbsdk.SystemTenantID,
+		RoleIDs:              []string{adminRole},
+	})
+	require.NoError(t, err)
 }
 
 // testFirstBootCAConfig is a minimal root CA. Authentication is always on, so
