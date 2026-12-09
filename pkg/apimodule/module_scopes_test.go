@@ -398,6 +398,37 @@ func TestDevicePermissionsAreSelfScopedAndAdminOnly(t *testing.T) {
 
 // TestUnknownDeviceActionIsNotRegistered pins that only the declared device
 // actions are registered: an undeclared one has no scope and no grant.
+// TestDeviceFamilyFeedsScopeAndDuty holds the device family to one list:
+// devicePermissions() names exactly the four device permissions, and the
+// self-scoped and governance lists each carry every one of them once.
+func TestDeviceFamilyFeedsScopeAndDuty(t *testing.T) {
+	want := []qrdbsdk.Permission{"device:pair", "device:revoke", "device:share", "device:sync"}
+	got := devicePermissions()
+	if len(got) != len(want) {
+		t.Fatalf("devicePermissions() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("devicePermissions()[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+
+	for name, list := range map[string][]qrdbsdk.Permission{
+		"selfScopedPermissions": selfScopedPermissions(),
+		"governancePermissions": governancePermissions(),
+	} {
+		count := map[qrdbsdk.Permission]int{}
+		for _, p := range list {
+			count[p]++
+		}
+		for _, p := range want {
+			if count[p] != 1 {
+				t.Fatalf("%s() carries %s %d times, want once", name, p, count[p])
+			}
+		}
+	}
+}
+
 func TestUnknownDeviceActionIsNotRegistered(t *testing.T) {
 	RegisterRoleGrants()
 	resolver, err := testutil.NewPermissionScopeResolver()
