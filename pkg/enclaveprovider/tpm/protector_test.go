@@ -790,6 +790,52 @@ func TestProtector_RefusesBeforeDeviceWork(t *testing.T) {
 	}
 }
 
+// TestProtector_NilContextNeverEnds pins that a nil ctx is one that never
+// ends: Protect and Unprotect run to completion with it, and the refusals
+// that precede device work still come back as errors, not panics.
+func TestProtector_NilContextNeverEnds(t *testing.T) {
+	var nilCtx context.Context
+	t.Run("round_trip", func(t *testing.T) {
+		p, d, a := newTestProtector()
+		blob, err := p.Protect(nilCtx, canary(32))
+		if err != nil {
+			t.Fatalf("Protect: %v", err)
+		}
+		key := make([]byte, 32)
+		if err := p.Unprotect(nilCtx, blob, key); err != nil {
+			t.Fatalf("Unprotect: %v", err)
+		}
+		if !bytes.Equal(key, canary(32)) {
+			t.Fatal("Unprotect did not return the protected key")
+		}
+		if len(d.commands()) == 0 {
+			t.Fatal("the device saw no commands")
+		}
+		a.check(t)
+	})
+	cases := map[string]struct {
+		run    func(p *KeyProtector) error
+		target error
+	}{
+		"protect_empty_key": {func(p *KeyProtector) error {
+			_, err := p.Protect(nilCtx, nil)
+			return err
+		}, ErrKeySize},
+		"unprotect_one_byte_blob": {func(p *KeyProtector) error {
+			return p.Unprotect(nilCtx, []byte{0x01}, canary(32))
+		}, enclave.ErrSealedAuthentication},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			p, _, a := newTestProtector()
+			if err := c.run(p); !errors.Is(err, c.target) {
+				t.Fatalf("got %v, want %v", err, c.target)
+			}
+			a.check(t)
+		})
+	}
+}
+
 func TestProtector_LengthMismatchIsAuthentication(t *testing.T) {
 	p, d, a := newTestProtector()
 	blob, err := p.Protect(context.Background(), canary(32))
