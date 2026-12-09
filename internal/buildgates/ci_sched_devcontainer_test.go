@@ -557,10 +557,11 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		hosted   = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
 		integSH  = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 		mainOnly = "runner=[\"self-hosted\",\"linux\",\"x64\",\"m1\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"m1-docker\"]\n"
-		// v1.68: on a merge_group run CI_QUEUE_RUNNER_LABEL replaces the
-		// pool label of each self-hosted list (QL-docker for a host-Docker
-		// list); a push to main never takes it.
-		integQ = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"merge-queue-docker\"]\n"
+		// v1.82: on a merge_group run CI_QUEUE_RUNNER_LABEL is appended to
+		// each self-hosted list, which keeps its pool label (v1.68 replaced
+		// the pool label, which no runner carried); a push to main never
+		// takes it.
+		integQ = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
 	)
 	hostedJob := `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
 	twelve := make([]string, 12)
@@ -593,13 +594,13 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
 		{"pool unset, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=", "QL=merge-queue"}, integQ, "queue runner label merge-queue (host-Docker jobs: merge-queue-docker) from CI_QUEUE_RUNNER_LABEL, in place of its pool label (ci-template v1.68)", false},
+			[]string{"POOL=", "QL=merge-queue"}, integQ, "runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)", false},
 		{"pool unset, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=", "QL=merge-queue"}, integSH, "ci-template v1.64", false},
 		{"pool unset, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
 			[]string{"POOL=", "QL=Bad_Label"}, integSH, "is not a runner label", false},
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
-			[]string{"PRIVATE=false"}, integSH, "overflow:", true},
+			[]string{"PRIVATE=false"}, integSH, "two-way overflow (v1.79), self-hosted backlogged:", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectJobs(t, script, tc.fork, tc.event, tc.ref, tc.jobs, len(tc.jobs), tc.env...)

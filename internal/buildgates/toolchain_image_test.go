@@ -565,31 +565,42 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 			continue
 		}
 		found = true
-		ctx := with("steps.guard.outputs.verdict", "run")
-		holds("ci.yml preflight step diff if:", s.If, ctx)
-		out := filepath.Join(dir, "github_output")
-		env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
-		for k, v := range envCtx {
-			if name, ok := strings.CutPrefix(k, "env."); ok {
-				env = append(env, name+"="+v.(string))
+		// v1.84: the step reads vars.CI_MERGE_QUEUE, which only a pull
+		// request run acts on; on a push it runs under both values and
+		// must give the same outputs.
+		for _, mq := range []string{"", "true"} {
+			ctx := with("steps.guard.outputs.verdict", "run", "vars.CI_MERGE_QUEUE", mq)
+			holds("ci.yml preflight step diff if:", s.If, ctx)
+			out := filepath.Join(dir, "github_output_mq"+mq)
+			env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
+			for k, v := range envCtx {
+				if name, ok := strings.CutPrefix(k, "env."); ok {
+					env = append(env, name+"="+v.(string))
+				}
 			}
-		}
-		for k, v := range s.Env {
-			r, err := pushEval(v, ctx)
-			if err != nil {
-				problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+			for k, v := range s.Env {
+				r, err := pushEval(v, ctx)
+				if err != nil {
+					problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+				}
+				env = append(env, k+"="+pushString(r))
 			}
-			env = append(env, k+"="+pushString(r))
-		}
-		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
-		cmd.Dir, cmd.Env = dir, env
-		if b, err := cmd.CombinedOutput(); err != nil {
-			problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
-		}
-		data, _ := os.ReadFile(out)
-		for _, line := range strings.Split(string(data), "\n") {
-			if k, v, ok := strings.Cut(line, "="); ok {
-				outputs[k] = v
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
+			cmd.Dir, cmd.Env = dir, env
+			if b, err := cmd.CombinedOutput(); err != nil {
+				problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
+			}
+			data, _ := os.ReadFile(out)
+			got := map[string]string{}
+			for _, line := range strings.Split(string(data), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					got[k] = v
+				}
+			}
+			if mq == "" {
+				outputs = got
+			} else if !maps.Equal(outputs, got) {
+				problems = append(problems, fmt.Sprintf("ci.yml: preflight step diff outputs on a push to main differ under CI_MERGE_QUEUE='true': %v, want %v", got, outputs))
 			}
 		}
 	}
