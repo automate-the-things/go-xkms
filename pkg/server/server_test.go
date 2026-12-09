@@ -975,8 +975,11 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 
 // mintTestSessionJWT returns a short-lived session token the authenticator
 // testJWTAuthConfig configures accepts: RS256 over the package test key, with
-// the configured issuer and audience, holding the system tenant's built-in
-// Admin role as a login-minted administrator session does.
+// the configured issuer and audience, for first boot's bootstrap "admin"
+// account. The embedded node takes roles only from the user record the
+// subject names (go-qrdb SPEC authz-claim-roles) and discards the token's own
+// roles claim, so the subject must be an account holding the system tenant's
+// Admin role, as a login-minted administrator session's is.
 func mintTestSessionJWT(t *testing.T) string {
 	t.Helper()
 	key, err := testJWTSigningKey()
@@ -984,7 +987,7 @@ func mintTestSessionJWT(t *testing.T) string {
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
+		"sub":   "admin",
 		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 		"iss":   "test-issuer",
 		"aud":   []string{"test-audience"},
