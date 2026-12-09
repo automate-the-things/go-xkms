@@ -67,7 +67,7 @@ func TestApp_BoundAuditIdentityReachesAuditServices(t *testing.T) {
 	wireAuditAuthorizer(app, rec)
 
 	id := xkms.QRDBIdentity{Subject: "auditor", TenantID: "system"}
-	app.BindAuditIdentity(context.Background(), id)
+	BindAuditIdentity(app, context.Background(), id)
 
 	requireBoundIdentityReads(t, app, rec, id)
 }
@@ -78,7 +78,7 @@ func TestApp_StartupKeepsBoundAuditIdentity(t *testing.T) {
 	wireAuditAuthorizer(app, rec)
 
 	id := xkms.QRDBIdentity{Subject: "auditor", TenantID: "system"}
-	app.BindAuditIdentity(context.Background(), id)
+	BindAuditIdentity(app, context.Background(), id)
 
 	// startup hands the audit and admin services the bare Wails context
 	// through setAuditServicesContext; the bound identity must survive it.

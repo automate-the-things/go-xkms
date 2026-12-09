@@ -615,7 +615,10 @@ func (s *BarrierService) Seal() error {
 // by the post-unseal hook or an earlier pass returns ErrBarrierAlreadyBound
 // without running start, and a missing or sealed barrier returns
 // ErrBarrierNotInitialized or ErrBarrierSealed.
-func (s *BarrierService) CompleteAutoUnseal(start func() error) error {
+//
+// It is a function, not a BarrierService method, because Wails binds every
+// exported service method to the frontend; only the App's start-up runs it.
+func CompleteAutoUnseal(s *BarrierService, start func() error) error {
 	s.mu.Lock()
 	barrier, base := s.barrier, s.baseBackend
 	switch {

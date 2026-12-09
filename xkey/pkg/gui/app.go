@@ -2953,8 +2953,10 @@ func (a *App) beforeClose(ctx context.Context) bool {
 // BindAuditIdentity binds the go-qrdb identity the audit and admin services
 // decide audit reads with: it is kept on the App, so a later startup does
 // not drop it, and the services get ctx carrying it at once. Which identity
-// the desktop runs as is not chosen here.
-func (a *App) BindAuditIdentity(ctx context.Context, id xkmssdk.QRDBIdentity) {
+// the desktop runs as is not chosen here. It is a function, not an App
+// method, because Wails binds every exported App method to the frontend,
+// which must not choose the identity its own audit reads are decided for.
+func BindAuditIdentity(a *App, ctx context.Context, id xkmssdk.QRDBIdentity) {
 	a.auditIdentity.Store(&id)
 	a.setAuditServicesContext(ctx)
 }
@@ -3295,7 +3297,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	// in-memory auditing only: the barrier service seals and drops it, as
 	// for a failed post-unseal hook, so a later manual unlock takes the full
 	// unseal path and retries the start; keep the app locked.
-	if err := a.barrierService.CompleteAutoUnseal(func() error {
+	if err := services.CompleteAutoUnseal(a.barrierService, func() error {
 		if !a.startDataDirServices() {
 			return errDataDirStartFailed
 		}
