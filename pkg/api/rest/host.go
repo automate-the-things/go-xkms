@@ -303,7 +303,9 @@ func NewWebAuthnTokenAdapter(issuer *token.Issuer, tenantID string) *WebAuthnTok
 
 // identityFor maps a WebAuthn user onto the auth identity carried in tokens.
 // The subject is the base64url user ID -- the same binding the qrdb-backed
-// WebAuthn store keys users by.
+// WebAuthn store keys users by. The roles are the bound go-qrdb user's role
+// IDs (webauthn.RoleIDHolder), the same set a refresh of the pair re-reads
+// (auth.QRDBUserResolver); a user that carries none mints no roles.
 func (a *WebAuthnTokenAdapter) identityFor(user webauthn.User) *auth.Identity {
 	id := &auth.Identity{
 		Subject:  base64.RawURLEncoding.EncodeToString(user.WebAuthnID()),
@@ -320,9 +322,9 @@ func (a *WebAuthnTokenAdapter) identityFor(user webauthn.User) *auth.Identity {
 	if email := user.Email(); email != "" {
 		id.Metadata["email"] = email
 	}
-	if roleUser, ok := user.(interface{ GetRole() string }); ok {
-		if role := roleUser.GetRole(); role != "" {
-			id.Roles = []string{role}
+	if holder, ok := user.(webauthn.RoleIDHolder); ok {
+		if roleIDs := holder.RoleIDs(); len(roleIDs) > 0 {
+			id.Roles = roleIDs
 		}
 	}
 	return id
