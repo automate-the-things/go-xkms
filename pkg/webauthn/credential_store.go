@@ -69,6 +69,8 @@ func newCredentialStore(factory *qrdbsdk.DAOFactory) (*daoCredentialStore, error
 // Save stores a NEW credential. A credential ID that is already registered
 // — to this account or any other — is refused with
 // ErrCredentialAlreadyExists and the stored record is left untouched.
+// It stores cred with one SaveIfAbsent call, so the ID check and the write
+// are one step and services sharing the store cannot both register one ID.
 func (s *daoCredentialStore) Save(ctx context.Context, cred *Credential) error {
 	if cred == nil || len(cred.ID) == 0 {
 		return ErrInvalidCredential
@@ -111,7 +113,8 @@ func (s *daoCredentialStore) GetByCredentialID(ctx context.Context, credID []byt
 // belong to the user the update names (ErrCredentialNotFound,
 // ErrCredentialOwnerMismatch). The write is a CompareAndSwap against the
 // record that was checked, so a credential deleted or replaced concurrently
-// is never resurrected or reassigned by a stale update
+// is never resurrected or reassigned by a stale update, and a sign counter
+// lower than the stored one is refused, so the counter never moves back
 // (ErrCredentialUpdateConflict).
 func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error {
 	if cred == nil || len(cred.ID) == 0 {
@@ -123,6 +126,37 @@ func (s *daoCredentialStore) Update(ctx context.Context, cred *Credential) error
 	}
 	if !bytes.Equal(existing.Credential.UserID, cred.UserID) {
 		return ErrCredentialOwnerMismatch
+	}
+	if cred.Authenticator.SignCount < existing.Credential.Authenticator.SignCount {
+		return ErrCredentialUpdateConflict
+	}
+	next := newCredentialEntity(cred)
+	next.SetEntityID(existing.EntityID())
+	swapped, err := s.creds.CompareAndSwap(ctx, existing, next)
+	if err != nil {
+		return WrapError("update credential", err)
+	}
+	if !swapped {
+		return ErrCredentialUpdateConflict
+	}
+	return nil
+}
+
+// UpdateSignCount writes cred only if the stored record still carries the
+// sign counter checked, swapping against that exact record.
+func (s *daoCredentialStore) UpdateSignCount(ctx context.Context, cred *Credential, checked uint32) error {
+	if cred == nil || len(cred.ID) == 0 {
+		return ErrInvalidCredential
+	}
+	existing, err := s.get(ctx, cred.ID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(existing.Credential.UserID, cred.UserID) {
+		return ErrCredentialOwnerMismatch
+	}
+	if existing.Credential.Authenticator.SignCount != checked {
+		return ErrCredentialUpdateConflict
 	}
 	next := newCredentialEntity(cred)
 	next.SetEntityID(existing.EntityID())
