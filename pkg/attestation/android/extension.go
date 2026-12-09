@@ -293,6 +293,15 @@ type VerifyOptions struct {
 	// to reason about a chain at a fixed instant — auditing evidence captured
 	// earlier, or testing against a chain whose validity window has passed.
 	CurrentTime time.Time
+
+	// Revocation, when set, checks every certificate of the presented and
+	// the verified chain against the attestation certificate revocation
+	// status list (docs/references/android-key-attestation.md §Certificate
+	// revocation status list). A listed certificate fails with a
+	// *RevokedCertificateError; a list the source cannot supply fails with
+	// ErrStatusListUnavailable. Nil skips the check, which only callers
+	// that do not decide trust (parsing, tests) should do.
+	Revocation StatusListSource
 }
 
 // keyDescriptionASN1 is the raw ASN.1 structure for parsing the top-level
@@ -828,9 +837,21 @@ func VerifyKeyAttestation(chain []*x509.Certificate, opts *VerifyOptions) (*KeyD
 	}
 
 	// Verify the certificate chain against trusted roots if provided
+	var verified [][]*x509.Certificate
 	if opts.TrustedRoots != nil {
-		if err := verifyCertificateChain(chain, opts.TrustedRoots, opts.CurrentTime); err != nil {
+		var err error
+		verified, err = verifyCertificateChain(chain, opts.TrustedRoots, opts.CurrentTime)
+		if err != nil {
 			return nil, &errs.Detail{Err: ErrChainVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+		}
+	}
+
+	// Check each certificate's revocation status: the presented chain and
+	// every chain it verified to, so the trust anchor is checked as well
+	// (§Retrieve and verify a hardware-backed key pair, step 4).
+	if opts.Revocation != nil {
+		if err := CheckRevocation(opts.Revocation, append(verified, chain)...); err != nil {
+			return nil, err
 		}
 	}
 
@@ -881,9 +902,9 @@ func VerifyKeyAttestation(chain []*x509.Certificate, opts *VerifyOptions) (*KeyD
 // verifyCertificateChain verifies the certificate chain against the provided
 // trusted root certificate pool, as of now. A zero now is passed through to
 // crypto/x509, which substitutes the current time.
-func verifyCertificateChain(chain []*x509.Certificate, roots *x509.CertPool, now time.Time) error {
+func verifyCertificateChain(chain []*x509.Certificate, roots *x509.CertPool, now time.Time) ([][]*x509.Certificate, error) {
 	if len(chain) == 0 {
-		return ErrChainTooShort
+		return nil, ErrChainTooShort
 	}
 
 	leaf := chain[0]
@@ -901,11 +922,7 @@ func verifyCertificateChain(chain []*x509.Certificate, roots *x509.CertPool, now
 		CurrentTime:   now,
 	}
 
-	if _, err := leaf.Verify(verifyOpts); err != nil {
-		return err
-	}
-
-	return nil
+	return leaf.Verify(verifyOpts)
 }
 
 // AttestationExtensionOptions carries the teeEnforced AuthorizationList
@@ -932,6 +949,29 @@ type AttestationExtensionOptions struct {
 	// Purpose is teeEnforced's key-purpose claim, encoded as tag 1 when
 	// non-empty. A nil or empty slice omits the tag.
 	Purpose []int
+
+	// NoAuthRequired encodes teeEnforced's noAuthRequired (tag 503) when
+	// true; SoftwareNoAuthRequired encodes it in softwareEnforced.
+	NoAuthRequired         bool
+	SoftwareNoAuthRequired bool
+
+	// UserAuthType is teeEnforced's userAuthType (tag 504), encoded when
+	// non-zero.
+	UserAuthType int
+
+	// AuthTimeout is teeEnforced's authTimeout (tag 505) in seconds, encoded
+	// only when HasAuthTimeout is true.
+	AuthTimeout    int
+	HasAuthTimeout bool
+
+	// AllowWhileOnBody encodes teeEnforced's allowWhileOnBody (tag 506) when
+	// true.
+	//
+	// These user-authentication claims are exported because the
+	// user-verification fixtures outside this package (pkg/attestation/
+	// userverify, xkey attesttest; ruling 180) build their evidence through
+	// them; userAuthOptions carries the same tags for the package's own tests.
+	AllowWhileOnBody bool
 
 	// ApplicationID is the attestationApplicationId, encoded as tag 709 in
 	// softwareEnforced -- where the Keystore daemon writes it -- when
@@ -1098,6 +1138,15 @@ func buildAttestationExtensionWithUserAuth(
 	if opts == nil {
 		opts = &AttestationExtensionOptions{}
 	}
+	ua.noAuthRequired = ua.noAuthRequired || opts.NoAuthRequired
+	ua.softwareNoAuthRequired = ua.softwareNoAuthRequired || opts.SoftwareNoAuthRequired
+	if ua.userAuthType == userAuthTypeNone {
+		ua.userAuthType = opts.UserAuthType
+	}
+	if !ua.hasAuthTimeout && opts.HasAuthTimeout {
+		ua.authTimeout, ua.hasAuthTimeout = opts.AuthTimeout, true
+	}
+	ua.allowWhileOnBody = ua.allowWhileOnBody || opts.AllowWhileOnBody
 
 	var teeEnforced bytes.Buffer
 
