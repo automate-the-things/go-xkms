@@ -130,6 +130,7 @@ func TestShutdown_DrainsInFlightRequestBeforeClosingStorage(t *testing.T) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("https://localhost:%d/admin/inflight", restPort), nil)
 	require.NoError(t, err)
+	provisionTestSessionOperator(t, server)
 	req.Header.Set("Authorization", "Bearer "+mintTestSessionJWT(t))
 
 	requestDone := make(chan error, 1)

@@ -185,6 +185,7 @@ func TestServer_UnixGRPC_GetCACertificate_NoCA(t *testing.T) {
 
 	require.NoError(t, server.Start())
 	defer func() { _ = server.Shutdown() }()
+	provisionTestSessionOperator(t, server)
 
 	conn := dialServerUnixGRPC(t, server)
 	defer func() { _ = conn.Close() }()
@@ -224,6 +225,7 @@ func TestServer_UnixGRPC_GetCACertificate_WithCA(t *testing.T) {
 
 	require.NoError(t, server.Start())
 	defer func() { _ = server.Shutdown() }()
+	provisionTestSessionOperator(t, server)
 
 	conn := dialServerUnixGRPC(t, server)
 	defer func() { _ = conn.Close() }()

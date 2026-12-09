@@ -256,6 +256,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 
 	// A session JWT as xkmsd's login plane mints it: signed by the key the
 	// configured authenticator verifies against.
+	provisionTestSessionOperator(t, server)
 	session := mintTestSessionJWT(t)
 
 	// Admin plane: the node's chain refuses an anonymous caller before the
