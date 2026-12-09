@@ -166,9 +166,42 @@ func TestService_UpdateBranchFromReferenceValues(t *testing.T) {
 	require.Error(t, err, "an image the CoRIM does not register stays refused")
 
 	boot(t, f.tpm.Transport(), registeredImage[:])
-	captured, err := f.svc.UpdatePolicy(f.ctx, "acme", "boot")
+	captured, err := f.svc.recapturePolicy(f.ctx, "acme", "boot")
 	require.NoError(t, err)
 	assert.Nil(t, captured.Branches[1].Reference, "a live capture drops the reference")
+}
+
+// TestService_RevokeReachesEveryBoundObject proves the SPEC clause "shared by
+// many keys and sealed objects": two keys and a sealed object on one policy
+// are all released after one signed-CoRIM branch update, and all refused by
+// one revocation.
+func TestService_RevokeReachesEveryBoundObject(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", named(pcrBranch(), "current"), named(pcrBranch(), "next"))
+	a := f.createKey("acme", "signer-a", "boot", nil)
+	b := f.createKey("acme", "signer-b", "boot", nil)
+	sealed := f.sealObject("acme", "disk-key", "boot", []byte("secret"))
+
+	objects, err := f.svc.ObjectsOf(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"key/signer-a", "key/signer-b", "sealed/disk-key"}, objects)
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "next", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	boot(t, f.tpm.Transport(), registeredImage[:])
+	require.NoError(t, f.sign("acme", a), "the updated branch releases the first key")
+	require.NoError(t, f.sign("acme", b), "the updated branch releases the second key")
+	secret, err := f.unseal("acme", sealed)
+	require.NoError(t, err, "the updated branch releases the sealed object")
+	assert.Equal(t, []byte("secret"), secret)
+
+	_, err = f.svc.RevokePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.sign("acme", a), ErrPolicyRevoked)
+	require.ErrorIs(t, f.sign("acme", b), ErrPolicyRevoked)
+	_, err = f.unseal("acme", sealed)
+	require.Error(t, err, "revocation refuses the sealed object too")
 }
 
 func TestService_UpdateBranchRefusals(t *testing.T) {
