@@ -16,10 +16,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -223,4 +225,31 @@ func TestOrderDeviceConfiguration_MalformedMACIsMalformed(t *testing.T) {
 	resp := setup.downloadConfiguration(t, "not-a-mac")
 
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestOrderDeviceConfiguration_ReplayedNonceIsBadNonce(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	url := fmt.Sprintf("%s/acme/orders/%d/device-configuration", setup.service.baseRESTURI, setup.order.ID)
+	signed := createJWSRequest(t, setup.service, setup.accountKey, url,
+		OrderDeviceConfigurationRequest{MAC: deviceConfigMAC}, true, setup.account.ID)
+	body, err := io.ReadAll(signed.Body)
+	require.NoError(t, err)
+
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		req.Header = signed.Header.Clone()
+		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", setup.order.ID)})
+		resp := httptest.NewRecorder()
+		setup.service.OrderDeviceConfigurationHandler(resp, req)
+		return resp
+	}
+
+	first := send()
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+
+	replayed := send()
+	assertNoDeviceConfiguration(t, replayed)
+	assertErrorType(t, replayed, common.ErrTypeBadNonce, http.StatusBadRequest)
 }
