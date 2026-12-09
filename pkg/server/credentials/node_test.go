@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	"github.com/stretchr/testify/require"
 )
 

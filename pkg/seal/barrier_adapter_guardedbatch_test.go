@@ -15,10 +15,9 @@ package seal
 
 import (
 	"context"
-	"errors"
+	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/stretchr/testify/assert"
@@ -50,10 +49,40 @@ func TestGuardedStorageBackend_BatchUnsupportedIsRecognisedByQRDB(t *testing.T) 
 		assert.Equal(t, []byte("v"), got)
 		return
 	}
-	var unsupported *kvstore.GuardedBatchUnsupportedError
-	assert.True(t, errors.As(err, &unsupported),
+	assert.True(t, chainHasQRDBGuardedBatchUnsupported(err),
 		"go-qrdb treats only kvstore.GuardedBatchUnsupportedError as unsupported, got %v", err)
 	assert.ErrorIs(t, err, storage.ErrGuardedBatchUnsupported,
 		"xkms callers still see their own sentinel")
 	assert.False(t, ok)
+}
+
+// qrdbKVStorePkgPath is the package of go-qrdb's typed guarded-batch error.
+// Tests reach go-qrdb only through sdk/go (docs/18 V40), and sdk/go does not
+// re-export GuardedBatchUnsupportedError, so the chain is matched by type
+// identity instead of errors.As.
+const qrdbKVStorePkgPath = "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+
+// chainHasQRDBGuardedBatchUnsupported reports whether err's chain carries a
+// *kvstore.GuardedBatchUnsupportedError from go-qrdb.
+func chainHasQRDBGuardedBatchUnsupported(err error) bool {
+	pending := []error{err}
+	for len(pending) > 0 {
+		e := pending[0]
+		pending = pending[1:]
+		if e == nil {
+			continue
+		}
+		if typ := reflect.TypeOf(e); typ.Kind() == reflect.Pointer &&
+			typ.Elem().PkgPath() == qrdbKVStorePkgPath &&
+			typ.Elem().Name() == "GuardedBatchUnsupportedError" {
+			return true
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			pending = append(pending, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, u.Unwrap()...)
+		}
+	}
+	return false
 }

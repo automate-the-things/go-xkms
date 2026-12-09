@@ -16,7 +16,7 @@ package apimodule
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -27,12 +27,12 @@ import (
 func TestRegisterRoleGrants_SystemAdminHoldsCertsReadAndBackendsList(t *testing.T) {
 	RegisterRoleGrants()
 
-	held := map[permission.Permission]struct{}{}
-	for _, p := range permission.RolePermissions(permission.RoleAdmin) {
+	held := map[qrdbsdk.Permission]struct{}{}
+	for _, p := range qrdbsdk.PermissionsForRole(qrdbsdk.PermissionRoleAdmin) {
 		held[p] = struct{}{}
 	}
-	for _, want := range []permission.Permission{"certs:read", "backends:list"} {
-		assert.True(t, permission.Granted(held, want), "admin must hold %s", want)
-		assert.True(t, permission.HasRoleGrant(permission.RoleAdmin, want), "admin grant for %s", want)
+	for _, want := range []qrdbsdk.Permission{"certs:read", "backends:list"} {
+		assert.True(t, qrdbsdk.PermissionGranted(held, want), "admin must hold %s", want)
+		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, want), "admin grant for %s", want)
 	}
 }
