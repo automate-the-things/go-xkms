@@ -14,8 +14,9 @@
   import {
     KEY_OPERATIONS,
     KEY_TABS,
+    enabledOperations,
+    operationDisabledReason,
     visibleKeyTabs,
-    visibleOperations,
     type KeyOperation,
     type KeyTab,
   } from "$lib/keyDetailTabs.ts";
@@ -27,15 +28,20 @@
     allKeys: KeyInfo[];
     onClose: () => void;
     onChanged: () => void;
+    /** The section to open first, e.g. from a #/keys/<id>/<tab> link. */
+    initialTab?: KeyTab;
+    /** The operation to open first on the Operations section. */
+    initialOp?: KeyOperation;
   }
-  let { keyInfo, allKeys, onClose, onChanged }: Props = $props();
+  let { keyInfo, allKeys, onClose, onChanged, initialTab, initialOp }: Props = $props();
 
   const tabs = $derived(visibleKeyTabs(keyInfo, can));
-  let chosen = $state<KeyTab>("overview");
+  // svelte-ignore state_referenced_locally
+  let chosen = $state<KeyTab>(initialTab ?? "overview");
   const tab = $derived<KeyTab>(tabs.includes(chosen) ? chosen : "overview");
-  const ops = $derived(visibleOperations(keyInfo, can));
-  let chosenOp = $state<KeyOperation | null>(null);
-  const op = $derived<KeyOperation | undefined>(chosenOp !== null && ops.includes(chosenOp) ? chosenOp : ops[0]);
+  const allOps: KeyOperation[] = KEY_OPERATIONS.map((o) => o.id);
+  // svelte-ignore state_referenced_locally
+  let chosenOp = $state<KeyOperation | null>(initialOp ?? null);
 
   function tabLabel(id: KeyTab): string {
     return KEY_TABS.find((t) => t.id === id)?.label ?? id;
@@ -85,8 +91,33 @@
     currentVersion ? currentVersion.state.charAt(0).toUpperCase() + currentVersion.state.slice(1) : "",
   );
 
+  // The current version's state gates the operations; unknown while loading
+  // or when the role cannot list versions (the server then has the last word).
+  const keyState = $derived<KeyVersionState | undefined>(currentVersion?.state);
+  const ops = $derived(enabledOperations(keyInfo, keyState, can));
+  const op = $derived<KeyOperation | undefined>(chosenOp !== null && ops.includes(chosenOp) ? chosenOp : ops[0]);
+
+  function disabledReason(o: KeyOperation): string | null {
+    return operationDisabledReason(o, keyInfo, keyState, can);
+  }
+
+  // Activity: the key's version history, newest first.
+  const activity = $derived(
+    (versions ?? [])
+      .slice()
+      .sort((a, b) => b.version - a.version)
+      .map((v) => ({
+        version: v.version,
+        at: v.created_at ?? "",
+        text: `Version ${v.version} created${v.current ? " (current)" : ""}; now ${v.state}.`,
+      })),
+  );
+
+  // Policy: the keys actions this role holds on the key.
+  const ACCESS_ACTIONS = ["get", "sign", "verify", "encrypt", "decrypt", "wrap", "derive", "rotate", "delete", "export"];
+
   $effect(() => {
-    if ((tab !== "overview" && tab !== "versions") || !tabs.includes("versions")) return;
+    if (!tabs.includes("versions")) return;
     const k = `${keyInfo.backend}/${keyInfo.key_id}`;
     if (k === versionsFor) return;
     versionsFor = k;
@@ -305,33 +336,98 @@
         {:else}
           <p class="text-sm text-base-content/60">The backend did not return a public key for this key.</p>
         {/if}
+      {:else if tab === "policy"}
+        <div class="space-y-4 text-sm">
+          <section aria-labelledby="kd-policy-access">
+            <h3 id="kd-policy-access" class="font-medium mb-1">Access</h3>
+            <ul class="grid grid-cols-2 gap-x-4">
+              {#each ACCESS_ACTIONS as a (a)}
+                <li>
+                  <span class="font-id">keys:{a}</span>
+                  {#if can("keys", a)}
+                    <span class="text-verdigris-text">allowed</span>
+                  {:else}
+                    <span class="text-wax-text">not allowed</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+          <section aria-labelledby="kd-policy-rotation">
+            <h3 id="kd-policy-rotation" class="font-medium mb-1">Rotation</h3>
+            <p class="text-base-content/60 mb-2">
+              {#if keyInfo.key_version !== undefined}Current version {keyInfo.key_version}. {/if}Rotating adds a new
+              version; earlier versions still decrypt and verify.
+            </p>
+            {#if can("keys", "rotate")}
+              <button class="btn btn-sm" onclick={rotate} disabled={opBusy}>Rotate</button>
+            {:else}
+              <p class="text-base-content/60">Your role does not hold the keys rotate permission.</p>
+            {/if}
+          </section>
+          <section aria-labelledby="kd-policy-tpm">
+            <h3 id="kd-policy-tpm" class="font-medium mb-1">TPM key policy</h3>
+            <p class="text-base-content/60">
+              The TPM key policy is chosen when the key is generated on a TPM backend; named policies are
+              managed in <a class="link" href="#/tpm/policies">TPM Policies</a>.
+            </p>
+          </section>
+        </div>
+      {:else if tab === "activity"}
+        {#if versionsErr}<Alert kind="error"><span>{versionsErr}</span></Alert>{/if}
+        {#if versions === null && !versionsErr}
+          <p class="text-sm text-base-content/60">Loading activity…</p>
+        {:else if activity.length === 0}
+          <p class="text-sm text-base-content/60">No activity is recorded for this key.</p>
+        {:else}
+          <ol class="text-sm space-y-1">
+            {#each activity as ev (ev.version)}
+              <li><span class="text-base-content/60 font-id">{ev.at || "Not recorded"}</span> {ev.text}</li>
+            {/each}
+          </ol>
+        {/if}
       {:else if tab === "lifecycle"}
         <div class="flex gap-2">
-          {#if can("keys", "rotate")}
-            <button class="btn btn-sm" onclick={rotate} disabled={opBusy}>Rotate</button>
-          {/if}
           {#if can("keys", "delete")}
             <button class="btn btn-sm btn-error btn-outline" onclick={del} disabled={opBusy}>Delete</button>
           {/if}
         </div>
       {:else if tab === "operations"}
         <div role="tablist" aria-label="Operations" class="tabs tabs-bordered tabs-sm mb-4 flex-wrap">
-          {#each ops as o (o)}
-            <button
-              role="tab"
-              id={`kd-op-${o}`}
-              class="tab"
-              class:tab-active={op === o}
-              aria-selected={op === o}
-              aria-controls="kd-op-panel"
-              tabindex={op === o ? 0 : -1}
-              onclick={() => (chosenOp = o)}
-              onkeydown={(e) => arrowNav(e, ops, op ?? o, (n) => (chosenOp = n), "kd-op-")}>{opLabel(o)}</button
-            >
+          {#each allOps as o (o)}
+            {@const reason = disabledReason(o)}
+            {#if reason === null}
+              <button
+                role="tab"
+                id={`kd-op-${o}`}
+                class="tab"
+                class:tab-active={op === o}
+                aria-selected={op === o}
+                aria-controls="kd-op-panel"
+                tabindex={op === o ? 0 : -1}
+                onclick={() => (chosenOp = o)}
+                onkeydown={(e) => arrowNav(e, ops, op ?? o, (n) => (chosenOp = n), "kd-op-")}>{opLabel(o)}</button
+              >
+            {:else}
+              <button
+                role="tab"
+                id={`kd-op-${o}`}
+                class="tab tab-disabled"
+                aria-selected="false"
+                aria-disabled="true"
+                aria-describedby={`kd-op-${o}-why`}
+                tabindex="-1"
+                title={reason}
+                >{opLabel(o)}</button
+              >
+              <span id={`kd-op-${o}-why`} class="sr-only">{reason}</span>
+            {/if}
           {/each}
         </div>
         <div role="tabpanel" id="kd-op-panel" aria-labelledby={`kd-op-${op}`}>
-      {#if op === "sign"}
+      {#if op === undefined}
+        <p class="text-sm text-base-content/60">No operation can run on this key; each one above says why.</p>
+      {:else if op === "sign"}
         <div class="space-y-3">
           <label class="form-control">
             <span class="label-text">Message</span>
