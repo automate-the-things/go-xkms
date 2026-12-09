@@ -50,7 +50,7 @@ export async function addVirtualAuthenticator(cdp: CDPSession): Promise<string> 
  * virtual authenticator to it. Call this BEFORE the first
  * navigator.credentials.create()/get() the test drives through the SPA UI —
  * unlike the webauthn-browser precedent (which calls the RP over raw fetch),
- * this tier clicks real LoginPanel/RegisterPanel buttons, so the exact
+ * this tier clicks real LoginView/RegisterView buttons, so the exact
  * moment only needs to precede the click, not the page navigation.
  */
 export async function installVirtualAuthenticator(page: Page): Promise<CDPSession> {
