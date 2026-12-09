@@ -96,6 +96,12 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 	if actor == "" && s.localService {
 		actor = auth.LocalServiceSubject
 	}
+	if actor == "" {
+		// Every event names who used the key: an in-process call that
+		// carries no identity and no local-caller mark is recorded under
+		// the unauthenticated subject, never with an empty actor.
+		actor = KeyUseUnauthenticatedSubject
+	}
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),
 		Subject:    actor,
