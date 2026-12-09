@@ -158,13 +158,14 @@ func isAccountOwner(owner string) bool {
 }
 
 // OwnerContext returns ctx carrying t's owner for go-qrdb's ABAC
-// (qrdbsdk.WithResourceOwner) when t is a personal (User-scope) object, and
-// ctx unchanged otherwise. A store that has loaded a personal object calls it
-// before asking a qrdbsdk.Authorizer, so an ABAC policy can read
-// resource.owner and subject.owns_resource. The owner always comes from the
-// stored object, never from a request field.
+// (qrdbsdk.WithResourceOwner) when t is a personal (User-scope) object with
+// an owner, and ctx unchanged otherwise. A store calls it after it loads the
+// object and before it asks a qrdbsdk.Authorizer, so an ABAC condition on
+// resource.owner or subject.owns_resource sees the owner. The owner always
+// comes from the stored object, never from a request field; the caller's
+// identity on ctx is kept.
 func OwnerContext(ctx context.Context, t Target) context.Context {
-	if t.Scope != User {
+	if t.Scope != User || t.Owner == "" {
 		return ctx
 	}
 	return qrdbsdk.WithResourceOwner(ctx, t.Owner)
