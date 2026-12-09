@@ -15,9 +15,11 @@ package services
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +82,66 @@ func TestACMEService_ShutdownDrainsEnrollment(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []string{"tpm released", "tpm closed"}, events)
+}
+
+// TestACMEService_ShutdownBetweenTPMAndClient lands the shutdown after the
+// enrollment took the TPM and before its client is built: the enrollment
+// was already running, so it reports the cancel, not a refused start.
+func TestACMEService_ShutdownBetweenTPMAndClient(t *testing.T) {
+	fx := newACMEFixture(t)
+	fx.fake.blockEnroll = true
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	shutdownErr := make(chan error, 1)
+	fx.svc.SetTPMSource(func() (sdkacme.ACMETPMModule, func(), error) {
+		go func() {
+			err := ShutdownACMEService(fx.svc, 5*time.Second)
+			record("shutdown returned")
+			shutdownErr <- err
+		}()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			fx.svc.opMu.Lock()
+			shut := fx.svc.shut
+			fx.svc.opMu.Unlock()
+			if shut {
+				break
+			}
+			if time.Now().After(deadline) {
+				return nil, nil, errors.New("the service was never marked shut")
+			}
+			runtime.Gosched()
+		}
+		return stubACMETPM{}, func() { record("tpm released") }, nil
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.svc.EnrollDevice(fx.conn, shutdownTestEnrollRequest())
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrACMEShutDown)
+	case <-time.After(10 * time.Second):
+		t.Fatal("shutdown did not cancel the enrollment")
+	}
+	select {
+	case err := <-shutdownErr:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("shutdown never returned")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"tpm released", "shutdown returned"}, events)
 }
 
 // TestACMEService_ShutdownRefusesNewOperations: after shutdown no operation
