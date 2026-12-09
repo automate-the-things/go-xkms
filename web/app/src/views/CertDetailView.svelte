@@ -1,0 +1,179 @@
+<script lang="ts">
+  import Alert from "$components/Alert.svelte";
+  import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
+  import { getSDKClient } from "$stores/sdkClient.ts";
+  import { showToast } from "$stores/toast.svelte.ts";
+  import { navigateTo } from "$stores/router.svelte.ts";
+  import { downloadText } from "$lib/pem.ts";
+  import { certTabs, certTabPath, chainEntries, formatCertDate, type CertTab } from "$lib/certDetail.ts";
+  import type { CertificateInfo } from "@go-xkms/sdk";
+
+  interface Props {
+    id: string;
+    tab?: string;
+  }
+  let { id, tab = "overview" }: Props = $props();
+
+  const active = $derived<CertTab>(certTabs.some((t) => t.id === tab) ? (tab as CertTab) : "overview");
+
+  let info = $state<CertificateInfo | null>(null);
+  let listed = $state<CertificateInfo[]>([]);
+  let certPem = $state("");
+  let chain = $state<string[]>([]);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+  let bundleBusy = $state(false);
+  let tabEls = $state<HTMLAnchorElement[]>([]);
+
+  const entries = $derived(chainEntries(chain, listed));
+
+  async function load(certId: string): Promise<void> {
+    loading = true;
+    error = null;
+    info = null;
+    certPem = "";
+    chain = [];
+    const client = getSDKClient();
+    const [got, all, ch] = await Promise.allSettled([
+      client.certs.get(certId, ""),
+      client.certs.list(),
+      client.certs.getChain(certId),
+    ]);
+    if (certId !== id) return;
+    if (got.status === "fulfilled") {
+      certPem = got.value.certificate_pem;
+    } else {
+      const msg = got.reason instanceof Error ? got.reason.message : String(got.reason);
+      error = `Could not load certificate ${certId}: ${msg}. Check the id and try again.`;
+    }
+    if (all.status === "fulfilled") {
+      listed = all.value.certificates;
+      info = listed.find((c) => c.key_id === certId) ?? null;
+    }
+    // The chain is optional: a certificate without one shows an empty Chain tab.
+    chain = ch.status === "fulfilled" ? ch.value.cert_chain_pem : [];
+    loading = false;
+  }
+
+  $effect(() => {
+    void load(id);
+  });
+
+  function onTabKey(e: KeyboardEvent): void {
+    const i = certTabs.findIndex((t) => t.id === active);
+    let next = -1;
+    if (e.key === "ArrowRight") next = (i + 1) % certTabs.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + certTabs.length) % certTabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = certTabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    const target = certTabs[next]!;
+    navigateTo(certTabPath(id, target.id));
+    tabEls[next]?.focus();
+  }
+
+  async function copyPem(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(certPem);
+      showToast("success", "Copied PEM.");
+    } catch {
+      showToast("warning", "Could not copy the PEM: the clipboard is unavailable. Use Download PEM instead.");
+    }
+  }
+
+  function downloadPem(): void {
+    downloadText(`${id}.pem`, certPem);
+    showToast("success", "Downloaded PEM.");
+  }
+
+  async function downloadBundle(): Promise<void> {
+    bundleBusy = true;
+    try {
+      const b = await getSDKClient().certs.tlsBundle(id);
+      const text = [b.certificate_pem, ...(b.chain_pem ?? [])].join("\n") + "\n";
+      downloadText(`${id}-bundle.pem`, text);
+      showToast("success", "Downloaded TLS bundle.");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      showToast("error", `Could not download the TLS bundle: ${msg}. Try again.`);
+    } finally {
+      bundleBusy = false;
+    }
+  }
+</script>
+
+<div class="mb-4">
+  <a href="#/certs" class="text-sm text-base-content/70 hover:underline">Certificates</a>
+  <h1 class="text-2xl font-semibold font-id break-all">{id}</h1>
+</div>
+
+<div role="tablist" aria-label="Certificate" class="flex gap-6 border-b border-base-300 mb-6">
+  {#each certTabs as t, i (t.id)}
+    <a
+      bind:this={tabEls[i]}
+      role="tab"
+      id={`cert-tab-${t.id}`}
+      href={`#${certTabPath(id, t.id)}`}
+      aria-selected={active === t.id}
+      aria-controls="cert-tabpanel"
+      tabindex={active === t.id ? 0 : -1}
+      onkeydown={onTabKey}
+      class="-mb-px pb-2 border-b-2 {active === t.id
+        ? 'border-current font-medium'
+        : 'border-transparent text-base-content/70 hover:text-base-content'}">{t.label}</a
+    >
+  {/each}
+</div>
+
+<div id="cert-tabpanel" role="tabpanel" aria-labelledby={`cert-tab-${active}`} tabindex="0">
+  {#if loading}
+    <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  {:else}
+    {#if error}<Alert kind="error" class="mb-4"><span>{error}</span></Alert>{/if}
+
+    {#if active === "overview"}
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-8 gap-y-2 text-sm max-w-3xl">
+        <dt class="text-base-content/70">Subject</dt><dd>{info?.subject ?? "Not reported"}</dd>
+        <dt class="text-base-content/70">Issuer</dt><dd>{info?.issuer ?? "Not reported"}</dd>
+        <dt class="text-base-content/70">Serial</dt><dd class="font-id">{info?.serial_number ?? "Not reported"}</dd>
+        <dt class="text-base-content/70">Valid from</dt><dd>{formatCertDate(info?.not_before)}</dd>
+        <dt class="text-base-content/70">Valid until</dt><dd>{formatCertDate(info?.not_after)}</dd>
+        <dt class="text-base-content/70">Key usage</dt><dd class="text-base-content/70">Not reported by the server</dd>
+        <dt class="text-base-content/70">Subject alternative names</dt><dd class="text-base-content/70">Not reported by the server</dd>
+        <dt class="text-base-content/70">Key</dt>
+        <dd class="flex items-center gap-2">
+          <FingerprintGlyph fingerprint={id} />
+          <span class="font-id break-all">{id}</span>
+        </dd>
+      </dl>
+    {:else if active === "chain"}
+      {#if entries.length === 0}
+        <p class="text-sm text-base-content/70">No chain is stored for this certificate.</p>
+      {:else}
+        <ol class="space-y-3 text-sm max-w-3xl">
+          {#each entries as e, i (i)}
+            <li class="border-b border-base-300 pb-3">
+              <div class="text-base-content/70">{i === 0 ? "Certificate 1 (leaf)" : `Certificate ${i + 1}`}</div>
+              {#if e.info}
+                <div class="font-medium">{e.info.subject ?? "Subject not reported"}</div>
+                <div>Valid from {formatCertDate(e.info.not_before)} until {formatCertDate(e.info.not_after)}</div>
+              {:else}
+                <div>Subject not available: this certificate is not stored on its own.</div>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    {:else}
+      <div class="flex flex-wrap gap-2 mb-4">
+        <button class="btn btn-sm" onclick={copyPem} disabled={!certPem}>Copy PEM</button>
+        <button class="btn btn-sm" onclick={downloadPem} disabled={!certPem}>Download PEM</button>
+        <button class="btn btn-sm" onclick={downloadBundle} disabled={bundleBusy}>Download TLS bundle</button>
+      </div>
+      {#if certPem}
+        <pre class="bg-base-200 rounded p-3 text-xs overflow-x-auto max-w-3xl">{certPem}</pre>
+      {/if}
+    {/if}
+  {/if}
+</div>
