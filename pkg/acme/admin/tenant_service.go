@@ -797,8 +797,12 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 		},
 		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
 		// URI only in that trust domain; DNS, IP and email names stay
-		// unconstrained.
-		NameConstraints: &ca.NameConstraints{PermittedURIDomains: []string{tenantID}},
+		// unconstrained. A permitted domain also admits its subdomains, so
+		// they are excluded: the URI host must be exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
+		},
 	})
 	if err != nil {
 		return nil, caerrors.SigningFailureError("admin: failed to create root CA certificate: %s", err)
@@ -964,8 +968,13 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 		},
 		// A tenant is its SVIDs' trust domain, so the tenant's CA may name a
 		// URI only in that trust domain, whichever root it chains to; DNS,
-		// IP and email names stay unconstrained.
-		NameConstraints: &ca.NameConstraints{PermittedURIDomains: []string{tenantID}},
+		// IP and email names stay unconstrained. A permitted domain also
+		// admits its subdomains, so they are excluded: the URI host must be
+		// exactly the tenant ID.
+		NameConstraints: &ca.NameConstraints{
+			PermittedURIDomains: []string{tenantID},
+			ExcludedURIDomains:  []string{"." + tenantID},
+		},
 	})
 	if err != nil {
 		return nil, caerrors.SigningFailureError("admin: failed to create intermediate CA certificate: %s", err)
