@@ -146,38 +146,40 @@ var scopedPermissions = []qrdbtransport.PermissionInfo{
 	{Name: "pin:read", Scope: qrdbtransport.PermissionScopeSelfStrict},
 }
 
-func TestAuthorizer_ListPermissions_CallerScopedListingUnfiltered(t *testing.T) {
-	want := []string{"keys:sign", "tenants:list:cross", "passwords:read", "pin:read"}
-
-	// (a) A tenant caller gets every name go-qrdb listed for it, in order:
-	// no scope filter above go-qrdb.
-	fake := &fakeRBACClient{ownPerms: scopedPermissions}
+func TestAuthorizer_ListPermissions_CallerScopedListing(t *testing.T) {
+	// (a) A tenant caller is listed by its own identity and never sees a
+	// cross-scope permission; every other name keeps go-qrdb's order.
+	fake := &fakeRBACClient{perms: scopedPermissions}
 	a := NewAuthorizer(fake)
 	caller := &Identity{Subject: "alice", TenantID: "acme"}
 	got, err := a.ListPermissions(context.Background(), caller)
 	require.NoError(t, err)
-	assert.Equal(t, want, got)
-	require.NotNil(t, fake.ownIdentity)
-	assert.Equal(t, "alice", fake.ownIdentity.Subject)
-	assert.Equal(t, "acme", fake.ownIdentity.TenantID)
-	assert.Zero(t, fake.listCalls)
+	assert.Equal(t, []string{"keys:sign", "passwords:read", "pin:read"}, got)
+	assert.NotContains(t, got, "tenants:list:cross")
+	require.NotNil(t, fake.lastIdentity)
+	assert.Equal(t, "alice", fake.lastIdentity.Subject)
+	assert.Equal(t, "acme", fake.lastIdentity.TenantID)
+	assert.Equal(t, "acme", fake.lastTenant)
+	assert.Equal(t, 1, fake.listCalls)
+	assert.Nil(t, fake.ownIdentity, "the service principal's own listing is never asked")
 
-	// (b) A tenantless caller is bound to the system tenant on ctx and
-	// keeps its tenant-only permissions; the caller's identity is untouched.
-	fake = &fakeRBACClient{ownPerms: scopedPermissions}
+	// (b) A tenantless caller is bound to the system tenant, keeps every
+	// permission including cross-scope and tenant-only ones, and its
+	// identity is untouched.
+	fake = &fakeRBACClient{perms: scopedPermissions}
 	a = NewAuthorizer(fake)
 	root := &Identity{Subject: "root"}
 	got, err = a.ListPermissions(context.Background(), root)
 	require.NoError(t, err)
-	assert.Contains(t, got, "passwords:read")
-	assert.Equal(t, want, got)
-	require.NotNil(t, fake.ownIdentity)
-	assert.Equal(t, qrdbsdk.SystemTenantID, fake.ownIdentity.TenantID)
+	assert.Equal(t, []string{"keys:sign", "tenants:list:cross", "passwords:read", "pin:read"}, got)
+	require.NotNil(t, fake.lastIdentity)
+	assert.Equal(t, qrdbsdk.SystemTenantID, fake.lastIdentity.TenantID)
 	assert.Equal(t, qrdbsdk.SystemTenantID, fake.lastTenant)
 	assert.Empty(t, root.TenantID)
 
-	// (c) The identity-argument listing is never called.
-	assert.Zero(t, fake.listCalls)
+	// (c) An identity without a subject names no caller and is refused.
+	_, err = a.ListPermissions(context.Background(), &Identity{TenantID: "acme"})
+	assert.ErrorIs(t, err, ErrUnauthenticated)
 }
 
 // TestAuthorizer_ListPermissions_RemoteSourceAnswersForTheCaller builds a
