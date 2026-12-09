@@ -127,8 +127,12 @@ func newKeyProtector(dev device, alloc allocator, cfg config) *KeyProtector {
 }
 
 // Protect seals key, 1 to 128 bytes, and returns the blob. It keeps no copy
-// of key: its transient is wiped before it returns, on every path.
+// of key: its transient is wiped before it returns, on every path. A nil ctx
+// never ends.
 func (p *KeyProtector) Protect(ctx context.Context, key []byte) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -173,8 +177,11 @@ func (p *KeyProtector) protect(ctx context.Context, key []byte, template tpm2.TP
 // Unprotect opens blob into key. It refuses, with an error matching
 // [enclave.ErrSealedAuthentication], a blob this provider's Protect did not
 // produce and a key whose length is not the sealed key's. key is written only
-// on success, as the last step.
+// on success, as the last step. A nil ctx never ends.
 func (p *KeyProtector) Unprotect(ctx context.Context, blob, key []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
