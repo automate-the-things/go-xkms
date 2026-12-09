@@ -57,7 +57,7 @@
 //
 //	handler := webauthnhttp.NewHandler(svc)
 //	webauthnhttp.MountChi(r, handler)  // For chi router
-//	webauthnhttp.MountMux(r, handler)  // For gorilla/mux
+//	webauthnhttp.MountGorillaMux(r, handler)  // For gorilla/mux
 //
 // # WebAuthn Specification Compliance
 //
