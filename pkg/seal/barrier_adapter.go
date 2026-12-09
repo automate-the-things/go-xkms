@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -175,7 +176,9 @@ func (g guardedStorageBackend) PutIfAllAbsent(ctx context.Context, key string, v
 func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	gb, ok := g.Backend.(storage.GuardedBatcher)
 	if !ok {
-		return false, storage.ErrGuardedBatchUnsupported
+		// go-qrdb falls back from a guarded batch only on its own typed
+		// refusal; the xkms sentinel stays reachable through Unwrap.
+		return false, &kvstore.GuardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
 	}
 	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
 }
