@@ -45,11 +45,6 @@ const (
 // key-use audit sink is set.
 var ErrKeyUseAuditNotConfigured = errors.New("xkms: key-use audit sink not configured")
 
-// ErrKeyUsePrincipalMissing refuses a key use whose context names no
-// principal: no identity subject, no local-caller mark, and a service that
-// is not a local one. No key-use event is written with an empty actor.
-var ErrKeyUsePrincipalMissing = errors.New("xkms: key use names no principal")
-
 // SetKeyUseAuditLogger sets the go-qrdb audit sink every key-use decision is
 // written to; with nil every key use fails with ErrKeyUseAuditNotConfigured.
 func (s *XKMSService) SetKeyUseAuditLogger(sink qrdbsdk.NodeAuditLogger) {
@@ -119,3 +114,8 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 		},
 	})
 }
+
+// KeyUseUnauthenticatedSubject is the actor of a key-use event whose context
+// names no principal: no identity subject, no local-caller mark, and a
+// service that is not a local one. No key-use event has an empty actor.
+const KeyUseUnauthenticatedSubject = "xkms:unauthenticated"

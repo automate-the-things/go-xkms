@@ -35,20 +35,21 @@ func wrapAs(ctx context.Context, svc *XKMSService) error {
 }
 
 // A key use whose context names no principal, on a service that is not a
-// local one, is refused and writes no event: no key-use event has an empty
-// actor.
-func TestKeyUseAudit_NoPrincipalRefusesTheUse(t *testing.T) {
-	rec := &audittest.Recorder{}
-	svc, _ := auditedWrap(t, rec)
-
+// local one, is recorded under the unauthenticated subject: no key-use
+// event has an empty actor.
+func TestKeyUseAudit_NoPrincipalNamesTheUnauthenticatedSubject(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"no identity":         context.Background(),
 		"identity no subject": auth.WithIdentity(context.Background(), &auth.Identity{}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := wrapAs(ctx, svc)
-			require.ErrorIs(t, err, ErrKeyUsePrincipalMissing)
-			assert.Empty(t, keyUseEvents(rec, "kek"))
+			rec := &audittest.Recorder{}
+			svc, _ := auditedWrap(t, rec)
+
+			require.NoError(t, wrapAs(ctx, svc))
+			events := keyUseEvents(rec, "kek")
+			require.Len(t, events, 1)
+			assert.Equal(t, KeyUseUnauthenticatedSubject, events[0].Subject)
 		})
 	}
 }
