@@ -2298,6 +2298,8 @@ type endorse01Fixture struct {
 	account  *entities.ACMEAccount
 	order    *entities.ACMEOrder
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	// ekKey is the private half of the key the order identifies.
+	ekKey *ecdsa.PrivateKey
 }
 
 // newEndorse01Fixture creates the account and its ready endorse-01 order.
@@ -2331,7 +2333,7 @@ func newEndorse01FixtureValidatedBy(t *testing.T, challengeType string) *endorse
 	require.NoError(t, orderDAO.Save(context.Background(), order))
 	authorizeOrder(t, service, account, order, order.Identifiers[0], challengeType)
 
-	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO}
+	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO, ekKey: ekKey}
 }
 
 // bindEAB records an endorse-01 external account binding for the fixture's
