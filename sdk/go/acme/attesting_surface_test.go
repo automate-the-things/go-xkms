@@ -49,6 +49,10 @@ var (
 	// The server parameter takes the SDK's own verifier map unchanged.
 	_ map[string]ACMEAttestingVerifier = ACMERestServiceParams{}.AttestingVerifiers
 
+	// go-qrdb's EK-required setting plugs into the server parameters as the
+	// SDK names it (SPEC row enrollment-ek-required).
+	_ ACMEEKRequirement = ACMERestServiceParams{}.EKRequirement
+
 	// The client surface: a TPM module reports its device identity and
 	// returns the SDK's attested key, and the identity rule is the server's.
 	_ interface{ DeviceIdentity() (string, error) } = ACMETPMModule(nil)

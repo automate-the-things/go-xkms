@@ -79,6 +79,12 @@ type ACMERestService = acmehandler.RestService
 // ACMERestServiceParams contains configuration parameters for the ACME REST service.
 type ACMERestServiceParams = acmehandler.Params
 
+// ACMEEKRequirement is go-qrdb's EK-required IAM setting as the ACME server
+// consumes it (ACMERestServiceParams.EKRequirement): whether enroll-01 and
+// endorse-01 require a TPM EK for a tenant. Nil, or an unreadable setting,
+// requires it.
+type ACMEEKRequirement = acmehandler.EKRequirement
+
 // ACMENonceGeneratorFunc is a function type for generating nonces.
 type ACMENonceGeneratorFunc = acmehandler.NonceGeneratorFunc
 
