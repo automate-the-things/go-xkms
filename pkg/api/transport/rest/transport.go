@@ -34,7 +34,8 @@ import (
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/spki"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
 var (
@@ -151,7 +152,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 			// SPKI pin verification
 			if t.config.SPKIPin != "" {
-				tlsConfig = spki.PinTLSConfig(tlsConfig, t.config.SPKIPin)
+				tlsConfig = bootstrap.PinTLSConfig(tlsConfig, t.config.SPKIPin)
 			}
 		}
 	}
@@ -404,9 +405,14 @@ func parseRESTErrorResponse(statusCode int, respBody []byte) error {
 	var errResp struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
+		Reason  string `json:"reason"`
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
-		return &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+		cause := &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+		if errResp.Reason == appraisal.EvidenceRefusedCode {
+			return &appraisal.RemoteEvidenceRefusedError{Cause: cause}
+		}
+		return cause
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
 		return &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}

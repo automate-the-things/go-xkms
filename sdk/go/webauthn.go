@@ -108,6 +108,62 @@ type WebAuthnCredentialOwnerUnresolvedError = webauthn.CredentialOwnerUnresolved
 // WebAuthnCredentialMoveError reports a failed save or legacy delete.
 type WebAuthnCredentialMoveError = webauthn.CredentialMoveError
 
+// WebAuthnAssertionVerification is the request WebAuthnService.VerifyAssertion
+// checks: the caller's challenge, the registered credential and the client's
+// assertion.
+type WebAuthnAssertionVerification = webauthn.AssertionVerification
+
+// ErrWebAuthnInvalidRequest matches a WebAuthnAssertionRequestError.
+var ErrWebAuthnInvalidRequest = webauthn.ErrInvalidRequest
+
+// ErrWebAuthnVerificationFailed matches every assertion verification failure.
+var ErrWebAuthnVerificationFailed = webauthn.ErrVerificationFailed
+
+// ErrWebAuthnClonedAuthenticator matches a WebAuthnAssertionSignCountError.
+var ErrWebAuthnClonedAuthenticator = webauthn.ErrClonedAuthenticator
+
+// WebAuthnAssertionRequestError names a missing or empty request field.
+type WebAuthnAssertionRequestError = webauthn.AssertionRequestError
+
+// WebAuthnAssertionCredentialMismatchError reports an assertion made with
+// another credential than the one named.
+type WebAuthnAssertionCredentialMismatchError = webauthn.AssertionCredentialMismatchError
+
+// WebAuthnAssertionClientDataError reports clientDataJSON that does not parse.
+type WebAuthnAssertionClientDataError = webauthn.AssertionClientDataError
+
+// WebAuthnAssertionCeremonyTypeError reports a clientDataJSON type other
+// than webauthn.get.
+type WebAuthnAssertionCeremonyTypeError = webauthn.AssertionCeremonyTypeError
+
+// WebAuthnAssertionChallengeMismatchError reports a challenge other than the
+// caller's.
+type WebAuthnAssertionChallengeMismatchError = webauthn.AssertionChallengeMismatchError
+
+// WebAuthnAssertionOriginError reports an origin outside the allowed set.
+type WebAuthnAssertionOriginError = webauthn.AssertionOriginError
+
+// WebAuthnAssertionAuthenticatorDataError reports authenticator data that
+// does not parse.
+type WebAuthnAssertionAuthenticatorDataError = webauthn.AssertionAuthenticatorDataError
+
+// WebAuthnAssertionRPIDHashError reports an RP ID hash other than the RP ID's.
+type WebAuthnAssertionRPIDHashError = webauthn.AssertionRPIDHashError
+
+// WebAuthnAssertionUserPresenceError reports a required UP flag not set.
+type WebAuthnAssertionUserPresenceError = webauthn.AssertionUserPresenceError
+
+// WebAuthnAssertionUserVerificationError reports a required UV flag not set.
+type WebAuthnAssertionUserVerificationError = webauthn.AssertionUserVerificationError
+
+// WebAuthnAssertionSignatureError reports a signature that does not verify
+// under the credential's public key.
+type WebAuthnAssertionSignatureError = webauthn.AssertionSignatureError
+
+// WebAuthnAssertionSignCountError reports a sign counter not above the
+// stored one.
+type WebAuthnAssertionSignCountError = webauthn.AssertionSignCountError
+
 // WebAuthnUser is the interface a WebAuthn account entity satisfies.
 type WebAuthnUser = webauthn.User
 
@@ -120,6 +176,72 @@ type WebAuthnHTTPHandler = webauthnhttp.Handler
 
 // NewWebAuthnHTTPHandler constructs the WebAuthn ceremony HTTP handler.
 var NewWebAuthnHTTPHandler = webauthnhttp.NewHandler
+
+// WebAuthnUserStore is the user persistence contract a WebAuthnService
+// resolves users and credentials through.
+type WebAuthnUserStore = webauthn.UserStore
+
+// ErrWebAuthnCredentialNotFound reports a credential ID the user store
+// does not hold.
+var ErrWebAuthnCredentialNotFound = webauthn.ErrCredentialNotFound
+
+// ErrWebAuthnUserNotFound is the error a WebAuthnUserStore lookup returns
+// (or wraps) for an account it does not hold. The service answers it with
+// a decoy login ceremony; any other lookup error is an internal failure.
+var ErrWebAuthnUserNotFound = webauthn.ErrUserNotFound
+
+// IsWebAuthnUserNotFound reports whether err means the user does not exist.
+var IsWebAuthnUserNotFound = webauthn.IsUserNotFound
+
+// IsWebAuthnCredentialNotFound reports whether err means the credential
+// does not exist.
+var IsWebAuthnCredentialNotFound = webauthn.IsCredentialNotFound
+
+// WebAuthnUserIDFromHandle decodes a WebAuthn user handle into the numeric
+// user ID the QRDB user store assigns.
+var WebAuthnUserIDFromHandle = webauthn.UserIDFromHandle
+
+// WebAuthnAuthResponse is the ceremony HTTP response that carries the
+// session after a finished login or registration.
+type WebAuthnAuthResponse = webauthnhttp.AuthResponse
+
+// WebAuthnBeginLoginRequest is the ceremony HTTP body that starts a login.
+type WebAuthnBeginLoginRequest = webauthnhttp.BeginLoginRequest
+
+// WebAuthnErrorResponse is the ceremony HTTP error body.
+type WebAuthnErrorResponse = webauthnhttp.ErrorResponse
+
+// WebAuthnHeaderSessionID is the header that carries the ceremony session ID.
+const WebAuthnHeaderSessionID = webauthnhttp.HeaderSessionID
+
+// WebAuthn ceremony HTTP error codes (WebAuthnErrorResponse.Error).
+const (
+	WebAuthnErrorCodeInvalidRequest         = webauthnhttp.ErrorCodeInvalidRequest
+	WebAuthnErrorCodeInvalidSession         = webauthnhttp.ErrorCodeInvalidSession
+	WebAuthnErrorCodeSessionExpired         = webauthnhttp.ErrorCodeSessionExpired
+	WebAuthnErrorCodeUserNotFound           = webauthnhttp.ErrorCodeUserNotFound
+	WebAuthnErrorCodeNoCredentials          = webauthnhttp.ErrorCodeNoCredentials
+	WebAuthnErrorCodeVerificationFailed     = webauthnhttp.ErrorCodeVerificationFailed
+	WebAuthnErrorCodeRegistrationRefused    = webauthnhttp.ErrorCodeRegistrationRefused
+	WebAuthnErrorCodeSessionLimit           = webauthnhttp.ErrorCodeSessionLimit
+	WebAuthnErrorCodeInternalError          = webauthnhttp.ErrorCodeInternalError
+	WebAuthnErrorCodeUnauthenticated        = webauthnhttp.ErrorCodeUnauthenticated
+	WebAuthnErrorCodeSessionAccountMismatch = webauthnhttp.ErrorCodeSessionAccountMismatch
+	WebAuthnErrorCodeCredentialExists       = webauthnhttp.ErrorCodeCredentialExists
+)
+
+// WebAuthnMountChi mounts the ceremony routes on a chi router.
+var WebAuthnMountChi = webauthnhttp.MountChi
+
+// WebAuthnMountMux mounts the ceremony routes on a gorilla/mux *mux.Router.
+var WebAuthnMountMux = webauthnhttp.MountGorillaMux
+
+// WebAuthnMountStdlib mounts the ceremony routes on a net/http ServeMux
+// under a prefix.
+var WebAuthnMountStdlib = webauthnhttp.MountStdlib
+
+// WebAuthnRouteEntry describes one ceremony route (method, path, handler).
+type WebAuthnRouteEntry = webauthnhttp.RouteEntry
 
 // NewWebAuthnFIDO2Servicer wraps a WebAuthnService in the canonical FIDO2
 // transport-servicer adapter — the same ceremony adaptation (options

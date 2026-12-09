@@ -56,9 +56,9 @@ func TestKeyVersionClient_Routes(t *testing.T) {
 		{"disable-all", func() error { _, err := c.DisableAllKeyVersions(ctx, all); return err },
 			http.MethodPost, "/api/v1/keys/k/versions/disable-all?backend=software", nil},
 		{"rotate-all", func() error {
-			_, err := c.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{TenantID: "acme"})
+			_, err := c.RotateScopeKeys(ctx, &transport.RotateScopeKeysRequest{})
 			return err
-		}, http.MethodPost, "/api/v1/keys/rotate-all", map[string]any{"tenant_id": "acme"}},
+		}, http.MethodPost, "/api/v1/keys/rotate-all", map[string]any{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
