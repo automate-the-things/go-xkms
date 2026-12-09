@@ -35,6 +35,8 @@ import (
 // the same scenarios in the default tag set and require that they still
 // fail, so a required check exercises the defects. Once the pinned go-qrdb
 // fixes encfs a guard fails: drop the guard and the wal_repro tag together.
+// The pinned go-qrdb replays an extended WAL tail, so those damaged-tail
+// cases run in the default tag set; only the truncated-tail cases are guarded.
 
 // walRebootDefectObserver runs a scenario on the guard's T but records a
 // failure instead of failing the guard. FailNow ends only the scenario's
@@ -83,10 +85,20 @@ func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
 	walRebootUnsyncedScenario(t)
 }
 
-func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
+// (2c) An extended WAL tail replays. go-qrdb fixed this case, so it runs in
+// the default tag set.
+func TestWALReboot_DamagedTailReplays(t *testing.T) {
 	for _, delta := range walRebootDamageDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
-			walRebootExpectDefect(t, "TestWALReboot_DamagedTailReplays", func(tb testing.TB) {
+			walRebootDamagedTailScenario(t, delta)
+		})
+	}
+}
+
+func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
+	for _, delta := range walRebootTruncatedDeltas {
+		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
+			walRebootExpectDefect(t, "TestWALReboot_TruncatedTailReplays", func(tb testing.TB) {
 				walRebootDamagedTailScenario(tb, delta)
 			})
 		})
@@ -132,8 +144,15 @@ func walRebootDamageWAL(t testing.TB, dataDir string, delta int64) {
 }
 
 // walRebootDamageDeltas are the WAL length changes the damaged-tail scenario
-// applies.
-var walRebootDamageDeltas = []int64{-1, -100, 1, 4096}
+// applies and the pinned go-qrdb replays: a tail extended by a stray byte or
+// a zero-filled page.
+var walRebootDamageDeltas = []int64{1, 4096}
+
+// walRebootTruncatedDeltas are the WAL tail truncations the pinned go-qrdb
+// still refuses to open (encfs: block authentication failed on the last
+// synced frame). TestWALRebootDefect_DamagedTailReplays guards them until
+// the fix lands; then move them into walRebootDamageDeltas.
+var walRebootTruncatedDeltas = []int64{-1, -100}
 
 // (2c) A torn or zero-extended WAL tail must not make the store
 // unopenable: a durable prefix (run 0, synced by a clean Close and a
