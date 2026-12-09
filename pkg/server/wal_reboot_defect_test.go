@@ -95,7 +95,7 @@ func TestWALReboot_DamagedTailReplays(t *testing.T) {
 	}
 }
 
-func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
+func TestWALRebootDefect_TruncatedTailReplays(t *testing.T) {
 	for _, delta := range walRebootTruncatedDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
 			walRebootExpectDefect(t, "TestWALReboot_TruncatedTailReplays", func(tb testing.TB) {
