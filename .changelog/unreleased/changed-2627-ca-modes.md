@@ -1,0 +1,1 @@
+- **Standalone xkey's GUI CA view follows the server connection.** The GUI `CAService` binds the connected xkmsd's CA on connect and unbinds it on disconnect or error, so every CA action reaches the server's CA (remote mode); a local embedded CA store (`xkey ca --local`) follows (go-xkms#2627).
