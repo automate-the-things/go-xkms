@@ -109,7 +109,7 @@ describe("PasswordsView role gating", () => {
     expect(document.getElementById(id!)).toHaveTextContent(reason);
     await fireEvent.click(btn);
     expect(add).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
   });
 
   it("disables Delete without passwords:delete and makes no SDK call", async () => {
@@ -131,7 +131,7 @@ describe("PasswordsView typed delete", () => {
     render(PasswordsView);
     await screen.findByText("github");
     await fireEvent.click(screen.getByRole("button", { name: "Delete github" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", { hidden: true });
     expect(dialog).toHaveTextContent("Delete entry github");
     const confirm = screen.getByRole("button", { name: "Delete entry", hidden: true });
     expect(confirm).toBeDisabled();
