@@ -7,6 +7,6 @@ go 1.27.4
 
 require (
 	github.com/google/go-tpm v0.9.8
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha
+	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	golang.org/x/sys v0.50.0
 )
