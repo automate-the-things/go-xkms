@@ -317,19 +317,31 @@ func TestPrincipalOf_CarriesUserID(t *testing.T) {
 // TestOwnerContext: a User-scope target's owner is put on the context for
 // go-qrdb's ABAC resource.owner; other scopes carry none.
 func TestOwnerContext(t *testing.T) {
-	ctx := context.Background()
+	id := boundIdentity("acme", 7, "alice")
+	ctx := qrdbsdk.WithIdentity(context.Background(), id)
 
-	user := scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}
-	owner, ok := qrdbsdk.ResourceOwnerFromContext(scope.OwnerContext(ctx, user))
-	assert.True(t, ok)
-	assert.Equal(t, user.Owner, owner)
-
-	for _, tgt := range []scope.Target{
-		{TenantID: "a", Scope: scope.Tenant, Owner: "7"},
-		{TenantID: "a", Scope: scope.Service, Owner: "ci"},
-	} {
-		_, ok := qrdbsdk.ResourceOwnerFromContext(scope.OwnerContext(ctx, tgt))
-		assert.False(t, ok, string(tgt.Scope))
+	tests := []struct {
+		name      string
+		target    scope.Target
+		wantOwner string
+		wantOK    bool
+	}{
+		{"user scope with owner", scope.Target{TenantID: "acme", Scope: scope.User, Owner: "7"}, "7", true},
+		{"tenant scope", scope.Target{TenantID: "acme", Scope: scope.Tenant, Owner: "7"}, "", false},
+		{"service scope", scope.Target{TenantID: "acme", Scope: scope.Service, Owner: "ci"}, "", false},
+		{"user scope without owner", scope.Target{TenantID: "acme", Scope: scope.User}, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scope.OwnerContext(ctx, tc.target)
+			owner, ok := qrdbsdk.ResourceOwnerFromContext(got)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.wantOwner, owner)
+			assert.Same(t, id, qrdbsdk.IdentityFromContext(got))
+			p := scope.PrincipalFromContext(got)
+			assert.Equal(t, "acme", p.TenantID)
+			assert.Equal(t, uint64(7), p.UserID)
+		})
 	}
 }
 
