@@ -180,6 +180,33 @@ func TestAuthorizer_ListPermissions_CallerScopedListingUnfiltered(t *testing.T) 
 	assert.Zero(t, fake.listCalls)
 }
 
+// TestAuthorizer_ListPermissions_RemoteSourceAnswersForTheCaller builds a
+// remote datastore whose own (connection) principal is the daemon's service
+// account: its ListOwnPermissions answers for the service, never the caller.
+// /auth/me must show the caller's permissions, not the service's.
+func TestAuthorizer_ListPermissions_RemoteSourceAnswersForTheCaller(t *testing.T) {
+	remote := &fakeRBACClient{
+		// The service principal's grants, as a remote ListOwnPermissions returns them.
+		ownPerms: []qrdbtransport.PermissionInfo{
+			{Name: "keys:admin", Scope: qrdbtransport.PermissionScopeSelf},
+			{Name: "tenants:create", Scope: qrdbtransport.PermissionScopeCross},
+		},
+		// The caller's grants, as the identity-argument listing returns them.
+		perms: []qrdbtransport.PermissionInfo{
+			{Name: "keys:sign", Scope: qrdbtransport.PermissionScopeSelf},
+		},
+	}
+	a := NewAuthorizer(remote)
+
+	got, err := a.ListPermissions(context.Background(), &Identity{Subject: "alice", TenantID: "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keys:sign"}, got)
+	require.NotNil(t, remote.lastIdentity)
+	assert.Equal(t, "alice", remote.lastIdentity.Subject)
+	assert.Equal(t, "acme", remote.lastIdentity.TenantID)
+	assert.Equal(t, "acme", remote.lastTenant)
+}
+
 func TestAuthorizer_ListPermissions_Disabled_ReturnsEveryPermission(t *testing.T) {
 	a := NewAuthorizer(nil)
 
