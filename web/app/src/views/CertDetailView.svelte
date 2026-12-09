@@ -1,5 +1,7 @@
 <script lang="ts">
   import Alert from "$components/Alert.svelte";
+  import Modal from "$components/Modal.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -25,6 +27,11 @@
   let error = $state<string | null>(null);
   let bundleBusy = $state(false);
   let tabEls = $state<HTMLAnchorElement[]>([]);
+  let showDelete = $state(false);
+  let typed = $state("");
+  let deleteBusy = $state(false);
+  let deleteError = $state<string | null>(null);
+  const canDelete = $derived(can("certs", "delete"));
 
   const entries = $derived(chainEntries(chain, listed));
   const expiry = $derived(certExpiry(info?.not_after));
@@ -75,6 +82,29 @@
     tabEls[next]?.focus();
   }
 
+  function openDelete(): void {
+    typed = "";
+    deleteError = null;
+    showDelete = true;
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (typed !== id || !canDelete) return;
+    deleteBusy = true;
+    deleteError = null;
+    try {
+      await getSDKClient().certs.delete(id, "");
+      showDelete = false;
+      showToast("success", `Deleted certificate ${id}.`);
+      navigateTo("/certs");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      deleteError = `Could not delete certificate ${id}: ${msg}. Try again.`;
+    } finally {
+      deleteBusy = false;
+    }
+  }
+
   async function copyPem(): Promise<void> {
     try {
       await navigator.clipboard.writeText(certPem);
@@ -105,10 +135,32 @@
   }
 </script>
 
-<div class="mb-4">
-  <a href="#/certs" class="text-sm text-base-content/70 hover:underline">Certificates</a>
-  <h1 class="text-2xl font-semibold font-id break-all">{id}</h1>
+<div class="mb-4 flex items-end justify-between gap-4">
+  <div>
+    <a href="#/certs" class="text-sm text-base-content/70 hover:underline">Certificates</a>
+    <h1 class="text-2xl font-semibold font-id break-all">{id}</h1>
+  </div>
+  {#if canDelete}
+    <button class="btn btn-sm btn-outline btn-error" onclick={openDelete}>Delete</button>
+  {:else}
+    <p class="text-sm text-base-content/70">You cannot delete certificates with your role.</p>
+  {/if}
 </div>
+
+<Modal open={showDelete} onClose={() => (showDelete = false)} labelledby="delete-cert-title">
+  <h3 id="delete-cert-title" class="text-lg font-semibold mb-2">Delete certificate</h3>
+  <p class="text-sm mb-4">
+    This deletes certificate <span class="font-id">{id}</span> from the certificate store. The key
+    <span class="font-id">{id}</span> is kept.
+  </p>
+  {#if deleteError}<Alert kind="error" class="mb-3"><span>{deleteError}</span></Alert>{/if}
+  <label class="block text-sm mb-1" for="delete-cert-confirm">Type {id} to confirm</label>
+  <input id="delete-cert-confirm" class="input input-bordered w-full mb-4" autocomplete="off" bind:value={typed} />
+  <div class="flex justify-end gap-2">
+    <button class="btn btn-sm btn-ghost" onclick={() => (showDelete = false)}>Cancel</button>
+    <button class="btn btn-sm btn-error" disabled={typed !== id || deleteBusy} onclick={confirmDelete}>Delete</button>
+  </div>
+</Modal>
 
 <div role="tablist" aria-label="Certificate" class="flex gap-6 border-b border-base-300 mb-6">
   {#each certTabs as t, i (t.id)}
@@ -147,7 +199,9 @@
         <dt class="text-base-content/70">Key</dt>
         <dd class="flex items-center gap-2">
           <FingerprintGlyph fingerprint={id} />
-          <span class="font-id break-all">{id}</span>
+          <a href={`#/keys/${encodeURIComponent(id)}`} aria-label={`Open key ${id}`} class="font-id break-all underline"
+            >{id}</a
+          >
         </dd>
       </dl>
     {:else if active === "chain"}
