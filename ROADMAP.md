@@ -39,6 +39,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **clustering** — embedded go-qrdb clustered node behind the `raft` tag — [#1393](../../issues/1393) — done
 - **crypto-backends** — one `Backend` contract with every implementation behind `WITH_*` toggles — [#1513](../../issues/1513) — done
 - **datastore** — every subsystem on the deployment's one go-qrdb datastore — [#1345](../../issues/1345) — done
+- **device-registry** — paired-device registry, tenant-scoped with go-xkms the verifier in backend mode — [#2093](../../issues/2093) — done
 - **dice-tcbinfo-seam** — the `DiceTcbInfo` root-type `vendorInfo` bytes trusted-firmware emits (owner ruling 76, CA m508) — [v0.56.0-alpha](../../releases/tag/v0.56.0-alpha) — done
 - **escrow** — KMIP and xkms-federation key escrow — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **fido2-ctap2** — the stack's single FIDO2 CTAP2 client — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
@@ -103,6 +104,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Now
 
+- **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest and the move to `enclave.Evidence` when the go-enclave hold lifts — [#2380](../../issues/2380), ruling 1234 — open
 - **tpm-policies** — unattended unlock across updates, steps 1 and 2 — [#1443](../../issues/1443) — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
 - **acme-issuance** — `sdk/go` `AssemblePossessionCSR` for device-attest-01 finalize — [trusted-firmware #28](../../../trusted-firmware/issues/28), [SPEC](docs/SPEC.md#features) — open; the server refusing any measurements (273) shape but the ruled one is done, matching its 32 bytes against the registered reference is open
@@ -118,6 +120,11 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **workload-identity** — tenant as SPIFFE trust domain, SVIDs through ACME — [Dev complete](../../milestone/14) — blocked: go-qrdb `spiffe://<tenant>/...` support
 - **ota-image-keys** — one OTA image-signing key per trusted-firmware board id — [Dev complete](../../milestone/14) — blocked: go-qrdb #737 (OTA activate/confirm permissions)
 - **key-policy-and-crypto** — key-management, key-policy, key-safety and crypto-utility RPCs in `xkms.v1` for go-quicbaas (DEK is go-qrdb's `DEKClient`) — [#1681](../../issues/1681), [Dev complete](../../milestone/14) — open
+- **key-version-cas** — `rotateKey` writes the version record as a compare-and-swap against the record read before the rotation, and orphan cleanup never deletes a version newer than it; after the next release it is pinned into go-quicbaas, replacing the fence go-quicbaas #2469 adds — [#2218](../../issues/2218), [SPEC](docs/SPEC.md#features) — open
+- **kms-caller-identity** — every KMS call takes its tenant from the ctx identity — [#2415](../../issues/2415) — open
+- **kms-max-keys** — key create, import and copy reserve go-qrdb `MaxKeys` quota — [#2424](../../issues/2424) — open
+- **kms-embedded-stores** — `NewEmbeddedService` wires key-version, key-policy stores and audit logger — [#2423](../../issues/2423) — open
+- **kms-dek-lifecycle** — named per-tenant DEKs under a KEK: create, rotate, rewrap, destroy — [#2418](../../issues/2418) — open
 
 ## Later
 
@@ -128,7 +135,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-endorsement** — endorse-01 by an admin's QR-code approval, TOFU for bootstrapped nodes — [SPEC](docs/SPEC.md#features) — open
 - **enrollment-ek-required** — the inherited go-qrdb setting that enroll-01 and endorse-01 require a TPM EK — [SPEC](docs/SPEC.md#features) — open
 - **continuous-attestation** — scheduled and on-demand re-attestation of enrolled devices with a published verdict — [SPEC](docs/SPEC.md#features) — open
-- **device-registry** — paired-device registry, tenant-scoped with go-xkms the verifier in backend mode — [SPEC](docs/SPEC.md#features) — open
 - **device-security-event-evidence** — a device's tamper-response record reaches go-xkms as RFC 9334 Evidence — [#1765](../../issues/1765) — blocked: owner ruling on the binding
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb gap
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [SPEC](docs/SPEC.md#features) — open
@@ -155,8 +161,11 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Future
 
-- **hsm-device-protocol** — xkmsd-to-HSM-device wire protocol, FRDM-IMX95-PRO first — [#1521](../../issues/1521) — open
+- **ele-cross-domain-lock** — A55-side lock of an ELE key store on an authenticated M7 request, power-off when the A55 is untrusted (trusted-firmware#50) — [#1802](../../issues/1802) — open
+- **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [SPEC](docs/SPEC.md#features) — open
+- **kmip-backend** — KMIP client key backend for third-party network HSMs, sharing the escrow KMIP client — [SPEC](docs/SPEC.md#features) — open
+- **kmip-server** — xkmsd serves KMIP TTLV over mTLS on the existing service layer — [SPEC](docs/SPEC.md#features) — open
 - **media-signing** — multi-signer photo and video signing — [xkey/docs/roadmap/media.md](xkey/docs/roadmap/media.md) — open
 - **piv-i** — PIV-I profiles on FIPS-validated hardware — [xkey/docs/roadmap/piv.md](xkey/docs/roadmap/piv.md) — open
 - **browser-mode** — the GUI as a WebAuthn-authenticated web app — [xkey/docs/roadmap/web.md](xkey/docs/roadmap/web.md) — open
