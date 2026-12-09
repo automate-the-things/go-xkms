@@ -5,6 +5,9 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
+  import GatedButton from "$components/GatedButton.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import type { SSHKey } from "@go-xkms/sdk";
 
   let keys = $state<SSHKey[]>([]);
@@ -53,13 +56,27 @@
     }
   }
 
-  async function del(k: SSHKey): Promise<void> {
+  const canGenerate = $derived(can("ssh", "write"));
+  const canDelete = $derived(can("ssh", "delete"));
+
+  // Delete asks for the key's name before any SDK call.
+  let pendingDelete = $state<SSHKey | null>(null);
+  let delErr = $state<string | null>(null);
+
+  async function confirmDelete(): Promise<void> {
+    if (!pendingDelete) return;
+    const k = pendingDelete;
+    busy = true;
+    delErr = null;
     try {
       await getSDKClient().ssh.deleteKey(k.scope, k.owner, k.name);
       showToast("success", `SSH key "${k.name}" deleted.`);
+      pendingDelete = null;
       await load();
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      delErr = `Could not delete the SSH key: ${e instanceof Error ? e.message : String(e)}. Try again, or delete it with xkmsctl ssh.`;
+    } finally {
+      busy = false;
     }
   }
 
@@ -72,43 +89,52 @@
 
 <PageHeader title="SSH" subtitle="SSH keys managed by xKMS">
   {#snippet actions()}
-    <button class="btn btn-primary btn-sm" onclick={() => (showGen = true)}>+ Generate</button>
+    <GatedButton class="btn btn-primary btn-sm" allowed={canGenerate} reason="Your role cannot generate SSH keys." onclick={() => (showGen = true)}>Generate key</GatedButton>
   {/snippet}
 </PageHeader>
 
 {#if loading}
-  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
+  <div class="flex justify-center py-12" role="status" aria-label="Loading SSH keys"><span class="loading loading-spinner loading-lg motion-reduce:animate-none" aria-hidden="true"></span></div>
 {:else if error}
-  <Alert kind="error"><span>{error}</span></Alert>
+  <Alert kind="error">
+    <span>Could not load SSH keys: {error}</span>
+    <button class="btn btn-sm" onclick={() => void load()}>Try again</button>
+  </Alert>
 {:else}
-  <div class="overflow-x-auto">
-    <table class="table table-sm">
-      <caption class="sr-only">SSH keys</caption>
-      <thead>
-        <tr>
-          <th scope="col">Scope</th><th scope="col">Owner</th><th scope="col">Name</th>
-          <th scope="col">Algorithm</th><th scope="col">Fingerprint</th><th scope="col"><span class="sr-only">Actions</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each keys as k (k.scope + k.owner + k.name)}
+  {#if keys.length === 0}
+    <div class="card bg-base-200 max-w-md">
+      <div class="card-body">
+        <h2 class="card-title text-base">No SSH keys yet</h2>
+        <p class="text-sm">Generate a key to sign in with the xkey client.</p>
+      </div>
+    </div>
+  {:else}
+    <div class="overflow-x-auto">
+      <table class="table table-sm">
+        <caption class="sr-only">SSH keys</caption>
+        <thead>
           <tr>
-            <td>{k.scope}</td>
-            <td>{k.owner}</td>
-            <td>{k.name}</td>
-            <td>{k.algorithm}</td>
-            <td class="font-mono text-xs">{k.fingerprint}</td>
-            <td class="text-right">
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(k)}>Delete</button>
-            </td>
+            <th scope="col">Scope</th><th scope="col">Owner</th><th scope="col">Name</th>
+            <th scope="col">Algorithm</th><th scope="col">Fingerprint</th><th scope="col"><span class="sr-only">Actions</span></th>
           </tr>
-        {/each}
-        {#if keys.length === 0}
-          <tr><td colspan="6" class="text-center text-base-content/60 py-6">No SSH keys.</td></tr>
-        {/if}
-      </tbody>
-    </table>
-  </div>
+        </thead>
+        <tbody>
+          {#each keys as k (k.scope + k.owner + k.name)}
+            <tr>
+              <td>{k.scope}</td>
+              <td>{k.owner}</td>
+              <td class="font-mono">{k.name}</td>
+              <td>{k.algorithm}</td>
+              <td class="font-mono text-xs break-all">{k.fingerprint}</td>
+              <td class="text-right">
+                <GatedButton class="btn btn-ghost btn-xs text-error" label={`Delete ${k.name}`} allowed={canDelete} reason="Your role cannot delete SSH keys." onclick={() => { delErr = null; pendingDelete = k; }}>Delete</GatedButton>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 
   <Alert kind="info" class="mt-6">
     <span>
@@ -124,7 +150,7 @@
 
 {#if showGen}
   <Modal open={showGen} onClose={() => (showGen = false)} labelledby="generate-ssh-title">
-      <h3 id="generate-ssh-title" class="text-lg font-semibold mb-4">Generate SSH key</h3>
+      <h3 id="generate-ssh-title" class="text-lg font-semibold mb-4">Generate key</h3>
       {#if gErr}<Alert kind="error" class="mb-3"><span>{gErr}</span></Alert>{/if}
       <div class="space-y-3">
         <input class="input input-bordered w-full" aria-label="Scope" placeholder="Scope (e.g. user)" bind:value={gScope} />
@@ -136,7 +162,20 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showGen = false)} disabled={busy}>Cancel</button>
-        <button class="btn btn-primary" onclick={generate} disabled={busy || gName === "" || gOwner === ""}>Generate</button>
+        <button class="btn btn-primary" onclick={generate} disabled={busy || gName === "" || gOwner === ""}>Generate key</button>
       </div>
   </Modal>
+{/if}
+
+{#if pendingDelete}
+  <TypedConfirm
+    open={pendingDelete !== null}
+    action="Delete SSH key"
+    name={pendingDelete.name}
+    description={`The key ${pendingDelete.scope}/${pendingDelete.owner}/${pendingDelete.name} is destroyed; clients that sign in with it stop working. This cannot be undone.`}
+    {busy}
+    error={delErr}
+    onConfirm={() => void confirmDelete()}
+    onCancel={() => (pendingDelete = null)}
+  />
 {/if}
