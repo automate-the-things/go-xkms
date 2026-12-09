@@ -16,7 +16,6 @@ package kvadapter
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -24,7 +23,7 @@ import (
 // guardedBatchKVStoreAdapter is the adapter over a backend that offers the
 // single-key guarded verbs and a guarded multi-key batch
 // (storage.GuardedBatcher). It satisfies go-qrdb's
-// kvstore.MultiGuardedBatchKVStore, the capability a DAO unit of work
+// qrdbsdk.MultiGuardedBatchKVStore, the capability a DAO unit of work
 // detects by type assertion to commit several records in one step: without
 // it the unit of work refuses the store rather than write the records one at
 // a time.
@@ -34,7 +33,7 @@ type guardedBatchKVStoreAdapter struct {
 	batcher storage.GuardedBatcher
 }
 
-var _ kvstore.MultiGuardedBatchKVStore = (*guardedBatchKVStoreAdapter)(nil)
+var _ qrdbsdk.MultiGuardedBatchKVStore = (*guardedBatchKVStoreAdapter)(nil)
 
 // PutAllIfUnchanged applies every write in one commit, and only while
 // guardKey still holds guardValue (a nil guardValue requires the key to be
