@@ -41,7 +41,8 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.81\.1 — canonical CI for all first-party Go repos\.\n# v1\.81\.1 \(`),
+		regexp.MustCompile(`\A# ci-template: v1\.82\.0 — canonical CI for all first-party Go repos\.\n# v1\.82\.0 \(`),
+		regexp.MustCompile(`(?m)^# v1\.81\.1 \(`),
 		regexp.MustCompile(`(?m)^# v1\.81 \(`),
 		regexp.MustCompile(`(?m)^# v1\.80 \(`),
 		regexp.MustCompile(`(?m)^# v1\.77 \(`),
