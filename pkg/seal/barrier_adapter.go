@@ -110,7 +110,29 @@ func guardStorage(base storage.Backend) qrdbsdk.StorageBackend {
 	if base == nil {
 		return nil
 	}
+	if batcher, ok := base.(storage.GuardedBatcher); ok {
+		return guardedBatchStorageBackend{guardedStorageBackend: guardedStorageBackend{base}, batcher: batcher}
+	}
 	return guardedStorageBackend{base}
+}
+
+// guardedBatchStorageBackend is guardedStorageBackend for a base that can
+// apply a guarded multi-key batch atomically (storage.GuardedBatcher).
+// go-qrdb's StorageBarrier.PutAllIfAllUnchanged discovers that capability by
+// type assertion on the storage it wraps and refuses a base without it
+// (seal.ErrGuardedBatchUnsupported), so the method exists only on this type,
+// chosen when the base declares it.
+type guardedBatchStorageBackend struct {
+	guardedStorageBackend
+
+	batcher storage.GuardedBatcher
+}
+
+// PutAllIfAllUnchanged delegates the guarded batch to the base; the barrier
+// has already encrypted the writes and turned plaintext guards into the
+// stored ciphertexts.
+func (g guardedBatchStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	return g.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // MissingKeyError reports a key absent from the xkms storage backend under a
