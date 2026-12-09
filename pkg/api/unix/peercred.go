@@ -97,6 +97,54 @@ func (p *PeerCredentialPolicy) Allowed(creds *peercred.Credentials) bool {
 	return false
 }
 
+// PeerAdmissionResource and PeerAdmissionAction name the one decision a Unix
+// listener asks of its admission qrdbsdk.Authorizer for every accepted
+// connection: may this peer connect.
+const (
+	PeerAdmissionResource = "unix-socket"
+	PeerAdmissionAction   = "connect"
+)
+
+var _ qrdbsdk.Authorizer = (*PeerCredentialPolicy)(nil)
+
+// Authorize implements qrdbsdk.Authorizer for Unix-socket peer admission: it
+// admits the peer identity a listener builds from kernel-verified peer
+// credentials when Allowed admits its uid and gid. It decides only
+// PeerAdmissionResource/PeerAdmissionAction and refuses any other request, and
+// any identity that is not a Unix peer's, so it never grants an RPC
+// permission.
+func (p *PeerCredentialPolicy) Authorize(_ context.Context, identity *auth.Identity, resource, action string) error {
+	if resource != PeerAdmissionResource || action != PeerAdmissionAction {
+		return &errs.Message{Msg: fmt.Sprintf("peer credential policy decides only %s:%s, not %s:%s",
+			PeerAdmissionResource, PeerAdmissionAction, resource, action)}
+	}
+	creds, err := peerCredentialsOf(identity)
+	if err != nil {
+		return err
+	}
+	if !p.Allowed(creds) {
+		return &PeerCredentialDeniedError{UID: creds.UID, GID: creds.GID}
+	}
+	return nil
+}
+
+// peerCredentialsOf reads the uid and gid back from an identity built by
+// peerCredentialAuthInfo.identity, refusing any other identity.
+func peerCredentialsOf(identity *auth.Identity) (*peercred.Credentials, error) {
+	if identity == nil || identity.Metadata["auth_method"] != PeerAuthMethod {
+		return nil, &errs.Message{Msg: "identity is not a Unix socket peer"}
+	}
+	uid, err := strconv.ParseUint(identity.Metadata["uid"], 10, 32)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "peer identity uid", Err: err}
+	}
+	gid, err := strconv.ParseUint(identity.Metadata["gid"], 10, 32)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "peer identity gid", Err: err}
+	}
+	return &peercred.Credentials{UID: uint32(uid), GID: uint32(gid)}, nil
+}
+
 // ErrNoAdmittedPeers is returned by GRPCServer.Start for an exclusive peer
 // policy with no allowlisted uid or gid: such a listener could admit no
 // process, so it is a configuration error rather than a socket to bind.
@@ -119,17 +167,17 @@ func (e *PeerCredentialDeniedError) Error() string {
 
 // peerCredentialTransport is a server-only grpc credentials.TransportCredentials
 // that refuses any connection whose kernel-verified Unix peer credentials
-// (see pkg/peercred) do not satisfy policy. It runs during the transport
-// handshake -- before any RPC reaches a handler or interceptor -- so a
-// refused connection never enters the stream pipeline.
+// (see pkg/peercred) its admission Authorizer refuses. It runs during the
+// transport handshake -- before any RPC reaches a handler or interceptor -- so
+// a refused connection never enters the stream pipeline.
 type peerCredentialTransport struct {
-	policy *PeerCredentialPolicy
+	admission qrdbsdk.Authorizer
 }
 
-// newPeerCredentialTransport returns transport credentials enforcing policy
-// on every connection accepted by this listener.
+// newPeerCredentialTransport returns transport credentials asking policy, as
+// a qrdbsdk.Authorizer, to admit every connection accepted by this listener.
 func newPeerCredentialTransport(policy *PeerCredentialPolicy) credentials.TransportCredentials {
-	return &peerCredentialTransport{policy: policy}
+	return &peerCredentialTransport{admission: policy}
 }
 
 // ClientHandshake always fails: this listener never dials out as a gRPC
@@ -140,7 +188,7 @@ func (t *peerCredentialTransport) ClientHandshake(context.Context, string, net.C
 
 // ServerHandshake refuses any connection that is not a Unix domain socket,
 // any connection whose kernel peer credentials cannot be read, and any
-// connection policy does not admit.
+// connection its admission Authorizer refuses.
 func (t *peerCredentialTransport) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {
@@ -152,11 +200,13 @@ func (t *peerCredentialTransport) ServerHandshake(conn net.Conn) (net.Conn, cred
 		return nil, nil, &errs.Wrapped{Msg: "failed to read peer credentials", Err: err}
 	}
 
-	if !t.policy.Allowed(creds) {
-		return nil, nil, &PeerCredentialDeniedError{UID: creds.UID, GID: creds.GID}
+	info := peerCredentialAuthInfo{credentials: creds}
+	if err := t.admission.Authorize(context.Background(), info.identity(),
+		PeerAdmissionResource, PeerAdmissionAction); err != nil {
+		return nil, nil, err
 	}
 
-	return conn, peerCredentialAuthInfo{credentials: creds}, nil
+	return conn, info, nil
 }
 
 // Info describes the security properties of this transport credential.
@@ -166,7 +216,7 @@ func (t *peerCredentialTransport) Info() credentials.ProtocolInfo {
 
 // Clone returns a copy of the credentials, sharing the same policy.
 func (t *peerCredentialTransport) Clone() credentials.TransportCredentials {
-	return &peerCredentialTransport{policy: t.policy}
+	return &peerCredentialTransport{admission: t.admission}
 }
 
 // OverrideServerName is part of the credentials.TransportCredentials
