@@ -46,9 +46,7 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-# grpcurl is built from source with the image's Go and a current grpc: its
-# release binaries (Go 1.21, grpc v1.57) failed the trivy publish gate
-# (DS-11341). The chain retries 3 times: one proxy.golang.org reset otherwise
+# The chain retries 3 times: one proxy.golang.org reset otherwise
 # fails an on-runner build.
 RUN . /tmp/tool-pins.sh && \
     for attempt in 1 2 3; do \
@@ -56,8 +54,7 @@ RUN . /tmp/tool-pins.sh && \
         go install github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION} && \
         go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
         go install google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOBUF_GO_VERSION} && \
-        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} && \
-        go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} && break; \
+        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} && break; \
         [ "$attempt" -lt 3 ] || exit 1; \
         echo "tools: go install attempt ${attempt} failed; retrying" >&2; sleep 10; \
     done
@@ -71,6 +68,18 @@ RUN . /tmp/tool-pins.sh && \
     go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
+# grpcurl is built from source the same way, against a current grpc: its
+# release binaries (Go 1.21, grpc v1.57) failed the trivy publish gate
+# (DS-11341). go get retries like the tools chain above.
+RUN . /tmp/tool-pins.sh && \
+    mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
+    for attempt in 1 2 3; do \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@v0.62.0 && break; \
+        [ "$attempt" -lt 3 ] || exit 1; \
+        echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
+    done && \
+    go install -ldflags "-X main.version=v${GRPCURL_VERSION}" github.com/fullstorydev/grpcurl/cmd/grpcurl && \
+    rm -rf /tmp/grpcurl
 # Interactive conveniences, kept out of /out so only the devcontainer carries them.
 RUN . /tmp/tool-pins.sh && \
     GOBIN=/devout go install github.com/go-delve/delve/cmd/dlv@${DELVE_VERSION} && \
@@ -99,6 +108,8 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
     echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
     mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
