@@ -113,13 +113,13 @@ func TestDeviceSharePolicy_StricterTakesTheNarrowerAnswer(t *testing.T) {
 			name: "only packages on both sides are kept",
 			p: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app"}, {PackageName: "com.example.left"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 			q: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.right"}, {PackageName: "com.example.app"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 			want: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 		},
 		{
 			name: "package names compare exactly",
@@ -148,20 +148,20 @@ func TestDeviceSharePolicy_StricterTakesTheNarrowerAnswer(t *testing.T) {
 			p: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app", SigningDigests: []string{digestA}},
 				{PackageName: "com.example.kept"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 			q: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app", SigningDigests: []string{digestC}},
 				{PackageName: "com.example.kept"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 			want: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.kept"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 		},
 		{
 			name: "one side pinned gives that side's digests",
 			p: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app"},
-			}},
+			}, AllowUnpinnedSignatures: true},
 			q: DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 				{PackageName: "com.example.app", SigningDigests: []string{digestA, digestC}},
 			}},
@@ -207,7 +207,7 @@ func TestDeviceSharePolicy_StricterTakesTheNarrowerAnswer(t *testing.T) {
 		}}
 		q := DeviceSharePolicy{AllowedApplications: []pairing.AllowedApplication{
 			{PackageName: "com.example.app"},
-		}}
+		}, AllowUnpinnedSignatures: true}
 		got := p.Stricter(q)
 		require.Len(t, got.AllowedApplications, 1)
 		require.Len(t, got.AllowedApplications[0].SigningDigests, 1)
