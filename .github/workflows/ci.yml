@@ -1739,11 +1739,13 @@ jobs:
           fi
 
       # v1.34: the full history on a PR run for the changed-files diff, one
-      # commit otherwise. No credential is left in the checkout.
+      # commit otherwise. A ci:full PR needs it too: its integration_paths
+      # filter reads the same BASE...HEAD diff. No credential is left in the
+      # checkout.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' && env.CI_FULL_TIER != 'true') && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
       # Codex round 1 on #2346: the step "Balanced runner pool (ruling 1137)"
@@ -1797,6 +1799,9 @@ jobs:
       - name: Code review workflow tests (v5.16.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.18.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
       # The hold step, the guard and CI Gate's held step under bash, and
       # automerge's restart of a cleared hold (ci-template v1.69/v1.70, automerge v13.7).
       - name: Held run tests
@@ -1806,6 +1811,12 @@ jobs:
       - name: CI trigger and gate name tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-trigger-gate-name-tests.py .github/workflows/ci.yml
+      # >>> CUSTOMIZE (go-xkms): DS-11365, the integration jobs remove their
+      # buildx builder even when an earlier tear-down command fails.
+      - name: Builder tear-down tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/builder-teardown-tests.py .github/workflows/ci.yml
+      # <<< CUSTOMIZE
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2498,6 +2509,17 @@ jobs:
             TOOLCHAIN_REF=$HOSTED_TOOLCHAIN_REF
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      # The published toolchain image carries no Node.js or npm (trivy finds
+      # fixed CVEs in npm's bundled packages). build-xkey-local needs them, so
+      # this job builds a CI-only Node image from its toolchain image: local,
+      # never pushed or published, removed at Tear down.
+      - name: Build the CI-only Node image (no push)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        run: |
+          img="go-xkms-ci-node:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          make --no-print-directory docker-build-node-ci NODE_CI_BASE="$TOOLCHAIN_IMAGE" NODE_CI_IMAGE="$img"
+          echo "NODE_CI_IMAGE=$img" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
 
       # v1.22: bound this repo's cache volumes on the host before the stages
@@ -2518,13 +2540,14 @@ jobs:
       # by `make build` itself, never by an extra step here.
       - name: make build
         id: build
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         # >>> CUSTOMIZE (go-xkms)
-        # build-xkey-local runs `npm ci` against the npm registry.
+        # build-xkey-local runs `npm ci` against the npm registry. It needs
+        # Node, which only the CI-only Node image carries (the step above).
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
         # <<< CUSTOMIZE
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.30 (fix 5) ran `make gosec` here on the PR tier; v1.42 brought it
       # back after make security left the image job, and v1.74 added
@@ -2564,6 +2587,7 @@ jobs:
         if: always()
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+          [ -z "${NODE_CI_IMAGE:-}" ] || docker image rm -f "$NODE_CI_IMAGE" >/dev/null 2>&1 || true # CUSTOMIZE (go-xkms)
 
   # CUSTOMIZE (go-xkms coverage split, Tenant Agent order 2026-12-03): the
   # single make coverage job took 52.6 min (job 144614779015), 34.4 of them
@@ -2667,6 +2691,19 @@ jobs:
             echo "::add-mask::${host%%:*}"
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      # The published toolchain image carries no Node.js or npm (trivy finds
+      # fixed CVEs in npm's bundled packages). The extras part's test-web
+      # needs them, so it builds a CI-only Node image from its toolchain
+      # image: local, never pushed or published, removed at Tear down.
+      - name: Build the CI-only Node image (no push)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && matrix.part == 'extras' }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          img="go-xkms-ci-node:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${PART}"
+          make --no-print-directory docker-build-node-ci NODE_CI_BASE="$TOOLCHAIN_IMAGE" NODE_CI_IMAGE="$img"
+          echo "NODE_CI_IMAGE=$img" >> "$GITHUB_ENV"
       # <<< CUSTOMIZE
 
       # v1.22: bound this repo's cache volumes on the host before the stages
@@ -2684,7 +2721,7 @@ jobs:
       - name: make coverage (a unit shard, or the other lanes)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         # >>> CUSTOMIZE (go-xkms)
-        # test-web runs `npm ci` against the npm registry.
+        # test-web runs `npm ci` against the npm registry, in the Node CI image.
         env:
           IN_IMAGE_NETWORK: bridge
           PART: ${{ matrix.part }}   # go-xkms coverage split
@@ -2696,7 +2733,7 @@ jobs:
         # suite, or its other lanes; the threshold is coverage-total's.
         run: |
           if [ "$PART" = extras ]; then
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+            scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -2727,6 +2764,7 @@ jobs:
         if: always()
         run: |
           scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+          [ -z "${NODE_CI_IMAGE:-}" ] || docker image rm -f "$NODE_CI_IMAGE" >/dev/null 2>&1 || true # CUSTOMIZE (go-xkms)
 
   # CUSTOMIZE (go-xkms coverage split): make coverage-total merges the four
   # shard profiles into one and applies COVERAGE_THRESHOLD to the total. It
@@ -3179,9 +3217,35 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # >>> CUSTOMIZE (go-xkms)
+      # DS-11365 / DS-11374: the run's one integration-images build (#2525)
+      # runs on a per-job docker-container builder on a self-hosted runner,
+      # as the Integration shards' fallback build does (see the integration
+      # job for the driver-opts). default-load=true loads the images into the
+      # daemon, so integration-images-list and the handoff find them.
+      - name: Set up the image builder (self-hosted)
+        id: buildx
+        if: ${{ runner.environment == 'self-hosted' }}
+        timeout-minutes: 10
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver: docker-container
+          driver-opts: |
+            cgroup-parent=ci.slice
+            default-load=true
+            network=host
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          name: xkms-img-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          use: false
+          cleanup: false
+      # <<< CUSTOMIZE
+
       - name: make integration-images
         timeout-minutes: 90
-        run: make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+        # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
       # Ruling 888: no image leaves this host carrying a private address.
       - name: Check the images carry no private address
@@ -3224,6 +3288,20 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           make clean-test-containers IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" CLEAN_RUN_IMAGES=1
           make devcontainer-clean IT_PROJECT="$IT_PROJECT"
+
+      # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder (fixed
+      # name when the setup step failed before it set its output). Its own
+      # always() step, so a failed tear-down make cannot skip it and leave
+      # the BuildKit container and state volume on the runner (setup-buildx
+      # cleanup is off). testdata/builder-teardown-tests.py holds the cases.
+      - name: Remove the image builder
+        timeout-minutes: 5
+        if: always()
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-img-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+        run: |
+          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
+      # <<< CUSTOMIZE
   # <<< CUSTOMIZE
 
   integration:
@@ -3374,20 +3452,66 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # >>> CUSTOMIZE (go-xkms)
+      # DS-11365 / DS-11374: on a self-hosted runner the integration-images
+      # builds run on a per-job docker-container builder. Its BuildKit runs
+      # under cgroup-parent=ci.slice, so the host's CI slice bounds the build's
+      # CPU and memory as it bounds the job, where the daemon's default builder
+      # runs outside that slice. default-load=true loads every built image into
+      # the daemon, so the suites start them by tag; network=host keeps the
+      # build's package fetches on the host's network, as on the default
+      # builder. A docker-container builder cannot see the daemon's local
+      # images, so only builds whose FROM images all come from a registry move
+      # (DS-11374). Every integration-images service qualifies:
+      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   suite compose: suite, suite-softhsm (golang)
+      #   challenges: acme-server, test (golang)
+      #   bootstrap: xkms-server, zone-generator (golang)
+      #   api: xkms-server, swtpm, softhsm, integration-tests (golang, alpine)
+      # Local directories reach them only as build contexts, never as a FROM.
+      # The suites' own make targets keep the default builder (BUILDX_BUILDER
+      # is set on the integration-images call alone). The builder is not made
+      # the host's current builder (use: false), since that setting is shared
+      # by every job on the runner host. A hosted runner keeps the default
+      # builder.
+      - name: Set up the image builder (self-hosted)
+        id: buildx
+        if: ${{ runner.environment == 'self-hosted' }}
+        timeout-minutes: 10
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver: docker-container
+          driver-opts: |
+            cgroup-parent=ci.slice
+            default-load=true
+            network=host
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          # DS-11378: one builder per job and attempt, so parallel matrix
+          # jobs on one host never share it; the teardown removes this name.
+          name: xkms-it-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          use: false
+          cleanup: false
+      # <<< CUSTOMIZE
+
       # CUSTOMIZE (go-xkms): this job's suite group (v1.80, see the matrix).
       # SUITES is word-split on purpose: one make target per word.
+      # DS-11365: IMAGES_BUILDER puts integration-images alone on the job's
+      # builder when the step above made one (Makefile integration-images),
+      # for the build integration-images-pull falls back to when no images
+      # were handed over; the suites keep the default builder.
       - name: make integration-test (integration image)
         timeout-minutes: 150
         # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
         # integration-images job handed over; with no refs it builds them.
         env:
           SUITES: ${{ matrix.suites }}
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
           INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images-pull $SUITES XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -3399,10 +3523,17 @@ jobs:
       - name: Tear down
         timeout-minutes: 10
         if: always()
+        # >>> CUSTOMIZE (go-xkms): DS-11365, the job's image builder. DS-11378:
+        # fall back to the builder's fixed name when the setup step failed
+        # before it set its output (rm of a missing builder is harmless).
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name || format('xkms-it-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
+        # <<< CUSTOMIZE
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           GO_QUICRAFT_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
+          [ -z "${IT_BUILDER:-}" ] || docker buildx rm --force "$IT_BUILDER" || true
       # >>> CUSTOMIZE (go-xkms)
       # The suite's stacks are <IT_PROJECT>-<suite> projects, so the
       # template's `down -p "$IT_PROJECT"` matches none of them.
@@ -4316,8 +4447,7 @@ jobs:
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
   # race: the race detector over every backend, FROST included, on SoftHSM
-  # with a token at slot 0 and the trusted-firmware simulators (sdk/go/tfwsim;
-  # a missing binary FAILS that test). -p 2 because under -race the
+  # with a token at slot 0. -p 2 because under -race the
   # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
   # and eight in parallel OOM-killed the job (#1389). The PR tier's race
   # check is make coverage (make test runs -race); this job adds the backend
@@ -4417,11 +4547,7 @@ jobs:
       # derivation at 64 MiB. The bound keeps a real hang bounded with ample
       # headroom over the healthy cost.
       #
-      # bridge, as make coverage has, for make agsim (DS-3754): the
-      # trusted-firmware root module it builds is not in go.sum, so a stage
-      # resolves it only with GOPRIVATE covering it, which in-toolchain-image.sh
-      # passes to a bridge stage alone. On a no-network stage Go asks the
-      # checksum database instead and `go mod download` fails (run 66181).
+      # bridge network, as make coverage has.
       - name: Race detector, all backends including FROST (toolchain image)
         if: runner.environment == 'github-hosted'
         env:
@@ -4437,8 +4563,6 @@ jobs:
             printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
             export SOFTHSM2_CONF=/tmp/softhsm2.conf
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-            export TFWSIM_DIR=/src/build/agsim
-            make agsim
             tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
             pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
             [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
@@ -4473,8 +4597,6 @@ jobs:
           printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
           export SOFTHSM2_CONF="$hsm/softhsm2.conf"
           softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-          export TFWSIM_DIR="$GITHUB_WORKSPACE/build/agsim"
-          make agsim
           tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
           pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
           [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }

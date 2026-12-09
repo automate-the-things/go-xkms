@@ -1,0 +1,1 @@
+- **WebAuthn login roles from go-qrdb (#2605)** — a WebAuthn login now mints the role IDs of the bound go-qrdb user (`webauthn.DefaultUser.RoleIDs`, hydrated by the qrdb user store on every read), the same set a refresh re-reads; a role exposed by the WebAuthn user object (`GetRole()`) is no longer read, and the fallback JWT generator emits a `roles` claim instead of `role`.
