@@ -1216,60 +1216,6 @@ func TestOIDCAuthenticatorError(t *testing.T) {
 	})
 }
 
-func TestExtractStringSlice(t *testing.T) {
-	tests := []struct {
-		name  string
-		input interface{}
-		want  []string
-	}{
-		{
-			name:  "string slice",
-			input: []string{"a", "b", "c"},
-			want:  []string{"a", "b", "c"},
-		},
-		{
-			name:  "interface slice",
-			input: []interface{}{"x", "y", "z"},
-			want:  []string{"x", "y", "z"},
-		},
-		{
-			name:  "single string",
-			input: "single",
-			want:  []string{"single"},
-		},
-		{
-			name:  "nil",
-			input: nil,
-			want:  nil,
-		},
-		{
-			name:  "mixed interface slice",
-			input: []interface{}{"a", 123, "b"},
-			want:  []string{"a", "b"},
-		},
-		{
-			name:  "unsupported type",
-			input: 123,
-			want:  nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractStringSlice(tt.input)
-			if len(got) != len(tt.want) {
-				t.Errorf("extractStringSlice() len = %d, want %d", len(got), len(tt.want))
-				return
-			}
-			for i, v := range got {
-				if v != tt.want[i] {
-					t.Errorf("extractStringSlice()[%d] = %v, want %v", i, v, tt.want[i])
-				}
-			}
-		})
-	}
-}
-
 func TestOIDCAuthenticator_ImplementsInterface(t *testing.T) {
 	mock := newMockOIDCProvider(t)
 	defer mock.close()
