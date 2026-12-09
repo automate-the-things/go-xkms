@@ -565,12 +565,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 			continue
 		}
 		found = true
-		// v1.84: the step reads vars.CI_MERGE_QUEUE, which only a pull
-		// request run acts on; on a push it runs under both values and
-		// must give the same outputs.
+		// v1.84.0: the step reads CI_MERGE_QUEUE, and a push to main runs
+		// every scope with the queue on or off, so both give the same outputs.
 		for _, mq := range []string{"", "true"} {
 			ctx := with("steps.guard.outputs.verdict", "run", "vars.CI_MERGE_QUEUE", mq)
-			holds("ci.yml preflight step diff if:", s.If, ctx)
+			holds("ci.yml preflight step diff if: (CI_MERGE_QUEUE='"+mq+"')", s.If, ctx)
 			out := filepath.Join(dir, "github_output_mq"+mq)
 			env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
 			for k, v := range envCtx {
@@ -588,7 +587,7 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
 			cmd.Dir, cmd.Env = dir, env
 			if b, err := cmd.CombinedOutput(); err != nil {
-				problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
+				problems = append(problems, "ci.yml preflight step diff fails on a push (CI_MERGE_QUEUE='"+mq+"'): "+err.Error()+": "+string(b))
 			}
 			data, _ := os.ReadFile(out)
 			got := map[string]string{}
@@ -599,8 +598,8 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 			}
 			if mq == "" {
 				outputs = got
-			} else if !maps.Equal(outputs, got) {
-				problems = append(problems, fmt.Sprintf("ci.yml: preflight step diff outputs on a push to main differ under CI_MERGE_QUEUE='true': %v, want %v", got, outputs))
+			} else if !maps.Equal(got, outputs) {
+				problems = append(problems, fmt.Sprintf("ci.yml preflight step diff outputs on a push to main differ with CI_MERGE_QUEUE='%s': %v, want %v", mq, got, outputs))
 			}
 		}
 	}
