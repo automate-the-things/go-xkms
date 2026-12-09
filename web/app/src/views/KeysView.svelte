@@ -10,6 +10,8 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
+  import { routerStore, navigateTo } from "$stores/router.svelte.ts";
+  import { isKeyOperation, isKeyTab, type KeyOperation, type KeyTab } from "$lib/keyDetailTabs.ts";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   let keys = $state<KeyInfo[]>([]);
@@ -105,7 +107,41 @@
 
   function rowClick(row: Record<string, unknown>): void {
     const k = keys.find((x) => x.key_id === row.key_id);
-    if (k) selected = k;
+    if (k) {
+      detailTab = undefined;
+      detailOp = undefined;
+      selected = k;
+    }
+  }
+
+  // A #/keys/<id>[/<tab>[/<op>]] link opens that key on that section once
+  // the list has loaded; the old per-key operation routes arrive here
+  // already redirected by the router.
+  let detailTab = $state<KeyTab | undefined>(undefined);
+  let detailOp = $state<KeyOperation | undefined>(undefined);
+  let openedFor = "";
+
+  $effect(() => {
+    const p = routerStore.params;
+    const want = p.key;
+    if (loading || error !== null || want === undefined) return;
+    const h = routerStore.hash;
+    if (h === openedFor) return;
+    openedFor = h;
+    const k = keys.find((x) => x.key_id === want);
+    if (k === undefined) {
+      showToast("error", `Key "${want}" was not found.`);
+      return;
+    }
+    detailTab = p.tab !== undefined && isKeyTab(p.tab) ? p.tab : undefined;
+    detailOp = p.op !== undefined && isKeyOperation(p.op) ? p.op : undefined;
+    selected = k;
+  });
+
+  /** closeDetail closes the drawer and leaves a key link for the list. */
+  function closeDetail(): void {
+    selected = null;
+    if (routerStore.params.key !== undefined) navigateTo("/keys");
   }
 
   // Mount-time load: the view has no reactive inputs, so onMount is both
@@ -224,9 +260,11 @@
   <KeyDetail
     keyInfo={selected}
     allKeys={keys}
-    onClose={() => (selected = null)}
+    initialTab={detailTab}
+    initialOp={detailOp}
+    onClose={closeDetail}
     onChanged={() => {
-      selected = null;
+      closeDetail();
       void load();
     }}
   />
