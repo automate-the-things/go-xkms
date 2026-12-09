@@ -7,9 +7,9 @@
 A setting is resolved from four places. The highest one that says anything
 wins:
 
-1. a command-line flag you passed (`--host 10.0.0.5`)
-2. an environment variable (`XKMS_SERVER_HOST=10.0.0.5`)
-3. the configuration file (`server: {host: "10.0.0.5"}`)
+1. a command-line flag you passed (`--host 192.0.2.5`)
+2. an environment variable (`XKMS_SERVER_HOST=192.0.2.5`)
+3. the configuration file (`server: {host: "192.0.2.5"}`)
 4. the built-in default
 
 A flag counts only when you pass it, so leaving `--host` off never undoes an
@@ -63,8 +63,8 @@ header instead:
 ```yaml
 server:
   trusted_proxies:
-    - 10.0.0.10        # one proxy
-    - 10.20.0.0/16     # or a whole subnet of them
+    - 192.0.2.10       # one proxy
+    - 198.51.100.0/24  # or a whole subnet of them
 ```
 
 Only the right-most `X-Forwarded-For` entry that is not itself a trusted

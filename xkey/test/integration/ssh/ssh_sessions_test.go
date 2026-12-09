@@ -90,7 +90,7 @@ func TestSSHSessionsListAndRemove(t *testing.T) {
 		Title: "deploy@web1", Host: "web1", Port: 2222, User: "deploy", KeyName: "laptop",
 	})
 	seedPersistedSession(t, h, &sshsdk.ConsoleSessionRecord{
-		Title: "omega", ProfileID: "omega-profile-id",
+		Title: "jumphost", ProfileID: "jumphost-profile-id",
 	})
 
 	list := h.RunSSH("sessions", "list")
@@ -100,7 +100,7 @@ func TestSSHSessionsListAndRemove(t *testing.T) {
 	if !list.OutputContains("deploy@web1") || !list.OutputContains("deploy@web1:2222") {
 		t.Fatalf("one-time session missing from list: %s", list.Combined())
 	}
-	if !list.OutputContains("profile:omega-profile-id") {
+	if !list.OutputContains("profile:jumphost-profile-id") {
 		t.Fatalf("profile session origin missing from list: %s", list.Combined())
 	}
 
@@ -112,7 +112,7 @@ func TestSSHSessionsListAndRemove(t *testing.T) {
 	if after.OutputContains("deploy@web1") {
 		t.Fatalf("removed session still listed: %s", after.Combined())
 	}
-	if !after.OutputContains("omega") {
+	if !after.OutputContains("jumphost") {
 		t.Fatalf("remaining session missing after rm: %s", after.Combined())
 	}
 
