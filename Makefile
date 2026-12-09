@@ -1060,6 +1060,19 @@ release-server-noui:
 	@GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for linux/arm64 requires aarch64-linux-gnu-gcc$(RESET)"
 	@echo "$(GREEN)✓ headless xkmsd binaries built$(RESET)"
 
+# HSM device node (SPEC row hsm-device-protocol, #1573): the headless xkmsd for
+# linux/arm64 (NXP FRDM-IMX95-PRO). Unlike release-server-noui's arm64 leg it
+# has no fallback: a missing cross compiler or a failed compile fails the target.
+HSM_DEVICE_CC ?= aarch64-linux-gnu-gcc
+
+.PHONY: build-hsm-device
+## build-hsm-device: Build the headless xkmsd (noui) for linux/arm64 HSM device nodes; fails on any cross-compile error
+build-hsm-device:
+	@command -v $(HSM_DEVICE_CC) >/dev/null 2>&1 || { echo "build-hsm-device: cross compiler $(HSM_DEVICE_CC) not found (install gcc-aarch64-linux-gnu or set HSM_DEVICE_CC)" >&2; exit 1; }
+	@mkdir -p $(BIN_DIR)/release
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(HSM_DEVICE_CC) $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/
+	@echo "$(GREEN)✓ $(BIN_DIR)/release/xkmsd-noui-linux-arm64 built$(RESET)"
+
 .PHONY: lib
 ## lib: Build shared library (libxkms-VERSION.so) using Docker for CGO deps
 lib: $(CGO_BUILDER_DEP)
