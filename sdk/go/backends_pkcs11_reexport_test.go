@@ -28,3 +28,9 @@ import (
 func TestReexport_PKCS11SessionPoolLogin(t *testing.T) {
 	require.Same(t, pkcs11backend.ErrSessionPoolLogin, ErrPKCS11SessionPoolLogin)
 }
+
+// TestReexport_PKCS11LibraryNotFound pins the missing-library sentinel, so
+// xkey matches it with errors.Is through sdk/go.
+func TestReexport_PKCS11LibraryNotFound(t *testing.T) {
+	require.Same(t, pkcs11backend.ErrLibraryNotFound, ErrPKCS11LibraryNotFound)
+}
