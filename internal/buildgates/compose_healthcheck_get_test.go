@@ -11,7 +11,8 @@ import (
 // TestXKMSServerHealthcheckUsesGET pins the xkms-server compose healthchecks
 // to a GET on /health. wget --spider sends HEAD, which the go-qrdb host
 // answers with 405 because it registers /health for GET only, so the
-// container never turns healthy (#2376).
+// container never turns healthy (#2376). The GET may be an exec array or a
+// CMD-SHELL string (#2742).
 func TestXKMSServerHealthcheckUsesGET(t *testing.T) {
 	files := []string{
 		"test/integration/bootstrap/docker-compose.yml",
@@ -34,8 +35,8 @@ func TestXKMSServerHealthcheckUsesGET(t *testing.T) {
 				if strings.Contains(l, "--spider") {
 					t.Errorf("healthcheck uses --spider (HEAD, 405 from the qrdb host): %s", strings.TrimSpace(l))
 				}
-				if !strings.Contains(l, `"-O", "/dev/null"`) {
-					t.Errorf(`healthcheck does not GET into "-O", "/dev/null": %s`, strings.TrimSpace(l))
+				if !strings.Contains(l, `"-O", "/dev/null"`) && !strings.Contains(l, "-O /dev/null") {
+					t.Errorf(`healthcheck does not GET into "-O", "/dev/null" or -O /dev/null: %s`, strings.TrimSpace(l))
 				}
 				if !strings.Contains(l, "--ca-certificate=/etc/xkms/certs/ca.crt") {
 					t.Errorf("healthcheck does not verify against /etc/xkms/certs/ca.crt: %s", strings.TrimSpace(l))
