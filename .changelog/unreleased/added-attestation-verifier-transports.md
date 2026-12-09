@@ -1,14 +1,11 @@
-- **Attestation Verifier on every transport (go-xkms#1608).** The endorsement,
-  reference-value and quote-appraisal verbs are now served over REST
-  (`/api/v1/attestation/endorsements`, `/api/v1/attestation/reference-values`,
-  `POST /api/v1/attestation/appraise`), gRPC (`PutAttestationEndorsement` …
-  `AppraiseAttestationQuote`) and MCP (`attestation.endorsement.*`,
-  `attestation.reference_values.*`, `attestation.appraise`). Every
-  `sdk/go` client transport carries them, so a remote caller can appraise
-  through the server's Verifier; USB returns `ErrNotSupported`. The
-  TypeScript SDK adds `client.attestation`. The eight permissions are
-  self-scoped. A server with no Appraiser answers unavailable. Code:
-  `pkg/api/transport/types_attestation_appraisal.go`,
-  `pkg/api/{rest,grpc,mcp}/*attestation_appraisal*.go`,
-  `sdk/ts/src/clients/attestationAppraisal.ts`; docs:
+- **The TypeScript SDK adds `client.attestation` for the Attestation Verifier
+  (go-xkms#1608).** It calls the server's REST verbs for endorsements
+  (`putEndorsement`, `listEndorsements`, `deleteEndorsement` on
+  `/api/v1/attestation/endorsements`), reference values (`putReferenceValues`,
+  `getReferenceValues`, `listReferenceValues`, `deleteReferenceValues` on
+  `/api/v1/attestation/reference-values`) and quote appraisal (`appraiseQuote`,
+  `POST /api/v1/attestation/appraise`), so a TypeScript caller can appraise
+  through the server's Verifier. Code:
+  `sdk/ts/src/clients/attestationAppraisal.ts`,
+  `sdk/ts/src/types/attestationAppraisal.ts`; docs:
   `docs/attestation-verifier/api.md#attestation-verifier`.
