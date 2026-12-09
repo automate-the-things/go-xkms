@@ -22,17 +22,22 @@ package services
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -82,20 +87,48 @@ func openSimTPM(t *testing.T) *simTPM {
 // its registry in memory, and a TPMPolicyService in local mode over it.
 func openSimLocal(t *testing.T) (*simTPM, *localtpm.Policies, *TPMPolicyService) {
 	t.Helper()
+	sim, local, svc, _ := openSimLocalWithSigner(t)
+	return sim, local, svc
+}
+
+// openSimLocalWithSigner is openSimLocal that also returns the reference
+// signer the local policy service trusts for signed branch updates.
+func openSimLocalWithSigner(t *testing.T) (*simTPM, *localtpm.Policies, *TPMPolicyService, *ecdsa.PrivateKey) {
+	t.Helper()
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
 	sim := openSimTPM(t)
 	local, err := localtpm.Open(localtpm.Params{
-		TPM:       sim.tpm,
-		Keys:      sim.keys,
-		DataDir:   t.TempDir(),
-		OpenStore: func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
-		Logger:    simQuietLogger,
+		TPM:             sim.tpm,
+		Keys:            sim.keys,
+		DataDir:         t.TempDir(),
+		OpenStore:       func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
+		Logger:          simQuietLogger,
+		ReferenceSigner: &refvalue.VerifyOptions{PublicKey: &signer.PublicKey},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })
 	svc := NewTPMPolicyService()
 	svc.SetContext(context.Background())
 	svc.SetLocal(local)
-	return sim, local, svc
+	return sim, local, svc, signer
+}
+
+// signedCurrentPCR returns a CoRIM, signed by signer, over the simulator
+// PCR's current SHA-256 value.
+func signedCurrentPCR(t *testing.T, sim *simTPM, signer *ecdsa.PrivateKey) []byte {
+	t.Helper()
+	banks, err := sim.tpm.ReadPCRs([]uint{simPCR})
+	require.NoError(t, err)
+	for _, bank := range banks {
+		if strings.EqualFold(bank.Algorithm, "sha256") && len(bank.PCRs) == 1 {
+			corim, serr := appraisaltest.SignCoRIM(map[uint32][]byte{simPCR: bank.PCRs[0].Value}, signer, nil)
+			require.NoError(t, serr)
+			return corim
+		}
+	}
+	t.Fatal("the simulator reported no SHA-256 value for the PCR")
+	return nil
 }
 
 // newSimKeyBackend returns a TPM2 key backend over the simulator, as xKey's
@@ -154,7 +187,7 @@ func driftPCR(t *testing.T, sim *simTPM) {
 }
 
 func TestLocalTPMPolicies_PolicyLifecycleWithKeys(t *testing.T) {
-	sim, _, svc := openSimLocal(t)
+	sim, _, svc, signer := openSimLocalWithSigner(t)
 	assert.Equal(t, TPMPolicyModeLocal, svc.GetStatus().Mode)
 	assert.Equal(t, "system", svc.GetStatus().Scope)
 
@@ -194,9 +227,13 @@ func TestLocalTPMPolicies_PolicyLifecycleWithKeys(t *testing.T) {
 	assert.Equal(t, []uint{simPCR}, v.Branches[0].Mismatched)
 	assert.Error(t, signWith(backend, k1), "the TPM enforces the policy on use")
 
-	// Update re-captures and re-approves; the same key works again, with no
+	// An unsigned re-capture of a PCR policy is refused.
+	_, err = svc.UpdatePolicy("boot")
+	require.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
+
+	// A signed branch update re-approves; the same key works again, with no
 	// re-key.
-	updated, err := svc.UpdatePolicy("boot")
+	updated, err := svc.UpdateBranch("boot", "branch-1", signedCurrentPCR(t, sim, signer))
 	require.NoError(t, err)
 	assert.NotEqual(t, created.Branches[0].Conditions[0].PCRValues[simPCR], updated.Branches[0].Conditions[0].PCRValues[simPCR])
 	v, err = svc.VerifyPolicy("boot")
@@ -296,7 +333,7 @@ func newSimPassphraseBarrier(t *testing.T, password string) *BarrierService {
 }
 
 func TestBarrierAutoUnseal_TPMReleasesTheCredentialOnlyUnderThePolicy(t *testing.T) {
-	sim, local, svc := openSimLocal(t)
+	sim, local, svc, signer := openSimLocalWithSigner(t)
 	const password = "correct horse battery staple"
 	barrier := newSimPassphraseBarrier(t, password)
 	auto := NewBarrierAutoUnsealService(WithBarrierAutoUnsealLocal(local), WithBarrierAutoUnsealBarrier(barrier),
@@ -345,8 +382,8 @@ func TestBarrierAutoUnseal_TPMReleasesTheCredentialOnlyUnderThePolicy(t *testing
 	assert.ErrorIs(t, err, ErrBarrierAutoUnsealRefused)
 	assert.False(t, barrier.IsUnsealed())
 
-	// Updating the policy approves the new state; auto-unseal works again.
-	_, err = svc.UpdatePolicy("boot")
+	// A signed branch update approves the new state; auto-unseal works again.
+	_, err = svc.UpdateBranch("boot", "branch-1", signedCurrentPCR(t, sim, signer))
 	require.NoError(t, err)
 	ok, err = auto.TryAutoUnseal(ctx, strategy)
 	require.NoError(t, err)
