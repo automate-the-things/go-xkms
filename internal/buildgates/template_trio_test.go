@@ -14,7 +14,8 @@ import (
 // testdata file they ship with that runs inside this repository. The trio
 // now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.18.0
 // (handbook #236), whose v5.15.2 and v5.16.0 suites preflight runs;
-// automerge.yml stays v13.7.
+// automerge.yml is v13.8 (handbook adcd4ac), which keeps v13.7's single
+// restart-held job.
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
@@ -39,20 +40,20 @@ func TestTemplateTrioV170(t *testing.T) {
 			"run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
-		{"automerge.yml", "# automerge v13.7: ", []string{
+		{"automerge.yml", "# automerge v13.8: ", []string{
 			"\n  restart-held:\n",
 		}},
 		{"code-review.yml", "# code-review-template: v5.18.0 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
-	// and repository variable it read.
+	// and repository variable it read; v13.8 carries none of them.
 	for _, gone := range []string{"\n  merge:\n", "schedule:", "secrets.", "vars."} {
 		if strings.Contains(read("automerge.yml"), gone) {
-			t.Errorf("automerge.yml still carries %q, which v13.7 removed", gone)
+			t.Errorf("automerge.yml still carries %q, which v13.7 removed and v13.8 keeps out", gone)
 		}
 	}
 	if _, err := os.Stat(dir + "testdata/automerge-approvers-tests.py"); err == nil {
-		t.Errorf("testdata/automerge-approvers-tests.py tests the approver list automerge v13.7 removed")
+		t.Errorf("testdata/automerge-approvers-tests.py tests the approver list automerge v13.7 removed (v13.8 has none)")
 	}
 	for _, c := range cases {
 		src := read(c.file)
