@@ -23,22 +23,22 @@ Nothing device-specific. The device node is an ordinary xkmsd:
 
 - The TLS listener and its client certificate mode come from the `tls`
   section of the xkmsd configuration: `client_auth` and `client_cas`
-  (`pkg/config/config.go:405-406`). `require_and_verify` (and its alias
+  (`pkg/config/config.go:406-407`). `require_and_verify` (and its alias
   `require`) sets `tls.RequireAndVerifyClientCert` on the listener
-  (`buildTLSConfig`, `pkg/server/server.go:3612-3614`;
-  `parseClientAuthMode`, `pkg/server/unified_tls.go:143-146`).
+  (`buildTLSConfig`, `pkg/server/server.go:3614-3615`;
+  `parseClientAuthMode`, `pkg/server/unified_tls.go:144-147`).
 - The client CAs the listener trusts are `tls.ca_file`, `tls.client_cas`
   and the init ceremony root bundle (`configuredClientCAs`,
-  `pkg/server/tls_pool.go:85`).
+  `pkg/server/tls_pool.go:86`).
 - The tenant of an mTLS peer is resolved by go-qrdb,
   `qrdbsdk.TenantFromClientCert` (SPIFFE tenant SAN, then subject OU[0]),
-  called by `certIdentity` (`pkg/auth/mtls.go:287-288`); a peer bound to a
+  called by `certIdentity` (`pkg/auth/mtls.go:288-289`); a peer bound to a
   go-qrdb user is identified by its SPKI thumbprint (`userIdentity`,
-  `pkg/auth/mtls.go:237`). Every call is then decided by `auth.Authorizer`
-  (`pkg/auth/authorize.go:38`), as on every other transport.
+  `pkg/auth/mtls.go:238`). Every call is then decided by `auth.Authorizer`
+  (`pkg/auth/authorize.go:39`), as on every other transport.
 - The headless build: the `noui` tag drops the embedded web console
   (`TestUI_NoUIBuildServesNoConsole`,
-  `pkg/api/rest/server_ui_embed_noui_test.go:27`).
+  `pkg/api/rest/server_ui_embed_noui_test.go:28`).
 
 ## What go-xkms does not do
 
