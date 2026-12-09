@@ -182,7 +182,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 // rest xkms owns -- oidc_credentials, peer_attestation and ssh:service --
 // stay undeclared, like qrdb's own password, SSH and credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
-	return []qrdbsdk.Permission{
+	return append([]qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceBootstrap + ":" + auth.ActionRead),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionCreate),
@@ -201,11 +201,7 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
-		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionPair),
-		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionRevoke),
-		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionShare),
-		qrdbsdk.Permission(auth.ResourceDevice + ":" + auth.ActionSync),
-	}
+	}, devicePermissions()...)
 }
 
 // belowGatePermissions returns the permissions xkms checks below the
