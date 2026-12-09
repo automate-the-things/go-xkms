@@ -55,6 +55,11 @@ type EmbeddedServiceConfig struct {
 	// KeyPolicies is the key-policy store the service enforces policies,
 	// rotation policies and safety limits from. Nil leaves them unconfigured.
 	KeyPolicies *KeyPolicyStore
+
+	// AuditLogger is the sink every audited service decision goes to (the
+	// authorization decisions the service makes itself, such as users:invite
+	// on CreateUser). Nil leaves auditing off. The service never closes it.
+	AuditLogger QRDBNodeAuditLogger
 }
 
 // embeddedPublished runs the moment NewEmbeddedService has published the
@@ -135,6 +140,9 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
+	}
+	if cfg.AuditLogger != nil {
+		svc.SetAuditLogger(cfg.AuditLogger)
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
