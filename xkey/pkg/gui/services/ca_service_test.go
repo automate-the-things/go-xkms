@@ -465,6 +465,23 @@ func TestNewCAService(t *testing.T) {
 	assert.Equal(t, mock, svc.client)
 }
 
+// SPEC row ca (#2627): SetClient binds the service to the connected server
+// and nil unbinds it, so the GUI CA follows the remote connection.
+func TestCAService_SetClientBindsAndUnbindsTheServer(t *testing.T) {
+	svc := NewCAService(nil)
+	_, err := svc.GenerateCRL()
+	require.ErrorIs(t, err, ErrCAServiceNilClient)
+
+	svc.SetClient(&mockCAClient{generateCRLResp: &transport.GenerateCRLResponse{CRLPEM: []byte("crl")}})
+	crl, err := svc.GenerateCRL()
+	require.NoError(t, err)
+	assert.Equal(t, "crl", crl)
+
+	svc.SetClient(nil)
+	_, err = svc.GenerateCRL()
+	assert.ErrorIs(t, err, ErrCAServiceNilClient)
+}
+
 func TestNewCAService_NilClient(t *testing.T) {
 	svc := NewCAService(nil)
 	require.NotNil(t, svc)
