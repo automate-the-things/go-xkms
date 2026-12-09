@@ -87,6 +87,18 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
+// requireUser answers 401 when the request carries no authenticated user. The
+// tenant user and role routes check nothing more: the tenant they name is
+// go-qrdb's decision on the IAM call itself (bindTenantIAM), answered 403 by
+// writeIdentityError when go-qrdb refuses it.
+func (h *TenantHandlers) requireUser(w http.ResponseWriter, r *http.Request) bool {
+	if GetUserFromContext(r.Context()) == nil {
+		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+		return false
+	}
+	return true
+}
+
 // writeTenantNotFound writes the single response for a tenant the caller
 // cannot reach, whether it does not exist or belongs to someone else.
 func writeTenantNotFound(w http.ResponseWriter) {
@@ -609,7 +621,7 @@ func (h *TenantHandlers) CreateTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "create tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -639,7 +651,7 @@ func (h *TenantHandlers) GetTenantRole(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "get tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -662,7 +674,7 @@ func (h *TenantHandlers) UpdateTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "update tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -692,7 +704,7 @@ func (h *TenantHandlers) DeleteTenantRole(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and role ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "delete tenant role", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -713,7 +725,7 @@ func (h *TenantHandlers) ListTenantRoles(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "list tenant roles", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -745,7 +757,7 @@ func (h *TenantHandlers) CreateTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "create tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -775,7 +787,7 @@ func (h *TenantHandlers) GetTenantUser(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "get tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 	if _, err := strconv.ParseUint(userID, 10, 64); err != nil {
@@ -802,7 +814,7 @@ func (h *TenantHandlers) UpdateTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "update tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
@@ -837,7 +849,7 @@ func (h *TenantHandlers) DeleteTenantUser(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID and user ID are required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "delete tenant user", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 	if _, err := strconv.ParseUint(userID, 10, 64); err != nil {
@@ -862,7 +874,7 @@ func (h *TenantHandlers) ListTenantUsers(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusBadRequest, "urn:trusted-ca:error:bad-request", "Tenant ID is required")
 		return
 	}
-	if !h.checkTenantAccess(w, r, "list tenant users", tenantID) {
+	if !h.requireUser(w, r) {
 		return
 	}
 
