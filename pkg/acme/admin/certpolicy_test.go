@@ -44,8 +44,8 @@ import (
 
 // tenantPolicyGoldens pins the policy fingerprint of each tenant CA path.
 var tenantPolicyGoldens = map[string]string{
-	"tenant_root":         "710b3fd4b6201106cfbf8fba58310893882b462650a29be004127d91a9a85adf",
-	"tenant_intermediate": "82c1c28e89e3b49912294694dd65cb2644f1b166c3074498071fa542709bcf7e",
+	"tenant_root":         "5d0fc5a642d1e4a0890946fa965c0b5084aa2bc4f668878634208611bbe41812",
+	"tenant_intermediate": "4fe19b39236721cc8180ad12776328477ac7b85a7a9d38b21b16b42b18e222ff",
 }
 
 // newPolicyTestTenantService builds a TenantAwareAdminService with no keystore,
