@@ -14,8 +14,14 @@
 package xkms
 
 import (
+	"errors"
+
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// ErrEmbeddedCAUnsupported is returned when EmbeddedServiceConfig.CA cannot serve the service's CA operations.
+var ErrEmbeddedCAUnsupported = errors.New("xkms: embedded CA does not implement the service CA provider")
 
 // EmbeddedServiceConfig configures an in-process XKMS service for embedded-mode
 // clients (no network). It replaces the pkg/* bootstrap that xkmsctl and xkey
@@ -50,6 +56,10 @@ type EmbeddedServiceConfig struct {
 	// authorization decisions the service makes itself, such as users:invite
 	// on CreateUser). Nil leaves auditing off. The service never closes it.
 	AuditLogger QRDBNodeAuditLogger
+
+	// CA is the certificate authority the service issues, revokes and
+	// publishes CRLs with. Nil leaves the service without a CA.
+	CA TrustedCA
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -121,6 +131,14 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	}
 	if cfg.AuditLogger != nil {
 		svc.SetAuditLogger(cfg.AuditLogger)
+	}
+	if cfg.CA != nil {
+		caProvider, ok := cfg.CA.(provider.CA)
+		if !ok {
+			pkgxkms.Reset()
+			return nil, ErrEmbeddedCAUnsupported
+		}
+		svc.SetCA(caProvider)
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
