@@ -42,6 +42,7 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 	}
 	for _, want := range []*regexp.Regexp{
 		regexp.MustCompile(`\A# ci-template: v1\.84\.0 — canonical CI for all first-party Go repos\.\n# v1\.84\.0 \(`),
+		regexp.MustCompile(`(?m)^# v1\.83\.1 \(`),
 		regexp.MustCompile(`(?m)^# v1\.83\.0 \(`),
 		regexp.MustCompile(`(?m)^# v1\.82\.0 \(`),
 		regexp.MustCompile(`(?m)^# v1\.81\.1 \(`),
