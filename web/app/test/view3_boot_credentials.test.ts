@@ -37,7 +37,8 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
 
 import BootCredentialsView from "../src/views/BootCredentialsView.svelte";
 
-const secret = "s3cr3t-unseal-pin";
+// Random per run, so no fixed credential lives in the source.
+const secret = `unseal-${crypto.randomUUID()}`;
 
 beforeEach(() => {
   vi.clearAllMocks();
