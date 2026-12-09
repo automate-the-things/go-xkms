@@ -99,11 +99,14 @@ describe("AddPasskeyView", () => {
   });
 
   it("never renders or toasts the returned token or refresh token", async () => {
+    // Random per run, so no fixed token lives in the source.
+    const token = `tok-${crypto.randomUUID()}`;
+    const refreshToken = `refresh-${crypto.randomUUID()}`;
     webAuthnAddCredentialBegin.mockResolvedValue({ options: rawOptions, sessionId: "sess-42" });
     create.mockResolvedValue(credential);
     webAuthnRegisterFinish.mockResolvedValue({
-      token: "tok-SECRET-123",
-      refresh_token: "refresh-SECRET-456",
+      token,
+      refresh_token: refreshToken,
       user_id: "u1",
     });
 
@@ -112,11 +115,11 @@ describe("AddPasskeyView", () => {
 
     await waitFor(() => expect(toasts.length).toBeGreaterThan(0));
     const text = document.body.textContent ?? "";
-    expect(text).not.toContain("tok-SECRET-123");
-    expect(text).not.toContain("refresh-SECRET-456");
+    expect(text).not.toContain(token);
+    expect(text).not.toContain(refreshToken);
     for (const t of toasts) {
-      expect(t.message).not.toContain("tok-SECRET-123");
-      expect(t.message).not.toContain("refresh-SECRET-456");
+      expect(t.message).not.toContain(token);
+      expect(t.message).not.toContain(refreshToken);
     }
   });
 

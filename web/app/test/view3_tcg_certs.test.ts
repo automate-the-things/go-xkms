@@ -48,9 +48,14 @@ vi.mock("../src/lib/pem.ts", async (importOriginal) => {
 import { encodePEM } from "../src/lib/pem.ts";
 import TcgCertsView from "../src/views/TcgCertsView.svelte";
 
-const keyPEM = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----";
+// Key bytes are random per run: the view only carries them, it does not parse them.
+const randomB64 = (n: number): string =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n))));
 // The CA takes the key as DER (Base64 over JSON): the PEM body, not the PEM text.
-const keyDER = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
+const keyDER = randomB64(27);
+const keyPEM = `-----BEGIN PUBLIC KEY-----\n${keyDER}\n-----END PUBLIC KEY-----`;
+// A bare Base64 key with padding, passed through unchanged.
+const rawKey = randomB64(13);
 const certPEM = "-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----";
 
 function certResponse(serial: string): IssueEKCertificateResponse {
@@ -107,14 +112,14 @@ describe("TcgCertsView", () => {
 
     await fill("Common name", "device-ek");
     await fill("Tenant ID", "t1");
-    await fill("EK public key", "MFkwEwYHKoZIzj0CAQ==");
+    await fill("EK public key", rawKey);
     await fireEvent.click(screen.getByRole("button", { name: "Issue" }));
 
     await waitFor(() => expect(issueEK).toHaveBeenCalledTimes(1));
     expect(issueEK).toHaveBeenCalledWith({
       common_name: "device-ek",
       organization: undefined,
-      ek_public_key: "MFkwEwYHKoZIzj0CAQ==",
+      ek_public_key: rawKey,
       tenant_id: "t1",
     });
   });
