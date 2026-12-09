@@ -161,7 +161,7 @@ describe("PlatformView secrets", () => {
     const dialog = screen.getByRole("dialog", { hidden: true });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Store secret", hidden: true }));
     await waitFor(() => expect(putSecret).toHaveBeenCalledOnce());
-    const [, body] = putSecret.mock.calls[0];
+    const body = putSecret.mock.calls[0]![1] as { secret: string };
     expect(atob(body.secret)).toContain("first line\nsecond line");
     expect(atob(body.secret)).toContain("third line\n");
   });

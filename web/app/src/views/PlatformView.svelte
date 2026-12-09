@@ -20,6 +20,8 @@
   let pName = $state("");
   let pValue = $state("");
   let pErr = $state<string | null>(null);
+  // A textarea keeps multiline values such as PEM keys; it is masked until shown.
+  let pMasked = $state(true);
 
   function toB64(s: string): string {
     return btoa(unescape(encodeURIComponent(s)));
@@ -90,7 +92,8 @@
 
   // Values stay hidden until revealed one secret at a time; they live only in
   // component state, never in the URL, title or console.
-  let revealed = $state<Record<string, string>>({});
+  // A Map keeps names such as "constructor" apart from object prototype keys.
+  let revealed = $state(new Map<string, string>());
   let revealErr = $state<string | null>(null);
 
   function fromB64(s: string): string {
@@ -99,14 +102,15 @@
 
   async function toggleReveal(name: string): Promise<void> {
     revealErr = null;
-    if (name in revealed) {
-      const { [name]: _, ...rest } = revealed;
-      revealed = rest;
+    if (revealed.has(name)) {
+      const next = new Map(revealed);
+      next.delete(name);
+      revealed = next;
       return;
     }
     try {
       const resp = await getSDKClient().platform.getSecret(name);
-      revealed = { ...revealed, [name]: fromB64(resp.secret) };
+      revealed = new Map(revealed).set(name, fromB64(resp.secret));
     } catch (e) {
       revealErr = `Could not show the secret: ${e instanceof Error ? e.message : String(e)}`;
     }
@@ -121,7 +125,7 @@
 
 <PageHeader title="Platform secrets" subtitle="Sealed platform credential store">
   {#snippet actions()}
-    <GatedButton class="btn btn-primary btn-sm" allowed={canStore} reason="Your role cannot store secrets." onclick={() => (showPut = true)}>Store secret</GatedButton>
+    <GatedButton class="btn btn-primary btn-sm" allowed={canStore} reason="Your role cannot store secrets." onclick={() => { pMasked = true; showPut = true; }}>Store secret</GatedButton>
   {/snippet}
 </PageHeader>
 
@@ -156,12 +160,12 @@
               <td class="font-mono">{name}</td>
               <td>
                 <div class="flex items-center gap-2">
-                  {#if name in revealed}
-                    <code class="font-mono text-sm break-all select-all">{revealed[name]}</code>
+                  {#if revealed.has(name)}
+                    <code class="font-mono text-sm break-all whitespace-pre-wrap select-all">{revealed.get(name)}</code>
                   {:else}
                     <span class="font-mono text-base-content/70" aria-hidden="true">••••••••</span>
                   {/if}
-                  <GatedButton class="btn btn-ghost btn-xs" label={`${name in revealed ? "Hide" : "Show"} secret ${name}`} allowed={canReveal} reason="Your role cannot read secret values." onclick={() => void toggleReveal(name)}>{name in revealed ? "Hide" : "Show"}</GatedButton>
+                  <GatedButton class="btn btn-ghost btn-xs" label={`${revealed.has(name) ? "Hide" : "Show"} secret ${name}`} allowed={canReveal} reason="Your role cannot read secret values." onclick={() => void toggleReveal(name)}>{revealed.has(name) ? "Hide" : "Show"}</GatedButton>
                 </div>
               </td>
               <td class="text-right">
@@ -182,7 +186,8 @@
       {#if pErr}<Alert kind="error" class="mb-3"><span>{pErr}</span></Alert>{/if}
       <div class="space-y-3">
         <input class="input input-bordered w-full" aria-label="Name" placeholder="Name" bind:value={pName} />
-        <input type="password" class="input input-bordered w-full" aria-label="Secret value" placeholder="Secret value" autocomplete="off" bind:value={pValue} />
+        <textarea class={`textarea textarea-bordered w-full font-mono${pMasked ? " [-webkit-text-security:disc]" : ""}`} rows="4" aria-label="Secret value" placeholder="Secret value" autocomplete="off" spellcheck="false" data-masked={pMasked ? "true" : "false"} bind:value={pValue}></textarea>
+        <button type="button" class="btn btn-ghost btn-xs" onclick={() => (pMasked = !pMasked)}>{pMasked ? "Show value" : "Hide value"}</button>
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showPut = false)} disabled={busy}>Cancel</button>
