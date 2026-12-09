@@ -51,8 +51,8 @@ behavior today.
 
 ## Repository signing keys
 
-The repository signing-key verbs (#1697) are the one appraisal capability
-served on every transport. Each acts on the caller's tenant. Without an
+The repository signing-key verbs (#1697) are served on every transport.
+Each acts on the caller's tenant. Without an
 Appraiser wired, each returns `ErrNotConfigured`.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
@@ -62,11 +62,20 @@ Appraiser wired, each returns `ErrNotConfigured`.
 | Read a binding | `GET /api/v1/attestation/signing-keys/binding?repository=` | `GetSigningKeyBinding` | same as REST | `attestation.signing_key.get` | `GetSigningKeyBinding` | `attestation_signing_keys:get` |
 | Remove a binding | `DELETE /api/v1/attestation/signing-keys/binding?repository=` (204) | `DeleteSigningKeyBinding` | same as REST | `attestation.signing_key.delete` | `DeleteSigningKeyBinding` | `attestation_signing_keys:bind` |
 | Resolve a repository's key | `GET /api/v1/attestation/signing-keys/resolve?repository=` | `ResolveSigningKey` | same as REST | `attestation.signing_key.resolve` | `ResolveSigningKey` | `attestation_signing_keys:get` |
+| Sign a CoRIM with a repository's key | `POST /api/v1/attestation/signing-keys/sign-corim` | `SignCoRIM` | same as REST | `attestation.signing_key.sign_corim` | `SignCoRIM` | `attestation_signing_keys:sign` |
+
+`SignCoRIM` resolves the repository's key like `ResolveSigningKey` and wraps
+the unsigned CoRIM in a COSE_Sign1 with that key, draft-ietf-rats-corim-11
+§4.2 (`XKMSService.SignCoRIM`, `pkg/xkms/servicer_signing_keys.go:219`;
+`refvalue.Sign`, `pkg/attestation/refvalue/sign.go:69`). A malformed CoRIM or
+signer metadata is a 400 / `InvalidArgument`; a missing key is a 503 /
+`FailedPrecondition`. `sdk/go/evidence` re-exports the signer as `SignCoRIM`
+(`sdk/go/evidence/refvalue.go:58`); `sdk/ts` posts it as `signingKeys.signCoRIM`.
 
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1002`–`:1023`. MCP routes them in
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1052`–`:1073`. MCP routes them in
 `pkg/api/mcp/server.go:535`–`:539`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
