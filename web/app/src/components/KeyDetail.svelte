@@ -132,6 +132,31 @@
     }
   }
 
+  // The certificate saved for this key, found on the key's backend; certificates share the key's id.
+  let certId = $state<string | null>(null);
+
+  async function findCert(k: KeyInfo): Promise<void> {
+    certId = null;
+    if (!can("certs", "list")) return;
+    try {
+      const client = getSDKClient();
+      for (let page = 1; ; page++) {
+        const resp = await client.certs.list(k.backend, { page });
+        if (resp.certificates.some((c) => c.key_id === k.key_id)) {
+          if (k.key_id === keyInfo.key_id && k.backend === keyInfo.backend) certId = k.key_id;
+          return;
+        }
+        if (resp.pagination?.has_more !== true) return;
+      }
+    } catch {
+      // No certificate link when the list cannot be read.
+    }
+  }
+
+  $effect(() => {
+    void findCert(keyInfo);
+  });
+
   let opBusy = $state(false);
 
   async function rotate(): Promise<void> {
@@ -214,6 +239,16 @@
       </div>
 
       {#if tab === "overview"}
+        {#if certId}
+          <div class="mb-4">
+            <div class="text-xs uppercase text-base-content/60 mb-1">Certificate</div>
+            <a
+              href={`#/certs/${encodeURIComponent(certId)}`}
+              aria-label={`Open certificate ${certId}`}
+              class="font-id break-all underline">{certId}</a
+            >
+          </div>
+        {/if}
         {#if keyInfo.public_key_pem}
           <div class="mb-4">
             <div class="text-xs uppercase text-base-content/60 mb-1">Public key</div>
