@@ -299,7 +299,7 @@
               <td>{e.name}</td>
               <td>{e.username ?? "—"}</td>
               <td>{e.url ?? "—"}</td>
-              <td class="text-right"><button class="btn btn-ghost btn-xs text-error" onclick={() => del(e.id)}>Delete</button></td>
+              <td class="text-right"><button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(e.id)}>Delete</button></td>
             </tr>
           {/each}
           {#if entries.length === 0}
