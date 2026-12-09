@@ -81,8 +81,8 @@ const ROUTES: [string, string][] = [
   ["/frost", "FROST"],
   ["/tenants", "Tenants"],
   ["/passwords", "Passwords"],
-  ["/oidc/credentials", "OIDC Credentials"],
-  ["/platform", "Platform Secrets"],
+  ["/oidc/credentials", "OIDC credentials"],
+  ["/platform", "Platform secrets"],
   ["/settings", "Settings"],
 ];
 
