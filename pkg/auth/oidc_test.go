@@ -643,108 +643,80 @@ func TestOIDCAuthenticator_JWKSCache(t *testing.T) {
 	}
 }
 
-func TestOIDCAuthenticator_RoleExtraction(t *testing.T) {
-	mock := newMockOIDCProvider(t)
-	defer mock.close()
-
-	tests := []struct {
-		name      string
-		claims    jwt.MapClaims
-		wantRoles []string
-	}{
-		{
-			name: "roles claim as array",
-			claims: jwt.MapClaims{
-				"sub":   "user1",
-				"aud":   "test-client",
-				"roles": []interface{}{"admin", "user"},
-			},
-			wantRoles: []string{"admin", "user"},
+// TestOIDCAuthenticator_IgnoresIdPRoleClaims proves an OIDC identity never
+// carries role names taken from IdP claims (issue #2605): the roles a token
+// carries are the role IDs of the bound go-qrdb user, and go-qrdb has no
+// claim-subject binding yet, so roles, groups, realm_access and
+// resource_access claims must all be ignored on both the ID-token and the
+// userinfo path.
+func TestOIDCAuthenticator_IgnoresIdPRoleClaims(t *testing.T) {
+	roleClaims := map[string]interface{}{
+		"roles":  []interface{}{"admin", "user"},
+		"groups": []interface{}{"developers", "admins"},
+		"realm_access": map[string]interface{}{
+			"roles": []interface{}{"realm_admin"},
 		},
-		{
-			name: "groups claim as array",
-			claims: jwt.MapClaims{
-				"sub":    "user1",
-				"aud":    "test-client",
-				"groups": []interface{}{"developers", "admins"},
+		"resource_access": map[string]interface{}{
+			"my-client": map[string]interface{}{
+				"roles": []interface{}{"client_role"},
 			},
-			wantRoles: []string{"developers", "admins"},
-		},
-		{
-			name: "keycloak realm_access roles",
-			claims: jwt.MapClaims{
-				"sub": "user1",
-				"aud": "test-client",
-				"realm_access": map[string]interface{}{
-					"roles": []interface{}{"realm_admin"},
-				},
-			},
-			wantRoles: []string{"realm_admin"},
-		},
-		{
-			name: "keycloak resource_access roles",
-			claims: jwt.MapClaims{
-				"sub": "user1",
-				"aud": "test-client",
-				"resource_access": map[string]interface{}{
-					"my-client": map[string]interface{}{
-						"roles": []interface{}{"client_role"},
-					},
-				},
-			},
-			wantRoles: []string{"client_role"},
-		},
-		{
-			name: "combined roles from multiple sources",
-			claims: jwt.MapClaims{
-				"sub":    "user1",
-				"aud":    "test-client",
-				"roles":  []interface{}{"standard_role"},
-				"groups": []interface{}{"group1"},
-			},
-			wantRoles: []string{"standard_role", "group1"},
 		},
 	}
 
+	tests := []struct {
+		name  string
+		claim string
+	}{
+		{name: "roles claim", claim: "roles"},
+		{name: "groups claim", claim: "groups"},
+		{name: "keycloak realm_access roles", claim: "realm_access"},
+		{name: "keycloak resource_access roles", claim: "resource_access"},
+	}
+
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			auth, err := NewOIDCAuthenticator(ctx, &OIDCConfig{
+		t.Run("id token/"+tt.name, func(t *testing.T) {
+			mock := newMockOIDCProvider(t)
+			defer mock.close()
+
+			auth, err := NewOIDCAuthenticator(context.Background(), &OIDCConfig{
 				Issuer:   mock.issuer,
 				ClientID: "test-client",
 			})
-			if err != nil {
-				t.Fatalf("failed to create authenticator: %v", err)
-			}
+			require.NoError(t, err)
 
-			token := mock.createIDToken(t, tt.claims)
+			token := mock.createIDToken(t, jwt.MapClaims{
+				"sub":    "user1",
+				"aud":    "test-client",
+				tt.claim: roleClaims[tt.claim],
+			})
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 
 			identity, err := auth.AuthenticateHTTP(req)
-			if err != nil {
-				t.Fatalf("AuthenticateHTTP() error = %v", err)
-			}
+			require.NoError(t, err)
+			require.Equal(t, "user1", identity.Subject)
+			require.Empty(t, identity.Roles, "IdP %s claim must not become Identity.Roles", tt.claim)
+		})
 
-			// Check roles map onto Identity.Roles
-			roles := identity.Roles
+		t.Run("userinfo/"+tt.name, func(t *testing.T) {
+			mock := newMockOIDCProvider(t)
+			defer mock.close()
+			mock.userInfoData[tt.claim] = roleClaims[tt.claim]
+			mock.registerValidAccessToken("opaque-role-claims-token")
 
-			if len(roles) != len(tt.wantRoles) {
-				t.Errorf("roles count = %d, want %d", len(roles), len(tt.wantRoles))
-			}
+			auth, err := NewOIDCAuthenticator(context.Background(), &OIDCConfig{
+				Issuer:   mock.issuer,
+				ClientID: "test-client",
+			})
+			require.NoError(t, err)
 
-			for _, wantRole := range tt.wantRoles {
-				found := false
-				for _, role := range roles {
-					if role == wantRole {
-						found = true
-						break
-					}
-				}
-				if !found {
-					t.Errorf("role %s not found in %v", wantRole, roles)
-				}
-			}
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer opaque-role-claims-token")
+
+			identity, err := auth.AuthenticateHTTP(req)
+			require.NoError(t, err)
+			require.Equal(t, "user123", identity.Subject)
+			require.Empty(t, identity.Roles, "IdP %s claim must not become Identity.Roles", tt.claim)
 		})
 	}
 }
