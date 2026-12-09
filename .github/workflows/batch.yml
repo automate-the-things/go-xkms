@@ -2,7 +2,7 @@
 # race-full, soak, bench. Dispatch only; never in a merge gate.
 #
 # Owner order 2026-10-12 10:43 EDT (relayed by the Company Agent 17:24Z):
-# "the fleet is still not working hard. omega is 21%, both dell servers are
+# "the fleet is still not working hard. [one host] is 21%, [two servers] are
 # under 50%. we need to give them more work!" Lanes are bound by Claude
 # accounts; this workflow is work that needs none and still finds defects in
 # the release-candidate products.
@@ -37,8 +37,7 @@
 #     (libicu-dev, libusb-1.0-0-dev), as ci.yml's jobs do;
 #   - race-full takes its package list from `make unit-test-pkgs`, test-go's
 #     scope with its exclusions (pkg/tpm2's -lcrypto simulator suite, test
-#     doubles, yubikey/smartcardhsm hardware), and builds the trusted-firmware
-#     simulators and installs swtpm the way ci.yml's Unit Tests job does;
+#     doubles, yubikey/smartcardhsm hardware), and installs swtpm the way ci.yml's Unit Tests job does;
 #   - bench passes BENCH_TAGS: the DAO-backed benchmarks need a codec tag.
 # Modules: no token setup. The jeremyhahn/* modules are public and resolve
 # from proxy.golang.org with no GOPRIVATE (handbook dependency-resolution.md).
@@ -78,7 +77,7 @@ env:
     ./pkg/acme/challenges/http-01 ./pkg/acme/common ./pkg/acme/server/handlers
     ./pkg/acme/server/metrics ./pkg/acme/storage ./pkg/api/grpc ./pkg/api/rest
     ./pkg/attestation ./pkg/attestation/android ./pkg/attestation/dice
-    ./pkg/backend ./pkg/backend/avr ./pkg/correlation ./pkg/crypto/aead
+    ./pkg/backend ./pkg/correlation ./pkg/crypto/aead
     ./pkg/crypto/chacha20poly1305 ./pkg/crypto/ecies ./pkg/crypto/ecpoint
     ./pkg/crypto/kdf ./pkg/crypto/rand ./pkg/crypto/wrapping
     ./pkg/encoding/jwe ./pkg/encoding/jwk ./pkg/keyprovider/pkcs8
@@ -229,21 +228,10 @@ jobs:
             echo "batch: sysctl not permitted; UDP buffers left at the defaults"
 
       # swtpm: pkg/tpm2/vtpm supervises a real swtpm process per tenant.
-      # build-essential: `make agsim` below compiles the trusted-firmware
-      # firmware for the host.
       - name: Install cgo and test dependencies
         run: sudo .github/scripts/apt-deps.sh libicu-dev libusb-1.0-0-dev swtpm build-essential
 
-      # pkg/acme/client's device-attest-01 DICE tests enroll the real
-      # trusted-firmware firmware; a missing simulator binary fails them.
-      - name: Build the trusted-firmware simulators
-        run: make agsim
-
-      # The tests run outside make, so point them at the simulators
-      # `make agsim` built, as the Makefile's TFWSIM_DIR export does.
       - name: go test -race -count=3
-        env:
-          TFWSIM_DIR: ${{ github.workspace }}/build/agsim
         run: |
           set -o pipefail
           rc=0

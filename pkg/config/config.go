@@ -307,6 +307,12 @@ func (c *Config) CredentialsBarrierStrategySupported() bool {
 // xkmsd --host flag, in that ascending precedence.
 const DefaultServerHost = ""
 
+// DefaultMCPPort is the port the MCP server listens on when server.mcp_port is
+// not set. It matches the SDK's DefaultMCPAddress (localhost:9444), so a stock
+// node serves MCP where a client with no MCP address dials. It differs from the
+// trust-bootstrap Noise default (8445).
+const DefaultMCPPort = 9444
+
 // ServerConfig contains server-level settings
 type ServerConfig struct {
 	// Host is the bind host shared by every network listener xkmsd opens
@@ -438,6 +444,29 @@ type AuthConfig struct {
 	// Session tunes the token pairs minted by the login flows (WebAuthn
 	// passkey login, PIV/mTLS cert login).
 	Session *SessionConfig `yaml:"session,omitempty"`
+}
+
+// usesMTLS reports whether the auth chain accepts mTLS client-certificate
+// identities: type mtls, or a composite chain that lists mtls or leaves its
+// methods at the default; the mtls flag alone selects no authenticator.
+func (a AuthConfig) usesMTLS() bool {
+	if !a.Enabled {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(a.Type)) {
+	case "mtls":
+		return true
+	case "composite":
+		if a.Composite == nil || len(a.Composite.Methods) == 0 {
+			return true
+		}
+		for _, m := range a.Composite.Methods {
+			if strings.EqualFold(strings.TrimSpace(m), "mtls") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // PIVLoginConfig configures the TLS-client-certificate login exchange.
@@ -590,7 +619,8 @@ type CORSConfig struct {
 	Enabled bool `yaml:"enabled"`
 
 	// AllowedOrigins lists the exact origins (scheme://host[:port]) allowed
-	// to make cross-origin requests.
+	// to make cross-origin requests. The wildcard "*" and malformed entries
+	// are refused at start by rest.CORSOptions.Validate.
 	AllowedOrigins []string `yaml:"allowed_origins"`
 
 	// AllowCredentials sets Access-Control-Allow-Credentials for allowed
@@ -1300,6 +1330,12 @@ type PhoneConfig struct {
 	// PhoneStaticKey is the hex-encoded Noise static public key of the paired phone
 	PhoneStaticKey string `yaml:"phone_static_key"`
 
+	// Tenant and DeviceID name the phone's record in the device registry
+	// (pkg/devicereg). In backend mode go-xkms accepts the phone only while
+	// that record is active and its identity key is PhoneStaticKey.
+	Tenant   string `yaml:"tenant"`
+	DeviceID string `yaml:"device_id"`
+
 	// RequestTimeout is the per-operation timeout for JSON-RPC requests to the phone.
 	// If zero, the phone backend applies its default (30s).
 	RequestTimeout time.Duration `yaml:"request_timeout"`
@@ -1628,6 +1664,18 @@ func (c *Config) Validate() error {
 		return &errs.Message{Msg: fmt.Sprintf("invalid log format: %s (must be json, text, or console)", c.Logging.Format)}
 	}
 
+	// xkmsd init provisions an mTLS administrator (issue #2254). When TLS is
+	// on and the auth chain accepts mTLS identities, the handshake must ask
+	// for the client certificate, or that administrator is never seen.
+	if c.TLS.Enabled && c.Auth.usesMTLS() {
+		// The listener matches these values exactly; anything else serves NoClientCert.
+		switch c.TLS.ClientAuth {
+		case "request", "require", "verify", "require_and_verify":
+		default:
+			return &errs.Message{Msg: "tls.client_auth must request client certificates when auth accepts mTLS administrators (use \"verify\", \"request\", or \"require_and_verify\")"}
+		}
+	}
+
 	// PIV/mTLS cert login exchanges a TLS-verified client certificate for a
 	// bearer token, so the TLS layer must actually request client certs —
 	// otherwise the endpoint can never succeed and the operator config is a
@@ -1683,6 +1731,13 @@ func (c *Config) Validate() error {
 		if c.TLS.KeyFile == "" {
 			return &errs.Message{Msg: "TLS key_file is required when TLS is enabled without CA"}
 		}
+	}
+	// With a CA and neither cert_file nor key_file, the listeners' TLS
+	// certificate (the Unix socket's included) is issued by the CA, and the
+	// CA needs a Common Name for it; without one the CA is asked for an empty
+	// CN and the node never gets a CA-issued certificate (#2253).
+	if c.TLS.Enabled && c.CA != nil && strings.TrimSpace(c.TLS.ServerCN) == "" && c.TLS.CertFile == "" && c.TLS.KeyFile == "" {
+		return &errs.Message{Msg: "tls.server_cn is required when tls.enabled is true without cert_file/key_file: the CA-issued server certificate needs a Common Name (set it to the external host name)"}
 	}
 
 	// Validate RNG mode

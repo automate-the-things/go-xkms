@@ -29,7 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpcauth"
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/spki"
+	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -134,7 +134,7 @@ func (t *Transport) transportCredentialsOption() (grpc.DialOption, error) {
 	}
 
 	if t.config.SPKIPin != "" {
-		tlsConfig = spki.PinTLSConfig(tlsConfig, t.config.SPKIPin)
+		tlsConfig = bootstrap.PinTLSConfig(tlsConfig, t.config.SPKIPin)
 	}
 
 	return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), nil
@@ -725,6 +725,31 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 		KeyType:                    resp.KeyType,
 		KeyVersion:                 resp.KeyVersion,
 		CertificateReissueRequired: resp.CertificateReissueRequired,
+	}, nil
+}
+
+// ExportOTAImagePublicKey returns the public half of a board's current OTA
+// image-signing key.
+func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if t.client == nil {
+		return nil, ErrNotConnected
+	}
+
+	resp, err := t.client.ExportOTAImagePublicKey(ctx, &pb.OTAImageKeyRequest{
+		BoardId:   req.BoardID,
+		Backend:   req.Backend,
+		Algorithm: req.Algorithm,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &transport.OTAImagePublicKeyResponse{
+		KeyID:   resp.KeyId,
+		BoardID: resp.BoardId,
+		Version: resp.Version,
+		Raw:     resp.Raw,
+		COSEKey: resp.CoseKey,
 	}, nil
 }
 

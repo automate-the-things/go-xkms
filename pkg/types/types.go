@@ -314,12 +314,7 @@ const (
 	StoreQuantum  StoreType = "quantum"
 	StoreFrost    StoreType = "frost"
 	StorePhone    StoreType = "phone"
-	// StoreAVR labels a key that lives in the secure element of an AVR
-	// device reached over the trusted-firmware wire protocol. The private
-	// half never leaves the element; what xkms holds is the public point
-	// and the device's attestation evidence.
-	StoreAVR     StoreType = "avr"
-	StoreUnknown StoreType = "unknown"
+	StoreUnknown  StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +332,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreAVR:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
 		return true
 	default:
 		return false
@@ -369,8 +364,6 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
-	case "avr":
-		return StoreAVR
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -401,7 +394,6 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
-	BackendTypeAVR          BackendType = "avr"          // AVR device with a DICE-rooted identity, over the trusted-firmware wire protocol
 )
 
 // =============================================================================
@@ -1951,6 +1943,37 @@ type AttestingKeyProvider interface {
 	// Returns AttestationStatement (from attestation package) or error.
 	// May return ErrNotSupported for software backends or unsupported keys.
 	AttestKey(ctx context.Context, attrs *KeyAttributes, nonce []byte) (interface{}, error)
+}
+
+// SecurityEventEvidence is a device security-event record with the signed
+// evidence that authenticates it (owner ruling 7dbbb72 item 181 (b)).
+type SecurityEventEvidence struct {
+	// ClaimsSet is the record's encoded Claims-Set, in the format of
+	// pkg/attestation/securityevent. On its own it is unauthenticated.
+	ClaimsSet []byte
+
+	// Evidence is the device-signed EAT evidence, produced after the
+	// record's last entry, that carries the Verifier's eat_nonce and the
+	// Detached Submodule Digest of ClaimsSet (RFC 9711 §4.2.18.2,
+	// securityevent.DetachedDigest).
+	Evidence []byte
+}
+
+// SecurityEventProvider is an optional capability for backends that keep a
+// device security-event (tamper-response) record (SPEC row
+// device-security-event-evidence, docs/attestation-evidence/architecture.md).
+// Check for it with a type assertion, as for AttestingKeyProvider.
+type SecurityEventProvider interface {
+	KeyProvider
+
+	// AttestSecurityEvents returns the device's security-event record and
+	// the signed evidence that binds it to nonce, the Verifier's challenge
+	// (its eat_nonce, RFC 9711 §4.1). A Verifier accepts the record only
+	// through securityevent.Verify, which checks the evidence's signature,
+	// its eat_nonce against nonce, and its digest over ClaimsSet together.
+	//
+	// Returns ErrNotSupported when the backend keeps no record.
+	AttestSecurityEvents(ctx context.Context, nonce []byte) (*SecurityEventEvidence, error)
 }
 
 // SymmetricKey represents a symmetric encryption key.

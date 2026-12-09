@@ -24,14 +24,11 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 )
-
-// defaultRaftTrustDomain is the SPIFFE trust domain stamped into auto-provisioned
-// Raft node certificates when RaftEnrollment.TrustDomain is unset.
-const defaultRaftTrustDomain = embeddednode.DefaultTrustDomain
 
 // ErrRaftTLSRead is returned when one of the operator-supplied Raft mTLS PEM
 // files cannot be read at node boot. It carries the offending field name and
@@ -56,8 +53,8 @@ func (e *ErrRaftTLSRead) Unwrap() error { return e.Err }
 // enabled it falls back to a standalone node, so a raft-built binary still runs
 // single-node. The Raft parameters were mapped onto qcfg.Raft by
 // buildXKMSQRDBConfig; the initial membership comes from Cluster.Peers.
-func (s *Server) newQRDBNode(qcfg *qrdbsdk.DaemonConfig, serverOpts []qrdbsdk.ServerOption, nodeOpts []qrdbnode.NodeOption) (*qrdbnode.Node, error) {
-	res, err := embeddednode.NewNode(s.ctx, &embeddednode.NodeOptions{
+func (s *Server) newQRDBNode(qcfg *qrdbsdk.DaemonConfig, serverOpts []qrdbserver.ServerOption, nodeOpts []qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+	res, err := embeddednode.NewNode(s.qrdbNodeContext(), &embeddednode.NodeOptions{
 		QRDB:             qcfg,
 		Cluster:          s.nodeClusterOptions(),
 		Logger:           s.logger,

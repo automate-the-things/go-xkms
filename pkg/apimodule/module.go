@@ -12,12 +12,12 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package apimodule registers go-xkms's hardware crypto + identity plane into
-// go-qrdb's unified multi-protocol server as a qrdbsdk.ServiceModule (the
+// go-qrdb's unified multi-protocol server as a qrdbserver.ServiceModule (the
 // Phase 3 seam of plans/unified-api-server-2026-08-14.md). The stack-wide
 // convention is one module per provider project, named after the project:
 // go-xkms exports this Module ("xkms"); go-quicbaas and go-trusted-platform
 // export their own, and any daemon hosting an embedded qrdb node composes the
-// modules it needs via qrdbsdk.WithModule.
+// modules it needs via qrdbserver.WithModule.
 //
 // Module carries the WHOLESALE KeystoreService gRPC surface — the same
 // pb.KeystoreServiceServer implementation every legacy transport drives — so
@@ -47,6 +47,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -225,6 +226,20 @@ func WithPIVLogin(opts *rest.PIVLoginOptions) Option {
 	}
 }
 
+// WithCORS applies the host's cross-origin policy (xkmsd's cors config
+// section) to the module's REST routes on the unified server. The go-qrdb
+// registrar mounts each route by itself, so the REST router's own CORS
+// middleware never runs there. RegisterHTTP wraps every route handler in the
+// policy and registers a public OPTIONS route for each pattern, so that a
+// preflight from an allowed origin is answered before the auth chain. Nil, or
+// an empty AllowedOrigins list, emits no CORS headers and registers no
+// OPTIONS routes.
+func WithCORS(opts *rest.CORSOptions) Option {
+	return func(m *Module) {
+		m.cors = opts
+	}
+}
+
 // BarrierRegistryResolver returns the host's tenant barrier registry (an
 // embedded qrdb node's BarrierRegistry), or nil when the host has none.
 type BarrierRegistryResolver func() *qrdbsdk.BarrierRegistry
@@ -328,7 +343,7 @@ func WithVTPM(cfg *vtpm.Config) Option {
 // pkg/server, which composes the service and tears it down — the module only
 // exposes it and must not double-manage those resources.
 type Module struct {
-	qrdbsdk.BaseModule
+	qrdbserver.BaseModule
 
 	resolve           ServiceResolver
 	resolveSSH        SSHClientResolver
@@ -365,6 +380,10 @@ type Module struct {
 	vaultRelyingParty string
 	pivLogin          *rest.PIVLoginOptions
 
+	// cors is WithCORS's cross-origin policy for the module's REST routes
+	// (module_http.go). Nil emits no CORS headers.
+	cors *rest.CORSOptions
+
 	// webauthnCredentialStoreDecorator wraps the credential store the
 	// self-built WebAuthn relying party persists through
 	// (WithWebAuthnCredentialStoreDecorator). Nil leaves the qrdb-backed
@@ -395,10 +414,33 @@ type Module struct {
 	attestedCallerPolicy *peergate.GatePolicy
 	peerGate             *peergate.Gate
 	peerGateWired        atomic.Bool
+
+	// tenantTarget is the host's target-aware authorizer
+	// (SetTenantTargetAuthorizer), the self-built service's default
+	// decider (hostStores). Nil when the host's auth is disabled or the
+	// host hands none over.
+	tenantTarget qrdbserver.TenantTargetAuthorizer
+
+	// authDisabled is set when the host hands over a nil tenant-target
+	// authorizer, which the contract defines as authentication disabled.
+	authDisabled bool
+}
+
+// Module receives the host's target-aware authorizer.
+var _ qrdbserver.ModuleTenantTargetAware = (*Module)(nil)
+
+// SetTenantTargetAuthorizer implements qrdbserver.ModuleTenantTargetAware: the
+// unified server hands over its AuthMiddleware once, before any Register*
+// hook runs. The self-built service decides on it (hostStores), so a
+// delegated caller's grants (ScopePermissions, RoleBindings) count below the
+// host's gate as they do at it.
+func (m *Module) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
+	m.tenantTarget = a
+	m.authDisabled = a == nil
 }
 
 // Compile-time interface check.
-var _ qrdbsdk.ServiceModule = (*Module)(nil)
+var _ qrdbserver.ServiceModule = (*Module)(nil)
 
 // NewModule builds go-xkms's ServiceModule around the XKMSService resolver.
 // A nil resolver is a composition error and fails construction.
@@ -409,6 +451,9 @@ func NewModule(resolve ServiceResolver, opts ...Option) (*Module, error) {
 	m := &Module{resolve: resolve}
 	for _, opt := range opts {
 		opt(m)
+	}
+	if err := m.cors.Validate(); err != nil {
+		return nil, err
 	}
 	if err := m.buildAttestedCallerGate(); err != nil {
 		return nil, err

@@ -173,7 +173,7 @@ func TestAllKeyVersionsCmds(t *testing.T) {
 	assert.Contains(t, out, "No version")
 }
 
-// TestKeyRotateAllCmd sends the tenant flag and prints each key's result,
+// TestKeyRotateAllCmd sends an empty request and prints each key's result,
 // succeeding when keys were only skipped and exiting non-zero when a key
 // failed.
 func TestKeyRotateAllCmd(t *testing.T) {
@@ -184,9 +184,9 @@ func TestKeyRotateAllCmd(t *testing.T) {
 			{Backend: "software", KeyID: "tls", State: client.KeyRotationSkipped, Reason: "has a certificate; re-issue after rotating it explicitly"},
 		},
 	}}
-	out, code := runKeyVersionCmd(t, mock, "text", keyRotateAllCmd, nil, map[string]string{"tenant": "acme"})
+	out, code := runKeyVersionCmd(t, mock, "text", keyRotateAllCmd, nil, nil)
 	assert.Equal(t, -1, code, "a skipped key is not a failure")
-	assert.Equal(t, &client.RotateScopeKeysRequest{TenantID: "acme"}, mock.requests["rotate-all"])
+	assert.Equal(t, &client.RotateScopeKeysRequest{}, mock.requests["rotate-all"])
 	assert.Contains(t, out, "1 rotated, 1 skipped, 0 failed")
 	assert.Contains(t, out, "has a certificate")
 
@@ -234,6 +234,23 @@ func TestVerifyAndDecryptCmds_SendKeyVersion(t *testing.T) {
 	_, code = runKeyVersionCmd(t, mock, "text", keyDecryptCmd, []string{"k", ct}, nil)
 	assert.Equal(t, -1, code)
 	assert.Zero(t, mock.requests["decrypt"].(*client.DecryptRequest).KeyVersion)
+}
+
+func TestKeyDecryptCmd_SendsOAEPByDefault(t *testing.T) {
+	mock := &mockKeyVersionClient{}
+	ct := base64.StdEncoding.EncodeToString([]byte("ct"))
+
+	_, code := runKeyVersionCmd(t, mock, "text", keyDecryptCmd, []string{"k", ct}, nil)
+	assert.Equal(t, -1, code)
+	req := mock.requests["decrypt"].(*client.DecryptRequest)
+	assert.Equal(t, "oaep", req.Padding)
+	assert.Equal(t, "sha256", req.Hash)
+
+	_, code = runKeyVersionCmd(t, mock, "text", keyDecryptCmd, []string{"k", ct}, map[string]string{"hash": "sha384"})
+	assert.Equal(t, -1, code)
+	req = mock.requests["decrypt"].(*client.DecryptRequest)
+	assert.Equal(t, "oaep", req.Padding)
+	assert.Equal(t, "sha384", req.Hash)
 }
 
 // TestPrinters_KeyVersion prints the key version in JSON beside a signature

@@ -43,12 +43,19 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // wrapInputError creates an error with context for invalid input.
 func wrapInputError(field, message string) error {
 	return caerrors.MalformedError("admin: invalid input - %s: %s", field, message)
+}
+
+// wrapInputCause is wrapInputError for a refusal that has a cause, kept
+// reachable with errors.Is.
+func wrapInputCause(field string, cause error) error {
+	return caerrors.Wrap(caerrors.Malformed, cause, "admin: invalid input - %s: %s", field, cause.Error())
 }
 
 // tenantCAEntry represents a cached tenant CA.
@@ -102,6 +109,10 @@ type TenantAwareAdminService struct {
 	// ErrTenantServiceUnavailable when it is unset: qrdb is the single
 	// tenant authority, so there is no local-only path left to fall back to.
 	tenantSvc qrdbsdk.ServiceTenantServicer
+
+	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
+	// refuses it as a tenant ID. Empty skips the check.
+	clusterTrustDomain string
 }
 
 // SetTenantService wires the qrdb TenantServicer the tenant lifecycle
@@ -112,6 +123,13 @@ type TenantAwareAdminService struct {
 // NewTenantAwareAdminService in xkmsd's start-up sequence.
 func (s *TenantAwareAdminService) SetTenantService(svc qrdbsdk.ServiceTenantServicer) {
 	s.tenantSvc = svc
+}
+
+// SetClusterTrustDomain sets the cluster's SPIFFE trust domain, which
+// CreateTenant refuses as a tenant ID (pkg/spiffe BuildURI would refuse
+// every SVID of such a tenant). Empty skips the check.
+func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
+	s.clusterTrustDomain = trustDomain
 }
 
 // TenantDAOInitError reports a failure to obtain the tenant-aware storage
@@ -198,6 +216,14 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	}
 	if req.ID == "" {
 		return nil, wrapInputError("id", "tenant ID is required")
+	}
+	// A tenant's ID is its SVIDs' trust domain (pkg/spiffe BuildURI); refuse
+	// one that can never be, before go-qrdb records the tenant.
+	if err := spiffe.ValidateTrustDomain(req.ID); err != nil {
+		return nil, wrapInputCause("id", err)
+	}
+	if s.clusterTrustDomain != "" && req.ID == s.clusterTrustDomain {
+		return nil, wrapInputCause("id", spiffe.ErrTenantIsClusterTrustDomain)
 	}
 	if req.Name == "" {
 		return nil, wrapInputError("name", "tenant name is required")
@@ -496,47 +522,16 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 }
 
 // UpdateTenantStatus updates a tenant's status.
-func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
+func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, _ string) error {
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
 	if err := admitTenant(ctx, "update tenant status", tenantID); err != nil {
 		return err
 	}
-	if status == "" {
-		return wrapInputError("status", "status is required")
-	}
-
-	validStatuses := map[string]bool{
-		entities.TenantStatusActive:    true,
-		entities.TenantStatusSuspended: true,
-		entities.TenantStatusDeleted:   true,
-	}
-	if !validStatuses[status] {
-		return wrapInputError("status", "invalid status: must be active, suspended, or deleted")
-	}
-
-	// Update tenant status: Get -> mutate -> Save
-	if s.tenantDAO != nil {
-		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-		if err != nil {
-			if isNotFoundError(err) {
-				return ErrTenantNotFound
-			}
-			return caerrors.StorageFailureError("admin: failed to get tenant for status update: %s", err)
-		}
-		tenant.Status = status
-		tenant.UpdatedAt = time.Now()
-		if err := s.tenantDAO.Save(ctx, tenant); err != nil {
-			return caerrors.StorageFailureError("admin: failed to update tenant status: %s", err)
-		}
-	}
-
-	s.logger.Info("tenant status updated",
-		slog.String("id", tenantID),
-		slog.String("status", status))
-
-	return nil
+	// SPEC.md:129: the status is a go-qrdb tenant field the pinned go-qrdb
+	// does not carry; refuse it before any storage read.
+	return TenantStatusUnsupported()
 }
 
 // DeleteTenant deletes a tenant and all associated resources, delegating
@@ -585,6 +580,9 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 // tenant for a cross-tenant caller, only its own tenant for a tenant-scoped
 // one. The pagination total counts only what the caller may see.
 func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
+	if req.Status != "" {
+		return nil, nil, TenantStatusUnsupported()
+	}
 	// Set defaults
 	if req.Page < 1 {
 		req.Page = 1
@@ -637,9 +635,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 				info.UpdatedAt = qt.UpdatedAt
 			}
 		}
-		if req.Status == "" || info.Status == req.Status {
-			infos = append(infos, info)
-		}
+		infos = append(infos, info)
 	}
 
 	sort.Slice(infos, func(i, j int) bool {

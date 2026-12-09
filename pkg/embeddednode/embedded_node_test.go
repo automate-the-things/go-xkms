@@ -18,9 +18,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,17 +147,67 @@ func TestTrustDomain(t *testing.T) {
 	assert.Equal(t, "example.org", TrustDomain(cfg))
 }
 
-// The qrdb mTLS authenticator pins the SPIFFE trust domain the CA issues
-// client certificates under, so a SAN under a foreign trust domain is rejected.
-func TestEmbeddedNodeStorageConfig_PinsSPIFFETrustDomain(t *testing.T) {
+// go-qrdb pins one trust domain, ClusterTrustDomain, for node identities and
+// for the mTLS authenticator, so it must be the one go-xkms issues under.
+func TestEmbeddedNodeStorageConfig_PinsClusterTrustDomain(t *testing.T) {
 	qcfg := EmbeddedNodeStorageConfig(&config.Config{}, ResolvedNodeSeal{})
-	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.SPIFFETrustDomain)
+	assert.Equal(t, DefaultTrustDomain, qcfg.Auth.ClusterTrustDomain)
 
 	cfg := &config.Config{Cluster: config.ClusterConfig{
 		RaftEnrollment: config.RaftEnrollmentConfig{TrustDomain: "example.org"},
 	}}
 	qcfg = EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{})
-	assert.Equal(t, "example.org", qcfg.Auth.SPIFFETrustDomain)
+	assert.Equal(t, "example.org", qcfg.Auth.ClusterTrustDomain)
+}
+
+// A relative datastore path (the webauthn-browser harness uses
+// "./.runtime/storage") must reach qrdb as an absolute path: qrdb refuses a
+// relative volume pool path, and without the default pool registration has
+// nowhere to write (ruling 1009).
+func TestEmbeddedNodeStorageConfig_ResolvesRelativeDatastorePath(t *testing.T) {
+	const rel = "./.runtime/storage"
+	abs, err := filepath.Abs(rel)
+	require.NoError(t, err)
+
+	cfg := &config.Config{}
+	cfg.Datastore.Path = rel
+	qcfg := EmbeddedNodeStorageConfig(cfg, ResolvedNodeSeal{Enabled: true})
+
+	require.Len(t, qcfg.Storage.VolumePools, 1)
+	pool := qcfg.Storage.VolumePools[0].Path
+	assert.True(t, filepath.IsAbs(pool), "volume pool path %q is not absolute", pool)
+	assert.Equal(t, filepath.Join(abs, "tenant-volumes"), pool)
+	assert.True(t, filepath.IsAbs(qcfg.Raft.DataDir), "raft data dir %q is not absolute", qcfg.Raft.DataDir)
+	assert.Equal(t, abs, qcfg.Raft.DataDir)
+}
+
+// On a clean start (the webauthn-browser harness deletes .runtime/storage
+// before init) nothing has created the default volume pool directory, and
+// qrdb's volume Open stats the pool path and refuses a missing one, leaving
+// the pool unserved. Opening the node must provision it, owner-only
+// (ruling 1009, Codex P1 on #2308).
+func TestOpenEmbeddedNode_CreatesDefaultVolumePoolDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const rel = "./.runtime/storage"
+	abs, err := filepath.Abs(rel)
+	require.NoError(t, err)
+
+	cfg := &config.Config{
+		Datastore: config.DatastoreConfig{Path: rel},
+		Barrier:   config.BarrierConfig{Enabled: true, Strategy: "none"},
+	}
+	node, _, err := OpenEmbeddedNode(context.Background(), EmbeddedNodeOptions{
+		Config: cfg,
+		Logger: testLogger(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, node)
+	defer func() { _ = node.Close() }()
+
+	info, err := os.Stat(filepath.Join(abs, "tenant-volumes"))
+	require.NoError(t, err, "default volume pool directory was not created")
+	assert.True(t, info.IsDir())
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
 
 // TestOpenEmbeddedNode_OverridesFactorRegistryAndAuditSink proves that a
@@ -213,7 +266,7 @@ func TestOpenEmbeddedNode_ExtraNodeAndServerOptionsApplied(t *testing.T) {
 	node, _, err := OpenEmbeddedNode(context.Background(), EmbeddedNodeOptions{
 		Config:             cfg,
 		Logger:             testLogger(),
-		ExtraServerOptions: []qrdbsdk.ServerOption{qrdbsdk.WithAuditLogger(sink)},
+		ExtraServerOptions: []qrdbserver.ServerOption{qrdbserver.WithAuditLogger(sink)},
 	})
 	require.NoError(t, err)
 	require.NotNil(t, node)

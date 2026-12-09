@@ -91,6 +91,7 @@ services:
       # §6), as xkms-server does; the Makefile stages it before every `up`.
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-dev:${XKMS_IMAGE_TAG:-latest}
     # Privileged mode required for QEMU with KVM acceleration
     privileged: true
@@ -137,7 +138,9 @@ services:
       # injected rewrite first), else the read-only token from the gitignored
       # build/docker/devcontainer/.env when compose is loaded directly.
       - GOWORK=off
-      - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GITEA_HOST:+github.com/jeremyhahn/*}}
+      # GOPRIVATE: make's GOMODAUTH_GOPRIVATE, else the caller's own GOPRIVATE
+      # on a direct launch, else empty (public modules via the proxy).
+      - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GOPRIVATE:-}}
       - GIT_CONFIG_COUNT=${GOMODAUTH_GIT_CONFIG_COUNT:-${GITEA_HOST:+1}}
       - GIT_CONFIG_KEY_0=${GOMODAUTH_GIT_CONFIG_KEY_0:-url.http://x:${FORGE_MODULE_TOKEN}@${GITEA_HOST}/jeremyhahn/.insteadOf}
       - GIT_CONFIG_VALUE_0=${GOMODAUTH_GIT_CONFIG_VALUE_0:-https://github.com/jeremyhahn/}
@@ -183,7 +186,7 @@ services:
       - KEYSTORE_REST_URL=https://xkms-server:8443
       - KEYSTORE_GRPC_ADDR=xkms-server:9443
       - KEYSTORE_QUIC_URL=https://xkms-server:8444
-      - KEYSTORE_MCP_ADDR=xkms-server:8445
+      - KEYSTORE_MCP_ADDR=xkms-server:9444
       - KEYSTORE_TLS_CA=/etc/xkms/certs/ca.crt
       # PKCS#11 module configuration
       - PKCS11_MODULE=/workspace/build/lib/libxkms_pkcs11.so
@@ -220,6 +223,11 @@ services:
     build:
       context: ../../../test/docker/swtpm
       dockerfile: Dockerfile
+      # Ruling 886: scripts/apk-mirror.sh, bind-mounted by the Dockerfile.
+      additional_contexts:
+        scripts: ../../../scripts
+      secrets:
+        - apk_mirror
     image: go-xkms-swtpm:${XKMS_IMAGE_TAG:-dev}
     volumes:
       - swtpm-state:/var/lib/swtpm/tpmstate
@@ -239,6 +247,8 @@ services:
       # The SoftHSM pin (scripts/build-softhsm.sh, go-xkms#1418).
       additional_contexts:
         softhsm-pin: ../../../scripts
+      secrets:
+        - apk_mirror
     image: go-xkms-softhsm:${XKMS_IMAGE_TAG:-dev}
     volumes:
       - softhsm-tokens:/tokens
@@ -265,6 +275,7 @@ services:
       # `make stage-gomodauth` before building this service.
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-server:${XKMS_IMAGE_TAG:-dev}
     # Published on an EPHEMERAL host port (host side 0), not a fixed one. A
     # published host port is a host-global resource: a fixed number means this
@@ -280,7 +291,7 @@ services:
       - "${XKMS_HOST_REST_PORT:-0}:8443"    # REST API
       - "${XKMS_HOST_GRPC_PORT:-0}:9443"    # gRPC
       - "${XKMS_HOST_QUIC_PORT:-0}:8444"    # QUIC
-      - "${XKMS_HOST_MCP_PORT:-0}:8445"     # MCP
+      - "${XKMS_HOST_MCP_PORT:-0}:9444"     # MCP
       - "${XKMS_HOST_METRICS_PORT:-0}:9090" # Metrics
     volumes:
       - xkms-data:/data
@@ -402,6 +413,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.softfido
+      secrets:
+        - apt_proxy
     image: go-xkms-softfido:${XKMS_IMAGE_TAG:-dev}
     volumes:
       - softfido-state:/var/lib/softfido
@@ -440,3 +453,9 @@ networks:
 secrets:
   gomodauth:
     file: ./gomodauth.env
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apk_mirror:
+    environment: DEVCACHE_APK_MIRROR
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY

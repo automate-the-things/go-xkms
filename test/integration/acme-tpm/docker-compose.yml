@@ -24,6 +24,11 @@ services:
     build:
       context: ../../../test/docker/swtpm
       dockerfile: Dockerfile
+      # Ruling 886: scripts/apk-mirror.sh, bind-mounted by the Dockerfile.
+      additional_contexts:
+        scripts: ../../../scripts
+      secrets:
+        - apk_mirror
     image: go-xkms-swtpm:${XKMS_IMAGE_TAG:-latest}
     expose:
       - "2321" # TPM command port
@@ -44,10 +49,12 @@ services:
       dockerfile: Dockerfile
       secrets:
         - gomodauth
-    image: go-xkms-integration:${XKMS_IMAGE_TAG:-latest}
-    # config.acme-tpm.yaml, and the fixed EK issuer trust anchor its
-    # ca.tcg-config.trust-anchors points at, are read from the source tree
-    # this image already COPYs into /workspace, not bind-mounted: the Docker
+        - apt_proxy
+    image: go-xkms-integration-acme-server:${XKMS_IMAGE_TAG:-latest}
+    # config.acme-tpm.yaml is read from the source tree this image already
+    # COPYs into /workspace, not bind-mounted (the swtpm test EK root its
+    # ca.tcg-config.trust-anchors points at is generated into /data/ek-root
+    # at start, see the command below): the Docker
     # daemon resolves a bind-mount source on its own host, which in CI is not
     # the job container holding the checkout (DS-4181).
     volumes:
@@ -57,12 +64,14 @@ services:
       - KEYSTORE_DATA_DIR=/data
     # Generates the ACME listener's throwaway self-signed TLS cert (see
     # certgen/main.go for why this runs stdlib-only `go run` rather than
-    # shelling out to openssl, which the runtime image does not carry) and
-    # then execs the daemon xkmsd already builds at image build time.
+    # shelling out to openssl, which the runtime image does not carry), plus
+    # the throwaway swtpm test EK root CA pair in /data/ek-root that xkmsd
+    # trusts and the test container signs EK certificates with, and then
+    # execs the daemon xkmsd already builds at image build time.
     command: >
       sh -c "
       set -e &&
-      go run ./test/integration/acme-tpm/certgen -cn acme-server -cert /data/acme-tls/acme.crt -key /data/acme-tls/acme.key &&
+      go run ./test/integration/acme-tpm/certgen -cn acme-server -cert /data/acme-tls/acme.crt -key /data/acme-tls/acme.key -ca-cert /data/ek-root/swtpm-test-ek-root.crt -ca-key /data/ek-root/swtpm-test-ek-root.key &&
       exec /app/xkmsd -config /workspace/test/integration/acme-tpm/config.acme-tpm.yaml
       "
     healthcheck:
@@ -88,7 +97,8 @@ services:
       dockerfile: Dockerfile
       secrets:
         - gomodauth
-    image: go-xkms-integration:${XKMS_IMAGE_TAG:-latest}
+        - apt_proxy
+    image: go-xkms-integration-test:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       tpm-simulator:
         condition: service_healthy
@@ -96,13 +106,17 @@ services:
         condition: service_healthy
     volumes:
       # Read-only: the acme-server container generates
-      # /data/acme-tls/acme.crt (certgen/main.go) before it becomes healthy,
-      # so it already exists by the time this depends_on condition is met.
-      # Sharing the same named volume (rather than copying the file) means
-      # there is nothing to keep in sync if the cert is regenerated.
+      # /data/acme-tls/acme.crt and the swtpm test EK root pair in
+      # /data/ek-root (certgen/main.go) before it becomes healthy, so they
+      # already exist by the time this depends_on condition is met.
+      # Sharing the same named volume (rather than copying the files) means
+      # there is nothing to keep in sync if they are regenerated.
       - acme-data:/data:ro
+    # Bound go test to 4 CPUs: the hosted runner has 4 (issue #2559).
+    cpus: 4
     environment:
       - CGO_ENABLED=1
+      - GOMAXPROCS=${GOMAXPROCS:-4}
       - ACME_SERVER_URL=https://acme-server:8443
       - ACME_TPM_HOST=tpm-simulator
       - TPM_SOCKET_HOST=tpm-simulator
@@ -158,3 +172,9 @@ volumes:
 secrets:
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apk_mirror:
+    environment: DEVCACHE_APK_MIRROR
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
