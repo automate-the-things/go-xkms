@@ -150,6 +150,11 @@ func peerCredentialsOf(identity *auth.Identity) (*peercred.Credentials, error) {
 // process, so it is a configuration error rather than a socket to bind.
 var ErrNoAdmittedPeers = errors.New("unix listener: exclusive peer policy names no uid or gid")
 
+// ErrPeerAdmissionConflict reports a listener configured with both an
+// admission qrdbsdk.Authorizer (GRPCConfig.PeerAdmission) and the uid/gid
+// allowlist it would override: one admission decision, named once.
+var ErrPeerAdmissionConflict = errors.New("unix listener: peer admission authorizer set alongside a uid/gid allowlist")
+
 // PeerCredentialDeniedError reports a Unix-socket peer refused at accept
 // time because its kernel-verified uid/gid matched neither the daemon's own
 // identity, root, nor the configured allowlist.
@@ -174,10 +179,10 @@ type peerCredentialTransport struct {
 	admission qrdbsdk.Authorizer
 }
 
-// newPeerCredentialTransport returns transport credentials asking policy, as
-// a qrdbsdk.Authorizer, to admit every connection accepted by this listener.
-func newPeerCredentialTransport(policy *PeerCredentialPolicy) credentials.TransportCredentials {
-	return &peerCredentialTransport{admission: policy}
+// newPeerCredentialTransport returns transport credentials asking admission
+// to admit every connection accepted by this listener.
+func newPeerCredentialTransport(admission qrdbsdk.Authorizer) credentials.TransportCredentials {
+	return &peerCredentialTransport{admission: admission}
 }
 
 // ClientHandshake always fails: this listener never dials out as a gRPC
