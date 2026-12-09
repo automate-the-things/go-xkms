@@ -47,7 +47,7 @@ test.describe('Secrets and SSH screens', () => {
     const gets = await serve(page, 'GET', '/api/v1/passwords/pw-1', { ...entry, password: 'e2e-vault-secret' });
 
     await page.goto('/#/passwords');
-    await expect(page.getByText('github')).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'github', exact: true })).toBeVisible();
     await expect(page.getByText('e2e-vault-secret')).toHaveCount(0);
     await page.getByRole('button', { name: 'Show password for github' }).click();
 
