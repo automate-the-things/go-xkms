@@ -30,7 +30,10 @@ const getChain = vi.fn<(id: string) => Promise<GetCertChainResponse>>();
 const del = vi.fn<(id: string, backend: string) => Promise<SuccessResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ certs: { list, get, getChain, delete: del } }),
+  getSDKClient: () => ({
+    backends: { list: async () => ({ backends: [{ id: "pkcs8" }] }) },
+    certs: { list, get, getChain, delete: del },
+  }),
   resetSDKClient: () => {},
 }));
 
@@ -98,14 +101,14 @@ describe("certificate delete", () => {
     expect(confirm).toBeEnabled();
     await fireEvent.click(confirm);
 
-    await waitFor(() => expect(del).toHaveBeenCalledWith("cert-1", ""));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("cert-1", "pkcs8"));
     expect(toasts).toContainEqual({ kind: "success", message: "Deleted certificate cert-1." });
     expect(window.location.hash).toBe("#/certs");
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
-  it("hides Delete and makes no delete call for a role without certs delete", async () => {
-    canMock.mockImplementation((r, a) => !(r === "certs" && a === "delete"));
+  it("hides Delete and makes no delete call for a role without certs revoke", async () => {
+    canMock.mockImplementation((r, a) => !(r === "certs" && a === "revoke"));
     render(CertDetailView, { props: { id: "cert-1", tab: "overview" } });
 
     await screen.findByText("CN=a");
