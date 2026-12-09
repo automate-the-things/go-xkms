@@ -1,0 +1,1 @@
+- xkmsd no longer exits when a boot failure after unseal re-sealed the barrier (clustered boot): it stays up and reports the failure on its listener with `sealed: true`, so a restart loop no longer needs an unseal per boot.

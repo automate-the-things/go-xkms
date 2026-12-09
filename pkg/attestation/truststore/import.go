@@ -106,10 +106,18 @@ func bootstrapHost(server string) string {
 	return server
 }
 
-// purposeLister is the purpose-scoped read path every store implementation
+// PurposeLister is the purpose-scoped read path every store implementation
 // provides.
-type purposeLister interface {
+type PurposeLister interface {
 	CertificatesByPurpose(purpose CertPurpose) ([]*x509.Certificate, error)
+}
+
+// PlatformRootLister is the platform trust-root store as an appraiser reads
+// it: the roots by purpose and the fingerprints of the roots removed from
+// it, which a removal keeps as tombstones.
+type PlatformRootLister interface {
+	PurposeLister
+	RemovedFingerprints() ([]string, error)
 }
 
 // tlsAnchorPurposes are the purposes whose certificates may anchor a TLS
@@ -123,7 +131,7 @@ type purposeLister interface {
 var tlsAnchorPurposes = []CertPurpose{PurposeUserCA, PurposeBootstrapCA, PurposeGeneral}
 
 // tlsRoots collects the store's TLS-eligible anchors.
-func tlsRoots(store purposeLister) ([]*x509.Certificate, error) {
+func tlsRoots(store PurposeLister) ([]*x509.Certificate, error) {
 	var roots []*x509.Certificate
 	for _, purpose := range tlsAnchorPurposes {
 		certs, err := store.CertificatesByPurpose(purpose)

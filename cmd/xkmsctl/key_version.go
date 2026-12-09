@@ -134,20 +134,14 @@ var keyRotateAllCmd = &cobra.Command{
 version, which becomes current. A key that cannot be rotated is reported and
 the rest are still rotated; the command then exits non-zero.
 
-A tenant caller rotates its own tenant. A system caller rotates the system
-tenant's keys, or the tenant --tenant names.
+The tenant is the caller's own, taken from the authenticated identity.
 
 Examples:
-  xkmsctl key rotate-all
-  xkmsctl key rotate-all --tenant acme`,
+  xkmsctl key rotate-all`,
 	Args: cobra.NoArgs,
-	Run: func(cmd *cobra.Command, _ []string) {
-		tenant, ok := tenantFlag(cmd)
-		if !ok {
-			return
-		}
+	Run: func(_ *cobra.Command, _ []string) {
 		runClientCall(getConfig(), "Rotating every key of the tenant", ErrRotateScopeKeysFailed, func(ctx context.Context, cl client.Client) (any, error) {
-			return cl.RotateScopeKeys(ctx, &client.RotateScopeKeysRequest{TenantID: tenant})
+			return cl.RotateScopeKeys(ctx, &client.RotateScopeKeysRequest{})
 		}, printRotateScopeKeys)
 	},
 }
@@ -243,5 +237,4 @@ func init() {
 	keyVersionCmd.AddCommand(keyVersionEnableCmd, keyVersionDisableCmd, keyVersionRetireCmd,
 		keyVersionEnableAllCmd, keyVersionDisableAllCmd)
 
-	keyRotateAllCmd.Flags().String("tenant", "", "Tenant to rotate (system callers only; default: the caller's own)")
 }

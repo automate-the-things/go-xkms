@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/google/go-tpm/tpm2"
 )
@@ -358,14 +359,23 @@ func ComparePCRs(proven, reference map[int][]byte) error {
 
 // FormatIndices renders PCR indices as "[0,1,7]".
 func FormatIndices(indices []int) string {
-	out := "["
+	const maxListed = 32
+	var b strings.Builder
+	b.WriteByte('[')
 	for i, idx := range indices {
-		if i > 0 {
-			out += ","
+		if i == maxListed {
+			b.WriteString(",... ")
+			b.WriteString(strconv.Itoa(len(indices) - maxListed))
+			b.WriteString(" more")
+			break
 		}
-		out += strconv.Itoa(idx)
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(idx))
 	}
-	return out + "]"
+	b.WriteByte(']')
+	return b.String()
 }
 
 // sortedKeys returns m's keys in ascending order.

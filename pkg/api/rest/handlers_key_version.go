@@ -35,9 +35,8 @@ import (
 //	POST /api/v1/keys/rotate-all                         rotate every key of a tenant
 //
 // Each names its key's backend with the "backend" query parameter, as the
-// other key routes do, and acts in the caller's tenant. rotate-all takes the
-// tenant from its JSON body ({"tenant_id": ...}); only a system caller may
-// name another tenant. Responses are the pkg/api/transport types.
+// other key routes do, and acts in the caller's tenant. rotate-all answers a body
+// tenant_id that differs from the caller's tenant as an unknown tenant (404). Responses are the pkg/api/transport types.
 
 // keyVersionTarget reads the key ID and backend every per-key version route
 // names, writing the 400 for a missing one.
@@ -66,7 +65,7 @@ func (h *HandlerContext) ListKeyVersionsHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 	resp, err := h.xkmsService.ListKeyVersions(r.Context(), &transport.ListKeyVersionsRequest{
-		Backend: backendID, KeyID: keyID, TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID,
 	})
 	respondKeyOp(w, resp, err)
 }
@@ -101,7 +100,7 @@ func (h *HandlerContext) keyVersionAction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp, err := action(r.Context(), &transport.KeyVersionRequest{
-		Backend: backendID, KeyID: keyID, Version: uint32(version), TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID, Version: uint32(version),
 	})
 	respondKeyOp(w, resp, err)
 }
@@ -125,24 +124,33 @@ func (h *HandlerContext) allKeyVersionsAction(w http.ResponseWriter, r *http.Req
 		return
 	}
 	resp, err := action(r.Context(), &transport.AllKeyVersionsRequest{
-		Backend: backendID, KeyID: keyID, TenantID: callerTenantID(r.Context()),
+		Backend: backendID, KeyID: keyID,
 	})
 	respondKeyOp(w, resp, err)
 }
 
 // RotateScopeKeysHandler handles POST /api/v1/keys/rotate-all. The body is
-// optional: without one the caller's own tenant is rotated.
+// optional: the caller's own tenant is rotated, and a body tenant_id naming
+// any other tenant is refused.
 func (h *HandlerContext) RotateScopeKeysHandler(w http.ResponseWriter, r *http.Request) {
-	var req transport.RotateScopeKeysRequest
-	if err := decodeOptionalJSON(r, &req); err != nil {
+	var body struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	// A foreign tenant gets the unknown-tenant 404, as before the field went
+	// (docs/multi-tenancy/engineering.md), and nothing is rotated.
+	if err := xkms.RefuseLegacyTenant(r.Context(), "rotate scope keys", body.TenantID); err != nil {
+		mapKeyOpError(w, err)
 		return
 	}
 	if h.xkmsService == nil {
 		mapKeyOpError(w, xkms.ErrNotInitialized)
 		return
 	}
-	resp, err := h.xkmsService.RotateScopeKeys(r.Context(), &req)
+	resp, err := h.xkmsService.RotateScopeKeys(r.Context(), &transport.RotateScopeKeysRequest{})
 	respondKeyOp(w, resp, err)
 }
 

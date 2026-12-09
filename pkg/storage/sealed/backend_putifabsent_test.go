@@ -16,7 +16,10 @@ package sealed
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // TestBackend_PutIfAbsent verifies the sealed backend seals the value and
@@ -51,5 +54,34 @@ func TestBackend_PutIfAbsent(t *testing.T) {
 
 	if got, err := b.Get(ctx, key); err != nil || !bytes.Equal(got, first) {
 		t.Fatalf("value after rejected PutIfAbsent = (%q, %v), want original %q", got, err, first)
+	}
+}
+
+// TestBackend_PutIfAbsent_SealFailure checks that a failing seal makes
+// PutIfAbsent and PutIfAllAbsent return ErrSealFailed and store nothing.
+func TestBackend_PutIfAbsent_SealFailure(t *testing.T) {
+	ctx := context.Background()
+	inner := storage.NewMemory()
+	sealErr := errors.New("seal boom")
+	b, err := New(inner, &mockSealer{canSeal: true, sealErr: sealErr}, nil)
+	if err != nil {
+		t.Fatalf("New returned unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	const key = "keys/seal-fails"
+
+	stored, err := b.PutIfAbsent(ctx, key, []byte("plaintext"))
+	if stored || !errors.Is(err, ErrSealFailed) || !errors.Is(err, sealErr) {
+		t.Fatalf("PutIfAbsent = (%v, %v), want (false, ErrSealFailed wrapping %v)", stored, err, sealErr)
+	}
+
+	stored, err = b.PutIfAllAbsent(ctx, key, []byte("plaintext"), "fences/one")
+	if stored || !errors.Is(err, ErrSealFailed) || !errors.Is(err, sealErr) {
+		t.Fatalf("PutIfAllAbsent = (%v, %v), want (false, ErrSealFailed wrapping %v)", stored, err, sealErr)
+	}
+
+	if _, err := inner.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("inner.Get after failed seals = %v, want ErrNotFound", err)
 	}
 }

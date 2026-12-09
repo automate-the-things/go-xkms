@@ -125,7 +125,7 @@ func (s *XKMSService) GetPublicKey(ctx context.Context, req *transport.GetPublic
 	if req.Version > math.MaxUint32 {
 		return nil, &InvalidKeyPolicyError{Field: "version", Reason: "over " + strconv.FormatUint(math.MaxUint32, 10)}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func (s *XKMSService) RevokeKey(ctx context.Context, req *transport.RevokeKeyReq
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil revoke key request"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (s *XKMSService) UpdateKeyStatus(ctx context.Context, req *transport.Update
 	if !ok {
 		return nil, &InvalidKeyPolicyError{Field: "status", Reason: "want enabled or disabled; revoke a key with RevokeKey"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -232,10 +232,9 @@ func (s *XKMSService) updateVersionStatus(ctx context.Context, req *transport.Up
 		return nil, &InvalidKeyPolicyError{Field: "status", Reason: "a key version is enabled or disabled"}
 	}
 	changed, err := s.setKeyVersionState(ctx, &transport.KeyVersionRequest{
-		Backend:  req.Backend,
-		KeyID:    req.KeyID,
-		Version:  uint32(req.Version),
-		TenantID: req.TenantID,
+		Backend: req.Backend,
+		KeyID:   req.KeyID,
+		Version: uint32(req.Version),
 	}, state)
 	if err != nil {
 		return nil, err
@@ -254,7 +253,7 @@ func (s *XKMSService) GetKeyMetadata(ctx context.Context, req *transport.KeyMana
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key metadata request"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +273,7 @@ func (s *XKMSService) UpdateKeyMetadata(ctx context.Context, req *transport.Upda
 	if _, empty := req.Tags[""]; empty {
 		return nil, &InvalidKeyPolicyError{Field: "tags", Reason: "a tag name is empty"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +318,7 @@ func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPol
 	if req.Policy.ExpiresAt < 0 {
 		return nil, &InvalidKeyPolicyError{Field: "expires_at", Reason: "negative"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +368,7 @@ func (s *XKMSService) GetKeyPolicy(ctx context.Context, req *transport.KeyManage
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key policy request"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +396,7 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	if err := checkRotationPolicy(req.KeyID, req.Policy); err != nil {
 		return nil, err
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +444,7 @@ func (s *XKMSService) GetKeyRotationPolicy(ctx context.Context, req *transport.K
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key rotation policy request"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +476,7 @@ func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySaf
 	case req.WarningPercent < 0 || req.WarningPercent > 100:
 		return nil, &InvalidKeyPolicyError{Field: "warning_percent", Reason: "want 0 to 100"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +512,7 @@ func (s *XKMSService) clearPolicyField(ctx context.Context, req *transport.KeyMa
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key management request"}
 	}
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.TenantID, req.KeyID)
+	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +531,7 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil safety check request"}
 	}
-	items, err := s.safetyItems(ctx, req.TenantID)
+	items, err := s.safetyItems(ctx, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +555,7 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 	if !safetyReportFormats[req.Format] {
 		return nil, &InvalidKeyPolicyError{Field: "format", Reason: "want json, table or prometheus"}
 	}
-	items, err := s.safetyItems(ctx, req.TenantID)
+	items, err := s.safetyItems(ctx, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -608,11 +607,11 @@ func (s *XKMSService) safetyItems(ctx context.Context, tenantID string) ([]trans
 // Module -- ChaCha20-Poly1305, XChaCha20-Poly1305 and X25519 -- are left out.
 // HMAC needs the key's raw material in-process, so a hardware-backed backend
 // offers none.
-func (s *XKMSService) GetSupportedAlgorithms(_ context.Context, req *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error) {
+func (s *XKMSService) GetSupportedAlgorithms(ctx context.Context, req *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil supported algorithms request"}
 	}
-	b, _, err := s.resolveTenantBackendWithName(req.Backend, req.TenantID)
+	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +666,7 @@ func (s *XKMSService) BackendStatus(ctx context.Context, req *transport.BackendR
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil backend status request"}
 	}
-	b, _, err := s.resolveTenantBackendWithName(req.Backend, req.TenantID)
+	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -718,7 +717,7 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil backend test request"}
 	}
-	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, req.TenantID)
+	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +729,7 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	}
 
 	start := time.Now()
-	message, err := backendRoundTrip(ctx, s, b, backendName, req.TenantID)
+	message, err := backendRoundTrip(ctx, s, b, backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

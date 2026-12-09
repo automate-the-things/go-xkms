@@ -252,10 +252,11 @@ type mcpImportWire struct {
 
 // mcpSignParams is the JSON body for ssh.keys.sign.
 type mcpSignParams struct {
-	Scope  string `json:"scope"`
-	Owner  string `json:"owner"`
-	Name   string `json:"name"`
-	Digest []byte `json:"digest"`
+	Scope     string `json:"scope"`
+	Owner     string `json:"owner"`
+	Name      string `json:"name"`
+	Digest    []byte `json:"digest"`
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // mcpSignResult mirrors SSHSignResult / gossh.Signature fields.
@@ -437,21 +438,34 @@ func (s *mcpSigner) PublicKey() gossh.PublicKey { return s.pub }
 // Sign forwards the digest to the server and returns the assembled
 // gossh.Signature. The rand parameter is ignored — signing is
 // performed server-side.
-func (s *mcpSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
-	var result mcpSignResult
-	if err := s.c.call(context.Background(), "ssh.keys.sign", mcpSignParams{
-		Scope:  s.scope,
-		Owner:  s.owner,
-		Name:   s.name,
-		Digest: data,
-	}, &result); err != nil {
+func (s *mcpSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignWithAlgorithm(r, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *mcpSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
 		return nil, err
 	}
-	return &gossh.Signature{
+	var result mcpSignResult
+	if err := s.c.call(context.Background(), "ssh.keys.sign", mcpSignParams{
+		Scope:     s.scope,
+		Owner:     s.owner,
+		Name:      s.name,
+		Digest:    data,
+		Algorithm: algorithm,
+	}, &result); err != nil {
+		if refusal, ok := mcpSignRefusal(err, algorithm); ok {
+			return nil, refusal
+		}
+		return nil, err
+	}
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{
 		Format: result.Format,
 		Blob:   result.Blob,
 		Rest:   result.Rest,
-	}, nil
+	})
 }
 
 // ----------------------------------------------------------------------------
