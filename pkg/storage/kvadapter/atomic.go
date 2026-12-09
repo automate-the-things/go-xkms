@@ -91,3 +91,26 @@ func (a *atomicKVStoreAdapter) CompareAndSwap(ctx context.Context, key string, e
 	}
 	return swapped, nil
 }
+
+// guardedBatchKVStoreAdapter is the atomic adapter over a backend that also
+// implements storage.GuardedBatcher. It offers go-qrdb's
+// MultiGuardedBatchKVStore, which the dao unit of work asserts on the store
+// before it commits a batch.
+type guardedBatchKVStoreAdapter struct {
+	*atomicKVStoreAdapter
+
+	batcher storage.GuardedBatcher
+}
+
+var _ qrdbsdk.MultiGuardedBatchKVStore = (*guardedBatchKVStoreAdapter)(nil)
+
+// PutAllIfAllUnchanged applies every write in one commit, only while every
+// guard still holds.
+func (a *guardedBatchKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	return a.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with the one guard guardKey.
+func (a *guardedBatchKVStoreAdapter) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []qrdbsdk.KVWrite) (bool, error) {
+	return a.batcher.PutAllIfAllUnchanged(ctx, []qrdbsdk.KVGuard{{Key: guardKey, Value: guardValue}}, writes)
+}
