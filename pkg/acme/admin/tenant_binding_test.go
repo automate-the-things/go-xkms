@@ -125,7 +125,9 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 
 // TestTenantBinding_ForeignTenantRefusedAsNotFound is the go-xkms#1225
 // regression for every {id}-scoped tenant operation: a tenant-a Admin naming
-// tenant-b is refused exactly like a missing tenant, and tenant-b is intact.
+// tenant-b is refused exactly like a missing tenant, except tenant users and
+// roles, which go-qrdb refuses itself (SPEC row authz-tenant-iam), and
+// tenant-b is intact.
 func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	f := newBindingFixture(t)
 	svc := f.svc
@@ -168,6 +170,17 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 			_, _, err := svc.ListTenantEABs(ctx, boundTenantB, ListEABRequest{})
 			return err
 		},
+	}
+	for op, call := range ops {
+		t.Run(op, func(t *testing.T) {
+			requireTenantRefusal(t, call(), op)
+		})
+	}
+
+	// Tenant users and roles are go-qrdb's decision on the tenant the call
+	// names: go-xkms admits nothing of its own, and go-qrdb's self-scope
+	// rule refuses tenant-a's caller in tenant-b (SPEC row authz-tenant-iam).
+	iamOps := map[string]func() error{
 		"create role": func() error {
 			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
 			return err
@@ -197,9 +210,9 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 			return err
 		},
 	}
-	for op, call := range ops {
+	for op, call := range iamOps {
 		t.Run(op, func(t *testing.T) {
-			requireTenantRefusal(t, call(), op)
+			requireSelfScopeDenied(t, call(), op)
 		})
 	}
 
@@ -630,7 +643,8 @@ func TestTenantScope_AuditTrailIsPlatformOnly(t *testing.T) {
 }
 
 // TestTenantHandlers_ForeignTenantAnswersNotFound proves the HTTP surface
-// renders every refusal as the missing-tenant answer, ahead of body parsing.
+// renders every refusal of its own as the missing-tenant answer, ahead of body
+// parsing, and go-qrdb's refusal of tenant users and roles as 403.
 func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 	f := newBindingFixture(t)
 	router := mux.NewRouter()
@@ -650,14 +664,29 @@ func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPut, "/api/v1/tenants/" + boundTenantB},
 		{http.MethodPut, "/api/v1/tenants/" + boundTenantB + "/status"},
-		{http.MethodPut, "/api/v1/tenants/" + boundTenantB + "/users/" + userBID},
-		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/roles/" + f.roleB.ID},
 		{http.MethodPost, "/api/v1/tenants/" + boundTenantB + "/eab"},
 	} {
 		rec := serve(tc.method, tc.path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", tc.method, tc.path)
 		assert.Equal(t, missing.Body.String(), rec.Body.String(), "%s %s", tc.method, tc.path)
 	}
+
+	// Tenant users and roles answer go-qrdb's own denial: go-xkms admits no
+	// tenant for them (SPEC row authz-tenant-iam), and go-qrdb's self-scope
+	// rule refuses tenant-a's caller in tenant-b.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/tenants/" + boundTenantB + "/users"},
+		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/users/" + userBID},
+		{http.MethodGet, "/api/v1/tenants/" + boundTenantB + "/roles"},
+		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/roles/" + f.roleB.ID},
+	} {
+		rec := serve(tc.method, tc.path)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s", tc.method, tc.path)
+	}
+	_, err := f.svc.GetTenantUser(callerCtx(boundTenantB), boundTenantB, userBID)
+	require.NoError(t, err, "tenant-b's user survives")
+	_, err = f.svc.GetTenantRole(callerCtx(boundTenantB), boundTenantB, f.roleB.ID)
+	require.NoError(t, err, "tenant-b's role survives")
 
 	rec := serve(http.MethodDelete, "/api/v1/tenants/"+boundTenantA+"/users/"+userBID)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -709,19 +738,20 @@ func TestBindTenantTarget(t *testing.T) {
 // request addressed, so a platform caller's user or role lookup resolves in
 // that tenant rather than its own.
 func TestBindTenantIAM(t *testing.T) {
-	scoped, err := bindTenantIAM(platformCtx(), "get tenant user", boundTenantB)
-	require.NoError(t, err)
+	scoped := bindTenantIAM(platformCtx(), boundTenantB)
 	bound, ok := qrdbsdk.TenantFromContext(scoped)
 	require.True(t, ok)
 	assert.Equal(t, boundTenantB, bound)
 }
 
-// TestBindTenantIAM_ForeignTenantRefused proves a tenant-scoped caller is
-// refused another tenant's IAM and is handed no scoped context.
-func TestBindTenantIAM_ForeignTenantRefused(t *testing.T) {
-	scoped, err := bindTenantIAM(callerCtx(boundTenantA), "update tenant user", boundTenantB)
-	requireTenantRefusal(t, err, "foreign")
-	assert.Nil(t, scoped)
+// TestBindTenantIAM_ForeignTenantLeftToQRDB proves go-xkms admits no tenant of
+// its own for IAM: a tenant-scoped caller naming another tenant is scoped to
+// it, and go-qrdb decides the call (TestTenantBinding_ForeignTenantRefusedAsNotFound).
+func TestBindTenantIAM_ForeignTenantLeftToQRDB(t *testing.T) {
+	scoped := bindTenantIAM(callerCtx(boundTenantA), boundTenantB)
+	bound, ok := qrdbsdk.TenantFromContext(scoped)
+	require.True(t, ok)
+	assert.Equal(t, boundTenantB, bound, "the binding scopes the call; go-qrdb decides it")
 }
 
 // TestPlatformScopeError covers the platform-only refusal's shape: it reads
