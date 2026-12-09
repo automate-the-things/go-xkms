@@ -14,12 +14,14 @@
 package config
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
@@ -214,6 +216,90 @@ func TestDeviceSharePolicy_StricterTakesTheNarrowerAnswer(t *testing.T) {
 		assert.Equal(t, "com.example.app", p.AllowedApplications[0].PackageName)
 		assert.Equal(t, digestA, p.AllowedApplications[0].SigningDigests[0])
 		assert.Equal(t, "com.example.app", q.AllowedApplications[0].PackageName)
+	})
+}
+
+// acceptsApp reports whether policy p lets the pairing gate admit package pkg
+// signed by the hex digest, deciding it exactly as the host does.
+func acceptsApp(t *testing.T, p DeviceSharePolicy, pkg, digest string) bool {
+	t.Helper()
+	raw, err := hex.DecodeString(digest)
+	require.NoError(t, err)
+	_, _, err = pairing.ApplicationPolicy{
+		AllowedApplications:     p.AllowedApplications,
+		AllowUnpinnedSignatures: p.AllowUnpinnedSignatures,
+	}.Match(&xkms.AndroidAttestationApplicationID{
+		Packages:         []xkms.AndroidAttestationPackageInfo{{Name: pkg, Version: 1}},
+		SignatureDigests: [][]byte{raw},
+	})
+	return err == nil
+}
+
+func TestDeviceSharePolicy_StricterNeverAllowsWhatEitherSideRefuses(t *testing.T) {
+	const app = "com.example.app"
+	digests := []string{digestA, digestB, digestC}
+
+	t.Run("one side allows nothing for the app", func(t *testing.T) {
+		nothing := map[string]DeviceSharePolicy{
+			"zero value": {},
+			"empty list": {AllowedApplications: []pairing.AllowedApplication{}, AllowUnpinnedSignatures: true},
+			"entry pinned to no digest": {AllowedApplications: []pairing.AllowedApplication{
+				{PackageName: app, SigningDigests: []string{" "}},
+			}, AllowUnpinnedSignatures: true},
+			"unpinned entry with unpinned signatures off": {AllowedApplications: []pairing.AllowedApplication{
+				{PackageName: app},
+			}},
+		}
+		allows := map[string]DeviceSharePolicy{
+			"pinned": {AllowedApplications: []pairing.AllowedApplication{
+				{PackageName: app, SigningDigests: []string{digestA, digestB}},
+			}},
+			"unpinned": {AllowedApplications: []pairing.AllowedApplication{
+				{PackageName: app},
+			}, AllowUnpinnedSignatures: true},
+		}
+		for nName, n := range nothing {
+			for aName, a := range allows {
+				for _, d := range digests {
+					require.False(t, acceptsApp(t, n, app, d), "%s must refuse on its own", nName)
+					assert.False(t, acceptsApp(t, n.Stricter(a), app, d), "%s.Stricter(%s) accepts %s", nName, aName, d[:4])
+					assert.False(t, acceptsApp(t, a.Stricter(n), app, d), "%s.Stricter(%s) accepts %s", aName, nName, d[:4])
+				}
+			}
+		}
+	})
+
+	t.Run("accepts only what both sides accept, commutatively", func(t *testing.T) {
+		entries := [][]pairing.AllowedApplication{
+			nil,
+			{{PackageName: app}},
+			{{PackageName: app, SigningDigests: []string{digestA}}},
+			{{PackageName: app, SigningDigests: []string{strings.ToUpper(digestB)}}},
+			{{PackageName: app, SigningDigests: []string{digestA, digestB}}},
+			{{PackageName: app, SigningDigests: []string{""}}},
+			{{PackageName: app, SigningDigests: []string{digestC}}, {PackageName: app}},
+			{{PackageName: app, SigningDigests: []string{digestA}}, {PackageName: app, SigningDigests: []string{digestC}}},
+			{{PackageName: "com.example.other"}},
+		}
+		var policies []DeviceSharePolicy
+		for _, e := range entries {
+			for _, unpinned := range []bool{false, true} {
+				policies = append(policies, DeviceSharePolicy{AllowedApplications: e, AllowUnpinnedSignatures: unpinned})
+			}
+		}
+		for i, p := range policies {
+			for j, q := range policies {
+				got := p.Stricter(q)
+				assertSamePolicy(t, got, q.Stricter(p))
+				for _, pkg := range []string{app, "com.example.other"} {
+					for _, d := range digests {
+						want := acceptsApp(t, p, pkg, d) && acceptsApp(t, q, pkg, d)
+						assert.Equal(t, want, acceptsApp(t, got, pkg, d),
+							"policies[%d].Stricter(policies[%d]) for %s signed %s", i, j, pkg, d[:4])
+					}
+				}
+			}
+		}
 	})
 }
 
