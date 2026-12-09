@@ -358,7 +358,6 @@ func TestStoreTypeForBackend(t *testing.T) {
 		{xkms.BackendTypeAzureKV, xkms.StoreAzureKV},
 		{xkms.BackendTypeVault, xkms.StoreVault},
 		{xkms.BackendTypePhone, xkms.StorePhone},
-		{xkms.BackendTypeAVR, xkms.StoreAVR},
 		// Module-ID-style backend types (e.g. a second PKCS#11 token
 		// registered under its own instance name) fall through to the
 		// prefix-matching loop rather than the exact-match cases above.

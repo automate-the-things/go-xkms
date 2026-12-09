@@ -10,6 +10,7 @@
 #   integration  -- the hardened integration service (compose.yaml).
 #   devcontainer -- the interactive harness compose.yaml and devcontainer.json
 #                   start, with its swtpm/SoftHSM/softfido sidecars.
+#   node-ci      -- CI-only: the toolchain image plus Node.js/npm, built in the job, never pushed.
 #
 # Every version and download checksum comes from scripts/tool-pins.sh, which
 # the Makefile also includes. GO_IMAGE has no default on purpose: build through
@@ -27,6 +28,10 @@ ARG GO_IMAGE
 # passes its GO_BUILD_PROXY (CI sets Athens first, ci-template v1.29.5); this
 # default applies only when none is set. Checksum verification stays on.
 ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# NODE_CI_BASE is the base of the CI-only node-ci stage: a LOCAL tag the
+# Makefile (docker-build-node-ci) gives the toolchain image the job runs;
+# never a registry reference.
+ARG NODE_CI_BASE=go-xkms-ci-node:local-base
 
 # ---------------------------------------------------------------------------
 # tools: the pinned gate tools and release binaries, collected under /out.
@@ -35,6 +40,9 @@ FROM ${GO_IMAGE} AS tools
 # Ruling 888: the pool's LAN apt cache, the BuildKit secret apt_proxy (in no
 # layer and no history entry), empty on a hosted runner. With a proxy set,
 # apt's history log, which records the command line, goes to /dev/null.
+# Every apt RUN calls apt-get through aptx: when the proxied call fails (the
+# cache is down), aptx drops the proxy, refreshes the lists upstream and runs
+# the call again, so a cache outage slows the build instead of failing it.
 ARG GO_BUILD_PROXY
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
@@ -43,7 +51,8 @@ ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends xz-utils && \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends xz-utils && \
     rm -rf /var/lib/apt/lists/*
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # The chain retries 3 times: one proxy.golang.org reset otherwise
@@ -65,7 +74,7 @@ RUN . /tmp/tool-pins.sh && \
 # every module cmd/gosec imports.
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/gosec && cd /tmp/gosec && go mod init gosec-build && \
-    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@v0.62.0 && \
+    go get github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} golang.org/x/tools@${XTOOLS_VERSION} golang.org/x/net@${XNET_VERSION} && \
     go install github.com/securego/gosec/v2/cmd/gosec && \
     rm -rf /tmp/gosec
 # grpcurl is built from source the same way, against a current grpc: its
@@ -74,7 +83,7 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     mkdir /tmp/grpcurl && cd /tmp/grpcurl && go mod init grpcurl-build && \
     for attempt in 1 2 3; do \
-        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@v0.62.0 && break; \
+        go get github.com/fullstorydev/grpcurl/cmd/grpcurl@v${GRPCURL_VERSION} google.golang.org/grpc@${GRPCURL_GRPC_VERSION} github.com/go-jose/go-jose/v4@${GRPCURL_GO_JOSE_VERSION} golang.org/x/net@${XNET_VERSION} && break; \
         [ "$attempt" -lt 3 ] || exit 1; \
         echo "grpcurl: go get attempt ${attempt} failed; retrying" >&2; sleep 10; \
     done && \
@@ -92,10 +101,8 @@ RUN . /tmp/tool-pins.sh && \
 RUN . /tmp/tool-pins.sh && \
     case "${TARGETARCH}" in \
         amd64) trivy_arch=64bit; trivy_sum=${TRIVY_SHA256_LINUX_AMD64}; \
-               node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64}; \
                shellcheck_arch=x86_64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_AMD64} ;; \
         arm64) trivy_arch=ARM64; trivy_sum=${TRIVY_SHA256_LINUX_ARM64}; \
-               node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64}; \
                shellcheck_arch=aarch64; shellcheck_sum=${SHELLCHECK_SHA256_LINUX_ARM64} ;; \
         *) echo "no tool pins for architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac && \
@@ -104,17 +111,42 @@ RUN . /tmp/tool-pins.sh && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${trivy_tgz}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${trivy_tgz}" && \
     echo "${trivy_sum}  ${trivy_tgz}" | sha256sum -c - && \
     tar -xzf "${trivy_tgz}" -C /out trivy && \
-    node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
-    echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
-    mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
-    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" && \
-    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
     shellcheck_txz="shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_arch}.tar.xz" && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${shellcheck_txz}" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${shellcheck_txz}" && \
     echo "${shellcheck_sum}  ${shellcheck_txz}" | sha256sum -c - && \
     tar -xJf "${shellcheck_txz}" -C /out --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" && \
-    rm -f "${trivy_tgz}" "${node_txz}" "${shellcheck_txz}"
+    rm -f "${trivy_tgz}" "${shellcheck_txz}"
+
+# ---------------------------------------------------------------------------
+# node: Node.js and npm under /opt/node, for the devcontainer and the
+# CI-only node-ci stage. The published toolchain image does not reach it.
+# ---------------------------------------------------------------------------
+FROM ${GO_IMAGE} AS node
+ARG TARGETARCH
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends xz-utils && \
+    rm -rf /var/lib/apt/lists/*
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+# The archives are checked against their pinned SHA-256 before unpacking.
+RUN . /tmp/tool-pins.sh && \
+    case "${TARGETARCH}" in \
+        amd64) node_arch=linux-x64; node_sum=${NODE_SHA256_LINUX_AMD64} ;; \
+        arm64) node_arch=linux-arm64; node_sum=${NODE_SHA256_LINUX_ARM64} ;; \
+        *) echo "no node pin for architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    cd /tmp && \
+    node_txz="node-${NODE_VERSION}-${node_arch}.tar.xz" && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${node_txz}" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}" && \
+    echo "${node_sum}  ${node_txz}" | sha256sum -c - && \
+    mkdir -p /opt/node && tar -xJf "${node_txz}" -C /opt/node --strip-components=1 && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
+    echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c - && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz" && \
+    PATH="/opt/node/bin:${PATH}" /opt/node/bin/npm cache clean --force && \
+    rm -f "${node_txz}" "npm-${NPM_VERSION}.tgz"
 
 # ---------------------------------------------------------------------------
 # native: the libraries and tools built from source, staged for COPY.
@@ -128,7 +160,8 @@ ENV GOTOOLCHAIN=local DEBIAN_FRONTEND=noninteractive
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     # Core build tools
     build-essential \
     gcc \
@@ -321,17 +354,10 @@ COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY xkey/go.mod xkey/go.sum ./xkey/
 COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
-COPY scripts/agsim.sum ./scripts/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
 # everything resolves through GO_BUILD_PROXY. Besides each build list this fetches the
-# trusted-firmware source scripts/build-agsim.sh compiles and the wails CLI
-# `make check-wailsjs` runs, so the test stage needs no network for either.
-# The trusted-firmware source comes from git at the commit scripts/agsim.sum
-# pins, not from `go mod download`: the repository root has no go.mod, so the
-# Go proxy serves no version of it (only sdk/go). It lands in
-# /opt/agsim-src/<version>, where build-agsim.sh fetches it from and checks the
-# commit and tree again.
+# wails CLI `make check-wailsjs` runs, so the test stage needs no network for it.
 RUN --mount=type=secret,id=gomodauth \
     if [ -s /run/secrets/gomodauth ]; then \
         set -a; . /run/secrets/gomodauth; set +a; \
@@ -342,14 +368,6 @@ RUN --mount=type=secret,id=gomodauth \
     for m in . sdk/go xkey web/desktop; do \
         (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
     done && \
-    tfwsim_version=$(go list -m -f '{{.Version}}' github.com/jeremyhahn/trusted-firmware/sdk/go) && \
-    tfwsim_pin=$(awk -v v="${tfwsim_version}" '$1 !~ /^#/ && $2 == v' scripts/agsim.sum) && \
-    set -- ${tfwsim_pin} && \
-    tfwsim_src="/opt/agsim-src/${tfwsim_version}" && \
-    git init -q "${tfwsim_src}" && \
-    git -C "${tfwsim_src}" fetch -q --depth 1 "$1" "$3" && \
-    git -C "${tfwsim_src}" -c advice.detachedHead=false checkout -q FETCH_HEAD && \
-    test "$(git -C "${tfwsim_src}" rev-parse 'HEAD^{commit}') $(git -C "${tfwsim_src}" rev-parse 'HEAD^{tree}')" = "$3 $4" && \
     wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
     GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
     rm -rf /tmp/wails
@@ -371,7 +389,8 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/ap
 # gated by `trivy image --ignore-unfixed` (ci.yml).
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p upgrade -y && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx upgrade -y && aptx install -y --no-install-recommends \
     # Core build tools (needed for CGO)
     build-essential \
     gcc \
@@ -517,8 +536,7 @@ RUN printf '%s\n' \
 # and test keys, and the skip must cover exactly this directory.
 ENV GOTOOLCHAIN=local CGO_ENABLED=1 GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod GOCACHE=/gocache
 COPY --from=modules /opt/go/mod /opt/go/mod
-COPY --from=modules /opt/agsim-src /opt/agsim-src
-RUN chmod -R a+rX /opt/go/mod /opt/agsim-src && \
+RUN chmod -R a+rX /opt/go/mod && \
     go build -race std && \
     chmod -R a+rwX /gocache
 ENV GOPROXY=off
@@ -536,7 +554,8 @@ FROM base AS toolchain
 ENV HOME=/tmp XKMS_NATIVE_BUILD=1
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
         bash \
         coreutils \
         diffutils \
@@ -545,8 +564,6 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     && rm -rf /var/lib/apt/lists/* && \
     git config --system --add safe.directory '*'
 COPY --from=tools /out/ /usr/local/bin/
-COPY --from=tools /opt/node /opt/node
-ENV PATH=/opt/node/bin:$PATH
 WORKDIR /src
 USER dev:dev
 
@@ -562,6 +579,16 @@ ENV HOME=/home/dev
 USER dev
 
 # ---------------------------------------------------------------------------
+# node-ci: CI-only; built in the job by `make docker-build-node-ci`, never
+# pushed or published. The job's toolchain image (a local tag, NODE_CI_BASE)
+# plus Node.js/npm, for make build's build-xkey-local and coverage-extras'
+# test-web. USER, WORKDIR and ENV come from the toolchain image unchanged.
+# ---------------------------------------------------------------------------
+FROM ${NODE_CI_BASE} AS node-ci
+COPY --from=node /opt/node /opt/node
+ENV PATH=/opt/node/bin:$PATH
+
+# ---------------------------------------------------------------------------
 # devcontainer: the interactive harness (compose.yaml, devcontainer.json).
 # ---------------------------------------------------------------------------
 FROM toolchain AS devcontainer
@@ -571,9 +598,12 @@ FROM toolchain AS devcontainer
 LABEL maintainer="go-xkms"
 LABEL description="Development environment for go-xkms with ALL build and test dependencies"
 USER root
+COPY --from=node /opt/node /opt/node
+ENV PATH=/opt/node/bin:$PATH
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     git-lfs \
     # Networking and testing tools
     wget \
