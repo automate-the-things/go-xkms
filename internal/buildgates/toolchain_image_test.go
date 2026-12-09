@@ -558,46 +558,57 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	if pre.RunsOn.Value != "ubuntu-latest" {
 		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest")
 	}
-	outputs := map[string]string{}
+	// v1.84.0: the diff step reads vars.CI_MERGE_QUEUE (MERGE_QUEUE) on a
+	// pull request only, so a push to main keeps integration_paths true
+	// whether or not the repository runs the merge queue.
+	var outputs map[string]string
 	found := false
 	for _, s := range pre.Steps {
 		if s.ID != "diff" {
 			continue
 		}
 		found = true
-		ctx := with("steps.guard.outputs.verdict", "run")
-		holds("ci.yml preflight step diff if:", s.If, ctx)
-		out := filepath.Join(dir, "github_output")
-		env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
-		for k, v := range envCtx {
-			if name, ok := strings.CutPrefix(k, "env."); ok {
-				env = append(env, name+"="+v.(string))
+		for _, mq := range []string{"", "true"} {
+			ctx := with("steps.guard.outputs.verdict", "run", "vars.CI_MERGE_QUEUE", mq)
+			what := "ci.yml preflight step diff (CI_MERGE_QUEUE='" + mq + "')"
+			holds(what+" if:", s.If, ctx)
+			out := filepath.Join(dir, "github_output_mq"+mq)
+			env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out}
+			for k, v := range envCtx {
+				if name, ok := strings.CutPrefix(k, "env."); ok {
+					env = append(env, name+"="+v.(string))
+				}
 			}
-		}
-		for k, v := range s.Env {
-			r, err := pushEval(v, ctx)
-			if err != nil {
-				problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+			for k, v := range s.Env {
+				r, err := pushEval(v, ctx)
+				if err != nil {
+					problems = append(problems, "ci.yml preflight step diff env "+k+": "+err.Error())
+				}
+				env = append(env, k+"="+pushString(r))
 			}
-			env = append(env, k+"="+pushString(r))
-		}
-		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
-		cmd.Dir, cmd.Env = dir, env
-		if b, err := cmd.CombinedOutput(); err != nil {
-			problems = append(problems, "ci.yml preflight step diff fails on a push: "+err.Error()+": "+string(b))
-		}
-		data, _ := os.ReadFile(out)
-		for _, line := range strings.Split(string(data), "\n") {
-			if k, v, ok := strings.Cut(line, "="); ok {
-				outputs[k] = v
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
+			cmd.Dir, cmd.Env = dir, env
+			if b, err := cmd.CombinedOutput(); err != nil {
+				problems = append(problems, what+" fails on a push: "+err.Error()+": "+string(b))
+			}
+			got := map[string]string{}
+			data, _ := os.ReadFile(out)
+			for _, line := range strings.Split(string(data), "\n") {
+				if k, v, ok := strings.Cut(line, "="); ok {
+					got[k] = v
+				}
+			}
+			if got["integration_paths"] != "true" {
+				problems = append(problems, what+": preflight integration_paths is "+got["integration_paths"]+" on a push to main, want true")
+			}
+			if outputs == nil {
+				outputs = got
 			}
 		}
 	}
 	if !found {
 		problems = append(problems, "ci.yml: preflight has no step id diff")
-	}
-	if outputs["integration_paths"] != "true" {
-		problems = append(problems, "ci.yml: preflight integration_paths is "+outputs["integration_paths"]+" on a push to main, want true")
+		outputs = map[string]string{}
 	}
 	needs := with(
 		"needs.preflight.result", "success",
@@ -740,6 +751,10 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 		{"integration_paths false off a PR", "ci",
 			"docs_only=false lint_gates=true integration_paths=true\n", "docs_only=false lint_gates=true integration_paths=false\n",
 			"integration_paths is false on a push"},
+		{"integration_paths false on a push under the merge queue", "ci",
+			"docs_only=false lint_gates=true integration_paths=true\n",
+			"docs_only=false lint_gates=true integration_paths=true\n          if [ \"$MERGE_QUEUE\" = true ]; then integration_paths=false; fi\n",
+			"(CI_MERGE_QUEUE='true'): preflight integration_paths is false on a push"},
 		{"integration limited to pull_request", "ci",
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}",
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && github.event_name == 'pull_request' }}",
