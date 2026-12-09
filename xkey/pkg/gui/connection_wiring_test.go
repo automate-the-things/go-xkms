@@ -124,6 +124,39 @@ func TestApplyConnectionEvent_CAFollowsTheConnection(t *testing.T) {
 	}
 }
 
+// localCAClient stands in for the embedded local trusted-CA client.
+type localCAClient struct {
+	transport.Client
+}
+
+func (localCAClient) GetCACertificate(context.Context, *transport.GetCACertificateRequest) (*transport.GetCACertificateResponse, error) {
+	return &transport.GetCACertificateResponse{Subject: "CN=Local CA", SerialNumber: "1", IsCA: true}, nil
+}
+
+func TestApplyConnectionEvent_CAFallsBackToLocal(t *testing.T) {
+	for _, eventType := range []events.EventType{events.EventServerDisconnected, events.EventServerError} {
+		t.Run(string(eventType), func(t *testing.T) {
+			a := newConnectionWiringApp()
+			a.localCAClient = localCAClient{}
+
+			a.applyConnectionEvent(events.EventServerConnected, caClient{})
+			info, err := a.caService.GetCAInfo()
+			require.NoError(t, err)
+			assert.Equal(t, "CN=Remote CA", info.Subject, "a connected server's CA wins")
+
+			a.applyConnectionEvent(eventType, nil)
+			info, err = a.caService.GetCAInfo()
+			require.NoError(t, err)
+			assert.Equal(t, "CN=Local CA", info.Subject, "without a server the local CA serves")
+
+			a.applyConnectionEvent(events.EventServerConnected, caClient{})
+			info, err = a.caService.GetCAInfo()
+			require.NoError(t, err)
+			assert.Equal(t, "CN=Remote CA", info.Subject, "a reconnect binds the server again")
+		})
+	}
+}
+
 func TestApplyConnectionEvent_ConnectPutsTPMPoliciesInServerMode(t *testing.T) {
 	a := newConnectionWiringApp()
 	assert.Equal(t, services.TPMPolicyModeUnavailable, a.tpmPolicyService.GetStatus().Mode)

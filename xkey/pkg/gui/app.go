@@ -146,6 +146,7 @@ type App struct {
 	teamService              *services.TeamService
 	certificateService       *services.CertificateService
 	caService                *services.CAService
+	localCAClient            xkmssdk.Client
 	securityFactorService    *services.SecurityFactorService
 
 	// backendRegistry tracks all registered cryptographic backends
