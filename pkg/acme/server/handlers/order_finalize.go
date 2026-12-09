@@ -603,8 +603,20 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// An endorse-01 CSR must also assert the TPM's manufacturer code for the
 	// EK certificate to record. Checked here, before the order moves, so a
 	// device that sends a bad request can correct it and retry.
+	// A device without a TPM EK names no manufacturer; it is endorsed only
+	// where its tenant relaxed go-qrdb's EK-required setting, and is then
+	// issued a certificate with no hardware-provenance claim.
 	var endorse01Manufacturer string
+	var endorse01NoEK bool
 	if isEndorse01 {
+		var problem *entities.Error
+		endorse01NoEK, problem = s.endorse01WithoutEK(ctx, account, csr, endorse01Key)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+	}
+	if isEndorse01 && !endorse01NoEK {
 		var problem *entities.Error
 		endorse01Manufacturer, problem = s.endorse01TPMManufacturer(ctx, account, csr)
 		if problem != nil {
@@ -734,7 +746,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// 4. Global default CA (fallback)
 	var signingCAInfo *entities.SigningCAInfo
 	purpose := entities.CAPurposeGeneral
-	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
+	if len(order.Identifiers) > 0 && order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier && !endorse01NoEK {
 		purpose = entities.CAPurposeTPMEndorsement
 	}
 	signingCAInfo, err = s.resolveTenantSigningCA(ctx, account, purpose)
@@ -795,7 +807,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var cert *x509.Certificate
 	isEndorse01Order := false
 
-	if isEndorse01 {
+	if isEndorse01 && !endorse01NoEK {
 		ekPubKey := endorse01Key
 		// This is an endorse-01 order - issue EK certificate with TCG/TP extensions
 		isEndorse01Order = true

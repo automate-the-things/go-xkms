@@ -255,6 +255,12 @@ type Params struct {
 	// closed lab, never on a server reachable by accounts you do not control.
 	EndorseEABOptional bool
 
+	// EKRequirement answers whether enroll-01 and endorse-01 require a TPM
+	// EK for an account's tenant: go-qrdb's EK-required IAM setting, which
+	// xkms inherits and keeps no switch of its own for. Nil means the EK is
+	// required, the setting's default.
+	EKRequirement EKRequirement
+
 	// EndorseDeviceIDMetaKey is the metadata key used to validate device identity
 	// in EAB for endorse-01 challenges. If empty, device ID validation is skipped.
 	// Common values: "device_id", "ek_pubkey_hash", "serial_number"
@@ -495,6 +501,7 @@ type RestService struct {
 	challengePolicy         *policy.ChallengePolicy
 	clusterCACN             string
 	endorseEABRequired      bool
+	ekRequirement           EKRequirement
 	endorseDeviceIDMetaKey  string
 	externalAccountRequired bool
 	failedValidationLimiter *server.TenantRateLimiter
@@ -870,6 +877,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		challengePolicy:         challengePolicy,
 		clusterCACN:             params.ClusterCACN,
 		endorseEABRequired:      params.EndorseEABRequired || !params.EndorseEABOptional,
+		ekRequirement:           params.EKRequirement,
 		endorseDeviceIDMetaKey:  params.EndorseDeviceIDMetaKey,
 		externalAccountRequired: params.ExternalAccountRequired,
 		failedValidationLimiter: params.FailedValidationRateLimiter,
