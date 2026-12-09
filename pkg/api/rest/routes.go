@@ -130,7 +130,7 @@ type RouteSpec struct {
 // hostRoutePatterns are the routes a qrdb host's REST server serves itself,
 // so a module never registers them: /health, its node health, and
 // /v1/ca/bootstrap, first-contact trust, which it serves from the bundle the
-// host supplies (qrdbsdk.WithBootstrapCABundle -- xkmsd passes its CA
+// host supplies (qrdbserver.WithBootstrapCABundle -- xkmsd passes its CA
 // bundle).
 var hostRoutePatterns = map[string]bool{
 	"/health":          true,
@@ -178,6 +178,11 @@ func Routes() []RouteSpec {
 	permIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, Handler: h})
 	}
+	// permBulkIf is permIf for an optional route whose body carries caller
+	// data, so it gets BulkMaxBodyBytes.
+	permBulkIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Enabled: enabled, MaxBodyBytes: BulkMaxBodyBytes, Handler: h})
+	}
 
 	// --- Backends ---
 	perm("GET", "/backends", auth.ResourceBackends, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListBackendsHandler })
@@ -195,6 +200,7 @@ func Routes() []RouteSpec {
 	// operations under the board's key ID, so the key permissions apply.
 	perm("POST", "/ota-image-keys/{board}", auth.ResourceKeys, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handlers.CreateOTAImageKeyHandler })
 	perm("POST", "/ota-image-keys/{board}/rotate", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateOTAImageKeyHandler })
+	perm("GET", "/ota-image-keys/{board}/public-key", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.ExportOTAImagePublicKeyHandler })
 	permBulk("POST", "/ota-image-keys/{board}/sign", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.SignOTAImageHandler })
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
@@ -478,6 +484,19 @@ func Routes() []RouteSpec {
 	permIf("GET", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.GetHandler })
 	permIf("DELETE", "/attestation/signing-keys/binding", auth.ResourceAttestationSigningKeys, auth.ActionBind, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.DeleteHandler })
 	permIf("GET", "/attestation/signing-keys/resolve", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.ResolveHandler })
+	// The attestation Verifier (go-xkms#1660): a tenant's endorsements and
+	// reference values, and quote appraisal. Served only when the server
+	// wires the appraisal handlers.
+	hasAppraiser := func(s *Server) bool { return s.attestationAppraisalHandlers != nil }
+	permIf("PUT", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutEndorsementHandler })
+	permIf("GET", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListEndorsementsHandler })
+	permIf("DELETE", "/attestation/endorsements", auth.ResourceAttestationEndorsements, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteEndorsementHandler })
+	permIf("PUT", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionCreate, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.PutReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values", auth.ResourceAttestationReferenceValues, auth.ActionList, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.ListReferenceValuesHandler })
+	permIf("GET", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionGet, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.GetReferenceValuesHandler })
+	permIf("DELETE", "/attestation/reference-values/entry", auth.ResourceAttestationReferenceValues, auth.ActionDelete, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.DeleteReferenceValuesHandler })
+	// Appraisal evidence carries a whole event log, so it takes the bulk bound.
+	permBulkIf("POST", "/attestation/appraise", auth.ResourceAttestationVerifier, auth.ActionVerify, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.AppraiseHandler })
 
 	// --- Server-side OIDC credentials (pkg/oidc/credential).
 	// oidc_credentials:* is an xkms-owned permission family

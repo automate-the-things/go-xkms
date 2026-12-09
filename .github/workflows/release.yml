@@ -368,14 +368,6 @@ jobs:
       # complete set, so one leg's failure must not cancel the others: the
       # more legs that finish, the smaller the recovery run.
       fail-fast: false
-      # go-xkms#1026: caps how many of these four legs a self-hosted runner
-      # host builds at once. The legs were never contending on CPU alone --
-      # each `docker create` also hits that host's shared docker DAEMON, and
-      # the arm64/standard leg below hits it hardest (full apt install plus a
-      # static CGO cross-link). 2 keeps at most one CGO-heavy leg and one
-      # lighter leg in flight together without serialising the whole matrix
-      # (which would double this job's wall time for no reason).
-      max-parallel: 2
       matrix:
         include:
           # Standard builds. CGO_ENABLED=1 (tpm2, pkcs11, frost), statically
@@ -512,10 +504,12 @@ jobs:
           fi
 
           # Static linking flags (adjust for FIPS builds which don't use CGO)
+          # Legacy lowercase targets stamp tags cut before #2255 on a workflow_dispatch
+          # repair; the linker ignores whichever set the checked-out source lacks.
           if [ "$CGO_MODE" = "0" ]; then
-            LDFLAGS="-X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w"
+            LDFLAGS="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w"
           else
-            LDFLAGS="-X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w -linkmode external -extldflags '-static'"
+            LDFLAGS="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w -linkmode external -extldflags '-static'"
           fi
 
           echo "Building for linux/${GOARCH} with CGO_ENABLED=${CGO_MODE} CC=${CC:-cc (native)}"
@@ -714,7 +708,7 @@ jobs:
       # leg completes the release instead of breaking the rest of it.
       - name: Upload release assets
         env:
-          RELEASE_API: ${{ github.server_url }}/api/v1
+          RELEASE_API: ${{ github.api_url }}
           RELEASE_REPO: ${{ github.repository }}
           RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -796,7 +790,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_SERVER }}
           tags: |
@@ -872,7 +866,7 @@ jobs:
           RUN CGO_ENABLED=1 GOOS=linux go build \
               -buildvcs=false \
               -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost" \
-              -ldflags="-X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
+              -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
               -o /build/xkmsd \
               ./cmd/xkmsd
 
@@ -1011,7 +1005,7 @@ jobs:
       # skip the push there rather than fail after a successful scan.
       - name: Build and push Docker image
         if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.release
@@ -1077,7 +1071,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}
           tags: |
@@ -1154,7 +1148,7 @@ jobs:
       # No credentials to push with on Gitea (see the login step above).
       - name: Build and push CLI Docker image
         if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.cli
@@ -1198,7 +1192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      RELEASE_API: ${{ github.server_url }}/api/v1
+      RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -1357,7 +1351,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      RELEASE_API: ${{ github.server_url }}/api/v1
+      RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:

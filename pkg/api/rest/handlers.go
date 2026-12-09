@@ -269,7 +269,6 @@ func (h *HandlerContext) GenerateKeyHandler(w http.ResponseWriter, r *http.Reque
 		Sensitive:  req.Sensitive,
 		Partition:  req.Partition,
 		TPMPolicy:  req.TPMPolicy,
-		TenantID:   callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -420,7 +419,6 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 		Padding:      req.Padding,
 		SaltLength:   req.SaltLength,
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -464,7 +462,6 @@ func (h *HandlerContext) VerifyHandler(w http.ResponseWriter, r *http.Request) {
 		SaltLength:   req.SaltLength,
 		DataIsDigest: req.DataIsDigest,
 		KeyVersion:   req.KeyVersion,
-		TenantID:     callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -542,9 +539,8 @@ func (h *HandlerContext) RotateKeyHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	resp, err := h.xkmsService.RotateKey(r.Context(), &transport.RotateKeyRequest{
-		Backend:  backendID,
-		KeyID:    keyID,
-		TenantID: callerTenantID(r.Context()),
+		Backend: backendID,
+		KeyID:   keyID,
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -591,7 +587,6 @@ func (h *HandlerContext) EncryptHandler(w http.ResponseWriter, r *http.Request) 
 		Mode:           req.Mode,
 		IV:             req.IV,
 		TagSize:        req.TagSize,
-		TenantID:       callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -677,7 +672,6 @@ func (h *HandlerContext) DecryptHandler(w http.ResponseWriter, r *http.Request) 
 		Hash:           req.Hash,
 		Label:          req.Label,
 		KeyVersion:     req.KeyVersion,
-		TenantID:       callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -740,7 +734,6 @@ func (h *HandlerContext) EncryptAsymHandler(w http.ResponseWriter, r *http.Reque
 		Plaintext: req.Plaintext,
 		Hash:      req.Hash,
 		Label:     req.Label,
-		TenantID:  callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1050,7 +1043,6 @@ func (h *HandlerContext) GetImportParametersHandler(w http.ResponseWriter, r *ht
 		KeyType:   req.KeyType,
 		KeySize:   req.KeySize,
 		Curve:     req.Curve,
-		TenantID:  callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1139,7 +1131,6 @@ func (h *HandlerContext) WrapKeyHandler(w http.ResponseWriter, r *http.Request) 
 		WrappingPublicKey: wrappingKeyDER,
 		ImportToken:       req.ImportToken,
 		KeySpec:           req.KeySpec,
-		TenantID:          callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1213,7 +1204,6 @@ func (h *HandlerContext) UnwrapKeyHandler(w http.ResponseWriter, r *http.Request
 		WrappingPublicKey:  wrappingKeyDER,
 		KeySpec:            req.KeySpec,
 		Metadata:           req.Metadata,
-		TenantID:           callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1293,7 +1283,6 @@ func (h *HandlerContext) ImportKeyHandler(w http.ResponseWriter, r *http.Request
 		Metadata:           req.Metadata,
 		Exportable:         req.Exportable,
 		Sensitive:          req.Sensitive,
-		TenantID:           callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1348,7 +1337,6 @@ func (h *HandlerContext) ExportKeyHandler(w http.ResponseWriter, r *http.Request
 		Backend:   backendID,
 		KeyID:     keyID,
 		Algorithm: req.Algorithm,
-		TenantID:  callerTenantID(r.Context()),
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -1411,7 +1399,6 @@ func (h *HandlerContext) CopyKeyHandler(w http.ResponseWriter, r *http.Request) 
 		DestBackend:   req.DestBackend,
 		DestKeyID:     req.DestKeyID,
 		Algorithm:     req.Algorithm,
-		TenantID:      callerTenantID(r.Context()),
 	}); err != nil {
 		mapKeyOpError(w, err)
 		return

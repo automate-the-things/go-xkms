@@ -109,18 +109,19 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		}
 	}
 	assert.Equal(t, map[Feature]string{
-		FeaturePasswords:       "DAO factory",
-		FeaturePIN:             "PIN backend",
-		FeaturePlatformStore:   "storage",
-		FeatureCredentials:     "barrier registry",
-		FeatureSSH:             "DAO factory",
-		FeatureCA:              "CA configuration",
-		FeatureTPMPolicies:     "TPM2 backend",
-		FeatureKeyVersions:     "DAO factory",
-		FeatureKeyPolicies:     "DAO factory",
-		FeatureOIDCCredentials: "barrier registry",
-		FeatureInvite:          "storage",
-		FeatureTrustRoots:      "DAO factory",
+		FeaturePasswords:            "DAO factory",
+		FeaturePIN:                  "PIN backend",
+		FeaturePlatformStore:        "storage",
+		FeatureCredentials:          "barrier registry",
+		FeatureSSH:                  "DAO factory",
+		FeatureCA:                   "CA configuration",
+		FeatureTPMPolicies:          "TPM2 backend",
+		FeatureKeyVersions:          "DAO factory",
+		FeatureKeyPolicies:          "DAO factory",
+		FeatureOIDCCredentials:      "barrier registry",
+		FeatureInvite:               "storage",
+		FeatureTrustRoots:           "DAO factory",
+		FeatureAttestationAppraisal: "DAO factory",
 	}, missing)
 
 	assert.Nil(t, st.PasswordStore)

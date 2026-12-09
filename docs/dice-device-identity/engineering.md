@@ -90,23 +90,48 @@ way it does are in [architecture.md](architecture.md#possession-at-finalize-the-
 | `PossessionIdentifierType` | `permanent-identifier` (`possession.go:85`). |
 | `OIDExtensionRequest` | PKCS#9 extensionRequest, 1.2.840.113549.1.9.14 (`possession.go:90`). |
 | `PossessionRequest{Claims, DeviceID, ApplicationEvidence, PublicKey}` | What a request states: the claims set its UCCS evidence carries, whose `Nonce` is `b`, that set's ueid, and the 32 bytes of application evidence its measurements (273) carry (`possession.go:132`). `Identifier()` is `{permanent-identifier, hex(DeviceID)}` (`:151`). |
-| `BuildPossessionCRI(pub, claims, nonce) ([]byte, error)` | The DER CertificationRequestInfo the device signs (`possession.go:192`). `claims` is the alias certificate's claims set; `claims.Nonce` is replaced by `nonce`, and `Other` is carried verbatim. Refuses, with `ErrPossessionCSRMalformed`, a key that is not P-256, a nonce that is not 32 bytes, and a claims set that is not exactly ueid (256) and measurements (273) beside the nonce (`possessionSet`, `:243-263`); a 273 that is not the ruled shape is also `ErrPossessionMeasurementsShape` (`applicationEvidence`, `:362`). |
-| `AssemblePossessionCSR(cri, signature) ([]byte, error)` | Wraps a device's DER ECDSA signature with ecdsa-with-SHA256 (`possession.go:268`). Refuses a request info that is not one DER value (`ErrPossessionCSRMalformed`) and a signature that is not one DER ECDSA-Sig-Value (`ErrPossessionSignatureInvalid`). It does not verify the signature; finalize does. |
-| `SignPossessionCSR(signer, claims, nonce) ([]byte, error)` | Builds, signs and assembles in one call for a key behind a `crypto.Signer` (`possession.go:292`). A signer that fails is `ErrPossessionSigningFailed`. |
-| `ParsePossessionCSR(*x509.CertificateRequest) (*PossessionRequest, error)` | Reverses the template exactly (`possession.go:663`): reads the whole claims set out of the UCCS evidence, rebuilds the CertificationRequestInfo from it and refuses the request with `ErrPossessionCSRMalformed` unless the bytes are identical, so no extra attribute, extension, claim, subject, other identifier or criticality survives. Holds 273 to the ruled shape through the same parser as `BuildPossessionCRI` and returns its 32 bytes as `ApplicationEvidence`. Does not check the signature. |
+| `BuildPossessionCRI(pub, claims, nonce) ([]byte, error)` | The DER CertificationRequestInfo the device signs (`possession.go:192`). `claims` is the alias certificate's claims set; `claims.Nonce` is replaced by `nonce`, and `Other` is carried verbatim. Refuses, with `ErrPossessionCSRMalformed`, a key that is not P-256, a nonce that is not 32 bytes, and a claims set that is not exactly ueid (256) and measurements (273) beside the nonce (`possessionSet`, `:239-259`); a 273 that is not the ruled shape is also `ErrPossessionMeasurementsShape`, wrapping `dice.ErrMeasurementsShape` (`dice.ApplicationEvidence`, called at `:254`). |
+| `AssemblePossessionCSR(cri, signature) ([]byte, error)` | Wraps a device's DER ECDSA signature with ecdsa-with-SHA256 (`possession.go:292`). Refuses a request info that is not one DER value (`ErrPossessionCSRMalformed`) and a signature that is not one DER ECDSA-Sig-Value (`ErrPossessionSignatureInvalid`). It does not verify the signature; finalize does. |
+| `SignPossessionCSR(signer, claims, nonce) ([]byte, error)` | Builds, signs and assembles in one call for a key behind a `crypto.Signer` (`possession.go:316`). A signer that fails is `ErrPossessionSigningFailed`. |
+| `ParsePossessionCSR(*x509.CertificateRequest) (*PossessionRequest, error)` | Reverses the template exactly (`possession.go:342`): reads the whole claims set out of the UCCS evidence, rebuilds the CertificationRequestInfo from it and refuses the request with `ErrPossessionCSRMalformed` unless the bytes are identical, so no extra attribute, extension, claim, subject, other identifier or criticality survives. Holds 273 to the ruled shape through the same parser as `BuildPossessionCRI` and returns its 32 bytes as `ApplicationEvidence`. Does not check the signature. |
 | `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers) error` | The four finalize checks, in order: signature (`:386`), key (`:389`), nonce (`:392`), identifiers (`:395`). Refuses a non-`dice` record with `ErrKeyBindingUnavailable` and a nil record with `ErrNoVerifiedAttestation` (`possession.go:370`). |
 
-The measurements claim (273) has one ruled shape (`possession.go:265-288`):
+The measurements claim (273) has one ruled shape, read by
+`dice.ApplicationEvidence(measurements []byte) ([]byte, error)`
+(`pkg/attestation/dice/measurements.go:128`, shape comment `:32-53`):
 one `[258, bstr .cbor CoSWID]` entry whose evidence CoSWID holds one file
 `"app"` with the hash-entry `[1 (sha-256), 32 bytes]`. Those 32 bytes are the
 application evidence, opaque to go-xkms. The CoSWID's tag-id (text or a
 16-byte UUID), tag-version (integer), software-name (text) and entity (one
 entity-entry, text entity-name, a role or role list holding tag-creator) are the
-producer's (RFC 9393 §2.3, CA m463): `producerFields` (`:443`) and `tagCreator`
-(`:479`) check their presence and CBOR type, never their value. Any other
-field (`onlyFields`, used by `evidenceFile` `:531`) and any encoding other than
-RFC 8949 core deterministic (`deterministic`, `:399`) is refused. Nothing
-matches the 32 bytes against a registered reference yet.
+producer's (RFC 9393 §2.3, CA m463): `producerFields` and `tagCreator`
+(`measurements.go`) check their presence and CBOR type, never their value. Any
+other field (`onlyFields`, used by `evidenceFile`) and any encoding other than
+RFC 8949 core deterministic (`deterministic`) is refused with
+`dice.ErrMeasurementsShape` (`measurements.go:30`); device-attest-01 wraps it in
+`ErrPossessionMeasurementsShape`, so `errors.Is` holds for both.
+
+Any DICE verifier can hold a device to its registered application:
+`dice.VerifyOptions.ApplicationReference []byte`
+(`pkg/attestation/dice/verify.go:59`), when set, makes `dice.Verify` read the
+leaf's 273 after the nonce check (`verify.go:250`, `VerifyApplicationReference`
+`:285`) and compare its 32 bytes in constant time. A differing or missing claim
+is `ErrApplicationEvidenceMismatch`, a claim not of the shape
+`ErrMeasurementsShape`, and a reference that is not 32 bytes
+`ErrInvalidApplicationReference`. Nil checks nothing. A device backend sets it from its operator's
+configuration and passes it to `dice.Verify`.
+
+device-attest-01 reads the reference from the device's registry record,
+`ProvisionedDevice.ApplicationReference`
+(`pkg/acme/challenges/device-attest-01/anchors.go:116`). The resolver refuses a
+record whose reference is neither nil nor 32 bytes as
+`ErrProvisioningRecordInvalid`, and `verifyDICEClaims` (`registry.go:259`)
+passes it to `dice.Verify` on the raw-key and the endorsed path. At
+finalization `ConfirmRegisteredDevice` (`registry.go:144`) re-reads the record
+and holds the recorded alias certificate's 273 to the reference it carries
+now, through `dice.VerifyApplicationReference`, so a reference changed after
+the challenge refuses the order under `ErrDeviceNotAuthorized`. A record with
+no reference leaves the application unchecked.
 
 The ACME client mints the request for a `dice` device:
 `AttestedKey.Format` selects it (`pkg/acme/client/tpm.go`), and
@@ -125,7 +150,7 @@ attestation statement (`aliasClaims`, `:1024`) and
 | `RequireUeid` | false | Demand a device identifier without matching it — the `tcg-dice-Ueid` extension **or** UCCS claim 256, as `DeviceUeid` reads them (`verify.go:47-50`, `verifyUeid` at `:473`). Without `RequireUeid` or `ExpectedUeid`, a leaf with neither yields `Evidence.Ueid == nil`; a malformed or conflicting identifier is an error either way. |
 | `RequireMeasurement` | false | Demand at least one FWID. |
 | `RequireTcbInfo` | false | Demand the extension. §6.1.4 permits a UCCS-only certificate, so this is not the default; set it where policy reads the operational flags, which live in `DiceTcbInfo` and are therefore **absent**, not clear, without it. |
-| `RequireDeviceSignedLeaf` | false | State that the leaf's **issuer** is device-resident, so the leaf must carry ECDSA-SHA256. Needed because the issuer is usually not in the chain — a device has nowhere to keep its DeviceID certificate — and the signature algorithm is otherwise checked only on certificates a device-resident key signed. A device backend whose element signs the leaf sets it (`pkg/backend/avr/attestation.go:207`). |
+| `RequireDeviceSignedLeaf` | false | State that the leaf's **issuer** is device-resident, so the leaf must carry ECDSA-SHA256. Needed because the issuer is usually not in the chain — a device has nowhere to keep its DeviceID certificate — and the signature algorithm is otherwise checked only on certificates a device-resident key signed. A device backend whose element signs the leaf sets it. |
 | `PermittedFlags` | zero | The zero value permits **none**. Each of the four states says the TCB is not in its trustworthy operating state. |
 | `CurrentTime` | zero | Verifier's clock, certificate expiry only. |
 
@@ -158,7 +183,7 @@ attestation statement (`aliasClaims`, `:1024`) and
    certificate.
 8. **The root type is one value, derived once.** `dice.RootType` is the only
    definition; `attestation.Result`, device-attest-01's `VerifiedAttestation`
-   and its persisted record, the AVR backend's `Attestation` and `sdk/go`
+   and its persisted record, a device backend's attestation and `sdk/go`
    (`DICERootType`) carry that type, and every reader derives it through
    `RootTypeFromPaths`, only from the certificates on paths verified to a
    trusted root (CA m452). A software root on any layer of those paths makes
@@ -259,42 +284,9 @@ go test -tags "codec_cbor codec_json codec_msgpack tpm_simulator frost" \
     -run Possession ./pkg/acme/challenges/device-attest-01/
 ```
 
-### End to end against the real firmware
+### End to end against a device
 
-`pkg/acme/client/device_attest_dice_e2e_test.go` enrolls trusted-firmware's
-element-tier simulator (`tfwsim.StartElement`: the real firmware compiled for the
-host, with a model of the ATECC608A that does real P-256) through
-`Client.DeviceAttest`, the real ACME handlers and the production
-`deviceattest01.TrustAnchorVerifier`. Its device registry is an in-memory
-`DeviceResolver` holding the simulator's UEID and DeviceID public key: the
-raw-key path, as a provisioning record would state it. The alias certificate is
-signed by that key.
-
-```
-make agsim                                 # build the simulators into $TFWSIM_DIR
-go test -tags "codec_json" -run TestDeviceAttestDICE ./pkg/acme/client/
-```
-
-`make agsim` builds `tfwsim` from the trusted-firmware repository at the version `go.mod`
-pins for `trusted-firmware/sdk/go` (`scripts/build-agsim.sh`). The source is fetched
-with git at the commit `scripts/agsim.sum` pins, and its commit and tree are
-checked against that pin before the build: the repository root has no `go.mod`,
-so proxy.golang.org serves no version of it and `go.sum` cannot cover it. Bumping
-the dependency adds a pin line there; the devcontainer image pre-fetches the
-pinned commit into `/opt/agsim-src`, so its test stage needs no network; `make test`, `make race` and
-`make coverage-full` run it first. A missing binary fails the test and prints the
-command; it never skips.
-
-| Case | Outcome |
-|---|---|
-| order for the device's ueid, evidence over `DICENonce(keyAuthorization)`, possession request signed by the alias key | certificate issued, `permanentIdentifier` = hex ueid |
-| order for another ueid | `unauthorized` |
-| evidence over another challenge's nonce | `incorrectResponse` (`dice.ErrNonceMismatch`) |
-| a provisioning record that names another DeviceID key | `unauthorized` (`ErrAttestedKeyMismatch`) |
-| possession request for a key other than the alias key | `badCSR` |
-
-The simulator's firmware has no command that signs the possession template, and
-the alias key is the DeviceID key, so the test signs the possession request with
-the simulator's published test private key.
-The simulator identity is a test identity: its private key is the SHA-256 of a
-published string, and no deployment may anchor on it.
+go-xkms holds no device backend, so no test here runs device firmware. A
+device's backend registers through the backend registry hook
+(`../crypto-backends/engineering.md`, "Registering a backend from another
+module"); the AVR device backend lives in trusted-firmware, package `xkms/avr` (tag `xkms/v0.2.0-alpha`).

@@ -12,7 +12,7 @@ server:
   rest_port: 8443
   grpc_port: 9443
   quic_port: 8444
-  mcp_port: 8445
+  mcp_port: 9444
 
 # Protocol configuration - controls which protocols are enabled
 protocols:
@@ -40,7 +40,10 @@ tls:
   ca_file: ""
 
   # Client certificate verification (mTLS)
-  client_auth: "none"  # Options: none, request, require, verify, require_and_verify
+  # "verify" verifies a certificate when one is given, so the mTLS
+  # administrator xkmsd init provisions is accepted and clients without a
+  # certificate still connect. "none" is refused while auth accepts mTLS.
+  client_auth: "verify"  # Options: none, request, require, verify, require_and_verify
   client_cas: []
 
   # TLS version constraints

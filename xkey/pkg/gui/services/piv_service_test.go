@@ -50,9 +50,10 @@ type mockPIVClient struct {
 	// it.
 	transport.TrustRootService
 
-	// SigningKeyService completes transport.Client; these tests never call
-	// it.
+	// SigningKeyService and AttestationAppraisalService complete
+	// transport.Client; these tests never call them.
 	transport.SigningKeyService
+	transport.AttestationAppraisalService
 
 	listPIVSlotsResp *transport.ListPIVSlotsResponse
 	listPIVSlotsErr  error
@@ -199,6 +200,10 @@ func (m *mockPIVClient) CreateOTAImageKey(_ context.Context, _ *transport.OTAIma
 }
 
 func (m *mockPIVClient) RotateOTAImageKey(_ context.Context, _ *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
+	return nil, nil
+}
+
+func (m *mockPIVClient) ExportOTAImagePublicKey(_ context.Context, _ *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
 	return nil, nil
 }
 

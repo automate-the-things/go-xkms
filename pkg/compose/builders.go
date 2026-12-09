@@ -20,6 +20,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -128,6 +129,29 @@ func BuildTrustRootStore(daos *qrdbsdk.DAOFactory) (*truststore.DAOStore, error)
 		return nil, &FeatureBuildError{Feature: FeatureTrustRoots, Err: err}
 	}
 	return store, nil
+}
+
+// BuildAttestationAppraiser builds the attestation Verifier's appraiser over
+// the appraisal.DatabaseName database daos serves. svc, the XKMSService it is
+// wired into (SetAttestationAppraiser), is its repository signing-key
+// source: without it every repository-signed CoRIM fails as a ConfigError.
+func BuildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService) (*appraisal.Appraiser, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureAttestationAppraisal, Dependency: "DAO factory"}
+	}
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	var opts []appraisal.Option
+	if svc != nil {
+		opts = append(opts, appraisal.WithSigningKeySource(svc))
+	}
+	appraiser, err := appraisal.NewAppraiser(store, opts...)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+	}
+	return appraiser, nil
 }
 
 // BuildTenantPasswordManager builds the per-tenant Password Manager routing:

@@ -133,12 +133,13 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		acme.StorageFactory(),
 		qrdbClient,
 		logger,
-		version,
+		Version,
 	)
 	if err != nil {
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}
 	}
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
 
 	// The core /api/v1/tenants routes own the tenant lifecycle; the admin
 	// service keeps each tenant's CA record beside it (go-xkms#794).
@@ -161,7 +162,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	// read under the deployment's own trust domain, and its thumbprint is
 	// looked up in that tenant only, so a tenant user authenticates in its
 	// own tenant (go-xkms#1240).
-	mtlsConfig := &auth.MTLSConfig{UserStore: srv.QRDBUserStore()}
+	mtlsConfig := &auth.MTLSConfig{UserStore: srv.QRDBUserStore(), TrustDomain: srv.TrustDomain()}
 	authHandler := admin.NewMTLSAuthHandler(auth.NewMTLSAuthenticator(mtlsConfig), srv.TrustDomain())
 
 	// The unified server authorizes every route against its own permission

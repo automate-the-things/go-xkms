@@ -243,15 +243,28 @@ type grpcSigner struct {
 
 func (s *grpcSigner) PublicKey() gossh.PublicKey { return s.pub }
 
-func (s *grpcSigner) Sign(_ io.Reader, data []byte) (*gossh.Signature, error) {
+func (s *grpcSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignWithAlgorithm(r, data, "")
+}
+
+// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
+// with algorithm, or the key's default when algorithm is empty.
+func (s *grpcSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
+		return nil, err
+	}
 	resp, err := s.svc.SSHSign(context.Background(), &pb.SSHSignRequest{
-		Key:    &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
-		Digest: data,
+		Key:       &pb.SSHKeyRef{Scope: s.scope, Owner: s.owner, Name: s.name},
+		Digest:    data,
+		Algorithm: algorithm,
 	})
 	if err != nil {
+		if refusal, ok := grpcSignRefusal(err, algorithm); ok {
+			return nil, refusal
+		}
 		return nil, mapGRPCError(err)
 	}
-	return &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()}, nil
+	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{Format: resp.GetFormat(), Blob: resp.GetBlob()})
 }
 
 // ----------------------------------------------------------------------------

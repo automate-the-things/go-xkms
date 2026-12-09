@@ -81,7 +81,7 @@ describe("BackendsView", () => {
 
     render(BackendsView);
 
-    expect(await screen.findByText("backend registry unavailable")).toBeInTheDocument();
+    expect(await screen.findByText(/backend registry unavailable/)).toBeInTheDocument();
     expect(screen.queryByText("No backends configured.")).toBeNull();
   });
 });

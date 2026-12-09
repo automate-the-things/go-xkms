@@ -15,9 +15,11 @@ package apimodule
 
 import (
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 )
@@ -37,10 +39,12 @@ type RESTResolver func() *rest.Server
 // uiPrefix (a normalized mount prefix, e.g. "/ui"). The SPA is public by
 // design (a login page must render before authentication) and late-binds
 // through the REST resolver like every other route. redirectRoot also
-// registers GET / as a redirect to the prefix.
+// registers GET / as a redirect to the prefix. One trailing slash is
+// trimmed, so the webui.NormalizePrefix form "/ui/" registers "/ui" and
+// "/ui/*" rather than "/ui/" and "/ui//*" (#2286).
 func WithWebUI(uiPrefix string, redirectRoot bool) Option {
 	return func(m *Module) {
-		m.uiPrefix = uiPrefix
+		m.uiPrefix = strings.TrimSuffix(uiPrefix, "/")
 		m.uiRedirectRoot = redirectRoot
 	}
 }
@@ -76,7 +80,7 @@ func WithRESTServer(resolve RESTResolver) Option {
 // than once in the table (availability variants, e.g. the CA bundle
 // endpoint's full-CA and bootstrap-only forms) register once, choosing the
 // enabled variant at request time.
-func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	type routeKey struct{ method, pattern string }
 	variants := map[routeKey][]rest.RouteSpec{}
 	var order []routeKey
@@ -92,10 +96,39 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 		variants[key] = append(variants[key], spec)
 	}
 
+	// Cross-origin policy (WithCORS): each handler carries the CORS headers,
+	// and each pattern gets a public OPTIONS route so the browser's preflight
+	// is answered before the auth chain (#2329).
+	corsEnabled := m.cors != nil && len(m.cors.AllowedOrigins) > 0
+	cors := rest.NewCORSMiddleware(m.cors)
+	if corsEnabled {
+		preflight := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// Reached only for an origin outside the allowlist: no CORS
+			// headers, and the method stays unserved.
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		})).ServeHTTP
+		patterns := map[string]bool{}
+		for _, key := range order {
+			if key.method == http.MethodOptions {
+				patterns[key.pattern] = true
+			}
+		}
+		for _, key := range order {
+			if patterns[key.pattern] {
+				continue
+			}
+			patterns[key.pattern] = true
+			r.HandlePublic(http.MethodOptions, key.pattern, preflight)
+		}
+	}
+
 	for _, key := range order {
 		specs := variants[key]
 		lead := specs[0]
 		h := m.lazyHTTPHandler(specs)
+		if corsEnabled {
+			h = cors(h).ServeHTTP
+		}
 		switch lead.Auth {
 		case rest.RouteAuthPublic:
 			r.HandlePublic(lead.Method, lead.Pattern, h)
@@ -198,7 +231,7 @@ func (m *Module) lazyHTTPHandler(specs []rest.RouteSpec) http.HandlerFunc {
 // Compile-time proof the module implements qrdb's authentication fallback:
 // the unified server consults it when its own authenticators produce no
 // identity for a request on an xkms route.
-var _ qrdbsdk.ModuleAuthFallback = (*Module)(nil)
+var _ qrdbserver.ModuleAuthFallback = (*Module)(nil)
 
 // AuthenticateHTTP authenticates a request with xkms's session-vehicle
 // chain (the JWT pairs the FIDO2/PIV login ceremonies mint, plus mTLS).

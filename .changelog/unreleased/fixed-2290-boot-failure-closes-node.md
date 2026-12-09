@@ -1,0 +1,1 @@
+- A daemon that stays up to report a boot failure after unseal now closes the embedded qrdb node, its store lock and its key material when it shuts down; any other server start failure closes them at once.

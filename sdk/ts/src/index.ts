@@ -32,6 +32,7 @@ export {
 export {
   XkmsApiError,
   XkmsNetworkError,
+  UnsupportedSignatureAlgorithmError,
   parseErrorEnvelope,
   type ErrorEnvelope,
 } from './errors.js';
