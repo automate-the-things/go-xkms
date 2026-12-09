@@ -55,17 +55,22 @@ func (vp *VerifiedPolicy) DeviceSharePolicy() (DeviceSharePolicy, bool) {
 
 // Stricter returns the narrower of p and q: the host applies the stricter of
 // its SO-sealed local policy and the go-xkms policy (row
-// device-policy-source). Every permission is allowed only when both sides
-// allow it. An application is kept only when both sides list its package;
-// when both pin signing digests it keeps the digests both pin (compared
-// case-insensitively, dropped when none are common), when one side pins it
-// keeps that side's digests, and when neither pins it keeps none. Stricter
+// device-policy-source). It never allows what either side refuses: every
+// permission is allowed only when both sides allow it, and an application or
+// signing digest survives only when both sides accept it. A side accepts a
+// package only through its entries for it, judged as the pairing gate judges
+// them: an entry with no digest accepts any signature only when that side
+// allows unpinned signatures (otherwise it accepts nothing), and a blank
+// digest matches no signer. So a package is dropped when either side does not
+// list it or accepts no digest for it, or when both pin digests and none is
+// common (compared case-insensitively); when one side accepts any signature
+// it keeps the other side's digests, and when both do it keeps none. Stricter
 // is commutative: applications are sorted by package name and digests are
 // lower-cased and sorted. The result never aliases p's or q's slices.
 func (p DeviceSharePolicy) Stricter(q DeviceSharePolicy) DeviceSharePolicy {
 	return DeviceSharePolicy{
 		AllowUnattestableDevices: p.AllowUnattestableDevices && q.AllowUnattestableDevices,
-		AllowedApplications:      intersectApplications(p.AllowedApplications, q.AllowedApplications),
+		AllowedApplications:      intersectApplications(p.AllowedApplications, q.AllowedApplications, p.AllowUnpinnedSignatures, q.AllowUnpinnedSignatures),
 		AllowUnpinnedSignatures:  p.AllowUnpinnedSignatures && q.AllowUnpinnedSignatures,
 		AllowSecretExport:        p.AllowSecretExport && q.AllowSecretExport,
 	}
@@ -94,31 +99,40 @@ type pinnedDigests struct {
 	digests  map[string]struct{}
 }
 
-// indexApplications folds an allow-list by package name. An entry matches
-// on its own, so a package listed twice accepts what either entry accepts.
-func indexApplications(apps []pairing.AllowedApplication) map[string]*pinnedDigests {
+// indexApplications folds an allow-list by package name into what the side
+// actually accepts, judged as pairing.ApplicationPolicy.Match judges it. An
+// entry matches on its own, so a package listed twice accepts what either
+// entry accepts. An entry with no digest accepts any signature only when
+// allowUnpinned is set and accepts nothing otherwise; a blank digest matches
+// no signer. A package whose entries accept nothing is left out.
+func indexApplications(apps []pairing.AllowedApplication, allowUnpinned bool) map[string]*pinnedDigests {
 	index := make(map[string]*pinnedDigests, len(apps))
 	for _, app := range apps {
 		entry, ok := index[app.PackageName]
 		if !ok {
 			entry = &pinnedDigests{digests: map[string]struct{}{}}
-			index[app.PackageName] = entry
 		}
-		if len(app.SigningDigests) == 0 {
+		if len(app.SigningDigests) == 0 && allowUnpinned {
 			entry.unpinned = true
-			continue
 		}
 		for _, d := range app.SigningDigests {
-			entry.digests[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
+			if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
+				entry.digests[d] = struct{}{}
+			}
+		}
+		if !ok && (entry.unpinned || len(entry.digests) > 0) {
+			index[app.PackageName] = entry
 		}
 	}
 	return index
 }
 
-// intersectApplications keeps the packages both allow-lists name, with the
-// narrower signing-digest answer for each.
-func intersectApplications(a, b []pairing.AllowedApplication) []pairing.AllowedApplication {
-	left, right := indexApplications(a), indexApplications(b)
+// intersectApplications keeps the packages both sides accept, with the
+// narrower signing-digest answer for each: a package or digest survives only
+// when both sides accept it. aUnpinned and bUnpinned are each side's
+// AllowUnpinnedSignatures.
+func intersectApplications(a, b []pairing.AllowedApplication, aUnpinned, bUnpinned bool) []pairing.AllowedApplication {
+	left, right := indexApplications(a, aUnpinned), indexApplications(b, bUnpinned)
 	var out []pairing.AllowedApplication
 	for name, l := range left {
 		r, ok := right[name]
