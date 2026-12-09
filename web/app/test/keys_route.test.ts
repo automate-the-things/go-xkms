@@ -18,7 +18,10 @@ import type { ListKeysResponse } from "@go-xkms/sdk";
 const list = vi.fn<() => Promise<ListKeysResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ keys: { list }, tpmPolicies: { list: async () => ({ policies: [] }) } }),
+  getSDKClient: () => ({
+    backends: { list: async () => ({ backends: [{ id: "soft" }] }) },
+    keys: { list },
+    tpmPolicies: { list: async () => ({ policies: [] }) } }),
   resetSDKClient: () => {},
 }));
 
