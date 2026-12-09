@@ -48,3 +48,19 @@ func TestRunPivGenerate_UnknownBackendIsRejected(t *testing.T) {
 	require.ErrorIs(t, err, ErrPIVInvalidBackend)
 	require.Empty(t, out.String())
 }
+
+// TestRunPivGenerate_WithoutCommandContext runs the command as a direct
+// caller does, without cobra's Execute: the command has no context, and the
+// key is generated under a background context instead of xkms reading the
+// caller tenant from a nil context.
+func TestRunPivGenerate_WithoutCommandContext(t *testing.T) {
+	withFilePIVStorage(t)
+
+	gen := newPIVGenerateCmd(t)
+	require.Nil(t, gen.Context(), "the command is run without cobra's Execute")
+	var out bytes.Buffer
+	gen.SetOut(&out)
+
+	require.NoError(t, runPivGenerate(gen, []string{string(xkms.PIVSlotAuthentication)}))
+	require.NotEmpty(t, out.String())
+}
