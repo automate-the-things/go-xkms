@@ -1,4 +1,4 @@
-# scans-template: v1.0.0 (customized) + v1.1.1 issue output — the scheduled scans on main.
+# scans-template: v1.1.1 (customized) — the scheduled scans on main.
 # ci-template v1.42 makes the CI Gate hermetic (owner ruling 742 (1)), so
 # every check that fails on the state of the world rather than on a change
 # runs here, and only here: `make deps-check`, `make security` (gosec,
