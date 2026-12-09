@@ -30,12 +30,6 @@
   }
   let { keyInfo, allKeys, onClose, onChanged }: Props = $props();
 
-  type Detail = KeyInfo & { state?: string; created_at?: string };
-  const detail = $derived(keyInfo as Detail);
-  const stateLabel = $derived(
-    detail.state ? detail.state.charAt(0).toUpperCase() + detail.state.slice(1).replaceAll("_", " ") : "",
-  );
-
   const tabs = $derived(visibleKeyTabs(keyInfo, can));
   let chosen = $state<KeyTab>("overview");
   const tab = $derived<KeyTab>(tabs.includes(chosen) ? chosen : "overview");
@@ -82,8 +76,17 @@
     }
   }
 
+  // Overview state is the current version's; created is the first version's.
+  const currentVersion = $derived(versions?.find((v) => v.current));
+  const firstCreated = $derived(
+    versions?.slice().sort((a, b) => a.version - b.version).find((v) => v.created_at)?.created_at ?? "",
+  );
+  const stateLabel = $derived(
+    currentVersion ? currentVersion.state.charAt(0).toUpperCase() + currentVersion.state.slice(1) : "",
+  );
+
   $effect(() => {
-    if (tab !== "versions") return;
+    if ((tab !== "overview" && tab !== "versions") || !tabs.includes("versions")) return;
     const k = `${keyInfo.backend}/${keyInfo.key_id}`;
     if (k === versionsFor) return;
     versionsFor = k;
@@ -273,7 +276,7 @@
             <dt class="text-base-content/60">Type</dt><dd>{keyInfo.key_type}</dd>
             <dt class="text-base-content/60">Backend</dt><dd>{keyInfo.backend}</dd>
             {#if keyInfo.key_version !== undefined}<dt class="text-base-content/60">Version</dt><dd>{keyInfo.key_version}</dd>{/if}
-            {#if detail.created_at}<dt class="text-base-content/60">Created</dt><dd>{detail.created_at}</dd>{/if}
+            {#if firstCreated}<dt class="text-base-content/60">Created</dt><dd>{firstCreated}</dd>{/if}
           </dl>
         </div>
       {:else if tab === "versions"}
