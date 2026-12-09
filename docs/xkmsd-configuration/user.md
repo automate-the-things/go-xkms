@@ -72,6 +72,15 @@ proxy counts, which is the address your proxy saw. Anything a client put
 further left is ignored. A value that is not an IP address or CIDR prefix stops
 xkmsd at startup.
 
+## The web console (`ui:`)
+
+The default `xkmsd` build embeds the web console (`web/embed.go`) and serves
+it at `/ui/`; `ui.enabled` (on unless set to `false`), `ui.path_prefix` and
+`ui.redirect_root` control that mount. These keys apply only to a binary
+built without the `noui` tag. A `noui` binary (`make build-server-noui`)
+carries no console: it ignores the `ui:` section and answers 404 at `/ui/`.
+See [../web-console/user.md](../web-console/user.md).
+
 ## A value that will not decode
 
 If an environment variable or file value cannot be read as the field's type,
