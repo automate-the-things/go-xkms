@@ -221,14 +221,20 @@ func (s *ACMEService) recoverPanic(method string, retErr *error) {
 	}
 }
 
-// withClient validates conn, loads the account key and trusted roots,
-// builds a client, runs fn and closes the client.
-func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(ACMEClient) error) (err error) {
+// withClient counts an operation with begin and runs runClient under it.
+func (s *ACMEService) withClient(conn ACMEConnection, contact string, fn func(ACMEClient) error) error {
 	end, err := s.begin()
 	if err != nil {
 		return err
 	}
 	defer end()
+	return s.runClient(conn, contact, fn)
+}
+
+// runClient validates conn, loads the account key and trusted roots,
+// builds a client, runs fn and closes the client. The caller holds an
+// operation from begin for the whole call.
+func (s *ACMEService) runClient(conn ACMEConnection, contact string, fn func(ACMEClient) error) (err error) {
 	if conn.DirectoryURL == "" {
 		return errors.New("acme: directory URL is required")
 	}
@@ -663,7 +669,9 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 		return ErrTPMNotAvailable
 	}
 	// The TPM is taken inside the operation, so ShutdownACMEService waits for its
-	// release before the TPM closes.
+	// release before the TPM closes. This one begin covers the whole
+	// enrollment: runClient takes none, so a shutdown that lands after the
+	// TPM is taken cancels the enrollment instead of refusing it.
 	end, err := s.begin()
 	if err != nil {
 		return err
@@ -687,7 +695,7 @@ func (s *ACMEService) withDeviceTPM(conn ACMEConnection, req ACMEEnrollRequest, 
 		CommonName: req.CommonName,
 		Timeout:    time.Duration(req.TimeoutSeconds) * time.Second,
 	}
-	return s.withClient(conn, "", func(c ACMEClient) error { return fn(c, cfg) })
+	return s.runClient(conn, "", func(c ACMEClient) error { return fn(c, cfg) })
 }
 
 // certificatesPEM concatenates CERTIFICATE PEM blocks, skipping nil.
