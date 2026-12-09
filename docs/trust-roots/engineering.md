@@ -32,7 +32,7 @@
 `sdk/go`: type aliases `TrustRoot`, `TrustRootRequest`,
 `TrustRootListRequest`, `TrustRootListResponse`, `TrustRootImportRequest`,
 `TrustRootImportResponse` (`xkms.go:628-633`, `transport/types.go:375-380`)
-and `transport.TrustRootService` (`transport/client.go:40`).
+and `transport.TrustRootService` (`transport/client.go:41`).
 
 ## Invariants
 
