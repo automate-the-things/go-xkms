@@ -372,3 +372,22 @@ func TestErrorFormatting(t *testing.T) {
 		t.Fatal("Class.String")
 	}
 }
+
+// TestFormatIndices_Bounded checks that a PCR diagnostic stays short however
+// many indices it is given.
+func TestFormatIndices_Bounded(t *testing.T) {
+	if got := FormatIndices([]int{0, 7, 14}); got != "[0,7,14]" {
+		t.Fatalf("FormatIndices = %q", got)
+	}
+	many := make([]int, 100000)
+	for i := range many {
+		many[i] = 1 << 30
+	}
+	got := FormatIndices(many)
+	if len(got) > 512 {
+		t.Fatalf("FormatIndices of %d indices is %d bytes", len(many), len(got))
+	}
+	if !strings.HasSuffix(got, "]") || !strings.Contains(got, "more") {
+		t.Fatalf("FormatIndices = %q, want a capped list", got)
+	}
+}

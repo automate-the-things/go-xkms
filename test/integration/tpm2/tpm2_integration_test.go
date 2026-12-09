@@ -142,7 +142,37 @@ func openTPM(t *testing.T) io.ReadWriteCloser {
 	}
 
 	t.Logf("Successfully connected to TPM")
-	return conn
+	return deadlineConn{Conn: conn}
+}
+
+// simulatorIOTimeout bounds every read and write on a TCP connection to the
+// TPM simulator. A simulator that accepts a connection but never answers
+// (swtpm still serving another client, or wedged) must fail the test that
+// talks to it, not hang the test binary until the CI step is killed: the
+// nightly Integration job's step timeout fires before go test's own
+// -timeout 30m alarm can print a goroutine dump, so an unbounded read left
+// the log ending at the last PASS line with nothing to say where it stopped
+// (DS-11361).
+var simulatorIOTimeout = 2 * time.Minute
+
+// deadlineConn sets a fresh deadline of simulatorIOTimeout before each Read
+// and Write, so every TPM command over the connection is bounded.
+type deadlineConn struct {
+	net.Conn
+}
+
+func (c deadlineConn) Read(p []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(simulatorIOTimeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
+func (c deadlineConn) Write(p []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(simulatorIOTimeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(p)
 }
 
 // executeTPMStartup performs TPM startup sequence
