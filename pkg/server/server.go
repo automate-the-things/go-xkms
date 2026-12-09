@@ -1965,7 +1965,18 @@ func (s *Server) detachAEADNonceStore() {
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if node := s.nodeCredentials(); node != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The node moves records written straight into its system barrier
+		// into its replicated store at the next boot; only its own
+		// credential service reads them there (credentialspkg.NewNodeBarrier).
+		svc, err = credentialspkg.NewNodeBarrier(node)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -1973,6 +1984,19 @@ func (s *Server) initializeCredentialService() error {
 	s.credentialService = svc
 	s.logger.Info("Credential service initialized", "strategy", svc.Strategy())
 	return nil
+}
+
+// nodeCredentials returns the embedded node's own credential service, nil
+// when there is no embedded node or it has not published one.
+func (s *Server) nodeCredentials() credentialspkg.NodeCredentials {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
 }
 
 // initializeEscrow builds the external key-escrow agent registry
