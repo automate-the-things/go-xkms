@@ -63,7 +63,7 @@ var ScopePrincipalFromContext = scope.PrincipalFromContext
 
 // ScopeOwnerContext returns a context carrying a personal (User-scope)
 // target's owner for go-qrdb's ABAC resource.owner (WithResourceOwner), and
-// the context unchanged for any other scope. A store calls it after loading
+// the context unchanged for any other scope or an empty owner. A store calls it after loading
 // the object and before asking the authorizer; the owner comes from the
 // stored object, never from a request field.
 var ScopeOwnerContext = scope.OwnerContext
