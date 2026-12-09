@@ -671,9 +671,10 @@ func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 		assert.Equal(t, missing.Body.String(), rec.Body.String(), "%s %s", tc.method, tc.path)
 	}
 
-	// Tenant users and roles answer go-qrdb's own denial: go-xkms admits no
-	// tenant for them (SPEC row authz-tenant-iam), and go-qrdb's self-scope
-	// rule refuses tenant-a's caller in tenant-b.
+	// Tenant users and roles are go-qrdb's decision: go-xkms admits no tenant
+	// for them (SPEC row authz-tenant-iam), go-qrdb's self-scope rule refuses
+	// tenant-a's caller in tenant-b, and that denial reads exactly like a
+	// missing tenant.
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/tenants/" + boundTenantB + "/users"},
 		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/users/" + userBID},
@@ -681,7 +682,8 @@ func TestTenantHandlers_ForeignTenantAnswersNotFound(t *testing.T) {
 		{http.MethodDelete, "/api/v1/tenants/" + boundTenantB + "/roles/" + f.roleB.ID},
 	} {
 		rec := serve(tc.method, tc.path)
-		assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s", tc.method, tc.path)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s", tc.method, tc.path)
+		assert.Equal(t, missing.Body.String(), rec.Body.String(), "%s %s", tc.method, tc.path)
 	}
 	_, err := f.svc.GetTenantUser(callerCtx(boundTenantB), boundTenantB, userBID)
 	require.NoError(t, err, "tenant-b's user survives")
