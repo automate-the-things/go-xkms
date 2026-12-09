@@ -52,7 +52,7 @@ groups naturally by domain:
 
 | Domain | Representative services |
 |---|---|
-| Credentials & backends | `FIDO2Service`, `FIDO2DeviceService`, `OATHService`, `PIVService`, `StaticPasswordService`, `SSHService`/`SSHProfileService`/`SSHConnectService`/`SSHConsoleService`/`SSHLocalService`, `PKCS11Service`, `TPMService`, `TPMPolicyService`, `KeyService`, `CertificateService` |
+| Credentials & backends | `FIDO2Service`, `FIDO2DeviceService`, `OATHService`, `PIVService`, `StaticPasswordService`, `SSHService`/`SSHProfileService`/`SSHConnectService`/`SSHConsoleService`/`SSHLocalService`, `PKCS11Service`, `TPMService`, `TPMPolicyService`, `KeyService`, `CertificateService`, `CAService` (remote mode) |
 | Phone | `PhoneService` — see [../phone/](../phone/architecture.md) |
 | Barrier / seal / lock | `SealService`, `SealProtectionService`, `BarrierService`, `BarrierAutoUnsealService`, `AutoUnsealService`, `AppLockService`, `PasswordProtectionService`, `PINService` |
 | Identity & auth | `AuthService`, `SecurityFactorService`, `OIDCService` (local providers), `OIDCServerService` (the connected xkmsd's server-side OIDC credentials, shown beside the local providers only while connected), `PairingService` (extension pairing) |

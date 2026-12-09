@@ -66,6 +66,7 @@ full method-by-method detail instead of repeating it.
 | `PasswordProtectionService` | `GetStatus`, `ExportPasswordsDecrypted` | `password_protection_service.go` |
 | `TeamService` | Team CRUD, member add/remove | `team_service.go` |
 | `CertificateService` | `ListCertificates`, `ListAllCertificates` | `certificate_service.go` |
+| `CAService` | `GetCAInfo`, `IssueCertificate`, `SignCSR`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked`, `GetCABundle` — remote mode only: the connected server's CA, `ErrCAServiceNilClient` with no server | `ca_service.go` |
 | `SecurityFactorService` | Factor list/add/remove/rotate/relabel; MFA policy; mTLS/FIDO2/PIV login flows; PIV card enumeration — proxies a connected platform server's REST API | `security_factor_service.go` |
 | `FIDO2Service` | Credential list/get/delete; relying-party policy CRUD; phone-bridge start/stop/status/request handling; stored auth-response retrieval | `fido2_service.go` |
 | `FIDO2DeviceService` | Daemon start/stop/status; touch approve/deny/pending; user-presence/intent policy get/set | `fido2_device_service.go` |

@@ -77,6 +77,7 @@ call — it blocks until the application exits.
 | `PasswordProtectionService` | `passwordProtectionSvc` | UI-level access gating (same pattern as `SealProtectionService`) |
 | `TeamService` | `teamService` | Team management |
 | `CertificateService` | `certificateService` | — |
+| `CAService` | `caService` | Remote mode only; bound to the connected server's client and unbound on disconnect or error (`applyConnectionEvent`) |
 | `SecurityFactorService` | `securityFactorService` | Proxies to the connected platform server's REST API |
 
 (Descriptions are each service's own doc comment, condensed; see the cited
