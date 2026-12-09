@@ -78,6 +78,7 @@ func TestCreateTenantRootCA_ConstrainsURIsToTenantTrustDomain(t *testing.T) {
 	cert := createTenantRoot(t, svc, "tenant-a")
 
 	assert.Equal(t, []string{"tenant-a"}, cert.PermittedURIDomains)
+	assert.Equal(t, []string{".tenant-a"}, cert.ExcludedURIDomains)
 	assert.Empty(t, cert.PermittedDNSDomains)
 	assert.Empty(t, cert.PermittedIPRanges)
 	assert.Empty(t, cert.PermittedEmailAddresses)
@@ -106,6 +107,7 @@ func TestCreateTenantIntermediateCA_ConstrainsURIsToTenantTrustDomain(t *testing
 			svc := tc.svc(t)
 			cert, _ := createTenantIntermediate(t, svc, "tenant-a", tc.parentType)
 			assert.Equal(t, []string{"tenant-a"}, cert.PermittedURIDomains)
+			assert.Equal(t, []string{".tenant-a"}, cert.ExcludedURIDomains)
 			assert.Empty(t, cert.PermittedDNSDomains)
 			assert.Empty(t, cert.PermittedIPRanges)
 			assert.Empty(t, cert.PermittedEmailAddresses)
@@ -155,6 +157,75 @@ func TestTenantCA_RefusesOtherTenantSPIFFEID(t *testing.T) {
 		Intermediates: intermediates,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
+	require.NoError(t, err)
+}
+
+// A URI name constraint on "tenant-a" alone would also permit subdomains such
+// as "x.tenant-a", a trust domain the tenant does not own. The tenant CA must
+// name only URIs whose host is exactly the tenant ID: pkg/ca refuses to issue
+// such a leaf, and crypto/x509 refuses to verify one forged under the CA.
+func TestTenantCA_RefusesSubdomainURI(t *testing.T) {
+	svc := tenantCAService(t)
+	root := createTenantRoot(t, svc, "tenant-a")
+	intCert, intSigner := createTenantIntermediate(t, svc, "tenant-a", "tenant")
+	issuer := &ca.Issuer{Signer: intSigner, Certificate: intCert}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafSpec := func(u *url.URL) *ca.CertificateSpec {
+		return &ca.CertificateSpec{
+			Serial:    big.NewInt(time.Now().UnixNano()),
+			Subject:   pkix.Name{CommonName: "web"},
+			NotBefore: time.Now().Add(-time.Minute),
+			NotAfter:  time.Now().Add(time.Hour),
+			PublicKey: leafKey.Public(),
+			Profile:   ca.NewClientProfile(),
+			Request:   &ca.CertificateRequest{},
+			URIs:      []*url.URL{u},
+		}
+	}
+	sub, err := url.Parse("spiffe://x.tenant-a/w")
+	require.NoError(t, err)
+	exact, err := url.Parse("spiffe://tenant-a/w")
+	require.NoError(t, err)
+
+	_, err = issuer.Issue(rand.Reader, leafSpec(sub))
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ca.ErrNameConstraintViolation), "want a name constraint violation, got %v", err)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(intCert)
+	opts := x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}
+
+	// Sign the subdomain leaf directly, past pkg/ca's check, so the chain
+	// verifier's own enforcement of the CA's constraints is what is tested.
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "web"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{sub},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, intCert, leafKey.Public(), intSigner)
+	require.NoError(t, err)
+	forged, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	_, err = forged.Verify(opts)
+	var invalid x509.CertificateInvalidError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, x509.CANotAuthorizedForThisName, invalid.Reason)
+
+	leaf, err := issuer.Issue(rand.Reader, leafSpec(exact))
+	require.NoError(t, err)
+	_, err = leaf.Verify(opts)
 	require.NoError(t, err)
 }
 
