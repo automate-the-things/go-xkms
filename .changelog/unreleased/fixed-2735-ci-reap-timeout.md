@@ -1,0 +1,1 @@
+- **The CI reap step no longer hangs the merge queue.** `scripts/reap-stale-ci-stacks.sh` now runs every docker call under `REAP_CMD_TIMEOUT` (default 30 s) and starts no new item once `REAP_BUDGET` (default 300 s) has passed. A container whose inspect does not answer in time, for example while a `docker cp` holds its lock, is kept with a warning, so the job no longer fails.
