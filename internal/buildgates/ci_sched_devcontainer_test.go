@@ -161,9 +161,8 @@ printf 200
 // request with FORK_PR=fork, and returns its GITHUB_OUTPUT and the API
 // URLs it asked for.
 // preflightRunsOn is the v1.66 preflight runs-on: CI_PREFLIGHT_RUNS_ON only on
-// the balanced pool for a push to main, a same-repository pull request or
-// (v1.66, owner item 393 a) a merge_group run, whose queue ref is always this
-// repository's.
+// the balanced pool for a push to main, a same-repository pull request or a
+// merge_group run (owner item 393 a, DS-11028: a queue entry is never a fork head).
 const preflightRunsOn = "${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') && vars.CI_PREFLIGHT_RUNS_ON != '' && fromJSON(vars.CI_PREFLIGHT_RUNS_ON) || 'ubuntu-latest') || 'ubuntu-latest' }}"
 
 func TestCIPreflightRunsHostedByDefault(t *testing.T) {
@@ -203,9 +202,9 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	if depth != 0 {
 		t.Fatalf("%s runs-on guarded selection is unbalanced: %q", preflightJob, inner)
 	}
-	// Balanced pool: only a push to main, a same-repository pull request or
-	// (v1.66) a merge_group run on github.com reads CI_PREFLIGHT_RUNS_ON; a
-	// fork's pull request and every other event stay hosted.
+	// Balanced pool: only a push to main, a same-repository pull request or a
+	// merge_group run on github.com reads CI_PREFLIGHT_RUNS_ON (v1.66); a fork
+	// stays hosted.
 	for _, want := range []string{
 		"github.server_url == 'https://github.com' && (",
 		"(github.event_name == 'push' && github.ref == 'refs/heads/main')",
@@ -379,9 +378,7 @@ func TestCIRunnerSelectionKeepsForkPullRequestsHosted(t *testing.T) {
 // 1bea157): the self-hosted runners accept only a push to main or a pull
 // request, so every other event takes the hosted default with a notice and
 // no Actions API call, while a push to main on a full hosted pool still
-// goes self-hosted. v1.66 (owner item 393 a): a merge_group run on its
-// refs/heads/gh-readonly-queue/* ref is balanced like a same-repository pull
-// request; merge_group on any other ref is still refused.
+// goes self-hosted.
 func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -411,8 +408,6 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 		{"workflow_dispatch", "refs/heads/feature", hosted, false},
 		{"schedule", "refs/heads/main", hosted, false},
 		{"push", "refs/heads/feature", hosted, false},
-		{"merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789", overflow, true},
-		{"merge_group", "refs/heads/main", hosted, false},
 	} {
 		t.Run(tc.event+" "+tc.ref, func(t *testing.T) {
 			out, calls, log := runRunnerSelectEvent(t, script, "false", tc.event, tc.ref, 12, 12)
@@ -475,7 +470,10 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"POOL="}, integSH, "ci-template v1.64", false},
 		{"pool unset, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL="}, hosted, "", false},
-		// v1.66: a queue run is placed like a same-repository pull request.
+		// v1.66 (DS-11028): a queue run is no longer a refused event, so with
+		// the pool unset its Integration keeps bigdisk-docker like a
+		// same-repository pull request's (a hosted disk is too small for the
+		// integration image).
 		{"pool unset, merge_group", "false", "merge_group", queue, twelve,
 			[]string{"POOL="}, integSH, "ci-template v1.64", false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
