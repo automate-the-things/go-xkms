@@ -220,10 +220,10 @@
   <input class="input input-bordered" aria-label="Max bytes" placeholder="Max bytes" inputmode="numeric" bind:value={maxBytes} />
   <input class="input input-bordered" aria-label="Warning percent" placeholder="Warning percent" inputmode="numeric" bind:value={warnPct} />
 </div>
-{#if formErr}<p class="text-error text-sm mb-2">{formErr}</p>{/if}
+{#if formErr}<p class="text-wax-text text-sm mb-2">{formErr}</p>{/if}
 <div class="flex gap-2">
   <button class="btn btn-primary btn-sm" onclick={setLimits} disabled={busy}>Set limits</button>
-  <button class="btn btn-ghost btn-sm text-error" onclick={clearLimits} disabled={busy}>Clear limits</button>
+  <button class="btn btn-ghost btn-sm text-wax-text" onclick={clearLimits} disabled={busy}>Clear limits</button>
 
   {#if confirmClear !== null}
     <Modal open onClose={() => (confirmClear = null)} labelledby="key-safety-clear-title">

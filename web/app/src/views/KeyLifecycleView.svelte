@@ -80,7 +80,7 @@
         placeholder="Version (empty = whole key)"
         bind:value={version}
       />
-      {#if !versionOk}<p class="text-sm text-error">Version must be a whole number of 1 or more.</p>{/if}
+      {#if !versionOk}<p class="text-sm text-wax-text">Version must be a whole number of 1 or more.</p>{/if}
       <div class="card-actions justify-end">
         <button class="btn btn-sm" onclick={() => setStatus("enabled")} disabled={!canSetStatus}>Enable</button>
         <button class="btn btn-sm btn-warning" onclick={() => setStatus("disabled")} disabled={!canSetStatus}>Disable</button>
@@ -90,7 +90,7 @@
 
   <section class="card bg-base-100 shadow-sm border border-error">
     <div class="card-body space-y-3">
-      <h2 class="card-title text-base text-error">Revoke key</h2>
+      <h2 class="card-title text-base text-wax-text">Revoke key</h2>
       <input class="input input-bordered w-full" aria-label="Reason" placeholder="Reason (optional)" bind:value={reason} />
       <input
         class="input input-bordered w-full"

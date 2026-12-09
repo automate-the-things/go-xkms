@@ -15,13 +15,11 @@
 // keys:decrypt; OTA Image Keys for keys:create, keys:sign or keys:rotate.
 
 import { describe, it, expect } from "vitest";
-import { itemVisible, navSections, type NavItem } from "../src/lib/nav.ts";
+import { itemVisible, navItems, type NavItem } from "../src/lib/nav.ts";
 
 function item(route: string): NavItem {
-  for (const s of navSections) {
-    const found = s.items.find((i) => i.route === route);
-    if (found) return found;
-  }
+  const found = navItems.find((i) => i.route === route);
+  if (found) return found;
   throw new Error(`no nav item ${route}`);
 }
 

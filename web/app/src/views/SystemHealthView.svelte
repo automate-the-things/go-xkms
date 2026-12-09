@@ -104,7 +104,7 @@
             {/if}
           </div>
           {#if st.error}
-            <p class="text-sm text-error">{st.error}</p>
+            <p class="text-sm text-wax-text">{st.error}</p>
           {:else if st.resp}
             {#if st.resp.message}<p class="text-sm text-base-content/70">{st.resp.message}</p>{/if}
             {#if st.resp.checks && st.resp.checks.length > 0}

@@ -222,7 +222,7 @@
                 <button class="btn btn-ghost btn-xs" aria-label={`Disable version ${v.version}`} onclick={() => setState(v.version, false)} disabled={busy}>Disable</button>
               {/if}
               {#if !current && v.state !== "retired"}
-                <button class="btn btn-ghost btn-xs text-error" aria-label={`Retire version ${v.version}`} onclick={() => (retireVersion = v.version)} disabled={busy}>Retire</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Retire version ${v.version}`} onclick={() => (retireVersion = v.version)} disabled={busy}>Retire</button>
               {/if}
             </td>
           </tr>

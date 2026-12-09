@@ -59,7 +59,7 @@
 {/if}
 
 {#if added}
-  <p class="mb-4 text-success">Passkey added. You can now sign in with it.</p>
+  <p class="mb-4 text-verdigris-text">Passkey added. You can now sign in with it.</p>
 {/if}
 
 <button class="btn btn-primary" onclick={addPasskey} disabled={!supported || busy}>

@@ -159,7 +159,7 @@
       {:else}
         <input class="input input-bordered w-full font-mono" aria-label="Digest (hex)" placeholder="SHA-256 digest, 64 hex characters" bind:value={input} />
       {/if}
-      {#if inputError}<p class="text-error text-sm">{inputError}</p>{/if}
+      {#if inputError}<p class="text-wax-text text-sm">{inputError}</p>{/if}
       <div>
         <button class="btn btn-primary btn-sm" onclick={sign} disabled={!canSign}>Sign</button>
       </div>

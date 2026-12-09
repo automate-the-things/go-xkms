@@ -87,7 +87,7 @@ export interface Route {
 
 // staticRoutes maps an exact hash path to a route name. Parameterised routes
 // (none yet in this phase) would be matched separately below.
-const staticRoutes: Record<string, RouteName> = {
+export const staticRoutes: Record<string, RouteName> = {
   "/": "dashboard",
   "/dashboard": "dashboard",
   "/trust/bundle": "trustBundle",

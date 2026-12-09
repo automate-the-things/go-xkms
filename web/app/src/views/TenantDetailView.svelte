@@ -108,7 +108,7 @@
 
 <div class="card bg-base-100 shadow-sm border border-error">
   <div class="card-body gap-3">
-    <h2 class="card-title text-base text-error">Delete tenant</h2>
+    <h2 class="card-title text-base text-wax-text">Delete tenant</h2>
     <p class="text-sm">Type the loaded tenant's ID to confirm. This cannot be undone.</p>
     <div class="flex flex-wrap items-end gap-2">
       <input class="input input-bordered input-sm" aria-label="Confirm tenant ID" placeholder={tenant?.id ?? "tenant ID"} bind:value={confirm} disabled={tenant === null} />
