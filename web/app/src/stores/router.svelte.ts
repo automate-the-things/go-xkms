@@ -17,6 +17,8 @@
  * when served at /ui/ (daemon) or / (Wails desktop).
  */
 
+import { legacyRedirect, parseDetailPath } from "$lib/access.ts";
+
 export type RouteName =
   | "dashboard"
   | "login"
@@ -36,12 +38,16 @@ export type RouteName =
   | "users"
   | "frost"
   | "settings"
+  | "userDetail"
+  | "tenantDetail"
   | "not-found";
 
 export interface Route {
   name: RouteName;
   params: Record<string, string>;
   hash: string;
+  /** Set when the hash is an old route: the path it now lives at. */
+  redirect?: string;
 }
 
 // staticRoutes maps an exact hash path to a route name. Parameterised routes
@@ -75,7 +81,30 @@ export function parseHash(hash: string): Route {
   if (name !== undefined) {
     return { name, params: {}, hash };
   }
+  const moved = legacyRedirect(path);
+  if (moved !== undefined) {
+    return { ...parseHash(`#${moved}`), redirect: moved };
+  }
+  const detail = parseDetailPath(path);
+  if (detail !== undefined) {
+    const params: Record<string, string> = { id: detail.id };
+    if (detail.tab !== undefined) {
+      params.tab = detail.tab;
+    }
+    return { name: detail.kind === "user" ? "userDetail" : "tenantDetail", params, hash };
+  }
   return { name: "not-found", params: {}, hash };
+}
+
+/** Apply a parsed route, replacing the address of an old route in place. */
+function apply(next: Route): void {
+  if (next.redirect !== undefined && typeof window !== "undefined") {
+    window.history.replaceState(null, "", `#${next.redirect}`);
+    next = { ...next, hash: `#${next.redirect}` };
+  }
+  _name = next.name;
+  _params = next.params;
+  _hash = next.hash;
 }
 
 // Reactive routerStore uses the module-scope `let x = $state(...)` + getter
@@ -103,11 +132,11 @@ export const routerStore = {
 
 if (typeof window !== "undefined") {
   window.addEventListener("hashchange", () => {
-    const next = parseHash(window.location.hash);
-    _name = next.name;
-    _params = next.params;
-    _hash = next.hash;
+    apply(parseHash(window.location.hash));
   });
+  if (initial.redirect !== undefined) {
+    apply(initial);
+  }
 }
 
 /** Navigate to a hash path, e.g. navigateTo('/backends'). */

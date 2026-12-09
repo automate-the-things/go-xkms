@@ -16,6 +16,8 @@
   import TpmPoliciesView from "$views/TpmPoliciesView.svelte";
   import UsersView from "$views/UsersView.svelte";
   import TenantsView from "$views/TenantsView.svelte";
+  import UserDetailView from "$views/UserDetailView.svelte";
+  import TenantDetailView from "$views/TenantDetailView.svelte";
   import PasswordsView from "$views/PasswordsView.svelte";
   import OidcCredentialsView from "$views/OidcCredentialsView.svelte";
   import PlatformView from "$views/PlatformView.svelte";
@@ -68,6 +70,10 @@
       <FrostView />
     {:else if routerStore.name === "tenants"}
       <TenantsView />
+    {:else if routerStore.name === "userDetail"}
+      <UserDetailView id={routerStore.params.id ?? ""} tab={routerStore.params.tab} />
+    {:else if routerStore.name === "tenantDetail"}
+      <TenantDetailView id={routerStore.params.id ?? ""} tab={routerStore.params.tab} />
     {:else if routerStore.name === "passwords"}
       <PasswordsView />
     {:else if routerStore.name === "oidcCredentials"}
