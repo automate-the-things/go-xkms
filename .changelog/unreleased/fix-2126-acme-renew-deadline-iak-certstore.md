@@ -3,3 +3,4 @@
 - **xKey GUI ACME timeouts are capped.** Enrollment, endorsement and renewal refuse a `timeoutSeconds` above 600 (ten minutes), so no GUI operation can hold the TPM or the http-01 listener longer than that.
 - **The ACME external account binding HMAC key is wiped after use.** The xkey CLI, the xkey GUI and `pkg/acme/client` zero the key once the account binding is done, at client close, and on every error path, so it does not linger in memory.
 - **The xKey GUI frontend can no longer shut down the ACME service.** The shutdown hook is no longer a bound method, so only the app drains ACME operations, before the TPM closes.
+- **An xKey GUI enrollment cancelled by shutdown reports the cancel.** A device enrollment that the GUI's shutdown cancels after it took the TPM now returns `context.Canceled`, not the "service is shut down" refusal meant for operations that never started.
