@@ -75,11 +75,11 @@ func (a *Authorizer) Authorize(ctx context.Context, identity *Identity, resource
 }
 
 // ListPermissions returns the "resource:action" name of every permission
-// identity can exercise in its own tenant, as qrdb resolves them from its
-// roles. qrdb surfaces every granted permission whatever its scope, so the
-// ones the identity's tenant cannot exercise are dropped: cross-tenant
-// permissions outside the system tenant, and tenant-only permissions inside
-// it.
+// identity holds, as go-qrdb lists them for the caller: the identity is bound
+// to its tenant (an empty tenant is the system tenant), a copy carrying that
+// tenant is put on ctx, and go-qrdb's caller-scoped ListOwnPermissions
+// resolves its roles in that tenant. go-qrdb decides which permissions the
+// caller holds; the names are returned as listed, with no scope filter here.
 //
 // When authorization is not enforced every registered permission is
 // returned, because Authorize then admits every request.
@@ -96,21 +96,16 @@ func (a *Authorizer) ListPermissions(ctx context.Context, identity *Identity) ([
 		return nil, ErrUnauthenticated
 	}
 
-	authzCtx, qid := bindIdentity(ctx, identity)
-	perms, err := a.rbac.ListPermissions(authzCtx, qid)
+	// bindIdentity puts a tenant-bound copy of identity on ctx; the caller's
+	// identity is never mutated.
+	ownCtx, _ := bindIdentity(ctx, identity)
+	perms, err := a.rbac.ListOwnPermissions(ownCtx)
 	if err != nil {
 		return nil, &PermissionListError{Err: err}
 	}
 
-	system := qid.TenantID == qrdbsdk.SystemTenantID
 	names := make([]string, 0, len(perms))
 	for _, p := range perms {
-		if p.Scope == qrdbtransport.PermissionScopeCross && !system {
-			continue
-		}
-		if p.Scope == qrdbtransport.PermissionScopeTenantOnly && system {
-			continue
-		}
 		names = append(names, p.Name)
 	}
 	return names, nil
