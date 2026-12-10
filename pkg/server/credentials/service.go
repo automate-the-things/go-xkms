@@ -129,11 +129,23 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	if strategy == StrategyBarrier && barrier == nil {
 		return nil, ErrNilBarrier
 	}
-	store, err := qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+	// The SDK takes a Store interface: a nil *seal.Barrier passed through
+	// would arrive as a non-nil interface holding a nil pointer, so without a
+	// barrier it gets a plain nil.
+	credCfg := &qrdbsdk.CredentialConfig{Strategy: strategy}
+	var (
+		svcStore credentialStore
+		err      error
+	)
+	if barrier != nil {
+		svcStore, err = qrdbsdk.NewVersionedCredentialService(credCfg, barrier, logger)
+	} else {
+		svcStore, err = qrdbsdk.NewVersionedCredentialService(credCfg, nil, logger)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, strategy: strategy}, nil
+	return &Service{store: svcStore, strategy: strategy}, nil
 }
 
 // StoreCredential seals a named credential using the configured strategy.
