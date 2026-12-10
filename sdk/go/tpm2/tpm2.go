@@ -38,6 +38,5 @@ var (
 	UnmarshalIDevIDCSR = tpm2.UnmarshalIDevIDCSR
 	UnpackIDevIDCSR    = tpm2.UnpackIDevIDCSR
 
-	ErrNotInitialized        = tpm2.ErrNotInitialized
-	ErrSimulatorNotAvailable = tpm2.ErrSimulatorNotAvailable
+	ErrNotInitialized = tpm2.ErrNotInitialized
 )
