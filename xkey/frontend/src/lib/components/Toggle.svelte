@@ -22,6 +22,7 @@
     class:toggle-on={checked}
     role="switch"
     aria-checked={checked}
+    aria-label={label || undefined}
     {disabled}
     on:click={handleToggle}
   >
