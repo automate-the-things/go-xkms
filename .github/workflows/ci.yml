@@ -3428,12 +3428,6 @@ jobs:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
         run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
-      # Ruling 888: no image leaves this host carrying a private address.
-      - name: Check the images carry no private address
-        timeout-minutes: 20
-        if: ${{ runner.environment != 'github-hosted' }}
-        run: make check-run-images IT_IMAGE="$IT_IMAGE"
-
       - name: Hand the images to the shards
         id: handoff
         timeout-minutes: 30
@@ -3461,6 +3455,29 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # Ruling 888 (#2690): no handed image carries a private address. The
+      # check pulls the very digests the shards then pull, after the push and
+      # before any shard starts (every shard needs this job), on hosted and
+      # self-hosted runners alike. A finding fails this job, so no shard runs.
+      - name: Check the handed images carry no private address
+        timeout-minutes: 30
+        if: ${{ steps.handoff.outputs.refs != '' }}
+        env:
+          REFS: ${{ steps.handoff.outputs.refs }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          make integration-images-pull INTEGRATION_IMAGE_REFS="$REFS" IT_PROJECT="$IT_PROJECT"
+          images=()
+          # shellcheck disable=SC2086 # one <image>=<digest ref> per word
+          for pair in $REFS; do images+=("${pair#*=}"); done
+          # As make check-run-images: the integration image too, when the
+          # daemon holds it.
+          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then images=("$IT_IMAGE" "${images[@]}"); fi
+          scripts/ci-image-history.sh "${images[@]}"
 
       - name: Tear down
         timeout-minutes: 15
@@ -3711,7 +3728,9 @@ jobs:
         run: df -h /
 
       # Ruling 888: no image this run built carries a private address in its
-      # history or config, whatever the suite's result.
+      # history or config, whatever the suite's result. The handed digests
+      # were checked on every runner kind in integration-images before this
+      # shard started; this step also covers a shard's own fallback build.
       - name: Check the images carry no private address
         timeout-minutes: 20
         if: ${{ !cancelled() && runner.environment != 'github-hosted' }}
