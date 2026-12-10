@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -57,6 +58,16 @@ func TestNewLocalTrustedCA_LoadsTheSameRootOnReopen(t *testing.T) {
 	}
 	if first.Subject.CommonName != "Local Test CA" {
 		t.Fatalf("root CN = %q, want %q", first.Subject.CommonName, "Local Test CA")
+	}
+}
+
+type trustedCAOnly struct {
+	TrustedCA
+}
+
+func TestSetServiceCA_RejectsANonProviderCA(t *testing.T) {
+	if err := SetServiceCA(nil, trustedCAOnly{}); !errors.Is(err, ErrEmbeddedCAUnsupported) {
+		t.Fatalf("SetServiceCA() error = %v, want ErrEmbeddedCAUnsupported", err)
 	}
 }
 
