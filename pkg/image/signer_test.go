@@ -62,7 +62,7 @@ func newSignerFixture(t *testing.T, config registryConfig) *signerFixture {
 func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Timestamper) *Signer {
 	t.Helper()
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
@@ -100,7 +100,7 @@ func (p *testPKI) codeSigningBetween(t *testing.T, key crypto.PublicKey, notBefo
 
 func TestNewSigner(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 
 	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
@@ -126,7 +126,7 @@ func TestNewSigner(t *testing.T) {
 
 func TestNewSigner_Errors(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 	// An ECDH key agreement key: no signature algorithm accepts it.
 	exchange, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -177,6 +177,27 @@ func TestNewSigner_Errors(t *testing.T) {
 			signer, err := NewSigner(tt.cfg)
 			require.ErrorIs(t, err, tt.want)
 			assert.Nil(t, signer)
+		})
+	}
+}
+
+// TestNewSigner_RefusesSoftwareKey checks the row's "never a key file": an
+// in-memory private key, which is what a parsed key file is, is refused
+// even with a valid code-signing certificate, and the same key behind an
+// opaque KMS signer is accepted.
+func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			certificate := f.pki.codeSigning(t, key.Public())
+
+			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, signer)
+
+			signer, err = NewSigner(&SignerConfig{Signer: kms(key), Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.NotNil(t, signer)
 		})
 	}
 }
@@ -340,7 +361,8 @@ func TestSignOptions_Predicate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	for name, key := range signerKeys(t) {
+	for name, software := range signerKeys(t) {
+		key := kms(software)
 		t.Run(name, func(t *testing.T) {
 			issuer := &testIssuer{t: t, pki: f.pki}
 			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
@@ -360,7 +382,7 @@ func TestRequestCodeSigningCertificate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 	pki := newTestPKI(t)
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 
 	issuer := func(edit func(*x509.Certificate), err error) func(t *testing.T) CertificateIssuer {
 		return func(t *testing.T) CertificateIssuer {
@@ -419,6 +441,22 @@ func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 				require.ErrorIs(t, err, tt.cause)
 			}
 			assert.Nil(t, certificate)
+		})
+	}
+}
+
+// TestRequestCodeSigningCertificate_RefusesSoftwareKey checks that a
+// software private key is never certified for code signing: the request
+// is refused before any CSR reaches the issuer.
+func TestRequestCodeSigningCertificate_RefusesSoftwareKey(t *testing.T) {
+	pki := newTestPKI(t)
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			issuer := &testIssuer{t: t, pki: pki}
+			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, certificate)
+			assert.Empty(t, issuer.profile, "no CSR reached the issuer")
 		})
 	}
 }

@@ -92,6 +92,21 @@ func signerKeys(t *testing.T) map[string]crypto.Signer {
 	}
 }
 
+// kmsKey is a crypto.Signer that, like a TPM, PKCS#11 or cloud KMS key,
+// signs without exposing its private key: the shape pkg/image signs with.
+type kmsKey struct {
+	key crypto.Signer
+}
+
+// kms wraps a test key generated at test time as an opaque KMS signer.
+func kms(key crypto.Signer) crypto.Signer { return kmsKey{key: key} }
+
+func (k kmsKey) Public() crypto.PublicKey { return k.key.Public() }
+
+func (k kmsKey) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return k.key.Sign(random, digest, opts)
+}
+
 // failingSigner is a crypto.Signer whose key refuses to sign.
 type failingSigner struct {
 	public crypto.PublicKey
