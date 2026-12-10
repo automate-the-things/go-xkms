@@ -169,6 +169,13 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **media-signing** — multi-signer photo and video signing — [xkey/docs/roadmap/media.md](xkey/docs/roadmap/media.md) — open
 - **piv-i** — PIV-I profiles on FIPS-validated hardware — [xkey/docs/roadmap/piv.md](xkey/docs/roadmap/piv.md) — open
 - **browser-mode** — the GUI as a WebAuthn-authenticated web app — [xkey/docs/roadmap/web.md](xkey/docs/roadmap/web.md) — open
+- **attested-key-release** — release a tenant key or secret to a remote caller only against appraised evidence — [docs/attested-key-release/](docs/attested-key-release/) — open
+- **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [docs/attested-workload-identity/](docs/attested-workload-identity/) — open
+- **confidential-vm-appraisal** — Verifier-side appraisal of SEV-SNP reports and TDX quotes — [docs/confidential-vm-appraisal/](docs/confidential-vm-appraisal/) — open
+- **image-key-wrap** — wrap and release encrypted-image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
+- **kubernetes-pki** — certificate profiles for a tenant's Kubernetes cluster — [docs/kubernetes-pki/](docs/kubernetes-pki/) — open
+- **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — open
+- **kubernetes-token-signer** — sign Kubernetes service-account tokens with a tenant key held in go-xkms — [docs/kubernetes-token-signer/](docs/kubernetes-token-signer/) — open
 
 ## Dependencies
 
