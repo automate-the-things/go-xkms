@@ -1,0 +1,1 @@
+- Image signing refuses a software private key (`ErrSoftwareKey`) and signs only through a KMS `crypto.Signer`; `SignerConfig.TransparencyLog` is the seam for the transparency-log append, which waits for #1601 (nil means no append).
