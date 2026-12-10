@@ -1,9 +1,11 @@
 package buildgates
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -21,6 +23,10 @@ import (
 
 // coreHealthWait bounds the wait for a core xkmsd to answer /health.
 const coreHealthWait = 60 * time.Second
+
+// coreSOPin is the throwaway passphrase the test initialises and unseals its
+// temp-dir node with.
+const coreSOPin = "core-profile-test-passphrase"
 
 // coreTags reads the named core tag set from the Makefile (make
 // print-core-tags), the one place it is declared.
@@ -179,8 +185,9 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 // TestCoreProfile_StartsAndRefusesOptional builds xkmsd with only the
 // Makefile's CORE_TAGS (make build-core) and proves the core binary starts
 // and answers /health, and that a configuration naming a backend outside the
-// core (pkcs11) is refused with the not-compiled-in error rather than a
-// panic (#2795).
+// core (pkcs11) is refused, once the node is initialised and unsealed and
+// its backends load, as not compiled in (naming -tags pkcs11) rather than
+// with a panic (#2795).
 func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 	tags := coreTags(t)
 	for _, tag := range tags {
@@ -271,25 +278,107 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 
 	t.Run("refuses pkcs11 as not compiled in", func(t *testing.T) {
 		dir := t.TempDir()
+		port := freePort(t)
 		pkcs11 := "  pkcs11:\n    enabled: true\n    library: \"/nonexistent/libpkcs11.so\"\n    token: \"core\"\n"
-		cfg := writeCoreConfig(t, dir, freePort(t), "pkcs11", pkcs11)
-		ctx, cancel := context.WithTimeout(context.Background(), coreHealthWait)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "-config", cfg)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		if ctx.Err() != nil {
-			t.Fatalf("core xkmsd naming pkcs11 did not exit within %s\n%s", coreHealthWait, out)
+		cfg := writeCoreConfig(t, dir, port, "pkcs11", pkcs11)
+		storage := filepath.Join(dir, "storage")
+
+		// Backends load only once the barrier is open, so the node is
+		// initialised with the core binary's own init ceremony first.
+		initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
+		defer initCancel()
+		initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
+			"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
+		initCmd.Dir = dir
+		if out, err := initCmd.CombinedOutput(); err != nil {
+			t.Fatalf("core xkmsd init: %v\n%s", err, out)
 		}
-		if err == nil {
+
+		logPath := filepath.Join(dir, "xkmsd.log")
+		logFile, err := os.Create(logPath) //nolint:gosec // test-owned temp dir
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = logFile.Close() }()
+		cmd := exec.Command(bin, "-config", cfg)
+		cmd.Dir = dir
+		cmd.Stdout, cmd.Stderr = logFile, logFile
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start xkmsd: %v", err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		stopped := false
+		defer func() {
+			if !stopped {
+				_ = cmd.Process.Kill()
+				<-exited
+			}
+		}()
+		logText := func() string {
+			data, _ := os.ReadFile(logPath) //nolint:gosec // test-owned temp dir
+			return string(data)
+		}
+
+		body, err := json.Marshal(map[string][]byte{"secret": []byte(coreSOPin)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		url := fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/unseal", port)
+		deadline := time.Now().Add(coreHealthWait)
+		var exitErr error
+	unseal:
+		for {
+			if time.Now().After(deadline) {
+				t.Fatalf("core xkmsd naming pkcs11 neither took the unseal nor exited within %s\n%s", coreHealthWait, logText())
+			}
+			select {
+			case exitErr = <-exited:
+				stopped = true
+				break unseal
+			case <-time.After(250 * time.Millisecond):
+			}
+			client, err := coreDaemonClient(storage)
+			if err != nil {
+				continue
+			}
+			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+			if err != nil {
+				continue
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("sealed-window unseal answered %d %s, want 204\n%s", resp.StatusCode, raw, logText())
+			}
+			break
+		}
+		if !stopped {
+			select {
+			case exitErr = <-exited:
+				stopped = true
+			case <-time.After(coreHealthWait):
+				t.Fatalf("core xkmsd naming pkcs11 did not exit within %s of the unseal\n%s", coreHealthWait, logText())
+			}
+		}
+
+		out := logText()
+		if exitErr == nil {
 			t.Fatalf("core xkmsd accepted a configuration naming pkcs11\n%s", out)
 		}
-		if strings.Contains(string(out), "panic:") || strings.Contains(string(out), "goroutine ") {
+		if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
 			t.Fatalf("core xkmsd panicked on a configuration naming pkcs11\n%s", out)
 		}
-		if !strings.Contains(string(out), `backend \"pkcs11\" is not compiled into this binary`) &&
-			!strings.Contains(string(out), `backend "pkcs11" is not compiled into this binary`) {
-			t.Fatalf("core xkmsd refusal does not name pkcs11 as not compiled in\n%s", out)
+		// The refusal names pkcs11 as not compiled in together with the build
+		// tag that would compile it in, and the daemon fails to start.
+		for _, want := range []string{
+			"PKCS#11 backend enabled in config but not compiled in",
+			"-tags pkcs11",
+			"Failed to create server",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("core xkmsd refusal lacks %q\n%s", want, out)
+			}
 		}
 	})
 }
