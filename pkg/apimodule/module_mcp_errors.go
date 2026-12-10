@@ -17,6 +17,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"google.golang.org/grpc/codes"
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -71,6 +72,36 @@ var keyOpCodeToWire = map[int]qrdbsdk.MCPCode{
 // own classifyToolError uses for a gRPC code its table does not cover.
 func wireCodeForKeyOp(code int) qrdbsdk.MCPCode {
 	if c, ok := keyOpCodeToWire[code]; ok {
+		return c
+	}
+	return qrdbsdk.MCPCodeInternal
+}
+
+// grpcCodeToWire maps each gRPC status code to the MCP code that renders
+// it, for tools served by a gRPC service implementation (the admin plane).
+var grpcCodeToWire = map[codes.Code]qrdbsdk.MCPCode{
+	codes.Canceled:           qrdbsdk.MCPCodeCanceled,
+	codes.Unknown:            qrdbsdk.MCPCodeUnknown,
+	codes.InvalidArgument:    qrdbsdk.MCPCodeInvalidArgument,
+	codes.DeadlineExceeded:   qrdbsdk.MCPCodeDeadlineExceeded,
+	codes.NotFound:           qrdbsdk.MCPCodeNotFound,
+	codes.AlreadyExists:      qrdbsdk.MCPCodeAlreadyExists,
+	codes.PermissionDenied:   qrdbsdk.MCPCodePermissionDenied,
+	codes.ResourceExhausted:  qrdbsdk.MCPCodeResourceExhausted,
+	codes.FailedPrecondition: qrdbsdk.MCPCodeFailedPrecondition,
+	codes.Aborted:            qrdbsdk.MCPCodeAborted,
+	codes.OutOfRange:         qrdbsdk.MCPCodeOutOfRange,
+	codes.Unimplemented:      qrdbsdk.MCPCodeUnimplemented,
+	codes.Internal:           qrdbsdk.MCPCodeInternal,
+	codes.Unavailable:        qrdbsdk.MCPCodeUnavailable,
+	codes.DataLoss:           qrdbsdk.MCPCodeDataLoss,
+	codes.Unauthenticated:    qrdbsdk.MCPCodeUnauthenticated,
+}
+
+// wireCodeForGRPC returns the MCP code for a gRPC status code; a code
+// with no entry (including OK, which is never an error) is internal.
+func wireCodeForGRPC(code codes.Code) qrdbsdk.MCPCode {
+	if c, ok := grpcCodeToWire[code]; ok {
 		return c
 	}
 	return qrdbsdk.MCPCodeInternal
