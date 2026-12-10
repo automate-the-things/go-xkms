@@ -373,7 +373,7 @@
                 </div>
               </td>
               <td class="text-right">
-                <GatedButton class="btn btn-ghost btn-xs text-error" label={`Delete ${e.name}`} allowed={canDelete} reason="Your role cannot delete entries." onclick={() => { delErr = null; pendingDelete = e; }}>Delete</GatedButton>
+                <GatedButton class="btn btn-ghost btn-xs text-wax-text" label={`Delete ${e.name}`} allowed={canDelete} reason="Your role cannot delete entries." onclick={() => { delErr = null; pendingDelete = e; }}>Delete</GatedButton>
               </td>
             </tr>
           {/each}

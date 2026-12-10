@@ -127,7 +127,7 @@
               <td>{k.algorithm}</td>
               <td class="font-mono text-xs break-all">{k.fingerprint}</td>
               <td class="text-right">
-                <GatedButton class="btn btn-ghost btn-xs text-error" label={`Delete ${k.name}`} allowed={canDelete} reason="Your role cannot delete SSH keys." onclick={() => { delErr = null; pendingDelete = k; }}>Delete</GatedButton>
+                <GatedButton class="btn btn-ghost btn-xs text-wax-text" label={`Delete ${k.name}`} allowed={canDelete} reason="Your role cannot delete SSH keys." onclick={() => { delErr = null; pendingDelete = k; }}>Delete</GatedButton>
               </td>
             </tr>
           {/each}
