@@ -145,12 +145,12 @@ func TestVerifyPossessionCSRMatchesTheClaimsSetVersion(t *testing.T) {
 	t.Run("a version-2 request against a version-2 alias", func(t *testing.T) {
 		f := possessionV2Fixture(t, vectorClaimsV2(t, dsd))
 		csr := possessionRequest(t, f.key, vectorClaimsV2(t, dsd), diceKeyAuth)
-		require.NoError(t, f.verified.VerifyPossessionCSR(csr, f.order))
+		require.NoError(t, f.verified.VerifyPossessionCSR(csr, f.order, mustHex(t, vectorApplicationEvidence)))
 	})
 	t.Run("a version-1 request against a version-1 alias", func(t *testing.T) {
 		f := possessionV2Fixture(t, vectorClaimsSet(t))
 		csr := possessionRequest(t, f.key, vectorClaimsSet(t), diceKeyAuth)
-		require.NoError(t, f.verified.VerifyPossessionCSR(csr, f.order))
+		require.NoError(t, f.verified.VerifyPossessionCSR(csr, f.order, mustHex(t, vectorApplicationEvidence)))
 	})
 
 	refused := map[string]struct {
@@ -164,7 +164,7 @@ func TestVerifyPossessionCSRMatchesTheClaimsSetVersion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := possessionV2Fixture(t, tc.alias)
 			csr := possessionRequest(t, f.key, tc.request, diceKeyAuth)
-			assert.ErrorIs(t, f.verified.VerifyPossessionCSR(csr, f.order), ErrPossessionClaimsMismatch)
+			assert.ErrorIs(t, f.verified.VerifyPossessionCSR(csr, f.order, mustHex(t, vectorApplicationEvidence)), ErrPossessionClaimsMismatch)
 		})
 	}
 }
