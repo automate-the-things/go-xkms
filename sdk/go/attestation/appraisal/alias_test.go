@@ -1,0 +1,302 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package appraisal
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	xkmsappraisal "github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+)
+
+// typeOf returns the reflect.Type of T, interfaces included.
+func typeOf[T any]() reflect.Type {
+	return reflect.TypeOf((*T)(nil)).Elem()
+}
+
+// aliasTypes declares each exported appraisal type with its alias here.
+var aliasTypes = []struct {
+	source string
+	alias  reflect.Type
+	want   reflect.Type
+}{
+	{"AKIntermediateError", typeOf[AKIntermediateError](), typeOf[xkmsappraisal.AKIntermediateError]()},
+	{"AppraisalCheck", typeOf[AppraisalCheck](), typeOf[xkmsappraisal.AppraisalCheck]()},
+	{"AppraisalOutcome", typeOf[AppraisalOutcome](), typeOf[xkmsappraisal.AppraisalOutcome]()},
+	{"AppraiseQuoteRequest", typeOf[AppraiseQuoteRequest](), typeOf[xkmsappraisal.AppraiseQuoteRequest]()},
+	{"Appraiser", typeOf[Appraiser](), typeOf[xkmsappraisal.Appraiser]()},
+	{"AtomicResultStore", typeOf[AtomicResultStore](), typeOf[xkmsappraisal.AtomicResultStore]()},
+	{"AttestationResult", typeOf[AttestationResult](), typeOf[xkmsappraisal.AttestationResult]()},
+	{"ConfigError", typeOf[ConfigError](), typeOf[xkmsappraisal.ConfigError]()},
+	{"ContainerEvidence", typeOf[ContainerEvidence](), typeOf[xkmsappraisal.ContainerEvidence]()},
+	{"DeleteEndorsementRequest", typeOf[DeleteEndorsementRequest](), typeOf[xkmsappraisal.DeleteEndorsementRequest]()},
+	{"DeleteReferenceValuesRequest", typeOf[DeleteReferenceValuesRequest](), typeOf[xkmsappraisal.DeleteReferenceValuesRequest]()},
+	{"DeleteSigningKeyBindingRequest", typeOf[DeleteSigningKeyBindingRequest](), typeOf[xkmsappraisal.DeleteSigningKeyBindingRequest]()},
+	{"Endorsement", typeOf[Endorsement](), typeOf[xkmsappraisal.Endorsement]()},
+	{"EndorsementInvalidError", typeOf[EndorsementInvalidError](), typeOf[xkmsappraisal.EndorsementInvalidError]()},
+	{"EndorsementKind", typeOf[EndorsementKind](), typeOf[xkmsappraisal.EndorsementKind]()},
+	{"EvidenceRefusedError", typeOf[EvidenceRefusedError](), typeOf[xkmsappraisal.EvidenceRefusedError]()},
+	{"GetReferenceValuesRequest", typeOf[GetReferenceValuesRequest](), typeOf[xkmsappraisal.GetReferenceValuesRequest]()},
+	{"GetSigningKeyBindingRequest", typeOf[GetSigningKeyBindingRequest](), typeOf[xkmsappraisal.GetSigningKeyBindingRequest]()},
+	{"HostAppraisal", typeOf[HostAppraisal](), typeOf[xkmsappraisal.HostAppraisal]()},
+	{"HostAppraisalError", typeOf[HostAppraisalError](), typeOf[xkmsappraisal.HostAppraisalError]()},
+	{"HostAppraisalFailure", typeOf[HostAppraisalFailure](), typeOf[xkmsappraisal.HostAppraisalFailure]()},
+	{"HostEvidence", typeOf[HostEvidence](), typeOf[xkmsappraisal.HostEvidence]()},
+	{"LaunchNotApprovedError", typeOf[LaunchNotApprovedError](), typeOf[xkmsappraisal.LaunchNotApprovedError]()},
+	{"LaunchPolicy", typeOf[LaunchPolicy](), typeOf[xkmsappraisal.LaunchPolicy]()},
+	{"ListEndorsementsRequest", typeOf[ListEndorsementsRequest](), typeOf[xkmsappraisal.ListEndorsementsRequest]()},
+	{"ListEndorsementsResponse", typeOf[ListEndorsementsResponse](), typeOf[xkmsappraisal.ListEndorsementsResponse]()},
+	{"ListReferenceValuesResponse", typeOf[ListReferenceValuesResponse](), typeOf[xkmsappraisal.ListReferenceValuesResponse]()},
+	{"ListSigningKeyBindingsResponse", typeOf[ListSigningKeyBindingsResponse](), typeOf[xkmsappraisal.ListSigningKeyBindingsResponse]()},
+	{"MeasurementLog", typeOf[MeasurementLog](), typeOf[xkmsappraisal.MeasurementLog]()},
+	{"MeasurementLogEntry", typeOf[MeasurementLogEntry](), typeOf[xkmsappraisal.MeasurementLogEntry]()},
+	{"MeasurementLogError", typeOf[MeasurementLogError](), typeOf[xkmsappraisal.MeasurementLogError]()},
+	{"NameError", typeOf[NameError](), typeOf[xkmsappraisal.NameError]()},
+	{"Option", typeOf[Option](), typeOf[xkmsappraisal.Option]()},
+	{"PCRBankUnavailableError", typeOf[PCRBankUnavailableError](), typeOf[xkmsappraisal.PCRBankUnavailableError]()},
+	{"PCRDivergence", typeOf[PCRDivergence](), typeOf[xkmsappraisal.PCRDivergence]()},
+	{"PutEndorsementRequest", typeOf[PutEndorsementRequest](), typeOf[xkmsappraisal.PutEndorsementRequest]()},
+	{"PutReferenceValuesRequest", typeOf[PutReferenceValuesRequest](), typeOf[xkmsappraisal.PutReferenceValuesRequest]()},
+	{"QuoteBindingError", typeOf[QuoteBindingError](), typeOf[xkmsappraisal.QuoteBindingError]()},
+	{"QuotedPCRDigestMismatchError", typeOf[QuotedPCRDigestMismatchError](), typeOf[xkmsappraisal.QuotedPCRDigestMismatchError]()},
+	{"RecordNotFoundError", typeOf[RecordNotFoundError](), typeOf[xkmsappraisal.RecordNotFoundError]()},
+	{"ReferenceBankUncoveredError", typeOf[ReferenceBankUncoveredError](), typeOf[xkmsappraisal.ReferenceBankUncoveredError]()},
+	{"ReferenceValues", typeOf[ReferenceValues](), typeOf[xkmsappraisal.ReferenceValues]()},
+	{"ReferenceValuesRejectedError", typeOf[ReferenceValuesRejectedError](), typeOf[xkmsappraisal.ReferenceValuesRejectedError]()},
+	{"RemoteEvidenceRefusedError", typeOf[RemoteEvidenceRefusedError](), typeOf[xkmsappraisal.RemoteEvidenceRefusedError]()},
+	{"RepositoryError", typeOf[RepositoryError](), typeOf[xkmsappraisal.RepositoryError]()},
+	{"ResolveSigningKeyRequest", typeOf[ResolveSigningKeyRequest](), typeOf[xkmsappraisal.ResolveSigningKeyRequest]()},
+	{"ResultRecord", typeOf[ResultRecord](), typeOf[xkmsappraisal.ResultRecord]()},
+	{"ResultStore", typeOf[ResultStore](), typeOf[xkmsappraisal.ResultStore]()},
+	{"Results", typeOf[Results](), typeOf[xkmsappraisal.Results]()},
+	{"SetSigningKeyBindingRequest", typeOf[SetSigningKeyBindingRequest](), typeOf[xkmsappraisal.SetSigningKeyBindingRequest]()},
+	{"SignerRefusedError", typeOf[SignerRefusedError](), typeOf[xkmsappraisal.SignerRefusedError]()},
+	{"SigningKeyBinding", typeOf[SigningKeyBinding](), typeOf[xkmsappraisal.SigningKeyBinding]()},
+	{"SigningKeyError", typeOf[SigningKeyError](), typeOf[xkmsappraisal.SigningKeyError]()},
+	{"SigningKeyResolution", typeOf[SigningKeyResolution](), typeOf[xkmsappraisal.SigningKeyResolution]()},
+	{"SigningKeySource", typeOf[SigningKeySource](), typeOf[xkmsappraisal.SigningKeySource]()},
+	{"Store", typeOf[Store](), typeOf[xkmsappraisal.Store]()},
+	{"StoreConfig", typeOf[StoreConfig](), typeOf[xkmsappraisal.StoreConfig]()},
+	{"StoreError", typeOf[StoreError](), typeOf[xkmsappraisal.StoreError]()},
+	{"TenantError", typeOf[TenantError](), typeOf[xkmsappraisal.TenantError]()},
+	{"TenantSigningKeys", typeOf[TenantSigningKeys](), typeOf[xkmsappraisal.TenantSigningKeys]()},
+	{"TrustLevel", typeOf[TrustLevel](), typeOf[xkmsappraisal.TrustLevel]()},
+}
+
+// aliasFuncs declares each exported appraisal function with its re-export
+// here.
+var aliasFuncs = []struct {
+	source string
+	alias  any
+	want   any
+}{
+	{"AttestationSubject", AttestationSubject, xkmsappraisal.AttestationSubject},
+	{"LaunchMeasurementRecord", LaunchMeasurementRecord, xkmsappraisal.LaunchMeasurementRecord},
+	{"NewAppraiser", NewAppraiser, xkmsappraisal.NewAppraiser},
+	{"NewMeasurementLog", NewMeasurementLog, xkmsappraisal.NewMeasurementLog},
+	{"NewResults", NewResults, xkmsappraisal.NewResults},
+	{"NewStore", NewStore, xkmsappraisal.NewStore},
+	{"ReplayMeasurementLog", ReplayMeasurementLog, xkmsappraisal.ReplayMeasurementLog},
+	{"ValidateName", ValidateName, xkmsappraisal.ValidateName},
+	{"ValidateRepository", ValidateRepository, xkmsappraisal.ValidateRepository},
+	{"VerifyMeasurementLog", VerifyMeasurementLog, xkmsappraisal.VerifyMeasurementLog},
+	{"WithClock", WithClock, xkmsappraisal.WithClock},
+	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
+	{"WithResults", WithResults, xkmsappraisal.WithResults},
+	{"WithSigningKeySource", WithSigningKeySource, xkmsappraisal.WithSigningKeySource},
+}
+
+// aliasValues declares each exported appraisal constant and error variable
+// with its re-export here.
+var aliasValues = []struct {
+	source string
+	alias  any
+	want   any
+}{
+	{"AppraisalAbsent", AppraisalAbsent, xkmsappraisal.AppraisalAbsent},
+	{"AppraisalCheckAKCertificate", AppraisalCheckAKCertificate, xkmsappraisal.AppraisalCheckAKCertificate},
+	{"AppraisalCheckAndroidKey", AppraisalCheckAndroidKey, xkmsappraisal.AppraisalCheckAndroidKey},
+	{"AppraisalCheckBaseline", AppraisalCheckBaseline, xkmsappraisal.AppraisalCheckBaseline},
+	{"AppraisalCheckEKCertificate", AppraisalCheckEKCertificate, xkmsappraisal.AppraisalCheckEKCertificate},
+	{"AppraisalCheckEventLog", AppraisalCheckEventLog, xkmsappraisal.AppraisalCheckEventLog},
+	{"AppraisalCheckLaunchLog", AppraisalCheckLaunchLog, xkmsappraisal.AppraisalCheckLaunchLog},
+	{"AppraisalCheckQuote", AppraisalCheckQuote, xkmsappraisal.AppraisalCheckQuote},
+	{"AppraisalForged", AppraisalForged, xkmsappraisal.AppraisalForged},
+	{"AppraisalPass", AppraisalPass, xkmsappraisal.AppraisalPass},
+	{"AppraisalSkipped", AppraisalSkipped, xkmsappraisal.AppraisalSkipped},
+	{"BaselineSourceSigned", BaselineSourceSigned, xkmsappraisal.BaselineSourceSigned},
+	{"DatabaseName", DatabaseName, xkmsappraisal.DatabaseName},
+	{"EndorsementAKRoot", EndorsementAKRoot, xkmsappraisal.EndorsementAKRoot},
+	{"EndorsementAndroidRoot", EndorsementAndroidRoot, xkmsappraisal.EndorsementAndroidRoot},
+	{"EndorsementEKRoot", EndorsementEKRoot, xkmsappraisal.EndorsementEKRoot},
+	{"EndorsementReferenceSigner", EndorsementReferenceSigner, xkmsappraisal.EndorsementReferenceSigner},
+	{"ErrEndorsementInvalid", ErrEndorsementInvalid, xkmsappraisal.ErrEndorsementInvalid},
+	{"ErrEvidenceRefused", ErrEvidenceRefused, xkmsappraisal.ErrEvidenceRefused},
+	{"ErrHostNotVerified", ErrHostNotVerified, xkmsappraisal.ErrHostNotVerified},
+	{"ErrInvalidAKIntermediate", ErrInvalidAKIntermediate, xkmsappraisal.ErrInvalidAKIntermediate},
+	{"ErrInvalidConfig", ErrInvalidConfig, xkmsappraisal.ErrInvalidConfig},
+	{"ErrInvalidName", ErrInvalidName, xkmsappraisal.ErrInvalidName},
+	{"ErrInvalidRepository", ErrInvalidRepository, xkmsappraisal.ErrInvalidRepository},
+	{"ErrInvalidSigningKey", ErrInvalidSigningKey, xkmsappraisal.ErrInvalidSigningKey},
+	{"ErrInvalidTenant", ErrInvalidTenant, xkmsappraisal.ErrInvalidTenant},
+	{"ErrMeasurementRegisterNotReset", ErrMeasurementRegisterNotReset, xkmsappraisal.ErrMeasurementRegisterNotReset},
+	{"ErrNilRequest", ErrNilRequest, xkmsappraisal.ErrNilRequest},
+	{"ErrPCRBankUnavailable", ErrPCRBankUnavailable, xkmsappraisal.ErrPCRBankUnavailable},
+	{"ErrPCRMismatch", ErrPCRMismatch, xkmsappraisal.ErrPCRMismatch},
+	{"ErrQuoteNotBound", ErrQuoteNotBound, xkmsappraisal.ErrQuoteNotBound},
+	{"ErrQuotedPCRDigestMismatch", ErrQuotedPCRDigestMismatch, xkmsappraisal.ErrQuotedPCRDigestMismatch},
+	{"ErrRecordNotFound", ErrRecordNotFound, xkmsappraisal.ErrRecordNotFound},
+	{"ErrReferenceBankUncovered", ErrReferenceBankUncovered, xkmsappraisal.ErrReferenceBankUncovered},
+	{"ErrReferenceValuesRejected", ErrReferenceValuesRejected, xkmsappraisal.ErrReferenceValuesRejected},
+	{"ErrResultContended", ErrResultContended, xkmsappraisal.ErrResultContended},
+	{"ErrResultsConfig", ErrResultsConfig, xkmsappraisal.ErrResultsConfig},
+	{"ErrSigningKeyRefused", ErrSigningKeyRefused, xkmsappraisal.ErrSigningKeyRefused},
+	{"ErrStoreUnavailable", ErrStoreUnavailable, xkmsappraisal.ErrStoreUnavailable},
+	{"EvidenceRefusedCode", EvidenceRefusedCode, xkmsappraisal.EvidenceRefusedCode},
+	{"MeasurementLogAnchor", MeasurementLogAnchor, xkmsappraisal.MeasurementLogAnchor},
+	{"MeasurementLogLaunch", MeasurementLogLaunch, xkmsappraisal.MeasurementLogLaunch},
+	{"ReleaseSigningKeyID", ReleaseSigningKeyID, xkmsappraisal.ReleaseSigningKeyID},
+	{"TrustLevelAttested", TrustLevelAttested, xkmsappraisal.TrustLevelAttested},
+	{"TrustLevelDefault", TrustLevelDefault, xkmsappraisal.TrustLevelDefault},
+	{"TrustLevelMeasured", TrustLevelMeasured, xkmsappraisal.TrustLevelMeasured},
+	{"TrustLevelNone", TrustLevelNone, xkmsappraisal.TrustLevelNone},
+	{"TrustLevelPinned", TrustLevelPinned, xkmsappraisal.TrustLevelPinned},
+}
+
+// sourceExports returns the exported top-level types, and the other exported
+// top-level names (functions, constants, variables), declared in the
+// non-test files of pkg/attestation/appraisal.
+func sourceExports(t *testing.T) (types, others map[string]bool) {
+	t.Helper()
+	dir := filepath.Join("..", "..", "..", "..", "pkg", "attestation", "appraisal")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	types, others = map[string]bool{}, map[string]bool{}
+	fset := token.NewFileSet()
+	parsed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		parsed++
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Name.IsExported() {
+					others[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						if s.Name.IsExported() {
+							types[s.Name.Name] = true
+						}
+					case *ast.ValueSpec:
+						for _, ident := range s.Names {
+							if ident.IsExported() {
+								others[ident.Name] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if parsed == 0 {
+		t.Fatalf("no Go files in %s", dir)
+	}
+	return types, others
+}
+
+// A downstream host (go-quicbaas, go-trusted-platform) builds the appraisal
+// from this package alone: every exported appraisal symbol has an alias here
+// that is the very same type, function or value, and the tables name every
+// exported symbol of pkg/attestation/appraisal and no other.
+func TestAppraisalAliasSurface(t *testing.T) {
+	named := map[string]string{}
+	name := func(source, table string) {
+		if prev, dup := named[source]; dup {
+			t.Errorf("%s is named twice (%s and %s)", source, prev, table)
+		}
+		named[source] = table
+	}
+
+	for _, tc := range aliasTypes {
+		name(tc.source, "types")
+		if tc.alias != tc.want {
+			t.Errorf("alias of appraisal.%s is %v, want the identical type %v", tc.source, tc.alias, tc.want)
+		}
+		if tc.want.Name() != tc.source {
+			t.Errorf("table row %s names appraisal.%s", tc.source, tc.want.Name())
+		}
+	}
+	for _, tc := range aliasFuncs {
+		name(tc.source, "funcs")
+		got, want := reflect.ValueOf(tc.alias), reflect.ValueOf(tc.want)
+		if got.Kind() != reflect.Func || want.Kind() != reflect.Func {
+			t.Errorf("re-export of appraisal.%s is a %v, want a func", tc.source, got.Kind())
+			continue
+		}
+		if got.Type() != want.Type() || got.Pointer() != want.Pointer() {
+			t.Errorf("re-export of appraisal.%s is not the appraisal function", tc.source)
+		}
+	}
+	for _, tc := range aliasValues {
+		name(tc.source, "values")
+		if reflect.TypeOf(tc.alias) != reflect.TypeOf(tc.want) || tc.alias != tc.want {
+			t.Errorf("re-export of appraisal.%s = %#v, want %#v", tc.source, tc.alias, tc.want)
+		}
+	}
+
+	types, others := sourceExports(t)
+	var missing, stale []string
+	for source := range types {
+		if named[source] != "types" {
+			missing = append(missing, "type "+source)
+		}
+	}
+	for source := range others {
+		if table := named[source]; table != "funcs" && table != "values" {
+			missing = append(missing, source)
+		}
+	}
+	for source := range named {
+		if !types[source] && !others[source] {
+			stale = append(stale, source)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(stale)
+	if len(missing) > 0 {
+		t.Errorf("exported appraisal symbols missing from the alias tables:\n%s", strings.Join(missing, "\n"))
+	}
+	if len(stale) > 0 {
+		t.Errorf("alias tables name symbols the appraisal package no longer exports:\n%s", strings.Join(stale, "\n"))
+	}
+}
