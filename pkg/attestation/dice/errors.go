@@ -223,7 +223,8 @@ var (
 // accepts.
 var (
 	// ErrClaimsSetV2Unanchored indicates a version-2 claims set was read from
-	// a chain that was not verified to a configured trusted root. Its profile
+	// a chain that was not verified to a configured trusted root, nor from a
+	// leaf verified against VerifyOptions.LeafSignerKey. Its profile
 	// and submodules mean nothing until the certificate that carries them is
 	// known to descend from a root the operator configured.
 	ErrClaimsSetV2Unanchored = errors.New("dice: version-2 claims set from a chain not anchored to a trusted root")

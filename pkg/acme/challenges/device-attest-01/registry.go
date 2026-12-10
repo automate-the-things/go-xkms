@@ -269,10 +269,12 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 	if err := verifyAliasSignature(leaf, key); err != nil {
 		return nil, notAuthorized(err)
 	}
-	// No roots: the signature check above is the anchor. It is not a trusted
-	// root, so the root type reads unreported (CA m452); only the endorsed
-	// DeviceID path below reports one.
-	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, keyAuthorization, record.ApplicationReference)
+	// No roots: the signature check above is the anchor, and dice.Verify
+	// holds the leaf to the same key (LeafSignerKey), which is what lets it
+	// read a version-2 claims set here. It is not a trusted root, so the
+	// root type reads unreported (CA m452); only the endorsed DeviceID path
+	// below reports one.
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, key, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +300,7 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 	if endorsed != ueid {
 		return nil, notAuthorized(&errs.Detail{Err: ErrDeviceEndorsementInvalid, Detail: "the DeviceID certificate names ueid " + endorsed + ", not " + ueid})
 	}
-	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, keyAuthorization, record.ApplicationReference)
+	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf, deviceID}, v.dicePool, nil, keyAuthorization, record.ApplicationReference)
 	if err != nil {
 		if errors.Is(err, dice.ErrChainVerificationFailed) {
 			return nil, notAuthorized(&errs.Joined{Lead: ErrDeviceEndorsementInvalid, Cause: err})
@@ -310,7 +312,9 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 
 // verifyDICEClaims runs dice.Verify over chain with the configured DICE policy
 // and the nonce derived from keyAuthorization, and returns the root type the
-// chain's DiceTcbInfo declares.
+// chain's DiceTcbInfo declares. signer is the raw-key path's provisioned
+// DeviceID key, the leaf's anchor when roots is nil; the endorsed path passes
+// nil.
 //
 // The device echoes SHA-256 of the key authorization, not the string (see
 // DICENonce). EAT bounds eat_nonce at 8-64 bytes, and a key authorization is
@@ -318,11 +322,13 @@ func (v *TrustAnchorVerifier) verifyEndorsedDevice(leaf *x509.Certificate, recor
 // base64url characters -- so the raw form cannot be carried by a conforming
 // UCCS claims set at all. Hashing is what Apple's device-attest-01 profile
 // does, for the same reason.
-func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
+func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots *x509.CertPool, signer *ecdsa.PublicKey, keyAuthorization string, applicationReference []byte) (dice.RootType, *dice.ClaimsSetV2, error) {
 	evidence, err := dice.Verify(chain, &dice.VerifyOptions{
 		// The registered application, when the record holds one.
 		ApplicationReference: applicationReference,
 		TrustedRoots:         roots,
+		// The raw-key path's anchor, the provisioned DeviceID key.
+		LeafSignerKey: signer,
 		// The identity is read from the Ueid, so it is not optional.
 		RequireUeid:             true,
 		ExpectedNonce:           DICENonce(keyAuthorization),
