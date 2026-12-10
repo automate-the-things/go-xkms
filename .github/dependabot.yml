@@ -126,6 +126,28 @@ updates:
         patterns:
           - "*"
 
+  # npm: Svelte auth components (sdk/ts/svelte-auth)
+  - package-ecosystem: "npm"
+    directory: "/sdk/ts/svelte-auth"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "jeremyhahn"
+    labels:
+      - "dependencies"
+      - "javascript"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      npm-svelte-auth:
+        patterns:
+          - "*"
+
   # npm: web console SPA
   - package-ecosystem: "npm"
     directory: "/web/app"
