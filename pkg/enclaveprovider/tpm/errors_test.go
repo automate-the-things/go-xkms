@@ -223,7 +223,7 @@ func TestErrors_Unwrap(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.err.Unwrap(); got != c.cause { //nolint:errorlint // identity is the contract
+			if got := c.err.Unwrap(); any(got) != any(c.cause) {
 				t.Errorf("Unwrap() = %v, want %v", got, c.cause)
 			}
 			err, ok := c.err.(error)
