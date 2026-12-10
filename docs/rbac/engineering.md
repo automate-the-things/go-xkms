@@ -151,14 +151,12 @@ that returns no role or a role with no identifier (`ErrRoleNotResolved`,
 resolver, so go-qrdb answers `*qrdbsdk.RoleResolverRequiredError`. Both
 errors mean membership is unknown, and the caller must fail closed.
 
-Use it only where the decision is role membership. The one such call site is
-the shared-password administrator override,
-`XKMSService.checkSharedPasswordOwnership`
-(`pkg/xkms/servicer_password.go:117`, the call at `:133`). It admits the
-owner, or a member of `sharedPasswordAdministratorRoles` (Admin, SO; `:102`), and refuses everyone
-else with `staticpw.ErrNotOwner`, including every caller when no role
-client is wired. Every other decision is a resource:action through
-`Authorizer`.
+Use it only where the decision is role membership. go-xkms has no such call
+site today: the shared-password administrator override, the one decision
+that was membership, is the permission `passwords:administer_shared`,
+decided through `Authorizer` (`XKMSService.checkSharedPasswordOwnership`,
+`pkg/xkms/servicer_password.go:123`; #2681). Every decision is a
+resource:action through `Authorizer`.
 
 ### `pkg/auth/permissions.go` — the vocabulary
 
