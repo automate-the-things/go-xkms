@@ -14,6 +14,7 @@
 package image
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -278,6 +279,73 @@ func TestSigner_SignImage_Timestamp(t *testing.T) {
 	require.NotNil(t, verified.Timestamp)
 	assert.Equal(t, info.SerialNumber, verified.Timestamp.SerialNumber)
 	assert.Equal(t, info.Time, verified.Timestamp.Time)
+}
+
+var errTestLog = errors.New("test transparency log refuses")
+
+// recordingLog is a TransparencyLog that records every append and answers
+// with err.
+type recordingLog struct {
+	err     error
+	digests []string
+	entries []*Attestation
+}
+
+func (l *recordingLog) Append(_ context.Context, digest string, attestation *Attestation) error {
+	l.digests = append(l.digests, digest)
+	l.entries = append(l.entries, attestation)
+	return l.err
+}
+
+// TestSigner_SignImage_TransparencyLog checks the transparency-log seam:
+// the caller's log receives every signed attestation once, and an append
+// that fails stops the push. The appender itself waits for #1601.
+func TestSigner_SignImage_TransparencyLog(t *testing.T) {
+	newSigner := func(t *testing.T, f *signerFixture, log TransparencyLog) *Signer {
+		t.Helper()
+		key := newECDSAKey(t)
+		signer, err := NewSigner(&SignerConfig{
+			Signer:          kms(key),
+			Certificate:     f.pki.codeSigning(t, key.Public()),
+			Registry:        f.client,
+			TransparencyLog: log,
+		})
+		require.NoError(t, err)
+		return signer
+	}
+	attestations := func(t *testing.T, f *signerFixture) []*Attestation {
+		t.Helper()
+		reference, err := ParseReference(f.ref)
+		require.NoError(t, err)
+		pinned, err := reference.WithDigest(f.digest)
+		require.NoError(t, err)
+		found, err := f.client.Attestations(t.Context(), pinned)
+		require.NoError(t, err)
+		return found
+	}
+
+	t.Run("appended", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.NoError(t, err)
+		require.Len(t, log.entries, 1, "one append per signature")
+		assert.Equal(t, []string{f.digest}, log.digests)
+		assert.Equal(t, result.Envelope, log.entries[0].Envelope)
+		assert.NotEmpty(t, log.entries[0].Certificate)
+		assert.Len(t, attestations(t, f), 1)
+	})
+
+	t.Run("append fails", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{err: errTestLog}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.ErrorIs(t, err, ErrTransparencyLogFailed)
+		require.ErrorIs(t, err, errTestLog)
+		assert.Nil(t, result)
+		assert.Len(t, log.entries, 1)
+		assert.Empty(t, attestations(t, f), "an attestation the log refused is never pushed")
+	})
 }
 
 func TestSigner_SignImage_Errors(t *testing.T) {
