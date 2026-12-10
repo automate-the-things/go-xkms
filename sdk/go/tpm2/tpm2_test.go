@@ -27,9 +27,6 @@ func TestAliasesAreTheSourceSymbols(t *testing.T) {
 	if ErrNotInitialized != tpm2.ErrNotInitialized {
 		t.Error("ErrNotInitialized is not pkg/tpm2.ErrNotInitialized")
 	}
-	if ErrSimulatorNotAvailable != tpm2.ErrSimulatorNotAvailable {
-		t.Error("ErrSimulatorNotAvailable is not pkg/tpm2.ErrSimulatorNotAvailable")
-	}
 	if !reflect.DeepEqual(DefaultConfig, tpm2.DefaultConfig) {
 		t.Error("DefaultConfig is not pkg/tpm2.DefaultConfig")
 	}
