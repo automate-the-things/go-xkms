@@ -1,0 +1,27 @@
+version 1
+layer hardware
+  ek_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
+  ak_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=true
+  key_origin type=string classes=[verified] default=member floor=public mandatory=false
+layer firmware
+  quote type=bytes classes=[measured verified] default=customer floor=member mandatory=true
+  pcrs type=digest classes=[measured] default=customer floor=member mandatory=true
+layer boot
+  event_log type=bytes classes=[measured] default=party floor=party mandatory=false
+  boot_state type=string classes=[measured verified] default=member floor=public mandatory=false
+layer os
+  security_events type=bytes classes=[measured] default=party floor=party mandatory=false
+layer node
+  nonce type=bytes classes=[measured] default=customer floor=member mandatory=true
+  verified type=bool classes=[verified] default=public floor=public mandatory=true
+  appraised_at type=time classes=[verified] default=member floor=public mandatory=true
+  trust_anchor type=string classes=[endorsed verified] default=member floor=public mandatory=false
+  reference_values type=string classes=[endorsed] default=customer floor=member mandatory=false
+  manifest_id type=string classes=[endorsed] default=customer floor=member mandatory=false
+  signer type=string classes=[endorsed] default=member floor=public mandatory=false
+  baseline_source type=string classes=[verified] default=member floor=public mandatory=false
+layer vm
+layer unit
+layer application
+layer properties
+layer declarations
