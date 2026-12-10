@@ -3941,7 +3941,16 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   static-analysis:
-    name: Static Analysis
+    # #2690: two parts, one job each (19-29 min as one job): `sweep` runs
+    # make secure-analyzer (every module under every tag set), `vet` runs
+    # make vet-integration and make secure-analyzer-selftest. The same three
+    # targets as before; CI Gate reads the matrix's one result, and the merge
+    # queue proof's `Static Analysis` prefix matches both parts.
+    name: Static Analysis (${{ matrix.part == 'sweep' && 'secure-analyzer sweep' || 'vet-integration, secure-analyzer selftest' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sweep, vet]
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
@@ -4014,13 +4023,21 @@ jobs:
 
       - name: Static analysis (toolchain image)
         if: ${{ runner.environment == 'github-hosted' && needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
-            set -e
-            make vet-integration
-            make secure-analyzer-selftest
-            make secure-analyzer
-          '
+          if [ "$PART" = sweep ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
+              set -e
+              make secure-analyzer
+            '
+          else
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
+              set -e
+              make vet-integration
+              make secure-analyzer-selftest
+            '
+          fi
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
@@ -4038,12 +4055,16 @@ jobs:
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          PART: ${{ matrix.part }}
         run: |
           scripts/ci-go-integrity.sh
           set -e
-          make vet-integration
-          make secure-analyzer-selftest
-          make secure-analyzer
+          if [ "$PART" = sweep ]; then
+            make secure-analyzer
+          else
+            make vet-integration
+            make secure-analyzer-selftest
+          fi
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
