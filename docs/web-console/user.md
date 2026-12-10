@@ -143,14 +143,19 @@ tenants. The dashboard shows whether the deployment is clustered.
 
 ### Navigation
 
-| Section | Screen | Route |
+The sidebar has eight places; opening one shows its screens. A place whose
+screens are all hidden for the signed-in identity is not shown.
+
+| Place | Screen | Route |
 |---|---|---|
-| Overview | Dashboard, Trust Bundle, Backends, System Health, Backend Diagnostics | `#/dashboard`, `#/trust/bundle`, `#/backends`, `#/system/health`, `#/backends/diagnostics` |
-| Keys & Crypto | FROST Key Import, Keys, Key Versions, FROST, TPM Key Policy, TPM Policies, Seal, Key Safety, OTA Image Keys, Random & Hash, Key Access Policy, Rotation Policy, Key Metadata, HMAC, Rewrap, Data Keys, Batch Crypto, Public Keys, Key Lifecycle, TPM Policy Detail | `#/frost/import`, `#/keys`, `#/keys/versions`, `#/frost`, `#/tpm/key-policy`, `#/tpm/policies`, `#/seal`, `#/keys/safety`, `#/keys/ota`, `#/tools/crypto`, `#/keys/access-policy`, `#/keys/rotation-policy`, `#/keys/metadata`, `#/keys/hmac`, `#/keys/rewrap`, `#/keys/data-keys`, `#/keys/batch`, `#/keys/public-key`, `#/keys/lifecycle`, `#/tpm/policies/detail` |
-| Certificates & CA | Certificate Binding, Certificates, Import Certificate, Certificate Authority, TCG Certificates, Trust Roots | `#/users/cert-bindings`, `#/certs`, `#/certs/import`, `#/ca`, `#/ca/tcg`, `#/trust/roots` |
-| Security | SSH Key Import, PIN, PIN Setup, PIV, PIV Slots, SSH, SSH Trust, SSH Sign, Passwords, Password Access Mode, OIDC Credentials, Signing Keys, Platform Secrets, Boot Credentials, Bootstrap Keys | `#/ssh/import`, `#/pin`, `#/pin/setup`, `#/piv`, `#/piv/slots`, `#/ssh`, `#/ssh/trust`, `#/ssh/sign`, `#/passwords`, `#/passwords/access-mode`, `#/oidc/credentials`, `#/attestation/signing-keys`, `#/platform`, `#/credentials/boot`, `#/bootstrap/keys` |
-| Identity & Access | Tenant Quotas, Users, Add Passkey, User Detail, Tenants, Tenant TPM, Tenant Detail | `#/tenants/quotas`, `#/users`, `#/account/passkeys`, `#/users/detail`, `#/tenants`, `#/tenants/tpm`, `#/tenants/detail` |
-| Settings | Secret Names, Settings, Tenant Entitlements | `#/platform/secrets`, `#/settings`, `#/tenants/entitlements` |
+| Overview | Dashboard, Trust Bundle, System Health | `#/dashboard`, `#/trust/bundle`, `#/system/health` |
+| Keys | FROST Key Import, Keys, Key Versions, FROST, Seal, Key Safety, OTA Image Keys, Random & Hash, Key Access Policy, Rotation Policy, Key Metadata, HMAC, Rewrap, Data Keys, Batch Crypto, Public Keys, Key Lifecycle | `#/frost/import`, `#/keys`, `#/keys/versions`, `#/frost`, `#/seal`, `#/keys/safety`, `#/keys/ota`, `#/tools/crypto`, `#/keys/access-policy`, `#/keys/rotation-policy`, `#/keys/metadata`, `#/keys/hmac`, `#/keys/rewrap`, `#/keys/data-keys`, `#/keys/batch`, `#/keys/public-key`, `#/keys/lifecycle` |
+| Certificates | Certificate Binding, Certificates, Import Certificate, Certificate Authority, TCG Certificates, Trust Roots, Signing Keys | `#/users/cert-bindings`, `#/certs`, `#/certs/import`, `#/ca`, `#/ca/tcg`, `#/trust/roots`, `#/attestation/signing-keys` |
+| Devices | TPM Policies, TPM Policy Detail, TPM Key Policy | `#/tpm/policies`, `#/tpm/policies/detail`, `#/tpm/key-policy` |
+| Secrets | Passwords, Password Access Mode, Platform Secrets, Secret Names, OIDC Credentials | `#/passwords`, `#/passwords/access-mode`, `#/platform`, `#/platform/secrets`, `#/oidc/credentials` |
+| SSH | SSH, SSH Trust, SSH Sign, SSH Key Import | `#/ssh`, `#/ssh/trust`, `#/ssh/sign`, `#/ssh/import` |
+| Access | Tenant Quotas, Users, Add Passkey, User Detail, Tenants, Tenant TPM, Tenant Detail | `#/tenants/quotas`, `#/users`, `#/account/passkeys`, `#/users/detail`, `#/tenants`, `#/tenants/tpm`, `#/tenants/detail` |
+| System | Backends, Backend Diagnostics, PIN, PIN Setup, PIV, PIV Slots, Boot Credentials, Bootstrap Keys, Settings, Tenant Entitlements | `#/backends`, `#/backends/diagnostics`, `#/pin`, `#/pin/setup`, `#/piv`, `#/piv/slots`, `#/credentials/boot`, `#/bootstrap/keys`, `#/settings`, `#/tenants/entitlements` |
 
 Every nav entry is gated twice: an RBAC gate hides an entry the identity
 has no permission for, and a capability gate hides one the deployment never

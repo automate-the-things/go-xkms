@@ -436,7 +436,7 @@
               <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
-              <button class="btn btn-ghost btn-xs text-error" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
+              <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
             </td>
           </tr>
         {/each}
@@ -543,10 +543,10 @@
                   onToggle={(l) => updateBranch(i, { localities: toggleIndex(b.localities, l) })}
                 />
               {/if}
-              {#if draftError(b)}<p class="text-xs text-error">{draftError(b)}</p>{/if}
+              {#if draftError(b)}<p class="text-xs text-wax-text">{draftError(b)}</p>{/if}
               {#if cBranches.length > 1}
                 <button
-                  class="btn btn-ghost btn-xs text-error"
+                  class="btn btn-ghost btn-xs text-wax-text"
                   aria-label={`Remove branch ${i + 1}`}
                   onclick={() => (cBranches = cBranches.filter((_, j) => j !== i))}
                 >

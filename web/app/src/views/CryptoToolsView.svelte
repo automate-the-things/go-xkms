@@ -87,7 +87,7 @@
         <span class="label-text">Length (bytes)</span>
         <input class="input input-bordered" type="number" min={RANDOM_MIN} max={RANDOM_MAX} step="1" bind:value={length} />
       </label>
-      {#if randInvalid}<p class="text-error text-sm">{randInvalid}</p>{/if}
+      {#if randInvalid}<p class="text-wax-text text-sm">{randInvalid}</p>{/if}
       <div>
         <button class="btn btn-primary btn-sm" onclick={generate} disabled={randBusy}>
           {#if randBusy}<span class="loading loading-spinner loading-xs"></span>{/if}Generate
@@ -111,7 +111,7 @@
         <input type="checkbox" class="checkbox checkbox-sm" bind:checked={dataIsB64} />
         <span class="label-text">Input is base64</span>
       </label>
-      {#if hashInvalid}<p class="text-error text-sm">{hashInvalid}</p>{/if}
+      {#if hashInvalid}<p class="text-wax-text text-sm">{hashInvalid}</p>{/if}
       <label class="form-control">
         <span class="label-text">Algorithm</span>
         <select class="select select-bordered" bind:value={algo}>

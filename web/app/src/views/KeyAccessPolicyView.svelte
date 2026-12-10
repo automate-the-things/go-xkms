@@ -298,11 +298,11 @@
     Require MFA is unavailable: the service refuses it because it has no per-operation MFA challenge.
   </p>
 
-  {#if formError}<p class="text-error text-sm" role="alert">{formError}</p>{/if}
+  {#if formError}<p class="text-wax-text text-sm" role="alert">{formError}</p>{/if}
 
   <div class="flex gap-2">
     <button class="btn btn-primary btn-sm" onclick={save} disabled={!ready || busy}>Save</button>
-    <button class="btn btn-ghost btn-sm text-error" onclick={remove} disabled={!ready || busy}>Remove policy</button>
+    <button class="btn btn-ghost btn-sm text-wax-text" onclick={remove} disabled={!ready || busy}>Remove policy</button>
   </div>
 </div>
 

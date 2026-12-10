@@ -117,7 +117,7 @@
       placeholder={tab === "csr" ? "TCG CSR (Base64)" : `${current.input} (PEM or Base64)`}
       rows="6"
       bind:value={input}></textarea>
-    {#if inputErr}<p class="text-error text-sm">{inputErr}</p>{/if}
+    {#if inputErr}<p class="text-wax-text text-sm">{inputErr}</p>{/if}
     <div class="card-actions justify-end">
       <button class="btn btn-primary" onclick={submit} disabled={busy || !ready}>{tab === "csr" ? "Sign" : "Issue"}</button>
     </div>

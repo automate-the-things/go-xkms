@@ -156,7 +156,7 @@
           {/each}
         </select>
         {#if canSeal === false}
-          <p class="text-sm text-error">Backend {backend} cannot seal.</p>
+          <p class="text-sm text-wax-text">Backend {backend} cannot seal.</p>
         {/if}
         <input class="input input-bordered w-full" aria-label="Key ID" placeholder="Key ID (optional)" bind:value={keyId} />
         <textarea class="textarea textarea-bordered w-full" aria-label="Text to seal" placeholder="Text to seal" rows="3" bind:value={text}></textarea>
