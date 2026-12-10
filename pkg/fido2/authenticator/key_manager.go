@@ -533,7 +533,7 @@ func (km *KeyManager) deriveUMK(pinHash []byte) []byte {
 		return nil
 	}
 
-	return argon2IDKey(
+	return argon2Derive(
 		pinHash,
 		salt,
 		umkIterations,

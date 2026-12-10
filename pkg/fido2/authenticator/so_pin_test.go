@@ -314,8 +314,8 @@ func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
 
 	var inFlight, maxInFlight, calls atomic.Int32
 	var memories sync.Map
-	derive := argon2IDKey
-	argon2IDKey = func(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
+	derive := argon2Derive
+	argon2Derive = func(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
 		calls.Add(1)
 		memories.Store(memory, struct{}{})
 		n := inFlight.Add(1)
@@ -330,7 +330,7 @@ func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
 		defer inFlight.Add(-1)
 		return derive(password, salt, iterations, memory, threads, keyLen)
 	}
-	t.Cleanup(func() { argon2IDKey = derive })
+	t.Cleanup(func() { argon2Derive = derive })
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
