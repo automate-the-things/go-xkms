@@ -34,7 +34,7 @@ func discardFIDO2Device(dev *uhid.Device) *fido2Device {
 
 // runEventLoop runs the loop with a bound, so a loop that never returns
 // fails the test instead of hanging it.
-func runEventLoop(t *testing.T, d *fido2Device, ctx context.Context) error {
+func runEventLoop(t *testing.T, ctx context.Context, d *fido2Device) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- d.eventLoop(ctx) }()
@@ -52,7 +52,7 @@ func runEventLoop(t *testing.T, d *fido2Device, ctx context.Context) error {
 func TestFIDO2EventLoop_StopsWhenTheUHIDDeviceIsNotOpen(t *testing.T) {
 	d := discardFIDO2Device(&uhid.Device{})
 
-	require.NoError(t, runEventLoop(t, d, context.Background()))
+	require.NoError(t, runEventLoop(t, context.Background(), d))
 }
 
 // A cancelled context stops the loop before it reads, with the context's
@@ -62,7 +62,7 @@ func TestFIDO2EventLoop_StopsOnACancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := runEventLoop(t, d, ctx)
+	err := runEventLoop(t, ctx, d)
 
 	assert.True(t, errors.Is(err, context.Canceled), "err = %v", err)
 }
@@ -78,7 +78,7 @@ func TestFIDO2DeviceClose_ClosesTheUHIDDevice(t *testing.T) {
 
 	_, err := dev.ReadOutput()
 	assert.ErrorIs(t, err, uhid.ErrDeviceNotOpen)
-	require.NoError(t, runEventLoop(t, discardFIDO2Device(dev), context.Background()))
+	require.NoError(t, runEventLoop(t, context.Background(), discardFIDO2Device(dev)))
 	require.NoError(t, d.Close())
 }
 
