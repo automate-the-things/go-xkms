@@ -75,7 +75,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		if err != nil {
 			return nil, err
 		}
-		defer lease.unlock(ctx)
+		defer func() { _ = lease.Unlock(ctx) }()
 	}
 
 	if err := attrs.Validate(); err != nil {

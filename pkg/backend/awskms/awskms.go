@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -56,12 +57,10 @@ type Backend struct {
 	tracker types.AEADSafetyTracker // AEAD safety tracker for nonce/bytes tracking
 	mu      sync.RWMutex            // guards client initialization only
 
-	// localLocks is the process's CN lock table (cnLocks when nil); a
-	// test gives a Backend its own table to stand in for another process.
-	localLocks *cnLockTable
-	// leaseTTL and leaseWait override the lifecycle lease's expiry and the
-	// time spent waiting for another node's lease (defaults when zero).
-	leaseTTL  time.Duration
+	// locks is the lifecycle Locker over Config.Leases (processLocks when
+	// nil); leaseWait overrides the wait for another holder (default when
+	// zero).
+	locks     *leaselock.Locker
 	leaseWait time.Duration
 }
 
@@ -97,6 +96,9 @@ func NewBackend(config *Config) (*Backend, error) {
 	b := &Backend{
 		config:  config,
 		tracker: tracker,
+	}
+	if config.Leases != nil {
+		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
 	}
 
 	return b, nil
@@ -237,7 +239,7 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	if err != nil {
 		return err
 	}
-	defer lease.unlock(ctx)
+	defer func() { _ = lease.Unlock(ctx) }()
 
 	// Check if metadata already exists
 	if !overwrite {
@@ -273,7 +275,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
-	defer lease.unlock(ctx)
+	defer func() { _ = lease.Unlock(ctx) }()
 
 	// The metadata record this Delete resolves the key from; only this
 	// record is removed at the end, never one a replacement wrote.
@@ -323,10 +325,10 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if ownsAlias {
 		// The lease must stay this Delete's for the whole release: once
 		// it expired, another node may have deleted the key and given the
-		// CN a replacement, whose alias this would remove. hold renews it
-		// while the target is re-checked and DeleteAlias runs, and cancels
-		// the call when a renewal fails.
-		if err := lease.hold(ctx, func(ctx context.Context) error {
+		// CN a replacement, whose alias this would remove. Hold runs the
+		// re-check and DeleteAlias under the lease, cancelling the call
+		// when the lease is lost.
+		if err := lease.Hold(ctx, func(ctx context.Context) error {
 			// Re-check the target: never release an alias that moved
 			// to another key while this one was being scheduled.
 			_, still, err := b.resolveAlias(ctx, attrs.CN, keyID)
@@ -345,7 +347,7 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if observed == nil {
 		return nil
 	}
-	if err := lease.check(ctx); err != nil {
+	if err := lease.Check(); err != nil {
 		return err
 	}
 	if err := b.removeMetadata(ctx, attrs.CN, observed); err != nil {
@@ -428,10 +430,70 @@ func deleteAlias(ctx context.Context, client aliasDeleter, cn string) error {
 	return nil
 }
 
-// cnLocks serializes alias and metadata changes per CN across every Backend
-// in the process; the lifecycle lease (lifecycle_lease.go) extends it across
-// nodes.
-var cnLocks = newCNLockTable()
+// A key's alias and metadata are shared by every node that points at the
+// same KMS account and key store, so alias and metadata changes for a CN run
+// under one lifecycle lock: a lock over go-qrdb's lease (Config.Leases)
+// through internal/leaselock. A node that stops while holding it blocks the
+// CN only until the lease expires, and a holder whose lease was lost refuses
+// its next alias or metadata change instead of acting on the next holder's
+// key. Without a lease service the lock is a process mutex shared by every
+// Backend of the process.
+const lifecycleLockPrefix = "awskms/lifecycle/"
+
+// defaultLifecycleWait bounds the wait for another holder's lifecycle lock.
+var defaultLifecycleWait = time.Minute
+
+// processLocks is the lifecycle lock of Backends without a lease service.
+var processLocks = leaselock.New(nil, lifecycleLockPrefix, 0)
+
+// errLifecycleBusy is returned when another holder keeps a CN's lifecycle
+// lock for longer than the backend waits for it.
+var errLifecycleBusy = errors.New("awskms: key lifecycle is held by another node")
+
+// lifecycleLocks returns the Backend's lifecycle Locker.
+func (b *Backend) lifecycleLocks() *leaselock.Locker {
+	if b.locks != nil {
+		return b.locks
+	}
+	return processLocks
+}
+
+// lockLifecycle takes cn's lifecycle lock, waiting at most leaseWait for
+// another holder.
+func (b *Backend) lockLifecycle(ctx context.Context, cn string) (*leaselock.Held, error) {
+	wait := b.leaseWait
+	if wait <= 0 {
+		wait = defaultLifecycleWait
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	held, err := b.lifecycleLocks().Lock(waitCtx, cn)
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%w: %q", errLifecycleBusy, cn)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("awskms: lifecycle lock for %q: %w", cn, err)
+	}
+	return held, nil
+}
+
+// removeMetadata deletes cn's metadata only while it still holds observed,
+// the record this Delete resolved the key from; a replacement's record is
+// kept. Without guarded writes it falls back to a plain delete under the
+// lifecycle lock.
+func (b *Backend) removeMetadata(ctx context.Context, cn string, observed []byte) error {
+	store := b.config.KeyStorage
+	if deleter, ok := store.(storage.CompareAndDeleter); ok && storage.GuardedWritesUsable(store) {
+		if _, err := deleter.CompareAndDelete(ctx, storage.KeyPath(cn), observed); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := storage.DeleteKey(ctx, store, cn); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	return nil
+}
 
 type cnLock struct {
 	sync.Mutex
@@ -466,7 +528,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer lease.unlock(ctx)
+	defer func() { _ = lease.Unlock(ctx) }()
 
 	keySpec, err := b.getKeySpec(attrs)
 	if err != nil {
