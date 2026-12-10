@@ -25,9 +25,9 @@ func newSharedTenantCANodes(t *testing.T) (*tenantCAKeyFactory, *tenantCAKeyFact
 	t.Cleanup(func() { _ = base.Close() })
 	claims := storage.New()
 	f1 := newTenantCAKeyFactory()
-	require.NoError(t, f1.Bind(base, claims))
+	require.NoError(t, f1.Bind(base, claims, nil))
 	f2 := newTenantCAKeyFactory()
-	require.NoError(t, f2.Bind(base, claims))
+	require.NoError(t, f2.Bind(base, claims, nil))
 	return f1, f2, base, claims
 }
 
