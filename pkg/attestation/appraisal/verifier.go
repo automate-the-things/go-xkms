@@ -22,6 +22,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -91,6 +93,7 @@ const (
 	AppraisalCheckBaseline      = "baseline"
 	AppraisalCheckAndroidKey    = "android-key-attestation"
 	AppraisalCheckEKCertificate = "ek-certificate"
+	AppraisalCheckLaunchLog     = "launch-log"
 )
 
 // AppraisalOutcome is one check's result.
@@ -219,6 +222,48 @@ type AppraiseQuoteRequest struct {
 
 	// ReferenceValues names the stored reference values to compare against.
 	ReferenceValues string `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log of a measured launch. When it
+	// is non-nil the quoted registers it logs launches on are launch
+	// registers: the boot event log leaves them out, the log must replay to
+	// each of them, and the reference values judge the launches it records,
+	// exactly as AppraiseHost judges a measured launch. Optional.
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
+}
+
+// launchEvidence returns the host evidence of a request carrying a launch
+// log, its launch registers the quoted registers the log has an entry on;
+// nil without a launch log.
+func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
+	if req.LaunchLog == nil {
+		return nil
+	}
+	ev := &HostEvidence{
+		ReferenceValues: req.ReferenceValues,
+		Nonce:           req.Nonce,
+		Quoted:          req.Quote,
+		Signature:       req.Signature,
+		PCRs:            req.PCRs,
+		EventLog:        req.EventLog,
+		PCRBank:         req.PCRBank,
+		LaunchLog:       req.LaunchLog,
+	}
+	for i := range req.LaunchLog {
+		e := &req.LaunchLog[i]
+		if e.PCR < 0 || uint64(e.PCR) > math.MaxUint32 {
+			continue
+		}
+		index := uint32(e.PCR)
+		if _, quoted := req.PCRs[index]; quoted && !slices.Contains(ev.LaunchPCRs, index) {
+			ev.LaunchPCRs = append(ev.LaunchPCRs, index)
+		}
+	}
+	slices.Sort(ev.LaunchPCRs)
+	return ev
 }
 
 // AppraisalCheck is one check of an appraisal.
@@ -283,6 +328,9 @@ type Appraiser struct {
 	// in quarantine or has removed anchors no attestation key. Nil
 	// consults no store.
 	platformRoots truststore.PlatformRootLister
+	// results records the result of every quote that verified as its
+	// attestation key's latest. Nil records nothing.
+	results *Results
 }
 
 // Option configures an Appraiser.
@@ -306,6 +354,15 @@ func WithClock(now func() time.Time) Option {
 		if now != nil {
 			a.now = now
 		}
+	}
+}
+
+// WithResults records the result of every appraised quote that verified as
+// the latest of its attestation key in results. A result that cannot be
+// recorded fails the appraisal.
+func WithResults(results *Results) Option {
+	return func(a *Appraiser) {
+		a.results = results
 	}
 }
 
