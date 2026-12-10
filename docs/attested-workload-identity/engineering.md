@@ -73,7 +73,7 @@ The identity is three files in one read-only, memory-backed directory, the same 
 | `svid.key` | The private key, PKCS#8 PEM, mode 0400, owned by the unit's user |
 | `bundle.pem` | The tenant's trust bundle, PEM |
 
-Files are replaced atomically on renewal; a workload re-reads them when they change. No environment variable carries key material.
+The directory layout is version 1 of this contract; a change of path or file name is a new contract version, and both layouts are written for one deprecation period. The certificate's format is the `x509-svid` profile, versioned by its profile name. Files are replaced atomically on renewal; a workload re-reads them when they change. No environment variable carries key material.
 
 | Path | Who generates the key | Who requests | Who writes the files |
 |---|---|---|---|

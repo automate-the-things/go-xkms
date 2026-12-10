@@ -159,6 +159,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **xkey-ci-coverage** — Nested Module Tests runs xkey with `-cover` against its `COVERAGE_THRESHOLD` of 90; today no CI workflow measures xkey coverage, and the root `make coverage` gate cannot reach the nested module — [Dev complete](../../milestone/14) — open
 - **xkey-sdk-only** — after RC, xkey moves to its own repository, pinned on a released go-xkms; xkey-android is already separate — [SPEC](docs/SPEC.md#features) — blocked: after RC
 - **seed-signing** — sign the first-boot seed and supply the verification go-qrdb's seed seam calls — [SPEC](docs/SPEC.md#features) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the release-candidate freeze — [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 

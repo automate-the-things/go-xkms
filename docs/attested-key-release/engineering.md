@@ -40,6 +40,7 @@ The envelope every caller sends (**new**, in `sdk/go/evidence`):
 | `Format` | string | One of the format names above |
 | `Body` | bytes | The format's body, unchanged from the hardware |
 | `Log` | bytes | The measurement log covering the launch register, in the encoding `measured-launch` writes |
+| `Version` | integer | The envelope format version, 1. A Verifier refuses a version it does not know |
 | `Bindings` | list of `{Format, Body}` | Further evidence the body binds: the vTPM quote under an SNP report, the key certification of a `tpm` recipient key |
 
 A host-driven quote of a guest's software TPM is not Evidence of the guest: the Verifier refuses a `tpm-quote` whose AK chain ends in a virtual TPM endorsement unless a report in the same envelope binds that key.
@@ -104,6 +105,8 @@ Served on every transport like the other `XKMSService` verbs, and re-exported by
 
 The caller's tenant is its identity's tenant; no request field names a tenant.
 
+The request and response messages carry no version of their own: they are versioned with the service's protobuf package. The release condition is versioned by the policy record's existing `Version` field, and the attestation result gains a format version field (**new**) so a stored result is read by later code.
+
 ## 7. The decision
 
 In this order; the first failure ends the call with the error named in section 10, and writes a refusal record.
@@ -127,7 +130,7 @@ HPKE (RFC 9180), base mode, suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-25
 
 ## 9. The audit record
 
-One record per call, release or refusal (**new**, appended to the audit log): tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released` or the refusal error name), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
+One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released` or the refusal error name), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
 
 ## 10. Errors
 
