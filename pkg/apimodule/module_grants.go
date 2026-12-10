@@ -184,9 +184,9 @@ func auditorPermissions() []qrdbsdk.Permission {
 // also files under governance (seal:status, ca:read, keys:get), and the
 // shared-password override passwords:administer_shared: deciding who may
 // change another user's shared entry is vault administration. None of them
-// uses a key. The
-// rest xkms owns -- oidc_credentials, peer_attestation and ssh:service --
-// stay undeclared, like qrdb's own password, SSH and credential verbs.
+// uses a key. The rest xkms owns -- oidc_credentials, peer_attestation and
+// ssh:service -- stay undeclared, like qrdb's own password, SSH and
+// credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
 	return append([]qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
