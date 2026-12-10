@@ -16,6 +16,8 @@ package storage_test
 import (
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/storagetest"
 )
@@ -90,8 +92,8 @@ func TestPrefixBackend_GuardedBatchNamespacesTheKeys(t *testing.T) {
 		t.Fatalf("%T does not implement storage.GuardedBatcher", p)
 	}
 	applied, err := gb.PutAllIfAllUnchanged(ctx,
-		[]storage.Guard{{Key: "secret"}},
-		[]storage.KV{{Key: "secret", Value: []byte("B")}})
+		[]qrdbsdk.KVGuard{{Key: "secret"}},
+		[]qrdbsdk.KVWrite{{Key: "secret", Value: []byte("B")}})
 	if err != nil || !applied {
 		t.Fatalf("PutAllIfAllUnchanged = (%v, %v), want (true, nil)", applied, err)
 	}

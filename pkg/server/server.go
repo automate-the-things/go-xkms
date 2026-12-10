@@ -1962,9 +1962,9 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
-// nodeCredentials returns the embedded node's credential service, or nil
-// when no node is running or it exposes none.
-func (s *Server) nodeCredentials() credentialspkg.NodeCredentialStore {
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
 	if s.qrdbNode == nil {
 		return nil
 	}
@@ -1982,12 +1982,11 @@ func (s *Server) initializeCredentialService() error {
 		svc *credentialspkg.Service
 		err error
 	)
-	// go-qrdb v0.58.7 owns the __sys:credentials layout: on boot the node's
-	// credential service moves barrier records into its replicated store
-	// (BindStoreFrom), so barrier credentials go through the node and are
-	// never written to the system barrier directly.
-	if node := s.nodeCredentials(); node != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
-		svc, err = credentialspkg.NewNodeBacked(node)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
 	} else {
 		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
 	}

@@ -13,22 +13,28 @@
 
 package storage
 
-import "context"
+import (
+	"context"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+)
 
 // PutAllIfAllUnchanged implements GuardedBatcher by prefixing every guard and
 // write key and delegating to the inner backend, which supplies the atomicity.
-func (p *PrefixBackend) PutAllIfAllUnchanged(ctx context.Context, guards []Guard, writes []KV) (bool, error) {
+// An inner backend without GuardedBatcher is refused with
+// GuardedBatchUnsupportedError, which go-qrdb reads as "this store cannot".
+func (p *PrefixBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	gb, ok := p.inner.(GuardedBatcher)
 	if !ok {
-		return false, ErrGuardedBatchUnsupported
+		return false, &GuardedBatchUnsupportedError{Err: ErrGuardedBatchUnsupported}
 	}
-	pg := make([]Guard, len(guards))
+	pg := make([]qrdbsdk.KVGuard, len(guards))
 	for i, g := range guards {
-		pg[i] = Guard{Key: p.prefix + g.Key, Value: g.Value}
+		pg[i] = qrdbsdk.KVGuard{Key: p.prefix + g.Key, Value: g.Value}
 	}
-	pw := make([]KV, len(writes))
+	pw := make([]qrdbsdk.KVWrite, len(writes))
 	for i, w := range writes {
-		pw[i] = KV{Key: p.prefix + w.Key, Value: w.Value, Delete: w.Delete}
+		pw[i] = qrdbsdk.KVWrite{Key: p.prefix + w.Key, Value: w.Value, Delete: w.Delete}
 	}
 	return gb.PutAllIfAllUnchanged(ctx, pg, pw)
 }

@@ -211,6 +211,14 @@ func (f *fakeUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }
 
+func (f *fakeUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
+func (f *fakeUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
 func (f *fakeUserClient) DisableUser(ctx context.Context, id uint64) error {
 	return nil
 }
@@ -241,17 +249,6 @@ func (f *fakeUserClient) AddCertBinding(ctx context.Context, userID uint64, thum
 		return nil, errFakeUserNotFound
 	}
 	return u, nil
-}
-
-// ActivateWithCertBinding implements transport.UserClient. No test here
-// drives activation, so the mock refuses it rather than inventing a result.
-func (*fakeUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "fakeUserClient: ActivateWithCertBinding is not mocked"}
-}
-
-// ActivatePending implements transport.UserClient; refused as above.
-func (*fakeUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "fakeUserClient: ActivatePending is not mocked"}
 }
 
 // ----- adapter tests -----

@@ -77,11 +77,11 @@ func New(backend storage.Backend) (qrdbsdk.KVStore, error) {
 	swapper, _ := backend.(storage.CompareAndSwapper)
 	deleter, _ := backend.(storage.CompareAndDeleter)
 	if storage.GuardedWritesUsable(backend) {
-		atomicStore := &atomicKVStoreAdapter{KVStoreAdapter: base, swapper: swapper, deleter: deleter}
+		atomic := &atomicKVStoreAdapter{KVStoreAdapter: base, swapper: swapper, deleter: deleter}
 		if batcher, ok := backend.(storage.GuardedBatcher); ok {
-			return &guardedBatchKVStoreAdapter{atomicKVStoreAdapter: atomicStore, batcher: batcher}, nil
+			return &guardedBatchKVStoreAdapter{atomicKVStoreAdapter: atomic, batcher: batcher}, nil
 		}
-		return atomicStore, nil
+		return atomic, nil
 	}
 	return base, nil
 }

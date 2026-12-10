@@ -16,25 +16,9 @@ package qrdb
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
-
-// Guard is one condition of a guarded batch (go-qrdb kvstore.Guard): a nil
-// Value requires Key to be absent; a non-nil Value requires Key to be present
-// and hold exactly Value. pkg/storage re-exports it as storage.Guard.
-type Guard struct {
-	Key   string
-	Value []byte
-}
-
-// KV is one write of a guarded batch (go-qrdb kvstore.KV): a put of Value
-// under Key, or a delete of Key when Delete is set. pkg/storage re-exports it
-// as storage.KV.
-type KV struct {
-	Key    string
-	Value  []byte
-	Delete bool
-}
 
 // PutAllIfAllUnchanged implements storage.GuardedBatcher as ONE QRDB
 // transaction: every guard becomes compares the state machine ANDs, every
@@ -46,7 +30,7 @@ type KV struct {
 // requires presence (version > 0) AND an equal value: a value-only compare
 // would match an absent key for an empty expected, the hole
 // backend_compareandswap.go closes the same way.
-func (b *Backend) PutAllIfAllUnchanged(ctx context.Context, guards []Guard, writes []KV) (bool, error) {
+func (b *Backend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	const op = "put-all-if-all-unchanged"
 	ctx, err := b.callContext(ctx)
 	if err != nil {

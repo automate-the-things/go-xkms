@@ -16,50 +16,98 @@ package storage
 import (
 	"bytes"
 	"context"
-	"errors"
 
-	"github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// ErrGuardedBatchUnsupported is returned by a wrapper whose inner backend
-// does not implement GuardedBatcher.
-var ErrGuardedBatchUnsupported = errors.New("storage: guarded batch write not supported by backend")
-
-// Guard is one condition of a guarded batch, mirroring go-qrdb's
-// kvstore.Guard: a nil Value requires Key to be absent; a non-nil Value
-// (an empty slice included) requires Key to be present and hold exactly Value.
-// It is defined in pkg/storage/qrdb, which this package imports, so the QRDB
-// backend can implement GuardedBatcher without an import cycle.
-type Guard = qrdb.Guard
-
-// KV is one write of a guarded batch, mirroring go-qrdb's kvstore.KV: a put
-// of Value under Key, or a delete of Key when Delete is set.
-type KV = qrdb.KV
-
-// GuardedBatcher is an OPTIONAL capability a Backend may implement: an
-// atomic multi-key batch applied only while every guard holds. It is the
-// primitive go-qrdb's DAO layer needs to commit an entry and its index
-// entries together, fenced against a concurrent writer (go-qrdb
-// kvstore.MultiGuardedBatchKVStore). Like CompareAndSwapper it is separate
-// from Backend so a backend that cannot provide it is not forced to; a
-// caller type-asserts for it.
+// GuardedBatcher is the optional capability of a backend that applies several
+// writes as ONE atomic step, and only while every guard holds: the shape of
+// go-qrdb's MultiGuardedBatchKVStore.PutAllIfAllUnchanged, which go-qrdb's
+// DAOUnitOfWork.Commit requires of the store under it (go-qrdb v0.58.7).
+//
+// A guard with a nil Value requires its key to be absent; a non-nil Value
+// requires the key to be present and hold exactly Value, so a non-nil empty
+// Value never matches an absent key. applied=false with a nil error means at
+// least one guard did not hold and nothing was written; a non-nil error means
+// the outcome is unknown.
+//
+// Like CompareAndSwapper it is detected by type assertion, so only a backend
+// that can really apply the batch atomically declares it: a sequential apply
+// that could stop half-way is not an implementation.
 type GuardedBatcher interface {
-	// PutAllIfAllUnchanged applies every write as one atomic batch, and only
-	// while EVERY guard holds. applied=false with a nil error is the conflict
-	// outcome: at least one guard did not hold and nothing was written. A
-	// non-nil error means the outcome is unknown.
-	//
-	// An implementation MUST be atomic: either every guard holds and every
-	// write lands, or nothing is written. A loop of independent writes does
-	// not satisfy it.
-	PutAllIfAllUnchanged(ctx context.Context, guards []Guard, writes []KV) (applied bool, err error)
+	PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (applied bool, err error)
 }
 
-// GuardHolds reports whether a guard holds against the current state of its
-// key: present reports whether the key exists and current is its value.
-func GuardHolds(g Guard, current []byte, present bool) bool {
-	if g.Value == nil {
-		return !present
+// validateGuardedBatch refuses an empty guard or write key before anything is
+// read or written, as go-qrdb's own stores do.
+func validateGuardedBatch(guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) error {
+	for i, g := range guards {
+		if g.Key == "" {
+			return &qrdbsdk.KVEmptyKeyError{Field: "guard", Index: i}
+		}
 	}
-	return present && bytes.Equal(current, g.Value)
+	for i, w := range writes {
+		if w.Key == "" {
+			return &qrdbsdk.KVEmptyKeyError{Field: "write", Index: i}
+		}
+	}
+	return nil
+}
+
+// PutAllIfAllUnchanged evaluates every guard and applies every write in one
+// engine batch, all under writeMu, which every other write of this backend
+// also holds, so no writer interleaves between the checks and the commit.
+func (b *engineBackend) PutAllIfAllUnchanged(_ context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	if err := validateGuardedBatch(guards, writes); err != nil {
+		return false, err
+	}
+
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+
+	for _, g := range guards {
+		exists, err := b.eng.Exists([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if g.Value == nil {
+			if exists {
+				return false, nil
+			}
+			continue
+		}
+		if !exists {
+			return false, nil
+		}
+		current, err := b.eng.Get([]byte(g.Key))
+		if err != nil {
+			return false, mapErr("put-all-if-all-unchanged", g.Key, err)
+		}
+		if !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+
+	if len(writes) == 0 {
+		return true, nil
+	}
+
+	batch := b.eng.Batch()
+	defer func() { _ = batch.Close() }()
+	for _, w := range writes {
+		var err error
+		if w.Delete {
+			err = batch.Delete([]byte(w.Key))
+		} else {
+			err = batch.Set([]byte(w.Key), w.Value)
+		}
+		if err != nil {
+			_ = batch.Rollback()
+			return false, mapErr("put-all-if-all-unchanged", w.Key, err)
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		return false, mapErr("put-all-if-all-unchanged", "", err)
+	}
+	return true, nil
 }

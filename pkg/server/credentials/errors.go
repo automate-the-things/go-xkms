@@ -25,10 +25,6 @@ var ErrNilPlatformStore = errors.New("credentials: nil platform store")
 // ErrNilBarrier is returned when a nil barrier is provided.
 var ErrNilBarrier = errors.New("credentials: nil barrier")
 
-// ErrNilNodeCredentials is returned when NewNodeBacked is given no node
-// credential service.
-var ErrNilNodeCredentials = errors.New("credentials: nil node credential service")
-
 // ErrInvalidStrategy is returned when an unsupported seal strategy is configured.
 var ErrInvalidStrategy = errors.New("credentials: invalid seal strategy")
 

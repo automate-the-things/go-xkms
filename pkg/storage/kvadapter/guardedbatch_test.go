@@ -89,7 +89,7 @@ func TestNew_BackendWithoutGuardedBatchDoesNotClaimIt(t *testing.T) {
 // as a QRDB backend over a client without a transaction service does.
 type unsupportedBatchBackend struct{ storage.Backend }
 
-func (unsupportedBatchBackend) PutAllIfAllUnchanged(context.Context, []storage.Guard, []storage.KV) (bool, error) {
+func (unsupportedBatchBackend) PutAllIfAllUnchanged(context.Context, []qrdbsdk.KVGuard, []qrdbsdk.KVWrite) (bool, error) {
 	return false, storage.ErrGuardedBatchUnsupported
 }
 
