@@ -26,8 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
-	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
-	pkgfido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest/vaultservice"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -408,5 +407,5 @@ func TestNewVaultAuthenticator_UsesTheWebAuthnEnumerator(t *testing.T) {
 	require.NoError(t, err)
 	defer pin.Destroy()
 	_, err = vaultpasskey.Enroll(a, vaultpasskey.Options{PIN: pin, RelyingPartyID: vaulttest.RelyingParty})
-	assert.ErrorIs(t, err, pkgfido2.ErrNoDeviceFound)
+	assert.ErrorIs(t, err, fido2.ErrNoDeviceFound)
 }
