@@ -182,19 +182,19 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	return runConsoleSession(cons, fd)
 }
 
+// sshConsoleRemoteTimeout bounds the remote key lookup and handshake
+// signing of a server-backed console (a variable so tests can shorten it).
+var sshConsoleRemoteTimeout = 30 * time.Second
+
 // openSSHConsole opens the console for a managed (xkey-held) key r names.
 // The PTY session runs in this process: the key signs through the
 // client's Keys().Signer (an xkmsd server signs remotely; no owner is sent
 // unless --key-owner gave one) and the host is verified against this
 // machine's pin store under sshHostPinOwner, like `xkey ssh connect`.
 // The returned session releases the client when it is closed.
-// A server-held RSA key is refused with errConsoleRemoteRSA: the remote
-// signers cannot sign rsa-sha2-256/512, and the console never offers
-// ssh-rsa (SHA-1).
-// sshConsoleRemoteTimeout bounds the remote key lookup and handshake
-// signing of a server-backed console (a variable so tests can shorten it).
-var sshConsoleRemoteTimeout = 30 * time.Second
-
+// A server-held RSA key signs as rsa-sha2-256/512: the remote signers
+// pass the algorithm x/crypto/ssh negotiates to the server, which signs
+// with it.
 func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.ConsoleConfig) (sshsdk.ConsoleSession, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -217,10 +217,6 @@ func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.Console
 	}
 	signer, err := client.Keys().Signer(setupCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
 	if err != nil {
-		releaseWithin(setupCtx, &release)
-		return nil, err
-	}
-	if err := checkConsoleRemoteSigner(signer); err != nil {
 		releaseWithin(setupCtx, &release)
 		return nil, err
 	}
@@ -266,25 +262,6 @@ func releaseWithin(ctx context.Context, release *sshConnectRelease) {
 
 // contextSigner is a remote signer whose signatures can run under a
 // caller's context (the REST, gRPC and MCP signers).
-// errConsoleRemoteRSA reports a server-held RSA key given to a
-// server-backed console. The server signs RSA only as ssh-rsa (SHA-1),
-// which OpenSSH >= 8.8 and FIPS targets reject and which is not FIPS
-// approved for signatures, so the console refuses the key before it dials.
-var errConsoleRemoteRSA = errors.New("ssh console: a server-held RSA key cannot sign rsa-sha2-256/512; use an Ed25519 or ECDSA key, or --local")
-
-// checkConsoleRemoteSigner refuses an RSA key whose signer cannot choose
-// the signature algorithm (gossh.AlgorithmSigner): x/crypto/ssh would
-// offer it only as ssh-rsa (SHA-1).
-func checkConsoleRemoteSigner(s gossh.Signer) error {
-	if s.PublicKey().Type() != gossh.KeyAlgoRSA {
-		return nil
-	}
-	if _, ok := s.(gossh.AlgorithmSigner); ok {
-		return nil
-	}
-	return errConsoleRemoteRSA
-}
-
 type contextSigner interface {
 	gossh.Signer
 	SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error)
@@ -305,6 +282,8 @@ func setupBoundSigner(ctx context.Context, s gossh.Signer) gossh.Signer {
 	return &ctxSigner{ctx: ctx, s: cs}
 }
 
+// contextAlgorithmSigner is a remote signer that also signs with a chosen
+// algorithm under a caller's context (rsa-sha2-256/512 for an RSA key).
 type contextAlgorithmSigner interface {
 	SignContextWithAlgorithm(ctx context.Context, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error)
 }
