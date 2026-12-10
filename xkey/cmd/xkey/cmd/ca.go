@@ -313,7 +313,9 @@ func init() {
 	caCmd.PersistentFlags().String("tls-ca", "",
 		"TLS CA certificate file used to verify the xkmsd server")
 	caCmd.PersistentFlags().Bool("local", false,
-		"use the local trusted-CA store in the xkey data directory instead of an xkmsd server")
+		"use the local trusted CA, kept behind the xkey barrier, instead of an xkmsd server")
+	// Local mode opens the barrier that holds the local CA root key.
+	addBarrierPasswordPersistentFlags(caCmd)
 
 	// Issue command flags
 	caIssueCmd.Flags().String("profile", "", "certificate profile (server, client)")
