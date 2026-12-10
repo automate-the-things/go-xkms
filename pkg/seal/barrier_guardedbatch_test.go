@@ -95,9 +95,10 @@ func TestBarrier_PutAllIfAllUnchanged_EncryptsWritesAndGuardsPlaintext(t *testin
 // capability of the backend it wraps.
 type plainOnlyBackend struct{ storage.Backend }
 
-// A base that cannot run a guarded batch is refused with go-qrdb's
-// GuardedBatchUnsupportedError (what kvstore.ProbeGuardedBatch reads as
-// "this store cannot"), never approximated with a loop of writes.
+// A base that cannot run a guarded batch is refused with
+// storage.GuardedBatchUnsupportedError, which matches the SDK's
+// ErrKVAtomicWriteUnsupported (what the SDK's probe reads as "this store
+// cannot"), never approximated with a loop of writes.
 func TestBarrier_PutAllIfAllUnchanged_BaseWithoutCapabilityRefuses(t *testing.T) {
 	ctx := t.Context()
 	mem := storage.NewMemory()
@@ -107,8 +108,9 @@ func TestBarrier_PutAllIfAllUnchanged_BaseWithoutCapabilityRefuses(t *testing.T)
 	applied, err := barrier.PutAllIfAllUnchanged(ctx, nil,
 		[]qrdbsdk.KVWrite{{Key: "creds/a", Value: []byte("v")}})
 	require.False(t, applied)
-	var unsupported *guardedBatchUnsupportedError
-	require.True(t, errors.As(err, &unsupported), "err = %v, want *kvstore.GuardedBatchUnsupportedError", err)
+	require.True(t, errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported), "err = %v", err)
+	var unsupported *storage.GuardedBatchUnsupportedError
+	require.True(t, errors.As(err, &unsupported), "err = %v, want *storage.GuardedBatchUnsupportedError", err)
 	exists, err := mem.Exists(ctx, "creds/a")
 	require.NoError(t, err)
 	require.False(t, exists)

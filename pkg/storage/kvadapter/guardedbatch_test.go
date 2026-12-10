@@ -35,9 +35,10 @@ func TestNew_GuardedBatchBackendSatisfiesMultiGuardedBatchKVStore(t *testing.T) 
 
 	mg, ok := kv.(qrdbsdk.MultiGuardedBatchKVStore)
 	require.True(t, ok, "%T must expose MultiGuardedBatchKVStore", kv)
-	capable, err := probeGuardedBatch(ctx, mg)
+	// The SDK's capability probe: an absent-guard batch with no writes is a
+	// no-op, and a capable store answers it without an error.
+	_, err = mg.PutAllIfAllUnchanged(ctx, []qrdbsdk.KVGuard{{Key: "probe"}}, nil)
 	require.NoError(t, err)
-	require.True(t, capable)
 
 	applied, err := mg.PutAllIfAllUnchanged(ctx,
 		[]qrdbsdk.KVGuard{{Key: "e"}},
@@ -100,8 +101,9 @@ func (u unsupportedBatchBackend) CompareAndDelete(ctx context.Context, k string,
 	return u.Backend.(storage.CompareAndDeleter).CompareAndDelete(ctx, k, e)
 }
 
-// A run-time refusal reaches the SDK as GuardedBatchUnsupportedError, so its
-// probe reads "this store cannot" and fails closed.
+// A run-time refusal reaches the SDK as storage.GuardedBatchUnsupportedError,
+// which matches qrdbsdk.ErrKVAtomicWriteUnsupported, so the SDK's probe reads
+// "this store cannot" and fails closed.
 func TestGuardedBatchAdapter_RunTimeRefusalIsGuardedBatchUnsupported(t *testing.T) {
 	b := storage.NewMemory()
 	t.Cleanup(func() { _ = b.Close() })
@@ -111,9 +113,13 @@ func TestGuardedBatchAdapter_RunTimeRefusalIsGuardedBatchUnsupported(t *testing.
 	require.True(t, ok)
 
 	_, err = mg.PutAllIfAllUnchanged(context.Background(), nil, []qrdbsdk.KVWrite{{Key: "k", Value: []byte("v")}})
-	var unsupported *guardedBatchUnsupportedError
+	require.True(t, errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported), "err = %v", err)
+	require.True(t, errors.Is(err, qrdbsdk.ErrKVNotApplied), "a refused capability wrote nothing: err = %v", err)
+	var unsupported *storage.GuardedBatchUnsupportedError
 	require.True(t, errors.As(err, &unsupported), "err = %v", err)
-	capable, err := probeGuardedBatch(context.Background(), mg)
-	require.NoError(t, err)
-	require.False(t, capable)
+	require.True(t, errors.Is(err, storage.ErrGuardedBatchUnsupported), "the backend's refusal is kept: err = %v", err)
+
+	// The probe's no-op batch is refused the same way.
+	_, err = mg.PutAllIfAllUnchanged(context.Background(), []qrdbsdk.KVGuard{{Key: "probe"}}, nil)
+	require.True(t, errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported), "err = %v", err)
 }
