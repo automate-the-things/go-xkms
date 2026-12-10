@@ -22,6 +22,8 @@ import (
 	"math/big"
 	"regexp"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
@@ -74,7 +76,6 @@ func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAI
 		KeyType:   "signing",
 		Algorithm: "ecdsa",
 		Curve:     "P-256",
-		TenantID:  req.TenantID,
 	})
 }
 
@@ -85,13 +86,12 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.requireES256Key(ctx, req.Backend, req.TenantID, keyID); err != nil {
+	if _, err := s.requireES256Key(ctx, req.Backend, keyID); err != nil {
 		return nil, err
 	}
 	return s.RotateKey(ctx, &transport.RotateKeyRequest{
-		Backend:  req.Backend,
-		KeyID:    keyID,
-		TenantID: req.TenantID,
+		Backend: req.Backend,
+		KeyID:   keyID,
 	})
 }
 
@@ -107,7 +107,7 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 	if err != nil {
 		return nil, err
 	}
-	pub, err := s.requireES256Key(ctx, req.Backend, req.TenantID, keyID)
+	pub, err := s.requireES256Key(ctx, req.Backend, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,6 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 		Data:         req.Data,
 		Hash:         crypto.SHA256.String(),
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     req.TenantID,
 	})
 	if err != nil {
 		return nil, err
@@ -133,25 +132,95 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 // P-256 key, so a key created under the board's key ID by another path never
 // signs an image or is rotated as one. It returns the current version's
 // public key.
-func (s *XKMSService) requireES256Key(ctx context.Context, backendName, tenantID, keyID string) (*ecdsa.PublicKey, error) {
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
+func (s *XKMSService) requireES256Key(ctx context.Context, backendName, keyID string) (*ecdsa.PublicKey, error) {
+	pub, _, err := s.requireES256KeyVersion(ctx, backendName, keyID)
+	return pub, err
+}
+
+// requireES256KeyVersion is requireES256Key that also returns the number of
+// the current version the public key belongs to.
+func (s *XKMSService) requireES256KeyVersion(ctx context.Context, backendName, keyID string) (*ecdsa.PublicKey, uint32, error) {
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	cur, err := k.current()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// The public key comes from the backend's signer: the cloud KMS backends
 	// return no private key from GetKey for a non-extractable key.
 	signer, err := k.backend.Signer(ctx, cur.attrs)
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "read OTA image key", KeyID: keyID, Err: err}
+		return nil, 0, &ErrKeyOperation{Operation: "read OTA image key", KeyID: keyID, Err: err}
 	}
 	if pub, ok := signer.Public().(*ecdsa.PublicKey); ok && pub.Curve == elliptic.P256() {
-		return pub, nil
+		return pub, k.record.Current, nil
 	}
-	return nil, &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the board key is not an ECDSA P-256 key"}
+	return nil, 0, &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the board key is not an ECDSA P-256 key"}
+}
+
+// COSE_Key labels and values (RFC 9052 §7, RFC 9053 §2.1 and §7.1.1).
+const (
+	coseKeyLabelKty  = 1
+	coseKeyLabelKid  = 2
+	coseKeyLabelAlg  = 3
+	coseKeyLabelCrv  = -1
+	coseKeyLabelX    = -2
+	coseKeyLabelY    = -3
+	coseKeyTypeEC2   = 2
+	coseCurveP256    = 1
+	coseAlgES256     = -7
+	p256CoordinateSz = 32
+)
+
+// ExportOTAImagePublicKey returns the public half of the current version of
+// a board's OTA image-signing key, as raw X || Y and as a COSE_Key whose kid
+// is the board's key id (OTAImageKeyID). No private parameter is exported.
+func (s *XKMSService) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	keyID, err := otaImageKeyID(req)
+	if err != nil {
+		return nil, err
+	}
+	pub, version, err := s.requireES256KeyVersion(ctx, req.Backend, keyID)
+	if err != nil {
+		return nil, err
+	}
+	// Bytes is the SEC 1 uncompressed point 0x04 || X || Y, each coordinate
+	// fixed at 32 bytes; the raw export drops the 0x04 prefix.
+	point, err := pub.Bytes()
+	if err != nil || len(point) != 1+2*p256CoordinateSz {
+		return nil, &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the board key is not an uncompressed P-256 point"}
+	}
+	raw := point[1:]
+	coseKey, err := encodeES256COSEKey(keyID, raw[:p256CoordinateSz], raw[p256CoordinateSz:])
+	if err != nil {
+		return nil, &ErrKeyOperation{Operation: "encode OTA image COSE_Key", KeyID: keyID, Err: err}
+	}
+	return &transport.OTAImagePublicKeyResponse{
+		KeyID:   keyID,
+		BoardID: req.BoardID,
+		Version: version,
+		Raw:     raw,
+		COSEKey: coseKey,
+	}, nil
+}
+
+// encodeES256COSEKey encodes an EC2 P-256 public COSE_Key in deterministic
+// CBOR (RFC 8949 §4.2.1 core deterministic encoding).
+func encodeES256COSEKey(keyID string, x, y []byte) ([]byte, error) {
+	em, err := cbor.CoreDetEncOptions().EncMode()
+	if err != nil {
+		return nil, err
+	}
+	return em.Marshal(map[int]any{
+		coseKeyLabelKty: coseKeyTypeEC2,
+		coseKeyLabelKid: []byte(keyID),
+		coseKeyLabelAlg: coseAlgES256,
+		coseKeyLabelCrv: coseCurveP256,
+		coseKeyLabelX:   x,
+		coseKeyLabelY:   y,
+	})
 }
 
 // fixedWidthECDSASignature converts an ASN.1 DER ECDSA-Sig-Value to the

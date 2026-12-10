@@ -22,6 +22,8 @@ type SSHSignParams struct {
 	Owner  string `json:"owner"`
 	Name   string `json:"name"`
 	Digest []byte `json:"digest"`
+	// Algorithm is the optional SSH signature algorithm; empty selects the key's default.
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // SSHSignResult carries the signature returned by ssh.keys.sign.

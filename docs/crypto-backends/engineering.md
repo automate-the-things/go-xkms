@@ -73,6 +73,11 @@ tag.
 
 ### Registering a backend from another module
 
+go-xkms ships no device backend. The AVR device backend lives in
+trusted-firmware as package `xkms/avr` (module tag `xkms/v0.2.0-alpha`,
+<https://github.com/jeremyhahn/trusted-firmware>) and registers through this
+hook.
+
 A backend that lives in another Go module registers from that module's
 `init()` with `xkms.RegisterExternalBackend(xkms.ExternalBackend{Type, Factory}) error`
 (`pkg/xkms/registry_external.go:56`; the type is at `:29`). The SDK
@@ -134,7 +139,6 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
 | frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
 | phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `../../xkey/docs/phone-hsm/` |
-| avr | — | **yes** (secure element) when the device reports that tier | no | **yes** (DICE alias certificate) | — | read-only device identity; see `../avr-device-backend/` |
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
@@ -510,25 +514,43 @@ What happens depends on the entry point:
 
 - **`xkms.AutoInitialize`** (SDK embedders, xkey) fails closed. A
   `BackendConfigs` key or `DefaultBackend` naming an unregistered backend
-  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:79-88`), whose
+  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:85-97`), whose
   `Feature`, `Toggle` and `Tag` fields name the backend, its `WITH_*` toggle
   and its build tag (`pkg/xkms/errors_auto.go:35-49`); it matches
   `xkms.ErrFeatureNotCompiled` with `errors.Is`. `xkms.RequireBackend`
-  (`pkg/xkms/registry.go:242`) applies the same check to a direct factory
+  (`pkg/xkms/registry.go:223`) applies the same check to a direct factory
   lookup. The check covers any name with no registered factory: a
-  misspelled `BackendConfigs` key, and `avr`, which `pkg/xkms` never
-  registers (its `FeatureNotCompiledError` has an empty `Toggle`; the AVR
-  backend is constructed directly over a caller-opened link, see
-  [`../avr-device-backend/`](../avr-device-backend/)). A `DefaultBackend`
-  that is not a valid `BackendType` at all is not checked and falls back
-  through `ResolveDefaultBackend` (`pkg/xkms/auto.go:84`, `:217`). Tests:
-  `pkg/xkms/auto_test.go` `TestAutoInitialize_*FailsClosed`.
+  misspelled `BackendConfigs` key, and a name registered with
+  `xkms.RegisterBackend` but no factory (its `FeatureNotCompiledError` has
+  an empty `Toggle`), and a `DefaultBackend` that is not a valid
+  `BackendType` at all. A `DefaultBackend` that has a factory but fails to
+  start (its factory or keystore returns an error, as a hardware backend
+  does when the device is absent) fails closed too: `AutoInitialize`
+  returns an error matching `xkms.ErrDefaultBackendNotFound` that wraps the
+  backend's error and closes every provider it opened
+  (`pkg/xkms/auto.go:144-182`), and a default that is not among the loaded
+  backends is refused the same way (`pkg/xkms/auto.go:196-202`). It never
+  falls back to software: `ResolveDefaultBackend` runs only when no default
+  is configured. A backend that is not the default and fails is skipped
+  with a warning, and its provider closed if its factory succeeded. Tests:
+  `pkg/xkms/auto_test.go` `TestAutoInitialize_*FailsClosed`,
+  `pkg/xkms/auto_default_unavailable_test.go`
+  (`TestAutoInitialize_DefaultBackendFactoryFailureFails`,
+  `TestAutoInitialize_DefaultBackendKeystoreFailureFails`,
+  `TestAutoInitialize_NonDefaultKeystoreFailureIsSkippedAndClosed`).
 - **`xkmsd`** builds backends in `pkg/server`. For `pkcs11`, `awskms`,
   `gcpkms`, `azurekv` and `vault`, an enabled config section in a binary
   without the tag logs a warning and the server starts without that backend
   (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `frost` fails
   closed with `*server.ErrNotCompiledIn`
-  (`pkg/server/backend_frost_stub.go:25-30`).
+  (`pkg/server/backend_frost_stub.go:25-30`). A configured
+  `default_backend` that did not load stops startup with an error matching
+  `xkms.ErrDefaultBackendNotFound` instead of resolving to software
+  (`pkg/server/server.go:1245-1254`). Tests:
+  `pkg/server/server_extra2_test.go`
+  `TestInitializeKeyStore_UnloadedConfiguredDefaultFailsClosed`,
+  `pkg/server/server_test.go`
+  `TestServer_InitializeKeyStore_UnloadedDefaultFailsClosed`.
 
 Runtime backend configuration is the `backends:` section of the server config
 (`pkg/config/config.go`), described per backend in §"Per-backend
@@ -551,8 +573,10 @@ path. `pkg/xkms.AutoInitialize` instead derives `KeyStorage` from
 `"key_storage"` factory key) the same way it does for every other backend; a
 caller that leaves `Datastore` nil and wants the tpm2 backend must set
 `key_storage` explicitly in `BackendConfigs`, or the backend factory returns
-an error and `AutoInitialize` skips it (logged, not fatal, matching every
-other backend that fails to initialize at run time, `pkg/xkms/auto.go:117-123`).
+an error. `AutoInitialize` skips it (logged, not fatal, like every other
+backend that fails to initialize at run time, `pkg/xkms/auto.go:150-158`)
+unless tpm2 is the configured `DefaultBackend`, in which case startup fails
+closed with `xkms.ErrDefaultBackendNotFound` as described above.
 
 `AutoInitialize` does **not** skip a backend whose key storage it cannot
 derive: when `storage.NewPrefixBackend` over `Datastore` fails, it returns

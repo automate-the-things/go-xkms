@@ -1,6 +1,6 @@
 # Trust Roots — Engineering
 
-> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-05
 
 ## Exported surface
 
@@ -8,28 +8,31 @@
 
 | Name | Where | Contract |
 |---|---|---|
-| `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:47` | opens the `trust_roots` database; a DAO failure is `ErrDAOCreation` |
-| `(*DAOStore).Add` | `dao_store.go:75` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists` |
-| `(*DAOStore).ImportPEM` | `dao_store.go:144` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
-| `(*DAOStore).SetPurpose` | `dao_store.go:163` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
-| `(*DAOStore).Anchors` | `dao_store.go:192` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
-| `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:201-327` | read, filter, list, remove, cursor-page, close |
+| `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:48` | opens the `trust_roots` database; a DAO failure is `ErrDAOCreation` |
+| `(*DAOStore).Add` | `dao_store.go:76` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists`; the write is compare-and-swap guarded |
+| `(*DAOStore).ImportPEM` | `dao_store.go:254` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
+| `(*DAOStore).SeedConfig` | `dao_store.go:173` | imports the attestation config's roots at startup, apart from `Add`: a held root keeps its purpose (a quarantine wins) and is marked `config_seeded`; a removal tombstone refuses the seed; every root is validated before any write, and a failed write rolls back the records the call created |
+| `ErrConfigSeedConflict` | `dao_store.go` | the config import lost every compare-and-swap adopting a held root (bounded by `maxConfigSeedAttempts`); a cancelled context returns its own error |
+| `(*DAOStore).SetPurpose` | `dao_store.go:319` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
+| `(*DAOStore).Anchors` | `dao_store.go:364` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
+| `(*DAOStore).CertificatesByPurpose` | `dao_store.go:434` | `truststore.PurposeLister` (`truststore.go:61`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
+| `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:373-565` | read, filter, list, remove (a tombstone), cursor-page, close |
 | `ClassifyCertificate` | `classify.go:61` | purpose from the certificate's contents |
 | `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:75-89` | the taxonomy checks |
 | `Fingerprint` | `truststore.go:116` | lowercase hex SHA-256 of the DER certificate |
 
 `pkg/xkms`: `SetTrustRootStore`, `TrustRootStore` and the five
-`TrustRoot*` methods (`servicer_trust_roots.go:32-140`), the
-`transport.TrustRootServicer` contract (`pkg/api/transport/servicer.go:278`).
+`TrustRoot*` methods (`servicer_trust_roots.go:34-142`), the
+`transport.TrustRootServicer` contract (`pkg/api/transport/servicer.go:299`).
 
-`pkg/compose`: `BuildTrustRootStore` (`builders.go:106`), feature
-`FeatureTrustRoots` (`errors.go:73`), `Stores.TrustRoots`
-(`compose.go:155`).
+`pkg/compose`: `BuildTrustRootStore` (`builders.go:122`), feature
+`FeatureTrustRoots` (`errors.go:78`), `Stores.TrustRoots`
+(`compose.go:169`).
 
 `sdk/go`: type aliases `TrustRoot`, `TrustRootRequest`,
 `TrustRootListRequest`, `TrustRootListResponse`, `TrustRootImportRequest`,
-`TrustRootImportResponse` (`xkms.go:565-570`, `transport/types.go:277-282`)
-and `transport.TrustRootService` (`transport/client.go:38`).
+`TrustRootImportResponse` (`xkms.go:628-633`, `transport/types.go:375-380`)
+and `transport.TrustRootService` (`transport/client.go:40`).
 
 ## Invariants
 
@@ -49,7 +52,7 @@ and `transport.TrustRootService` (`transport/client.go:38`).
 ## Error semantics
 
 One table, `apierrors.TrustRootSentinelClasses`
-(`pkg/api/apierrors/tables.go:110-123`), maps every error for every transport:
+(`pkg/api/apierrors/tables.go:132`), maps every error for every transport:
 
 | Error | Class | REST | gRPC | MCP |
 |---|---|---|---|---|
@@ -71,20 +74,29 @@ None. The store is composed whenever the node has a DAO factory; its database
 
 Database `trust_roots`, entity type `trust_certs` (`TrustCertEntity`,
 `entity.go:20`): fingerprint, purpose, subject, issuer, algorithm, validity,
-PEM, source and added-at. No migration: the store starts empty.
+PEM, source and added-at, plus `config_seeded` (the node's configuration
+imported it) and `removed` (a tombstone, so a removed config root is not
+re-imported at the next start). Both are `omitempty`: a record written before
+they existed compares equal in the DAO's compare-and-swap. No migration: the
+store starts empty.
 
 ## Permissions
 
-`trust_roots` (`pkg/auth/permissions.go:123`) with `list`, `get`, `import`,
+`trust_roots` (`pkg/auth/permissions.go:132`) with `list`, `get`, `import`,
 `update` (quarantine) and `delete`. xkms owns the names and declares each
-`ScopeCross` (`pkg/apimodule/module_scopes.go:142-149`). They are granted to
-go-qrdb's built-in Admin and Owner roles with the other module permissions
-(`module_grants.go:81-82`), not to User.
+`ScopeCross` (`crossScopedPermissions`,
+`pkg/apimodule/module_scopes.go:182-189`). All five are governance
+permissions (`governancePermissions`, `module_grants.go:182`, `:195-199`), granted to
+go-qrdb's built-in Admin role with the other module permissions
+(`module_grants.go:97`); Auditor, and Operator through it, hold `list` and
+`get` only (`module_grants.go:170-171`, `:152`). User holds none.
 
 ## Test strategy
 
 - `pkg/attestation/truststore`: the moved store, import, classification and
-  quarantine tests, run over `testutil.NewMemoryDAOFactory()`.
+  quarantine tests, run over `testutil.NewMemoryDAOFactory()`;
+  `dao_store_seed_test.go` adopts a record written without `config_seeded` and
+  `removed`, and bounds a swap that never wins.
 - `pkg/xkms/servicer_trust_roots_test.go`: DAO round trip, a duplicate
   import keeping its purpose, quarantine refusal (`Anchors(synced)`), bad
   input, tenant refusal, unwired store.
@@ -95,3 +107,10 @@ go-qrdb's built-in Admin and Owner roles with the other module permissions
   every verb on every transport.
 - `pkg/compose`: the store is built and wired when DAOs exist, and its absence
   is typed when they do not.
+- Each reader's own test, named in
+  [architecture.md](architecture.md#readers).
+- `test/integration/trust-roots` (build tag `integration`, target
+  `make integration-test-trust-roots`): the module verbs over an on-disk
+  datastore reopened as a restart — import, list and get per purpose,
+  quarantine stopping a chain from verifying, removal holding across a restart
+  for operator and config roots, and tenant refusal for every verb.

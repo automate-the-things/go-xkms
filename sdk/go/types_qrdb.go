@@ -309,6 +309,12 @@ type (
 type (
 	QRDBAuditEvent  = qrdb.AuditEvent
 	QRDBAuditLogger = qrdb.AuditLogger
+
+	// QRDBNodeAuditEvent is one audited service decision.
+	QRDBNodeAuditEvent = qrdb.NodeAuditEvent
+	// QRDBNodeAuditLogger is the sink every audited service decision goes
+	// to; nil leaves auditing off.
+	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
 )
 
 // Identity and RBAC types: the go-qrdb authorizer and the identity it
@@ -331,6 +337,9 @@ var (
 	QRDBPermissionResource  = qrdb.PermissionResource
 	QRDBPermissionAction    = qrdb.PermissionAction
 )
+
+// WithIdentity binds the caller identity every KMS call takes its tenant from.
+var WithIdentity = qrdb.WithIdentity
 
 // Seal strategy ID constants are exported from the xkms SDK's seal.go
 // (StrategyTPM2/PKCS11/AWSKMS/GCPKMS/AzureKV/Vault/Shamir/Passphrase). The

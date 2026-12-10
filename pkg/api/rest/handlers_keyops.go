@@ -44,19 +44,15 @@ import (
 // is acting on one tenant and is quietly served another has no way to tell.
 var ErrTenantIDNotAccepted = errors.New("tenant_id is not accepted in the request body; the tenant is taken from the authenticated identity")
 
-// tenantForRequest returns the tenant the operation must run under, which is
-// the one carried by the authenticated identity. It refuses a request that
-// supplied a tenant of its own, writing this transport's validation error and
-// reporting false so the handler returns without delegating.
-//
-// This mirrors the gRPC transport, where the tenant has only ever come from
-// callerTenantID and the wire format has no field for the caller to set.
-func (h *HandlerContext) tenantForRequest(w http.ResponseWriter, r *http.Request, supplied string) (string, bool) {
+// rejectBodyTenant refuses a request body that names a tenant_id, writing this
+// transport's validation error and reporting true so the handler returns; the
+// service takes the tenant from the authenticated identity.
+func rejectBodyTenant(w http.ResponseWriter, supplied string) bool {
 	if supplied != "" {
 		writeError(w, ErrTenantIDNotAccepted, http.StatusBadRequest)
-		return "", false
+		return true
 	}
-	return callerTenantID(r.Context()), true
+	return false
 }
 
 // AttestKeyHandler handles POST /api/v1/attest requests. It generates a
@@ -68,17 +64,19 @@ func (h *HandlerContext) AttestKeyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var req transport.AttestKeyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var body struct {
+		transport.AttestKeyRequest
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
 
-	tenantID, ok := h.tenantForRequest(w, r, req.TenantID)
-	if !ok {
+	if rejectBodyTenant(w, body.TenantID) {
 		return
 	}
-	req.TenantID = tenantID
+	req := body.AttestKeyRequest
 
 	resp, err := h.xkmsService.AttestKey(r.Context(), &req)
 	if err != nil {
@@ -98,17 +96,19 @@ func (h *HandlerContext) DeriveKeyECDHHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var req transport.DeriveKeyECDHRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var body struct {
+		transport.DeriveKeyECDHRequest
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
 
-	tenantID, ok := h.tenantForRequest(w, r, req.TenantID)
-	if !ok {
+	if rejectBodyTenant(w, body.TenantID) {
 		return
 	}
-	req.TenantID = tenantID
+	req := body.DeriveKeyECDHRequest
 
 	resp, err := h.xkmsService.DeriveKeyECDH(r.Context(), &req)
 	if err != nil {
@@ -129,17 +129,19 @@ func (h *HandlerContext) WrapKeyByIDHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var req transport.WrapKeyByIDRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var body struct {
+		transport.WrapKeyByIDRequest
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
 
-	tenantID, ok := h.tenantForRequest(w, r, req.TenantID)
-	if !ok {
+	if rejectBodyTenant(w, body.TenantID) {
 		return
 	}
-	req.TenantID = tenantID
+	req := body.WrapKeyByIDRequest
 
 	resp, err := h.xkmsService.WrapKeyByID(r.Context(), &req)
 	if err != nil {
@@ -160,17 +162,19 @@ func (h *HandlerContext) UnwrapKeyByIDHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var req transport.UnwrapKeyByIDRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var body struct {
+		transport.UnwrapKeyByIDRequest
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
 
-	tenantID, ok := h.tenantForRequest(w, r, req.TenantID)
-	if !ok {
+	if rejectBodyTenant(w, body.TenantID) {
 		return
 	}
-	req.TenantID = tenantID
+	req := body.UnwrapKeyByIDRequest
 
 	resp, err := h.xkmsService.UnwrapKeyByID(r.Context(), &req)
 	if err != nil {
@@ -211,9 +215,8 @@ func (h *HandlerContext) ExportKeyMaterialHandler(w http.ResponseWriter, r *http
 	}
 
 	resp, err := h.xkmsService.ExportKeyMaterial(r.Context(), &transport.ExportKeyMaterialRequest{
-		KeyID:    keyID,
-		Backend:  backendID,
-		TenantID: callerTenantID(r.Context()),
+		KeyID:   keyID,
+		Backend: backendID,
 	})
 	if err != nil {
 		mapKeyOpError(w, err)

@@ -1,0 +1,1 @@
+- CI image registry reads (`scripts/ci-registry.sh`) use a `CI_IMAGE_REGISTRY` hit only when it matches main's forge digest, and `scripts/reap-stale-ci-stacks.sh` reclaims the toolchain image aliases in its scope; `make test-scripts` runs both test scripts (#2243).
