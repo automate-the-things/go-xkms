@@ -170,12 +170,23 @@ func (s *Server) provisionTenantCAKeys(ctx context.Context) error {
 	return provisionTenantCAKeysWith(ctx, s.tenantService, s.tenantCAKeys)
 }
 
+// errNoClusterLeases refuses a clustered node's cluster lock when the node
+// has no lease service to hold it on.
+var errNoClusterLeases = errors.New("cluster lease service: the node is clustered but has no go-qrdb lease service")
+
 // clusterLeases is the go-qrdb lease service cluster locks are held on (see
-// internal/leaselock): nil, a process-local lock, when the server has no
-// go-qrdb client. A client without a coordinator fails: a lock it could not
-// share would let two nodes provision one tenant's key.
+// internal/leaselock). A standalone node without a go-qrdb client or
+// coordinator gets nil, a process-local lock: it shares no storage another
+// node writes. A clustered node fails closed instead: a lock it could not
+// share would let two nodes provision one tenant's key. Its lease service is
+// wrapped with leaselock.Require, so a node that refuses the lease family
+// fails the lock rather than degrading it to a process mutex.
 func (s *Server) clusterLeases() (leaselock.Leases, error) {
+	clustered := s.config != nil && s.config.Cluster.Enabled
 	if s.qrdbClient == nil {
+		if clustered {
+			return nil, errNoClusterLeases
+		}
 		return nil, nil
 	}
 	coord, err := s.qrdbClient.Coordination()
@@ -183,14 +194,21 @@ func (s *Server) clusterLeases() (leaselock.Leases, error) {
 		return nil, fmt.Errorf("cluster lease service: %w", err)
 	}
 	if coord == nil {
+		if clustered {
+			return nil, errNoClusterLeases
+		}
 		return nil, nil
 	}
+	var leases leaselock.Leases = coord
 	// The lease calls are xkms's own: over the embedded node they run as its
 	// service principal, which the authentication chain admits.
 	if s.qrdbNode != nil {
-		return leaselock.Bound(coord, s.qrdbNode.ServiceContext), nil
+		leases = leaselock.Bound(coord, s.qrdbNode.ServiceContext)
 	}
-	return coord, nil
+	if clustered {
+		leases = leaselock.Require(leases)
+	}
+	return leases, nil
 }
 
 // resumeTenantCreateUndo prepares a listed tenant for the boot pass. A
