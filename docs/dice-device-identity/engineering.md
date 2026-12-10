@@ -267,7 +267,8 @@ contract with the device firmware. `TestPossessionVector`
 `BuildPossessionCRI` writes exactly those bytes for the vector's key, claims
 set (ueid `01a1b2c3…90` and a measurement) and `b` = `00..1f`, and that the
 parser reads them back. `TestPossessionSigningVector` (`:147`) signs the
-template with the RFC 6979 A.2.5 key, deterministically, and pins the signature
+template with a P-256 key derived at test time from a fixed seed (no private
+key is held in the source), deterministically per RFC 6979, and pins the signature
 and the assembled request (`:61-63`). A device implementation that mints the
 template must reproduce the vector; never regenerate it.
 `TestPossessionExtensionCriticality` (`:189`) pins the criticality of both
