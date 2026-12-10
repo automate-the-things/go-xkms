@@ -1,7 +1,11 @@
 <script lang="ts">
   import { Sun, Moon, LogOut, Menu, Search } from "lucide-svelte";
+  import { untrack } from "svelte";
   import Sidebar from "./Sidebar.svelte";
   import CommandSearch from "./CommandSearch.svelte";
+  import TenantSwitcher from "./TenantSwitcher.svelte";
+  import SealMark from "./SealMark.svelte";
+  import { tenantStore, loadTenants, clearTenants } from "$stores/tenant.svelte.ts";
   import { themeStore, toggleTheme } from "$stores/theme.svelte.ts";
   import { sessionStore, clearSession } from "$stores/session.svelte.ts";
   import { getSDKClient } from "$stores/sdkClient.ts";
@@ -23,6 +27,13 @@
 
   let searchOpen = $state(false);
 
+  // The switcher and seal mark follow the signed-in session.
+  $effect(() => {
+    if (sessionStore.me !== null) {
+      untrack(() => void loadTenants());
+    }
+  });
+
   function onWindowKeydown(e: KeyboardEvent): void {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -39,6 +50,7 @@
     }
     endSession();
     clearSession();
+    clearTenants();
     navigateTo("/login");
     showToast("info", "Signed out.");
     // authStore is read so the shell re-renders on the status change.
@@ -77,6 +89,8 @@
         <span class="hidden sm:inline text-base-content/70">Search</span>
         <kbd class="kbd kbd-sm hidden sm:inline-flex">Ctrl K</kbd>
       </button>
+      <TenantSwitcher />
+      <SealMark state={tenantStore.sealState} />
       <span class="text-sm text-base-content/70">{sessionStore.displayName}</span>
       <button
         class="btn btn-ghost btn-sm btn-square"
