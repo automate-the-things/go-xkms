@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -108,7 +107,7 @@ func TestBarrier_PutAllIfAllUnchanged_BaseWithoutCapabilityRefuses(t *testing.T)
 	applied, err := barrier.PutAllIfAllUnchanged(ctx, nil,
 		[]qrdbsdk.KVWrite{{Key: "creds/a", Value: []byte("v")}})
 	require.False(t, applied)
-	var unsupported *kvstore.GuardedBatchUnsupportedError
+	var unsupported *guardedBatchUnsupportedError
 	require.True(t, errors.As(err, &unsupported), "err = %v, want *kvstore.GuardedBatchUnsupportedError", err)
 	exists, err := mem.Exists(ctx, "creds/a")
 	require.NoError(t, err)

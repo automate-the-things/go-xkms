@@ -18,7 +18,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -36,7 +35,7 @@ func TestNew_GuardedBatchBackendSatisfiesMultiGuardedBatchKVStore(t *testing.T) 
 
 	mg, ok := kv.(qrdbsdk.MultiGuardedBatchKVStore)
 	require.True(t, ok, "%T must expose MultiGuardedBatchKVStore", kv)
-	capable, err := kvstore.ProbeGuardedBatch(ctx, mg)
+	capable, err := probeGuardedBatch(ctx, mg)
 	require.NoError(t, err)
 	require.True(t, capable)
 
@@ -112,9 +111,9 @@ func TestGuardedBatchAdapter_RunTimeRefusalIsGuardedBatchUnsupported(t *testing.
 	require.True(t, ok)
 
 	_, err = mg.PutAllIfAllUnchanged(context.Background(), nil, []qrdbsdk.KVWrite{{Key: "k", Value: []byte("v")}})
-	var unsupported *kvstore.GuardedBatchUnsupportedError
+	var unsupported *guardedBatchUnsupportedError
 	require.True(t, errors.As(err, &unsupported), "err = %v", err)
-	capable, err := kvstore.ProbeGuardedBatch(context.Background(), mg)
+	capable, err := probeGuardedBatch(context.Background(), mg)
 	require.NoError(t, err)
 	require.False(t, capable)
 }

@@ -24,6 +24,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
+// guardedBatchUnsupportedError and probeGuardedBatch are the SDK's
+// guarded-batch refusal and capability probe. sdk/go does not re-export
+// them, and go-xkms tests must not import go-qrdb pkg/* (docs/18 V40), so
+// this package's tests reach them through these names.
+type guardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
+
+var probeGuardedBatch = kvstore.ProbeGuardedBatch
+
 // guardedBatchKVStoreAdapter adds go-qrdb's MultiGuardedBatchKVStore to the
 // atomic adapter. New returns it only for a backend with guarded writes that
 // also implements storage.GuardedBatcher, so the DAO layer never receives a
@@ -48,7 +56,7 @@ func (a *guardedBatchKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, g
 	}
 	applied, err := a.batcher.PutAllIfAllUnchanged(ctx, sg, sw)
 	if err != nil && (errors.Is(err, storage.ErrGuardedBatchUnsupported) || errors.Is(err, qrdb.ErrTransactionsUnsupported)) {
-		return false, &kvstore.GuardedBatchUnsupportedError{Err: err}
+		return false, &guardedBatchUnsupportedError{Err: err}
 	}
 	return applied, err
 }
