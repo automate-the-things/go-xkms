@@ -62,6 +62,22 @@ var (
 	// errors.Is. A consumer that receives it must not read the section.
 	ErrPolicyUnverifiable = errors.New("config: sealed policy cannot be verified")
 
+	// ErrDeviceSharePolicyCacheMissing: no backend device-share policy is
+	// cached on this host.
+	ErrDeviceSharePolicyCacheMissing = errors.New("config: no cached device-share policy")
+
+	// ErrDeviceSharePolicyCacheInvalid: the cached device-share policy is
+	// malformed or is not a statement for this host's tenant.
+	ErrDeviceSharePolicyCacheInvalid = errors.New("config: cached device-share policy is invalid")
+
+	// ErrDeviceSharePolicySignature: the device-share policy is not signed by
+	// the backend key the host trusts.
+	ErrDeviceSharePolicySignature = errors.New("config: device-share policy signature does not verify")
+
+	// ErrDeviceSharePolicyRollback: the device-share policy is older than the
+	// one already cached, and an older policy never replaces a newer one.
+	ErrDeviceSharePolicyRollback = errors.New("config: device-share policy is older than the cached one")
+
 	// ErrBarrierCloudKMSConfigInvalid is returned when a cloud KMS barrier
 	// strategy (aws_kms, gcp_kms, azure_kv, vault) is missing required
 	// configuration or combines fields inconsistently (e.g. a partial
