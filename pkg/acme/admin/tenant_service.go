@@ -1585,10 +1585,7 @@ func (s *TenantAwareAdminService) CreateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1602,10 +1599,7 @@ func (s *TenantAwareAdminService) GetTenantRole(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1618,10 +1612,7 @@ func (s *TenantAwareAdminService) UpdateTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant role", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1637,10 +1628,7 @@ func (s *TenantAwareAdminService) DeleteTenantRole(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant role", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1655,10 +1643,7 @@ func (s *TenantAwareAdminService) ListTenantRoles(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant roles", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Roles() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1691,10 +1676,7 @@ func (s *TenantAwareAdminService) CreateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "create tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1708,10 +1690,7 @@ func (s *TenantAwareAdminService) GetTenantUser(ctx context.Context, tenantID st
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "get tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1728,10 +1707,7 @@ func (s *TenantAwareAdminService) UpdateTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "update tenant user", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
@@ -1747,10 +1723,7 @@ func (s *TenantAwareAdminService) DeleteTenantUser(ctx context.Context, tenantID
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "delete tenant user", tenantID)
-	if err != nil {
-		return err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return ErrRBACNotAvailable
 	}
@@ -1769,10 +1742,7 @@ func (s *TenantAwareAdminService) ListTenantUsers(ctx context.Context, tenantID 
 	if tenantID == "" {
 		return nil, ErrInvalidTenantID
 	}
-	ctx, err := bindTenantIAM(ctx, "list tenant users", tenantID)
-	if err != nil {
-		return nil, err
-	}
+	ctx = bindTenantIAM(ctx, tenantID)
 	if s.qrdbService == nil || s.qrdbService.Users() == nil {
 		return nil, ErrRBACNotAvailable
 	}
