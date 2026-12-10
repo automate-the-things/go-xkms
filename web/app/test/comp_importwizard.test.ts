@@ -198,3 +198,154 @@ describe("ImportWizard", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 });
+
+describe("ImportWizard optional fields and failure paths", () => {
+  it("leaves the backend unset when the server lists none, so parameters are refused", async () => {
+    backendsList.mockResolvedValue({ backends: [], pagination: {} });
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+    await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());
+
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "new-key" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Get wrapping parameters", hidden: true }));
+
+    expect(await screen.findByText("Backend and key ID are required.")).toBeInTheDocument();
+    expect(importParams).not.toHaveBeenCalled();
+  });
+
+  it("shows the backend-list failure, including a non-Error rejection", async () => {
+    backendsList.mockRejectedValue("list refused");
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+
+    expect(await screen.findByText("list refused")).toBeInTheDocument();
+  });
+
+  it("shows a non-Error rejection from fetchParams as text", async () => {
+    importParams.mockRejectedValue("quota exceeded");
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+    await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "new-key" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Get wrapping parameters", hidden: true }));
+
+    expect(await screen.findByText("quota exceeded")).toBeInTheDocument();
+  });
+
+  it("sends an RSA key size, the import token and no AES size through parameters and import", async () => {
+    importParams.mockResolvedValue({
+      wrapping_public_key_pem: "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----",
+      algorithm: "RSAES_OAEP_SHA_256",
+      import_token: "tok-9",
+      expires_at: "2026-12-11T00:00:00Z",
+    });
+    importKey.mockResolvedValue({ key_id: "rsa-key", backend: "software", success: true });
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+    await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());
+
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "rsa-key" } });
+    await fireEvent.change(screen.getByLabelText("Key type"), { target: { value: "rsa" } });
+    await fireEvent.input(await screen.findByLabelText("Key size (bits)"), { target: { value: "3072" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Get wrapping parameters", hidden: true }));
+    expect(await screen.findByText(/expires 2026-12-11T00:00:00Z/)).toBeInTheDocument();
+
+    const req = importParams.mock.calls[0]![0];
+    expect(req).toMatchObject({ key_type: "rsa", key_size: 3072 });
+    expect(req).not.toHaveProperty("aes_key_size");
+    expect(req).not.toHaveProperty("curve");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Continue", hidden: true }));
+    await fireEvent.input(await screen.findByLabelText("Wrapped key (base64)"), { target: { value: "d3JhcHBlZA==" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Import key", hidden: true }));
+
+    await waitFor(() => expect(importKey).toHaveBeenCalledOnce());
+    const imp = importKey.mock.calls[0]![0];
+    expect(imp).toMatchObject({ key_type: "rsa", key_size: 3072, import_token: "tok-9" });
+    expect(imp).not.toHaveProperty("aes_key_size");
+  });
+
+  it("sends an ECDSA curve and no key or AES size", async () => {
+    importKey.mockResolvedValue({ key_id: "ec-key", backend: "software", success: true });
+    render(ImportWizard, { props: { onClose: () => {}, onImported: () => {} } });
+    await waitFor(() => expect(backendsList).toHaveBeenCalledOnce());
+
+    await fireEvent.input(screen.getByLabelText("Key ID"), { target: { value: "ec-key" } });
+    await fireEvent.change(screen.getByLabelText("Key type"), { target: { value: "ecdsa" } });
+    await fireEvent.change(await screen.findByLabelText("Curve"), { target: { value: "P-384" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Get wrapping parameters", hidden: true }));
+    await screen.findByText(/BEGIN PUBLIC KEY/);
+
+    const req = importParams.mock.calls[0]![0];
+    expect(req).toMatchObject({ key_type: "ecdsa", curve: "P-384" });
+    expect(req).not.toHaveProperty("aes_key_size");
+    expect(req).not.toHaveProperty("key_size");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Continue", hidden: true }));
+    await fireEvent.input(await screen.findByLabelText("Wrapped key (base64)"), { target: { value: "d3JhcHBlZA==" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Import key", hidden: true }));
+    await waitFor(() => expect(importKey).toHaveBeenCalledOnce());
+    expect(importKey.mock.calls[0]![0]).toMatchObject({ curve: "P-384" });
+    expect(importKey.mock.calls[0]![0]).not.toHaveProperty("import_token");
+  });
+
+  it("forwards the import token to wrap and shows a wrap failure", async () => {
+    importParams.mockResolvedValue({
+      wrapping_public_key_pem: "-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----",
+      algorithm: "RSAES_OAEP_SHA_256",
+      import_token: "tok-2",
+    });
+    wrap.mockRejectedValue(new Error("wrap refused"));
+    await toStep3();
+    await fireEvent.click(screen.getByText("Wrap plaintext material here instead"));
+    await fireEvent.input(screen.getByPlaceholderText("Key material (base64)"), { target: { value: "cGxhaW50ZXh0" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Wrap material", hidden: true }));
+
+    expect(await screen.findByText("wrap refused")).toBeInTheDocument();
+    expect(wrap.mock.calls[0]![0]).toMatchObject({ import_token: "tok-2", key_material: "cGxhaW50ZXh0" });
+  });
+
+  it("loads a wrapped blob from a file and hides the plaintext wrap path", async () => {
+    await toStep3();
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // No file chosen: nothing changes.
+    Object.defineProperty(fileInput, "files", { value: [], configurable: true });
+    await fireEvent.change(fileInput);
+    expect((screen.getByLabelText(/Wrapped key \(base64\)/) as HTMLTextAreaElement).value).toBe("");
+
+    // jsdom's File has no arrayBuffer(); the wizard needs only that method.
+    const file = { name: "wrapped.bin", arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    await fireEvent.change(fileInput);
+
+    await waitFor(() =>
+      expect((screen.getByLabelText(/Wrapped key \(base64\)/) as HTMLTextAreaElement).value).toBe("AQID"),
+    );
+    expect(screen.getByText("3 bytes")).toBeInTheDocument();
+    expect(screen.queryByText("Wrap plaintext material here instead")).not.toBeInTheDocument();
+  });
+
+  it("flags a wrapped key that is not base64 as the operator types", async () => {
+    await toStep3();
+    await fireEvent.input(screen.getByLabelText("Wrapped key (base64)"), { target: { value: "%%%" } });
+    expect(await screen.findByText("not valid base64")).toBeInTheDocument();
+  });
+
+  it("shows a clipboard failure as an error toast", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("clipboard denied")) },
+      configurable: true,
+    });
+    await toStep2();
+    await fireEvent.click(screen.getByRole("button", { name: "Copy", hidden: true }));
+
+    await waitFor(() => expect(toasts).toContainEqual({ kind: "error", message: "clipboard denied" }));
+  });
+
+  it("steps back from import to parameters to the key description", async () => {
+    await toStep3();
+    await fireEvent.click(screen.getByRole("button", { name: "Back", hidden: true }));
+    expect(await screen.findByText(/BEGIN PUBLIC KEY/)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Back", hidden: true }));
+    expect(await screen.findByRole("button", { name: "Get wrapping parameters", hidden: true })).toBeInTheDocument();
+    expect((screen.getByLabelText("Key ID") as HTMLInputElement).value).toBe("new-key");
+  });
+});
