@@ -90,6 +90,12 @@ const diffIf = "(github.event_name == 'pull_request' || github.event_name == 'me
 // mqSkip is the clause v1.80 appends to a guarded job's if:: a merge_group
 // run skips the job when a green pull_request run of the same tree proved it.
 // The key must be the job's own name.
+// enclaveIf is the whole condition of an `enclave` job (go-xkms, #2775): never
+// a draft, the guard's `run`, and not a pull request whose diff misses
+// ENCLAVEPROVIDER_PATTERN (preflight's enclaveprovider_paths, true on the full
+// tier), on which CI Gate accepts its skip.
+const enclaveIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.enclaveprovider_paths != 'false'"
+
 func mqSkip(name string) string {
 	return " && !contains(needs.preflight.outputs.mq_skip, '," + name + ",')"
 }
@@ -219,8 +225,8 @@ func gateTiers(gate job) (map[string]string, []string) {
 				continue
 			}
 			name, ref, tier := m[1], m[2], m[3]
-			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" {
-				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly or diff", name, tier))
+			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" && tier != "enclave" {
+				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly, diff or enclave", name, tier))
 			}
 			if name != ref {
 				problems = append(problems, fmt.Sprintf("CI Gate line for %s reads needs.%s.result", name, ref))
@@ -306,12 +312,16 @@ func tierProblems(wf workflow) []string {
 			if !guarded || cond != scopedIf {
 				problems = append(problems, fmt.Sprintf("%s is tagged scoped but its if: is %q, want %q with %s in its needs", name, cond, scopedIf, scheduleGuardJob))
 			}
+		case "enclave":
+			if !guarded || cond != enclaveIf {
+				problems = append(problems, fmt.Sprintf("%s is tagged enclave but its if: is %q, want %q with %s in its needs", name, cond, enclaveIf, scheduleGuardJob))
+			}
 		case "code":
 			if !guarded || cond != codeIf {
 				problems = append(problems, fmt.Sprintf("%s is tagged code but its if: is %q, want %q with %s in its needs", name, cond, codeIf, scheduleGuardJob))
 			}
 			for _, need := range j.Needs {
-				if t := tiers[need]; t == "full" || t == "nightly" {
+				if t := tiers[need]; t == "full" || t == "nightly" || t == "enclave" {
 					problems = append(problems, fmt.Sprintf("code-tier %s needs %s-tier %s", name, t, need))
 				}
 			}
@@ -328,7 +338,7 @@ func tierProblems(wf workflow) []string {
 			for _, need := range j.Needs {
 				// A code job skips on a docs-only PR, and a pr job that
 				// needs it would skip with it.
-				if t := tiers[need]; t == "full" || t == "nightly" || t == "code" {
+				if t := tiers[need]; t == "full" || t == "nightly" || t == "code" || t == "enclave" {
 					problems = append(problems, fmt.Sprintf("pr-tier %s needs %s-tier %s", name, t, need))
 				}
 			}
@@ -554,6 +564,55 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 					t.Fatalf("fixture has no %q to replace", tc.old)
 				}
 				src = strings.Replace(src, tc.old, tc.new, 1)
+			}
+			problems := tierProblems(parseWorkflow(t, []byte(src)))
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("valid fixture reported %q", problems)
+				}
+				return
+			}
+			for _, p := range problems {
+				if strings.Contains(p, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("want a problem containing %q, got %q", tc.want, problems)
+		})
+	}
+}
+
+// TestCIGateEnclaveTier checks the go-xkms `enclave` tier (#2775): a job
+// tagged enclave passes only with enclaveIf under the guard, with or without
+// its merge queue skip, and a pr or code job may not need it.
+func TestCIGateEnclaveTier(t *testing.T) {
+	const (
+		scopedLine  = `"${{ needs.lint-gates.result }}" scoped`
+		enclaveLine = `"${{ needs.lint-gates.result }}" enclave`
+		scopedTail  = "needs.preflight.outputs.lint_gates != 'false' }}"
+		enclavePath = "needs.preflight.outputs.enclaveprovider_paths != 'false'"
+	)
+	cases := []struct {
+		name string
+		repl [][2]string
+		want string
+	}{
+		{"enclave job", [][2]string{{scopedLine, enclaveLine}, {scopedTail, enclavePath + " }}"}}, ""},
+		{"enclave job with the merge queue skip", [][2]string{{scopedLine, enclaveLine}, {scopedTail, enclavePath + " && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}"}}, ""},
+		{"enclave tag on a scoped job", [][2]string{{scopedLine, enclaveLine}}, "lint-gates is tagged enclave but its if:"},
+		{"enclave job without its path scope", [][2]string{{scopedLine, enclaveLine}, {" && " + scopedTail, " }}"}}, "lint-gates is tagged enclave but its if:"},
+		{"enclave job without the draft guard", [][2]string{{scopedLine, enclaveLine}, {scopedTail, enclavePath + " }}"}, {"if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.enclaveprovider", "if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.enclaveprovider"}}, "lint-gates is tagged enclave but its if:"},
+		{"enclave job without the guard in needs", [][2]string{{scopedLine, enclaveLine}, {scopedTail, enclavePath + " }}"}, {"  lint-gates:\n    needs: [preflight]\n", "  lint-gates:\n"}}, "lint-gates is tagged enclave but its if:"},
+		{"pr job needs an enclave job", [][2]string{{scopedLine, enclaveLine}, {scopedTail, enclavePath + " }}"}, {"needs: [lint]\n", "needs: [lint, lint-gates]\n"}}, "pr-tier build needs enclave-tier lint-gates"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := fixture
+			for _, r := range tc.repl {
+				if !strings.Contains(src, r[0]) {
+					t.Fatalf("fixture has no %q to replace", r[0])
+				}
+				src = strings.Replace(src, r[0], r[1], 1)
 			}
 			problems := tierProblems(parseWorkflow(t, []byte(src)))
 			if tc.want == "" {
