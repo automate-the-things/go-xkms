@@ -223,6 +223,37 @@ func TestResolveSSH_OldSavedLocalOwnerNoServer(t *testing.T) {
 	}
 }
 
+// Against a server, profile get prints the owner connect and console send:
+// none for an old-shape profile that stored "local" without a local key
+// source, and "local" for a --key-source local profile.
+func TestRunSSHProfileGet_OldSavedLocalOwner(t *testing.T) {
+	withCLIHome(t)
+	withSSHServer(t)
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "old", Host: "old.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop",
+	})
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "old-local-src", Host: "src.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop", KeySource: "local",
+	})
+
+	for target, want := range map[string]string{
+		"old":           "Key: user//laptop\n",
+		"old-local-src": "Key: user/local/laptop\n",
+	} {
+		get := &cobra.Command{Use: "get"}
+		var out strings.Builder
+		get.SetOut(&out)
+		if err := runSSHProfileGet(get, []string{target}); err != nil {
+			t.Fatalf("runSSHProfileGet(%s): %v", target, err)
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("profile get %s = %q, want %q", target, out.String(), want)
+		}
+	}
+}
+
 func sshProfileAddTestCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "add"}
 	cmd.SetOut(io.Discard)
