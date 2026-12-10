@@ -49,6 +49,8 @@ export const ALL_PERMISSIONS: Record<string, boolean> = {
   'keys:list': true,
   'keys:create': true,
   'keys:import': true,
+  'keys:get': true,
+  'keys:update': true,
   'keys:sign': true,
   'keys:verify': true,
   'keys:encrypt': true,
@@ -67,7 +69,11 @@ export const ALL_PERMISSIONS: Record<string, boolean> = {
   'pin:write': true,
   'piv:read': true,
   'ssh:read': true,
+  'ssh:write': true,
+  'ssh:delete': true,
   'passwords:read': true,
+  'passwords:write': true,
+  'passwords:delete': true,
   'users:list': true,
   'users:read': true,
   'users:create': true,
@@ -77,6 +83,11 @@ export const ALL_PERMISSIONS: Record<string, boolean> = {
   'users:delete': true,
   'tenants:list': true,
   'oidc_credentials:list': true,
+  'oidc_credentials:get': true,
+  'oidc_credentials:create': true,
+  'oidc_credentials:update': true,
+  'oidc_credentials:delete': true,
+  'oidc_credentials:token': true,
 };
 
 /** Every capability flag nav.ts gates on, all wired. */
