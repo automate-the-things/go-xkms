@@ -30,6 +30,8 @@ const (
 	FlagFirstFragment  = pairingproto.FlagFirstFragment
 	FlagLastFragment   = pairingproto.FlagLastFragment
 
+	PIVSlotAuthentication = pairingproto.PIVSlotAuthentication
+
 	AttestationFormatAndroidKey = pairingproto.AttestationFormatAndroidKey
 
 	SecurityLevelSoftware  = pairingproto.SecurityLevelSoftware
