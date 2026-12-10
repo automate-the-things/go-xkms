@@ -172,9 +172,9 @@ const (
 
 	// ResourceDevice is the paired-device registry (pkg/devicereg) and its
 	// sharing. One permission family governs pairing, revoking, sharing and
-	// syncing a paired device. go-qrdb's canonical registry has no device
-	// family, so xkms owns the name and declares its scope and duty
-	// (pkg/apimodule/module_scopes.go, module_grants.go).
+	// syncing a paired device. go-qrdb (v0.58.7-alpha) declares the family's
+	// ScopeSelf scope; xkms registers the names and declares their duty
+	// (pkg/apimodule/module_grants.go).
 	ResourceDevice = "device"
 
 	// ResourceBackup is whole-node backup and restore: capturing shard
