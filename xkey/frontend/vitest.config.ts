@@ -6,14 +6,18 @@ import path from 'path';
 // Node 20 rejects it and every worker exits.
 const webstorageOff = process.allowedNodeEnvironmentFlags.has('--experimental-webstorage') ? ['--no-experimental-webstorage'] : [];
 
-// Mirrors vite.config.ts's resolve.alias for $lib. Kept standalone (rather
+// Mirrors vite.config.ts's source aliases. Kept standalone (rather
 // than merging vite.config.ts's plugin list) so the Svelte plugin is
-// instantiated exactly once, with vitest-appropriate options (hot: false).
+// instantiated exactly once.
 export default defineConfig({
-  plugins: [svelte({ hot: false })],
+  plugins: [svelte()],
   resolve: {
     alias: {
       '$lib': path.resolve('./src/lib'),
+      // Coverage transforms every .svelte file, tested or not; SSHConsole
+      // imports the SDK, so its aliases are mirrored too.
+      '@go-xkms/sdk/ssh-console': path.resolve('../../sdk/ts/src/ssh-console.ts'),
+      '@go-xkms/sdk': path.resolve('../../sdk/ts/src/index.ts'),
     },
     conditions: ['browser'],
   },
@@ -22,10 +26,7 @@ export default defineConfig({
     globals: true,
     // Node 26 enables Web Storage by default; its global localStorage
     // shadows jsdom's (#2167). Workers run without it.
-    poolOptions: {
-      forks: { execArgv: webstorageOff },
-      threads: { execArgv: webstorageOff },
-    },
+    execArgv: webstorageOff,
     setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.ts'],
     coverage: {
