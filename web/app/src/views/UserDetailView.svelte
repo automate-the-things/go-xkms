@@ -35,12 +35,17 @@
     navigateTo(detailPath({ kind: "user", id, tab: next }));
   }
 
-  async function loadUser(): Promise<void> {
+  async function loadUser(target: string): Promise<void> {
     loadError = null;
     try {
-      user = await getSDKClient().users.get(id);
+      const got = await getSDKClient().users.get(target);
+      if (target === id) {
+        user = got;
+      }
     } catch (e) {
-      loadError = (e as Error).message;
+      if (target === id) {
+        loadError = (e as Error).message;
+      }
     }
   }
 
@@ -53,13 +58,21 @@
     }
   }
 
-  // Load only what the role may read: a role without users:read never calls.
+  // Derived values compare by value: a route change that only switches the
+  // tab (a new props object, the same id) does not re-run the load below.
+  const userId = $derived(id);
+  const canView = $derived(active !== undefined);
+
+  // Reload only when the user changes; load only what the role may read:
+  // a role without users:read never calls.
   $effect(() => {
-    const target = id;
+    const target = userId;
     user = null;
+    loadError = null;
     passkeys = null;
-    if (target !== "" && active !== undefined) {
-      void loadUser();
+    passkeysError = null;
+    if (target !== "" && canView) {
+      void loadUser(target);
     }
   });
 

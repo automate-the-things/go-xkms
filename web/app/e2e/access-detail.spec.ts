@@ -33,8 +33,8 @@ test.describe('access detail pages', () => {
     await seedAuthenticated(
       page,
       defaultAuthMe({
-        permissions: { ...ALL_PERMISSIONS, 'tenants:read': true, 'tenants:update': true },
-        capabilities: { ...ALL_CAPABILITIES, tpm: true },
+        permissions: { ...ALL_PERMISSIONS, 'tenants:read': true, 'tenants:set_tpm_mode': true },
+        capabilities: { ...ALL_CAPABILITIES, tpm_policies: true },
       }),
     );
     await mockOnce(page, 'GET', '/api/v1/users/', { users: [alice], page: 1, page_size: 20, total: 1 });

@@ -99,6 +99,19 @@ describe("UserDetailView", () => {
     expect(tab("Roles").getAttribute("aria-selected")).toBe("true");
   });
 
+  it("loads the user once across tab switches and reloads on another user", async () => {
+    await withSession({ "users:read": true });
+    const view = render(UserDetailView, { props: { id: "alice", tab: "profile" } });
+    await waitFor(() => expect(screen.getByText("Enabled")).toBeInTheDocument());
+    await view.rerender({ id: "alice", tab: "passkeys" });
+    await waitFor(() => expect(screen.getByText("YubiKey")).toBeInTheDocument());
+    await view.rerender({ id: "alice", tab: "roles" });
+    expect(usersGet).toHaveBeenCalledTimes(1);
+    await view.rerender({ id: "bob", tab: "roles" });
+    await waitFor(() => expect(usersGet).toHaveBeenCalledWith("bob"));
+    expect(usersGet).toHaveBeenCalledTimes(2);
+  });
+
   it("lists the passkeys on a deep link to the Passkeys tab", async () => {
     await withSession({ "users:read": true });
     render(UserDetailView, { props: { id: "alice", tab: "passkeys" } });
@@ -151,64 +164,98 @@ describe("UserDetailView", () => {
 
 describe("TenantDetailView", () => {
   it("shows the overview with the tenant status", async () => {
-    await withSession({ "tenants:read": true }, { tenants: true, tpm: true });
+    await withSession({ "tenants:read": true }, { tenants: true, tpm_policies: true });
     render(TenantDetailView, { props: { id: "t-1" } });
     await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
     expect(tenantsGet).toHaveBeenCalledWith("t-1");
     expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
   });
 
-  it("disables the TPM tab on a server without tpm and never asks for the mode", async () => {
-    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
+  it("disables the TPM tab on a server without tpm_policies and never asks for the mode", async () => {
+    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
     await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
     expect(tab("TPM").disabled).toBe(true);
-    expect(tab("TPM").title).toBe("This server does not offer tpm.");
+    expect(tab("TPM").title).toBe("This server does not offer tpm_policies.");
     expect(tenantsGetTPMMode).not.toHaveBeenCalled();
   });
 
   it("calls nothing for a role without tenants:read", async () => {
-    await withSession({ "tenants:list": true }, { tenants: true, tpm: true });
+    await withSession({ "tenants:list": true }, { tenants: true, tpm_policies: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
     expect(screen.getByText("Your role cannot view tenants.")).toBeInTheDocument();
     expect(tenantsGet).not.toHaveBeenCalled();
   });
 
-  it("refuses quota and entitlement saves without tenants:update", async () => {
-    await withSession({ "tenants:read": true }, { tenants: true, tpm: true });
-    const { unmount } = render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
-    const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
+  it("gates Save quotas on tenants:set_quotas, never tenants:update, and never saves blind", async () => {
+    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
+    const first = render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
+    let save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    expect(save.title).toBe("Your role lacks tenants:update.");
+    expect(save.title).toBe("Your role lacks tenants:set_quotas.");
+    await fireEvent.click(save);
+    first.unmount();
+
+    // The role may set quotas, but no SDK call reads the current ones, and
+    // the PUT replaces every quota: the console offers no blind save.
+    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
+    save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/no read of the tenant's current quotas/);
+    expect(screen.queryByRole("spinbutton")).toBeNull();
     await fireEvent.click(save);
     expect(tenantsUpdateQuotas).not.toHaveBeenCalled();
-    unmount();
+  });
 
+  it("gates Save entitlements on tenants:set_entitlements, never tenants:update, and never saves blind", async () => {
+    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
+    const first = render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
+    let save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(save.title).toBe("Your role lacks tenants:set_entitlements.");
+    first.unmount();
+
+    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
-    const saveEnt = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
-    expect(saveEnt.disabled).toBe(true);
-    await fireEvent.click(saveEnt);
+    save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/no read of the tenant's current entitlements/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await fireEvent.click(save);
     expect(tenantsUpdateEntitlements).not.toHaveBeenCalled();
   });
 
-  it("saves quotas with tenants:update", async () => {
-    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
-    tenantsUpdateQuotas.mockResolvedValue({});
-    render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
-    await fireEvent.click(await screen.findByRole("button", { name: "Save quotas" }));
-    await waitFor(() => expect(tenantsUpdateQuotas).toHaveBeenCalledTimes(1));
-    const [tid, req] = tenantsUpdateQuotas.mock.calls[0] as [string, { tenant_id: string; quotas: Record<string, number> }];
-    expect(tid).toBe("t-1");
-    expect(req.tenant_id).toBe("t-1");
-    expect(req.quotas.max_keys).toBe(0);
+  it("changes the TPM mode with tenants:set_tpm_mode", async () => {
+    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    tenantsSetTPMMode.mockResolvedValue({ tenant_id: "t-1", mode: "vtpm" });
+    render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    await fireEvent.change(screen.getByLabelText("New mode"), { target: { value: "vtpm" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Change mode" }));
+    await waitFor(() => expect(tenantsSetTPMMode).toHaveBeenCalledWith("t-1", { tenant_id: "t-1", mode: "vtpm" }));
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("vtpm"));
   });
 
-  it("reads the TPM mode on the TPM tab and keeps Change mode off without tenants:update", async () => {
-    await withSession({ "tenants:read": true }, { tenants: true, tpm: true });
+  it("loads the tenant once across tab switches", async () => {
+    await withSession({ "tenants:read": true }, { tenants: true, tpm_policies: true });
+    const view = render(TenantDetailView, { props: { id: "t-1", tab: "overview" } });
+    await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
+    await view.rerender({ id: "t-1", tab: "quotas" });
+    await view.rerender({ id: "t-1", tab: "tpm" });
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    await view.rerender({ id: "t-1", tab: "overview" });
+    expect(tenantsGet).toHaveBeenCalledTimes(1);
+    expect(tenantsGetTPMMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the TPM mode on the TPM tab and keeps Change mode off with tenants:update alone", async () => {
+    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true, tpm_policies: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
     await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
     const change = screen.getByRole("button", { name: "Change mode" }) as HTMLButtonElement;
     expect(change.disabled).toBe(true);
+    expect(change.title).toBe("Your role lacks tenants:set_tpm_mode.");
     await fireEvent.click(change);
     expect(tenantsSetTPMMode).not.toHaveBeenCalled();
   });
