@@ -29,7 +29,8 @@ The `x509-svid` profile (`NewX509SVIDProfile`, `pkg/ca/profile_ipsec_svid.go`).
 | Basic constraints | Present, not a CA |
 | Key usage | Critical; digital signature (and key encipherment for an RSA key); never certificate or CRL signing |
 | Extended key usage | Server authentication and client authentication |
-| Subject key | ECDSA P-256 by default; P-384, P-521, Ed25519 and RSA of 2048 bits or more are accepted by the profile |
+| Subject key | Negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)) within the profile's key policy (`ECDSA` on `P-256`, `P-384` or `P-521`, `Ed25519`, `RSA` of 2048 bits or more); default: `ECDSA` on `P-256` |
+| Signature | The tenant CA's signature algorithm, within the tenant's policy; a hybrid certificate carries an alternative post-quantum signature when the tenant's policy requires one and the CA can issue it |
 | Issuer | The tenant's own CA, a subordinate whose URI name constraint is the tenant's trust domain |
 | `tp-attestationEvidence` extension | The identifier of the attestation result the issuance used, the digest of the launch-register values in that result, and the appraisal time (`AttestationEvidence`, `pkg/ca/attestation_evidence.go`) |
 | Validity | 1 hour by default; a request may ask for up to 24 hours; anything longer is refused |
@@ -73,7 +74,7 @@ The identity is three files in one read-only, memory-backed directory, the same 
 | `svid.key` | The private key, PKCS#8 PEM, mode 0400, owned by the unit's user |
 | `bundle.pem` | The tenant's trust bundle, PEM |
 
-The directory layout is version 1 of this contract; a change of path or file name is a new contract version, and both layouts are written for one deprecation period. The certificate's format is the `x509-svid` profile, versioned by its profile name. Files are replaced atomically on renewal; a workload re-reads them when they change. No environment variable carries key material.
+The directory and file names are an interface, not a cryptographic parameter, and are not negotiated. The directory layout is version 1 of this contract; a change of path or file name is a new contract version, and both layouts are written for one deprecation period. The certificate's format is the `x509-svid` profile, versioned by its profile name. Files are replaced atomically on renewal; a workload re-reads them when they change. No environment variable carries key material.
 
 | Path | Who generates the key | Who requests | Who writes the files |
 |---|---|---|---|
