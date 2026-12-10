@@ -55,6 +55,22 @@ type SignerConfig struct {
 	// Timestamper, when set, adds an RFC 3161 timestamp over every
 	// envelope.
 	Timestamper Timestamper
+
+	// TransparencyLog, when set, receives every signed attestation before
+	// it is pushed; nil means no append. No appender ships yet: it waits
+	// for SPEC row transparency-log (#1601) and go-qrdb's pkg/vlog.
+	TransparencyLog TransparencyLog
+}
+
+// TransparencyLog appends a signed image attestation to a transparency
+// log. It is the seam for SPEC row image-signing's "every signature
+// appended to the transparency log": pkg/image ships no implementation,
+// which waits for SPEC row transparency-log (#1601) and go-qrdb's
+// pkg/vlog appender. The caller passes one in SignerConfig.
+type TransparencyLog interface {
+	// Append records attestation, signed over the image whose manifest
+	// digest is digest. An error stops SignImage before the push.
+	Append(ctx context.Context, digest string, attestation *Attestation) error
 }
 
 // Signer signs container images: it attests an image digest in a DSSE
@@ -67,6 +83,7 @@ type Signer struct {
 	chainPEM       []byte
 	registry       RegistryClient
 	timestamper    Timestamper
+	log            TransparencyLog
 }
 
 // SignOptions shapes the statement an image is attested with.
@@ -140,6 +157,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		chainPEM:       chainPEM,
 		registry:       cfg.Registry,
 		timestamper:    cfg.Timestamper,
+		log:            cfg.TransparencyLog,
 	}, nil
 }
 
@@ -192,13 +210,19 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 			return nil, err
 		}
 	}
-	push, err := s.registry.PushAttestation(ctx, pinned, subject, &Attestation{
+	attestation := &Attestation{
 		Envelope:      envelope,
 		PredicateType: predicateType,
 		Certificate:   s.certificatePEM,
 		Chain:         s.chainPEM,
 		Timestamp:     timestamp,
-	})
+	}
+	if s.log != nil {
+		if err := s.log.Append(ctx, subject.Digest, attestation); err != nil {
+			return nil, &errs.Joined{Lead: ErrTransparencyLogFailed, Cause: err}
+		}
+	}
+	push, err := s.registry.PushAttestation(ctx, pinned, subject, attestation)
 	if err != nil {
 		return nil, err
 	}
