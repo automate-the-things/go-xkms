@@ -48,6 +48,11 @@ export default defineConfig({
     // Vite's default condition list instead of extending it, which silently
     // changes how every dependency resolves.
     ...(process.env.VITEST !== undefined ? { conditions: ["browser"] } : {}),
+    // @go-xkms/svelte-auth is a file: link whose source imports its peer
+    // @go-xkms/sdk; Vite 8 resolves that import from the link's real path
+    // (sdk/ts/svelte-auth), where no copy exists. Dedupe resolves it from
+    // this app, which provides the peer.
+    dedupe: ["@go-xkms/sdk"],
     alias: {
       $lib: "/src/lib",
       $stores: "/src/stores",
@@ -69,11 +74,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     // Node 26 enables Web Storage by default; its global localStorage
-    // shadows jsdom's (#2167). Workers run without it.
-    poolOptions: {
-      forks: { execArgv: webstorageOff },
-      threads: { execArgv: webstorageOff },
-    },
+    // shadows jsdom's (#2167). Workers run without it (Vitest 4+ took
+    // execArgv out of poolOptions to a top-level option for every pool).
+    execArgv: webstorageOff,
     setupFiles: ["./test/setup.ts"],
     include: ["test/**/*.test.ts"],
     coverage: {
