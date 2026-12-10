@@ -38,7 +38,75 @@ var (
 	// ErrTenantMismatch is returned when a policy or unlock statement names
 	// a tenant other than the one it is verified or applied for.
 	ErrTenantMismatch = errors.New("selfdefence: artefact names another tenant")
+
+	// ErrNoVerifier is returned by NewGuard without a Verifier.
+	ErrNoVerifier = errors.New("selfdefence: a verifier is required")
+
+	// ErrBadQuorum is returned by NewGuard for a quorum below 1.
+	ErrBadQuorum = errors.New("selfdefence: unlock quorum must be at least 1")
+
+	// ErrUnverifiedPolicy is returned by Guard.Respond for a policy that did
+	// not come from Verifier.VerifyPolicy.
+	ErrUnverifiedPolicy = errors.New("selfdefence: policy is not verified")
+
+	// ErrLockedDown is returned by Guard.CheckKeyOperation and
+	// Guard.CheckUnseal while the guard is locked down.
+	ErrLockedDown = errors.New("selfdefence: locked down")
+
+	// ErrNotLockedDown is returned by Guard.Unlock when the guard is open.
+	ErrNotLockedDown = errors.New("selfdefence: not locked down")
+
+	// ErrMalformedUnlock is returned for an unlock payload that does not
+	// parse, carries an unknown field, or names no tenant or episode.
+	ErrMalformedUnlock = errors.New("selfdefence: malformed unlock statement")
+
+	// ErrStaleUnlock is returned for an unlock statement of another
+	// lockdown episode.
+	ErrStaleUnlock = errors.New("selfdefence: unlock is for another lockdown episode")
+
+	// ErrWipeNotCorroborated is returned when a key wipe is requested for an
+	// incident without a deterministic signal. The guard locks down instead.
+	ErrWipeNotCorroborated = errors.New("selfdefence: key wipe refused without a corroborating deterministic signal")
+
+	// ErrNoWiper is returned when a key wipe is requested of a guard with no
+	// KeyWiper. The guard locks down instead.
+	ErrNoWiper = errors.New("selfdefence: key wipe refused: no key wiper configured")
 )
+
+// QuorumError reports an unlock signed by fewer distinct tenant signers
+// than the quorum.
+type QuorumError struct {
+	Need int
+	Have int
+}
+
+func (e *QuorumError) Error() string {
+	return fmt.Sprintf("selfdefence: unlock signed by %d distinct tenant signers, quorum is %d", e.Have, e.Need)
+}
+
+// WipeError reports a KeyWiper failure. The guard stays locked down.
+type WipeError struct {
+	Tenant string
+	Err    error
+}
+
+func (e *WipeError) Error() string {
+	return fmt.Sprintf("selfdefence: wipe of tenant %q keys failed: %v", e.Tenant, e.Err)
+}
+
+func (e *WipeError) Unwrap() error { return e.Err }
+
+// AuditError reports an AuditSink failure for a decision.
+type AuditError struct {
+	Outcome Outcome
+	Err     error
+}
+
+func (e *AuditError) Error() string {
+	return fmt.Sprintf("selfdefence: record %s decision: %v", e.Outcome, e.Err)
+}
+
+func (e *AuditError) Unwrap() error { return e.Err }
 
 // SignerError reports a signer whose certificate's first organizational
 // unit is not the tenant the artefact is verified for.
