@@ -20,7 +20,7 @@ import (
 )
 
 // TestAssetsCarryTPMPolicyGates checks the desktop bundle was rebuilt from the
-// current TPM policies view (permission gates and typed delete confirmation).
+// current TPM policies view (permission gates and the policy detail dialog's empty state, text only that view carries).
 func TestAssetsCarryTPMPolicyGates(t *testing.T) {
 	entries, err := fs.ReadDir(Assets, "dist/assets")
 	if err != nil {
@@ -41,7 +41,7 @@ func TestAssetsCarryTPMPolicyGates(t *testing.T) {
 	if js == "" {
 		t.Fatal("desktop bundle has no JavaScript under dist/assets/")
 	}
-	for _, marker := range []string{"tpm-deny-", "Ask an administrator for the tpm_policy:", " to confirm"} {
+	for _, marker := range []string{"tpm-deny-", "Ask an administrator for the tpm_policy:", "No keys or sealed objects use this policy yet"} {
 		if !strings.Contains(js, marker) {
 			t.Errorf("desktop bundle lacks %q: rebuild it with make build-web", marker)
 		}

@@ -148,6 +148,19 @@ describe("TpmPoliciesView list", () => {
     expect(screen.getAllByText("PCR sha256 [0, 7]")).toHaveLength(2);
   });
 
+  it("shows a bound object count it cannot read as unknown, not zero", async () => {
+    list.mockResolvedValue({ policies: [policy(), policy({ name: "old" })] });
+    objects.mockImplementation(async (name: string) => {
+      if (name === "boot") throw new Error("lookup failed");
+      return { name, objects: ["key/a", "key/b"] };
+    });
+
+    render(TpmPoliciesView);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Objects bound to boot" })).toHaveTextContent("?"));
+    expect(screen.getByRole("button", { name: "Objects bound to old" })).toHaveTextContent("2");
+  });
+
   it("counts bound objects once a delayed session grants tpm_policy:get", async () => {
     clearSession();
     list.mockResolvedValue({ policies: [policy()] });

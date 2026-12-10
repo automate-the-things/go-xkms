@@ -22,14 +22,14 @@ import (
 )
 
 // TestAssetsCarryTPMPolicyGates checks the embedded bundle was rebuilt from the
-// current TPM policies view (permission gates and typed delete confirmation).
+// current TPM policies view (permission gates and the policy detail dialog's empty state, text only that view carries).
 func TestAssetsCarryTPMPolicyGates(t *testing.T) {
 	assets, ok := Assets()
 	if !ok {
 		t.Fatal("Assets() reported no embedded console")
 	}
 	js := bundleJS(t, assets)
-	for _, marker := range []string{"tpm-deny-", "Ask an administrator for the tpm_policy:", " to confirm"} {
+	for _, marker := range []string{"tpm-deny-", "Ask an administrator for the tpm_policy:", "No keys or sealed objects use this policy yet"} {
 		if !strings.Contains(js, marker) {
 			t.Errorf("embedded console bundle lacks %q: rebuild it with make build-web", marker)
 		}
