@@ -176,10 +176,34 @@ func fakeCFB(newer, older []byte, encrypt bool) cipher.Stream {
 	if err != nil {
 		panic(err)
 	}
-	if encrypt {
-		return cipher.NewCFBEncrypter(block, keyIV[16:])
+	iv := keyIV[16:32]
+	return &cfbStream{block: block, next: append([]byte(nil), iv...), out: make([]byte, len(iv)), used: len(iv), decrypt: !encrypt}
+}
+
+// cfbStream is full-block CFB over the block's Encrypt, as TPM parameter encryption uses.
+type cfbStream struct {
+	block   cipher.Block
+	next    []byte
+	out     []byte
+	used    int
+	decrypt bool
+}
+
+func (s *cfbStream) XORKeyStream(dst, src []byte) {
+	for i, c := range src {
+		if s.used == len(s.out) {
+			s.block.Encrypt(s.out, s.next)
+			s.used = 0
+		}
+		d := c ^ s.out[s.used]
+		if s.decrypt {
+			s.next[s.used] = c
+		} else {
+			s.next[s.used] = d
+		}
+		dst[i] = d
+		s.used++
 	}
-	return cipher.NewCFBDecrypter(block, keyIV[16:])
 }
 
 func fakeResponse(tag uint16, body []byte) []byte {
