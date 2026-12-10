@@ -3701,10 +3701,21 @@ jobs:
           cleanup: false
       # <<< CUSTOMIZE
 
+      # #2690: a hosted shard may not build its own images: with no handoff
+      # refs it fails here, before the suite, rather than rebuild. A
+      # self-hosted shard still falls back to the build, which the image
+      # check below covers.
+      - name: Refuse a hosted shard without handoff refs
+        timeout-minutes: 2
+        if: ${{ needs.integration-images.outputs.refs == '' && runner.environment == 'github-hosted' }}
+        run: |
+          echo "::error::no handoff image refs reached this shard (the image job's refs output is empty); a GitHub-hosted shard does not rebuild the images unchecked" >&2
+          exit 1
+
       # CUSTOMIZE (go-xkms): this job's suite group (v1.80, see the matrix).
       # SUITES is word-split on purpose: one make target per word.
       # DS-11365: IMAGES_BUILDER puts integration-images alone on the job's
-      # builder when the step above made one (Makefile integration-images),
+      # builder when the buildx step made one (Makefile integration-images),
       # for the build integration-images-pull falls back to when no images
       # were handed over; the suites keep the default builder.
       - name: make integration-test (integration image)
@@ -3730,10 +3741,11 @@ jobs:
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result. The handed digests
       # were checked on every runner kind in integration-images before this
-      # shard started; this step also covers a shard's own fallback build.
+      # shard started; this step also covers a shard's own fallback build,
+      # on every runner kind: it is never skipped for the runner (#2690).
       - name: Check the images carry no private address
         timeout-minutes: 20
-        if: ${{ !cancelled() && runner.environment != 'github-hosted' }}
+        if: ${{ !cancelled() }}
         run: make check-run-images IT_IMAGE="$IT_IMAGE"
 
       - name: Tear down
