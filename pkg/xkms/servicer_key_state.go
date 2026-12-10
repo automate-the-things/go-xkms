@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -75,14 +77,22 @@ func (s *XKMSService) cancelKeyDeletionIn(ctx context.Context, backendName, keyI
 	})
 }
 
+// maxDeletionWindowSeconds is the largest deletion window, in seconds, a
+// time.Duration holds; a larger one would wrap.
+const maxDeletionWindowSeconds = int64(math.MaxInt64 / int64(time.Second))
+
 // ScheduleKeyDeletion schedules a key for deletion after the request's
-// window, the default window when it is 0.
+// window, the default window when it is 0; a window over
+// maxDeletionWindowSeconds is refused.
 func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil schedule key deletion request"}
 	}
 	if req.WindowSeconds < 0 {
 		return nil, &InvalidKeyPolicyError{Field: "window_seconds", Reason: "negative"}
+	}
+	if req.WindowSeconds > maxDeletionWindowSeconds {
+		return nil, &InvalidKeyPolicyError{Field: "window_seconds", Reason: "over " + strconv.FormatInt(maxDeletionWindowSeconds, 10)}
 	}
 	rec, err := s.scheduleKeyDeletionIn(ctx, req.Backend, req.KeyID, time.Duration(req.WindowSeconds)*time.Second)
 	if err != nil {
