@@ -51,6 +51,7 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 const authState = { status: "authenticated" as string };
 
 vi.mock("@go-xkms/svelte-auth", () => ({
+  BrowserCredentialProvider: class BrowserCredentialProvider {},
   authStore: {
     get status() {
       return authState.status;
