@@ -113,6 +113,17 @@ func xkeyCoverProblems(wf xkeyCoverWorkflow, mk string, readScript func(string) 
 		if len(dirs) > 1 {
 			problems = append(problems, step.Name+": cover profiles spread over more than one directory")
 		}
+		// scripts/in-toolchain-image.sh runs on a copy of the checkout and
+		// copies back only IN_IMAGE_COPY_OUT, so a containerised test step
+		// must name the profiles' directory (relative to the root) there, or
+		// the gate step finds no profiles.
+		if strings.Contains(step.Run, "scripts/in-toolchain-image.sh") {
+			for d := range dirs {
+				if want := path.Join("xkey", d); step.Env["IN_IMAGE_COPY_OUT"] != want {
+					problems = append(problems, step.Name+": env IN_IMAGE_COPY_OUT is '"+step.Env["IN_IMAGE_COPY_OUT"]+"', want '"+want+"' (the profiles stay in the container)")
+				}
+			}
+		}
 
 		gate := xkeyGateStep(job.Steps[i+1:], step.If, dirs)
 		if gate == nil {
@@ -208,10 +219,14 @@ func TestXkeyCoverProblems_CanFail(t *testing.T) {
     steps:
       - name: xkey tests (toolchain image)
         if: a
+        env:
+          IN_IMAGE_COPY_OUT: xkey/build/c
         run: |
+          scripts/in-toolchain-image.sh img '
           go test -covermode=atomic -coverprofile=build/c/1.out \
             ./pkg/a
           go test -covermode=atomic -coverprofile=build/c/2.out ./pkg/b
+          '
       - name: xkey coverage gate
         if: a
         run: scripts/gate.sh build/c
@@ -244,6 +259,12 @@ func TestXkeyCoverProblems_CanFail(t *testing.T) {
 		},
 		"copied threshold": func(wf *xkeyCoverWorkflow, _ *string) {
 			wf.Jobs[xkeyCoverJob].Steps[1].Run = "scripts/gate.sh build/c 90"
+		},
+		"profiles not copied out": func(wf *xkeyCoverWorkflow, _ *string) {
+			wf.Jobs[xkeyCoverJob].Steps[0].Env = nil
+		},
+		"copied out from elsewhere": func(wf *xkeyCoverWorkflow, _ *string) {
+			wf.Jobs[xkeyCoverJob].Steps[0].Env = map[string]string{"IN_IMAGE_COPY_OUT": "build/c"}
 		},
 		"no make target": func(_ *xkeyCoverWorkflow, mk *string) {
 			*mk = "COVERAGE_THRESHOLD := 90\n"
