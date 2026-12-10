@@ -1,0 +1,163 @@
+package claims
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata/registry.golden")
+
+// renderIndex prints the loaded index layer by layer, so the golden shows
+// what Lookup and ByLayer serve, not the raw file.
+func renderIndex(r *Registry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "version %d\n", r.Version())
+	for _, layer := range Layers() {
+		fmt.Fprintf(&b, "layer %s\n", layer)
+		for _, c := range r.ByLayer(layer) {
+			got, ok := r.Lookup(c.Name)
+			if !ok {
+				fmt.Fprintf(&b, "  %s NOT IN NAME INDEX\n", c.Name)
+				continue
+			}
+			fmt.Fprintf(&b, "  %s type=%s classes=%v default=%s floor=%s mandatory=%t\n",
+				got.Name, got.Type, got.Classes, got.Default, got.Floor, got.Mandatory)
+		}
+	}
+	return b.String()
+}
+
+func TestRegistryGolden(t *testing.T) {
+	got := renderIndex(Default())
+	path := filepath.Join("testdata", "registry.golden")
+	if *update {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden (regenerate with -update): %v", err)
+	}
+	if got != string(want) {
+		t.Fatalf("registry index differs from %s (regenerate with -update):\ngot:\n%s\nwant:\n%s", path, got, want)
+	}
+	if !strings.Contains(got, "layer vm\n") {
+		t.Fatal("the vm layer is missing from the index")
+	}
+}
+
+func TestClassNotAllowedRefused(t *testing.T) {
+	c, ok := Lookup("pcrs")
+	if !ok {
+		t.Fatal("pcrs is not registered")
+	}
+	if c.Allows(ClassDeclared) {
+		t.Fatal("pcrs allows the declared class")
+	}
+	err := Check("pcrs", ClassDeclared)
+	if !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
+	}
+	var ce *ClaimError
+	if !errors.As(err, &ce) || ce.Name != "pcrs" {
+		t.Fatalf("Check(pcrs, declared) = %v, want a ClaimError naming pcrs", err)
+	}
+	if err := Check("pcrs", ClassMeasured); err != nil {
+		t.Fatalf("Check(pcrs, measured) = %v, want nil", err)
+	}
+}
+
+func TestUnregisteredOnlyDeclared(t *testing.T) {
+	const name = "vendor_note"
+	if _, ok := Lookup(name); ok {
+		t.Fatalf("%s is registered", name)
+	}
+	if err := Check(name, ClassDeclared); err != nil {
+		t.Fatalf("Check(%s, declared) = %v, want nil", name, err)
+	}
+	for _, class := range []Class{ClassMeasured, ClassVerified, ClassEndorsed} {
+		if err := Check(name, class); !errors.Is(err, ErrUnregistered) {
+			t.Fatalf("Check(%s, %s) = %v, want ErrUnregistered", name, class, err)
+		}
+	}
+	if err := Check(name, Class("guessed")); !errors.Is(err, ErrUnknownClass) {
+		t.Fatalf("Check(%s, guessed) = %v, want ErrUnknownClass", name, err)
+	}
+}
+
+func TestByLayerAndLookupAgree(t *testing.T) {
+	n := 0
+	for _, layer := range Layers() {
+		for _, c := range ByLayer(layer) {
+			if c.Layer != layer {
+				t.Fatalf("ByLayer(%s) returned %s of layer %s", layer, c.Name, c.Layer)
+			}
+			n++
+		}
+	}
+	if n != len(Default().claims) {
+		t.Fatalf("layers index %d claims, registry holds %d", n, len(Default().claims))
+	}
+	c, _ := Lookup("pcrs")
+	c.Classes[0] = ClassDeclared
+	if again, _ := Lookup("pcrs"); again.Allows(ClassDeclared) {
+		t.Fatal("a caller's edit to a returned claim reached the registry")
+	}
+}
+
+const layersJSON = `["hardware","firmware","boot","os","node","vm","unit","application","properties","declarations"]`
+
+func registryWith(claims ...string) []byte {
+	return []byte(`{"version":1,"layers":` + layersJSON + `,"claims":[` + strings.Join(claims, ",") + `]}`)
+}
+
+func claimJSON(name, typ, layer, classes, def, floor string) string {
+	return fmt.Sprintf(`{"name":%q,"type":%q,"layer":%q,"classes":%s,"default":%q,"floor":%q,"mandatory":false}`,
+		name, typ, layer, classes, def, floor)
+}
+
+func TestLoadRefusals(t *testing.T) {
+	good := claimJSON("a", "string", "vm", `["declared"]`, "customer", "member")
+	if _, err := Load(registryWith(good)); err != nil {
+		t.Fatalf("Load(good) = %v", err)
+	}
+	tests := []struct {
+		name string
+		data []byte
+		want error
+	}{
+		{"duplicate name", registryWith(good, claimJSON("a", "int", "unit", `["measured"]`, "party", "party")), ErrDuplicateClaim},
+		{"unknown layer", registryWith(claimJSON("a", "string", "cloud", `["declared"]`, "customer", "member")), ErrUnknownLayer},
+		{"unknown class", registryWith(claimJSON("a", "string", "vm", `["trusted"]`, "customer", "member")), ErrUnknownClass},
+		{"unknown default level", registryWith(claimJSON("a", "string", "vm", `["declared"]`, "secret", "member")), ErrUnknownLevel},
+		{"unknown floor level", registryWith(claimJSON("a", "string", "vm", `["declared"]`, "customer", "world")), ErrUnknownLevel},
+		{"unknown type", registryWith(claimJSON("a", "float", "vm", `["declared"]`, "customer", "member")), ErrUnknownType},
+		{"floor above default", registryWith(claimJSON("a", "string", "vm", `["declared"]`, "member", "party")), ErrFloorAboveDefault},
+		{"layer list differs", []byte(`{"version":1,"layers":["hardware"],"claims":[]}`), ErrUnknownLayer},
+		{"no version", []byte(`{"layers":` + layersJSON + `,"claims":[]}`), ErrInvalidRegistry},
+		{"unknown field", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":[],"extra":1}`), ErrInvalidRegistry},
+		{"no classes", registryWith(claimJSON("a", "string", "vm", `[]`, "customer", "member")), ErrInvalidRegistry},
+		{"empty name", registryWith(claimJSON("", "string", "vm", `["declared"]`, "customer", "member")), ErrInvalidRegistry},
+		{"trailing data", append(registryWith(good), []byte(`{}`)...), ErrInvalidRegistry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := Load(tt.data)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Load = %v, want %v", err, tt.want)
+			}
+			if r != nil {
+				t.Fatal("Load returned a registry with its error")
+			}
+		})
+	}
+}
