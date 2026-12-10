@@ -116,8 +116,6 @@ func (s *XKMSService) requirePolicyStore() (*keypolicy.Store, error) {
 	return store, nil
 }
 
-// loadPolicyRecord returns the record of k: the stored one, or the implicit
-// one when the key has none or no store is wired.
 // ErrKeyDeletionProtected is the sentinel a KeyDeletionProtectedError matches.
 var ErrKeyDeletionProtected = errors.New("keystore: key is protected from deletion")
 
@@ -344,6 +342,8 @@ func guardPackageDelete(ctx context.Context, attrs *types.KeyAttributes, del fun
 	return svc.guardedDelete(ctx, name, attrs.TenantID, attrs.CN, del)
 }
 
+// loadPolicyRecord returns the record of k: the stored one, or the implicit
+// one when the key has none or no store is wired.
 func (s *XKMSService) loadPolicyRecord(ctx context.Context, k *versionedKey) (*keypolicy.Record, error) {
 	store := s.keyPolicies.load()
 	if store == nil {
@@ -541,8 +541,8 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 	// compare-and-swap against the record it was applied to, as admission
 	// saves a charge, so a use another instance counted in between is never
 	// overwritten: the record is read again and the change applied again.
-	// The attempts are bounded, not retried until the request ends as a use
-	// is: a rotation's reconciliation runs here with no deadline and may
+	// The attempts are bounded by maxPolicyChargeAttempts, fewer than a
+	// use's maxPolicyUseAttempts: a rotation's reconciliation runs here with no deadline and may
 	// give up (admission reconciles the record later).
 	for attempt := range maxPolicyChargeAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
@@ -664,8 +664,9 @@ const maxPolicyRetryBackoff = 50 * time.Millisecond
 // maxPolicyChargeAttempts bounds how many times a policy change or a
 // deletion's claim on a key's policy record is read again after another
 // writer changed it between the read and the guarded save, and how many times
-// a metadata read resolves a rotating key again. A use is not bounded by it:
-// it retries until saved or the request ends (policyRetryWait).
+// a metadata read resolves a rotating key again. A use is bounded by
+// maxPolicyUseAttempts instead: admitKeyUse refuses a use that loses every
+// attempt with KeyPolicyConflictError.
 const maxPolicyChargeAttempts = 8
 
 // maxPolicyUseAttempts bounds admitKeyUse's guarded saves. It is higher than
