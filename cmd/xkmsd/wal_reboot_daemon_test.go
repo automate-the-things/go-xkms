@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
@@ -278,18 +279,42 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		}
 		resp, err := walDaemonHTTPClient(cfg).Post(base+"/v1/barrier/unseal", "application/json", bytes.NewReader(body))
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			answer, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusNoContent {
 				return
 			}
-			t.Fatalf("sealed-window unseal answered %d, want 204", resp.StatusCode)
-		}
-		if time.Now().After(deadline) {
+			if !walDaemonUnsealNotReady(resp.StatusCode, answer) {
+				t.Fatalf("sealed-window unseal answered %d %s, want 204", resp.StatusCode, answer)
+			}
+			// go-qrdb's gate refuses as RefuseUnconfirmed (503) until the
+			// node has read its seal records once: retryable, not a refusal.
+			if time.Now().After(deadline) {
+				t.Fatalf("sealed-window unseal still not ready at the deadline: %d %s", resp.StatusCode, answer)
+			}
+		} else if time.Now().After(deadline) {
 			t.Fatalf("sealed-window listener never answered the unseal: %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// walDaemonUnsealNotReady reports whether an unseal answer is go-qrdb's
+// retryable not-ready refusal (sealedwindow.RefuseUnconfirmed, a 503). The
+// boot-failure 503 of pkg/server.ServeBootFailure (its body names the failed
+// stage) and the closed-listener refusal are final, as is any other status.
+func walDaemonUnsealNotReady(status int, body []byte) bool {
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	var failed struct {
+		BootFailed bool   `json:"boot_failed"`
+		Stage      string `json:"stage"`
+	}
+	if json.Unmarshal(body, &failed) == nil && (failed.BootFailed || failed.Stage != "") {
+		return false
+	}
+	return !strings.Contains(string(body), sealedwindow.ClosedMessage)
 }
 
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
