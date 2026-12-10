@@ -45,3 +45,13 @@ func TestHostRBAC_DecidesThroughTargetOnTheSuppliedIdentity(t *testing.T) {
 	var denied *qrdbsdk.PermissionDeniedError
 	assert.True(t, errors.As(a.Authorize(context.Background(), supplied, "users", "invite"), &denied))
 }
+
+func TestHostRBAC_ListOwnPermissions_NoHostClientFailsClosed(t *testing.T) {
+	a := auth.NewAuthorizer(hostRBAC{target: &hostTargetRecorder{}})
+
+	got, err := a.ListPermissions(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	assert.Nil(t, got)
+	var listErr *auth.PermissionListError
+	require.ErrorAs(t, err, &listErr)
+	assert.ErrorIs(t, err, errNoHostRBACClient)
+}
