@@ -27,7 +27,8 @@ import (
 
 // CAService errors.
 var (
-	// ErrCAServiceNilClient indicates the CA service has no connected server.
+	// ErrCAServiceNilClient indicates the CA service has no client bound:
+	// no connected server and no local CA.
 	ErrCAServiceNilClient = errors.New("ca_service: not connected to a server")
 
 	// ErrCAServiceInvalidPEM indicates the PEM data could not be parsed.
@@ -67,9 +68,12 @@ type IssuedCertInfo struct {
 	PrivateKeyPEM  string `json:"private_key_pem,omitempty"`
 }
 
-// CAService provides CA operations for the GUI frontend. It is remote-mode
-// only: every operation goes to the CA of the server xKey is connected to,
-// and fails with ErrCAServiceNilClient while no server is connected.
+// CAService provides CA operations for the GUI frontend. Every operation
+// goes to the client bound with SetClient: the connected server's CA while
+// a server is connected (remote mode), and the GUI's local root CA in its
+// barrier store at start without a server and after a disconnect or error
+// (local mode). It fails with ErrCAServiceNilClient only while no client is
+// bound: no server is connected and the local CA could not be opened.
 type CAService struct {
 	mu     sync.RWMutex
 	client transport.Client

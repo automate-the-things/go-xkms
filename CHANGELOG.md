@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **xkey GUI CA in remote mode (#2627).** The desktop GUI binds its `CAService` (CA info, issue, sign CSR, revoke, CRL, revocation check, bundle) to the CA of the server it is connected to, and releases it when the server disconnects or fails; with no server every CA call fails with "not connected to a server". The service was built but never wired into the App.
+- **xkey GUI CA in remote and local modes (#2627).** The desktop GUI binds its `CAService` (CA info, issue, sign CSR, revoke, CRL, revocation check, bundle) to the CA of the server it is connected to; at start without a server, and when the server disconnects or fails, it binds a local root CA kept in the GUI's barrier store. Only with no server and no local CA does a CA call fail with "not connected to a server". The service was built but never wired into the App.
 
 ### Security
 
