@@ -1164,16 +1164,25 @@ test-buildgates:
 UNIT_TEST_SCOPE := ./pkg/... ./cmd/... ./sdk/...
 UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smartcardhsm)
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope)
+# GO_TEST_PKGS selects the packages test-go, coverage-unit-shard, race and
+# (through GO_LINT_PKGS) lint run: CI's affected-package selection (ci-template
+# v1.86) hands it the packages a PR touches, as space-separated import paths or
+# ./ patterns. Unset (the default), every target runs every package exactly as
+# before. The selection is still filtered by UNIT_TEST_EXCLUDE.
+GO_TEST_PKGS ?=
+# unit_test_pkg_list is the shell pipeline printing test-go's package list.
+unit_test_pkg_list = go list -e $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+
+## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+	@$(unit_test_pkg_list)
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
 	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$($(unit_test_pkg_list)) \
 		2>&1 | tee $(COVERAGE_DIR)/test.log; \
 	EXIT_CODE=$${PIPESTATUS[0]}; \
 	if [ $$EXIT_CODE -eq 0 ]; then \
@@ -1246,7 +1255,7 @@ test-all: test test-importexport
 ## race: Run tests with race detector on all backends (matches GitHub Actions)
 race:
 	@echo "$(CYAN)$(BOLD)→ Running race detector tests with all backends...$(RESET)"
-	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" ./... || \
+	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),./...) || \
 		(echo "$(RED)$(BOLD)✗ Race detector found issues$(RESET)" && exit 1)
 	@echo "$(GREEN)$(BOLD)✓ Race detector tests passed!$(RESET)"
 
@@ -1255,13 +1264,18 @@ race:
 # GOMEMLIMIT and -p=2 bound the suite's memory: under -race the Argon2-heavy
 # REST/MCP packages exhaust a runner's memory without them. Under CI the suite
 # must leave the tree as it found it (#454). The per-package report is
-# advisory (#704).
+# advisory (#704). The COVERAGE_THRESHOLD floor is judged by the full run
+# (GO_TEST_PKGS unset) only: a GO_TEST_PKGS selection still runs its tests and
+# prints its total, but a subset's total says nothing about the floor, so the
+# check is skipped and the recipe says why.
+coverage_floor_check = awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
+coverage_floor_skipped = echo "Coverage floor not judged: GO_TEST_PKGS selects a subset of packages; the $(COVERAGE_THRESHOLD)% floor is judged by the full run (GO_TEST_PKGS unset)"
 coverage: export GOMEMLIMIT := 10GiB
 coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 coverage: test
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
-	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
+	$(if $(strip $(GO_TEST_PKGS)),$(coverage_floor_skipped),$(coverage_floor_check))
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage left the tree dirty (#454)"; exit 1; \
 	fi
@@ -1287,7 +1301,7 @@ coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(
 ## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
 coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
+	@$(unit_test_pkg_list) \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
 	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
 		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
@@ -4573,10 +4587,20 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# GO_LINT_PKGS narrows lint to the named packages of the root module (CI's
+# affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
+# runs on those packages in the root module only, under each of its tag sets,
+# and the other LINT_MODULES are skipped. Unset, lint runs every module as
+# before. actionlint runs either way.
+GO_LINT_PKGS ?= $(GO_TEST_PKGS)
+lint_pkgs = $(strip $(GO_LINT_PKGS))
+lint_modules = $(if $(lint_pkgs),.,$(LINT_MODULES))
+
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (GO_LINT_PKGS narrows it to root-module packages)
 lint: actionlint
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: lint only the root module's packages: $(lint_pkgs)$(RESET)")
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
 		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
@@ -4595,7 +4619,7 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
-	for m in $(LINT_MODULES); do \
+	for m in $(lint_modules); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
@@ -4603,7 +4627,7 @@ lint: actionlint
 		esac; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
+		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $(lint_pkgs) ); then \
 			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
 			exit 1; \
 		fi; \
@@ -4612,7 +4636,7 @@ lint: actionlint
 	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
+		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags" $(lint_pkgs); then \
 			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
 			exit 1; \
 		fi; \
