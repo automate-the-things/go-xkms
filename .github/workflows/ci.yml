@@ -486,7 +486,7 @@
 #   - so the v1.29.4/v1.29.5 Athens probe is a "Route the image build through Athens" step that exports GO_BUILD_PROXY to the job's environment ahead of ci-registry.sh, whose make docker-build-* reads it, in place of the template's ${bp:+"$bp"} argument;
 #   - the integration and soak jobs run no make docker-build (they take IT_IMAGE by name), so they have no Athens step;
 #   - ci-images takes the schedule guard as the Devcontainer jobs (lint, image-build, coverage) do; the CUSTOMIZE jobs that need ci-images skip with it on a busy schedule run;
-#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test, build-raft, race and tpm2-simulator, each in CI Gate's needs and results;
+#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test, build-raft and tpm2-simulator, each in CI Gate's needs and results;
 #   - the template's image job is three jobs (#2261, rulings 833-835): lint (timeout 90, hosted), image-build (90, hosted) and coverage (150, runner_docker, needs image-build); the integration (180) and soak (210) jobs keep longer bounds;
 #   - scripts/in-toolchain-image.sh v4 already held the /var/tmp scratch volume (#1733) and keeps its CUSTOMIZE blocks; it takes v5's bridge GOPROXY (no `direct` entry, v1.34.1).
 #   - v1.30 fix 1 is ci-images (above): no publish-images job, no scripts/ci-image-cache.sh, and (until #2261) no separate lint job. The lint job keeps Lint and the releasability test (and deps-check until the v1.42 hermetic gate moved it to scans.yml), so it runs on a docs-only PR and CI Gate checks it as `pr`; image-build and coverage skip on a docs-only PR and are `code`; gosec is in lint on the PR tier (`make gosec`, v1.30 fix 5).
@@ -2090,7 +2090,6 @@ jobs:
             nested-module-build=Nested Module Build (
             nested-module-test=Nested Module Tests (
             build-raft=Build & Test (raft tag matrix
-            race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
         run: |
           set -uo pipefail
@@ -2769,7 +2768,7 @@ jobs:
   # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
   # matrix's one result as before, and coverage-total's.
   coverage:
-    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || format('unit tests, race, shard {0}/4', matrix.part) }}]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || startsWith(matrix.part, 'race-') && format('race detector, all backends including FROST, part {0} of 2', matrix.part == 'race-1' && '1' || '2') || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -2785,7 +2784,14 @@ jobs:
     strategy:                 # CUSTOMIZE (go-xkms coverage split)
       fail-fast: false
       matrix:
-        part: ['1', '2', '3', '4', extras]   # the shards: COVERAGE_SHARDS (4) in the Makefile
+        # The shards: COVERAGE_SHARDS (4) in the Makefile. #2690: race-1 and
+        # race-2 are the old Race Detector job's two parts (its backend tag
+        # set, FROST included, over ./..., under -race), folded in here as
+        # ci-template v1.80 (4) has it: unit, race and coverage in one job.
+        # They run on every run this job runs on, a pull request without
+        # ci:full included, so a green PR coverage run that the merge queue
+        # proof (key `coverage`) skips a merge_group run on has run them too.
+        part: ['1', '2', '3', '4', extras, race-1, race-2]
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -2898,13 +2904,36 @@ jobs:
           PART: ${{ matrix.part }}   # go-xkms coverage split
           # The container works on a copy of the checkout: copy the shard's
           # profile and package lists back for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ matrix.part != 'extras' && 'build/coverage/shards' || '' }}
+          IN_IMAGE_COPY_OUT: ${{ matrix.part != 'extras' && !startsWith(matrix.part, 'race-') && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
         # suite, or its other lanes; the threshold is coverage-total's.
         run: |
           if [ "$PART" = extras ]; then
             scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          elif [ "${PART#race-}" != "$PART" ]; then
+            # #2690: the old Race Detector job's command, unchanged: the race
+            # detector over every backend, FROST included, on SoftHSM with a
+            # token at slot 0. -p 2 because under -race the password-vault
+            # packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB (#1389).
+            # Each part lists the packages under the tag set (go list, ./...)
+            # and tests every second one, part 1 the odd lines and part 2 the
+            # even. -timeout 75m (#1587): the default is per package, and
+            # pkg/pkcs11/module's soft-token suite exceeds it on a busy runner.
+            # The part number goes into the script text: the stage gets only
+            # the variables in-toolchain-image.sh forwards.
+            # shellcheck disable=SC2016 # the stage expands the script, not this shell
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "RACE_PART=${PART#race-}"'
+              set -e
+              mkdir -p /tmp/softhsm2/tokens
+              printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
+              export SOFTHSM2_CONF=/tmp/softhsm2.conf
+              softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
+              tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+              pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
+              [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
+              GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
+            '
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -2912,7 +2941,7 @@ jobs:
       # CUSTOMIZE (go-xkms coverage split): the shard's profile and package
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
-        if: ${{ !cancelled() && matrix.part != 'extras' && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && matrix.part != 'extras' && !startsWith(matrix.part, 'race-') && env.TOOLCHAIN_IMAGE != '' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: coverage-shard-${{ matrix.part }}
@@ -2951,7 +2980,10 @@ jobs:
   coverage-total:
     name: Devcontainer coverage total [merge, threshold]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
-    needs: [preflight, ci-images, image-build, coverage]
+    # #2690: no image-build: this job reads no output or artifact of it (only
+    # the coverage-shard-* artifacts), and coverage, which it needs, still
+    # skips after a failed build.
+    needs: [preflight, ci-images, coverage]
     if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
     timeout-minutes: 60
     permissions:
@@ -4617,166 +4649,8 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
-  # race: the race detector over every backend, FROST included, on SoftHSM
-  # with a token at slot 0. -p 2 because under -race the
-  # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
-  # and eight in parallel OOM-killed the job (#1389). The PR tier's race
-  # check is make coverage (make test runs -race); this job adds the backend
-  # tag set and stays full tier.
-  # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
-  # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
-  # `runner` reports the hosted pool full. The pool has no Docker, so the
-  # toolchain-image steps are hosted-only and the pool runs the same commands
-  # natively (needs the runner image's package set); hence `runner`, not
-  # `runner_docker`.
-  # v1.80 (Tenant Agent order 2026-12-03 15:33Z, item 3): two parts, one
-  # job each, at 43 min median and 66 min max as one job. Each part lists
-  # the packages under the job's tag set (go list, the same ./... and -tags)
-  # and tests every second one, part 1 the odd lines and part 2 the even, so
-  # together they test exactly the packages one job did, each once, with the
-  # same flags. CI Gate reads the matrix's one result, unchanged.
-  race:
-    name: Race Detector (${{ matrix.part }} of 2)
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
-    # v1.26: never on a draft PR, ci:full or not.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
-    needs: [preflight, ci-images]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
-    permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
-      contents: read
-      packages: read
-    timeout-minutes: 145  # #1587: ~2x 71m, slowest green (forge API, last 60 CI runs, 2026-10-17)
-    env:
-      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      # Ruling 887: the LAN addresses this runner's environment names, masked
-      # before any step that builds can print one.
-      # go-xkms deviation from v1.53 (on purpose): no repository variable in
-      # this step's env, since Actions prints a step's env unredacted before
-      # the step runs; an internal registry is a secret, never a variable.
-      - name: Mask the LAN addresses
-        run: scripts/ci-mask-lan.sh
-
-      - name: Reap stale CI stacks
-        if: runner.environment == 'github-hosted'
-        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
-
-      # v1.29.4, v1.29.5: Athens first, as in the Devcontainer jobs.
-      - name: Route the image build through Athens
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
-          fi
-
-      # CUSTOMIZE (go-xkms, ruling 169): the toolchain image from ci-images
-      # (as in the Devcontainer jobs).
-      - name: Take the toolchain image
-        if: runner.environment == 'github-hosted'
-        timeout-minutes: 30
-        env:
-          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
-          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Codex on #2302: ci-images' masks do not reach this job, so mask the
-        # registry, host:port and bare host before the first pull.
-        run: |
-          reg=${CI_IMAGE_REGISTRY%/}
-          if [ -n "$reg" ]; then
-            host=${reg%%/*}
-            echo "::add-mask::$reg"
-            echo "::add-mask::$host"
-            echo "::add-mask::${host%%:*}"
-          fi
-          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
-
-      # -timeout 75m, not the 10m default (#1587: above this job's slowest
-      # green run, 71m, forge API, last 60 CI runs, 2026-10-17, and below its
-      # 145m bound; it was 30m before). The default is a PER-PACKAGE limit,
-      # and pkg/pkcs11/module exceeds it on a busy runner: the `pkcs11` tag
-      # enables the soft-token suite, each login paying an Argon2id
-      # derivation at 64 MiB. The bound keeps a real hang bounded with ample
-      # headroom over the healthy cost.
-      #
-      # bridge network, as make coverage has.
-      - name: Race detector, all backends including FROST (toolchain image)
-        if: runner.environment == 'github-hosted'
-        env:
-          IN_IMAGE_NETWORK: bridge
-          RACE_PART: ${{ matrix.part }}
-        # The part number goes into the script text: the stage gets only the
-        # variables in-toolchain-image.sh forwards.
-        run: |
-          # shellcheck disable=SC2016 # the stage expands the script, not this shell
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "RACE_PART=$RACE_PART"'
-            set -e
-            mkdir -p /tmp/softhsm2/tokens
-            printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
-            export SOFTHSM2_CONF=/tmp/softhsm2.conf
-            softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-            tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-            pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" "NR % 2 == p % 2")
-            [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
-            GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
-          '
-
-      # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
-      # Go from setup-go at GO_VERSION; the runner image carries the toolchain
-      # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
-      # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
-      # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          cache: ${{ runner.environment != 'self-hosted' }}
-          go-version: ${{ env.GO_VERSION }}
-
-      # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
-      # the two parts never share one token when a host runs both.
-      - name: Race detector, all backends including FROST (native)
-        if: ${{ runner.environment == 'self-hosted' }}
-        env:
-          GOTOOLCHAIN: local
-          XKMS_NATIVE_BUILD: '1'
-          RACE_PART: ${{ matrix.part }}
-        run: |
-          scripts/ci-go-integrity.sh
-          set -e
-          hsm="$RUNNER_TEMP/softhsm2"
-          rm -rf "$hsm"
-          mkdir -p "$hsm/tokens"
-          printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
-          export SOFTHSM2_CONF="$hsm/softhsm2.conf"
-          softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-          tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-          pkgs=$(go list -tags="$tags" ./... | awk -v p="$RACE_PART" 'NR % 2 == p % 2')
-          [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
-          # shellcheck disable=SC2086
-          GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
-
-      - name: Tear down
-        if: always() && runner.environment == 'github-hosted'
-        run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
+  # #2690: the race job (Race Detector, 2 parts) is the coverage job's
+  # race-1 and race-2 parts, same command, tag set and package split.
 
   # tpm2-simulator: pkg/tpm2 against the in-process TPM simulator
   # (go-tpm-tools, cgo against libcrypto); pkg/tpm2/vtpm supervises swtpm.
@@ -5007,7 +4881,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5140,7 +5014,6 @@ jobs:
           check nested-module-build "${{ needs.nested-module-build.result }}" pr
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
-          check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
@@ -5156,7 +5029,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, gitleaks, ci-gate]
+    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
