@@ -1,0 +1,165 @@
+# Evidence and key-release protocol
+
+> **Status: NORMATIVE** · Scope: go-xkms, and every caller of key release in go-quicbaas and go-trusted-platform · Last verified: 2026-12-10
+> Conflicts with this document are defects. Fix them here first.
+
+The contract of SPEC row `attested-key-release`: how a caller proves its state to go-xkms and receives a key. `confidential-vm-appraisal`, `attested-workload-identity`, `attested-cluster-join`, `luks-key-release` and `image-key-wrap` use the same evidence envelope, challenge and decision. Identifiers marked **new** are defined by this row and do not exist before it; every other identifier exists in go-xkms.
+
+## 1. Roles
+
+RFC 9334 terms.
+
+| Role | Who | Does |
+|---|---|---|
+| Attester | The node agent on a node; inside a confidential VM, the guest through `pkg/enclaveprovider/confidentialvm` | Produces Evidence over the Verifier's nonce and a recipient public key |
+| Verifier | go-xkms (`pkg/attestation/appraisal`) | Appraises Evidence against Endorsements and Reference Values and writes an Attestation Result |
+| Relying Party | go-xkms when it releases a key or issues a certificate; the SDN when it admits a port; an auditor through the attestation API | Applies a policy to the Attestation Result |
+| Endorser | The hardware vendor (TPM manufacturer, AMD, Intel) | Supplies the chains held as trust roots |
+| Reference Value Provider | The tenant's release pipeline | Signs CoRIM documents with the tenant's release signing key |
+
+Model: **background check** for key release. The caller sends Evidence to go-xkms in the release call; go-xkms appraises and decides in that one call, and no other party sees the Evidence. The stored Attestation Result is then a **passport** inside its validity (section 7): certificate issuance and port admission act on the result's identifier without new Evidence.
+
+go-xkms is the only Verifier. go-qrdb, go-quicbaas and go-trusted-platform carry Evidence and results; none of them verifies a quote, a report or a chain.
+
+## 2. Hardware classes and Evidence
+
+The platform class is a closed set. The Verifier writes it into the result; a caller never states its own class.
+
+| Class | Evidence format (`Evidence.Format`) | Evidence body | Measurement log | What binds the recipient public key |
+|---|---|---|---|---|
+| `tpm` | `tpm-quote` (**new** name for the existing quote appraisal input) | The fields of `AppraiseQuoteRequest`: AK certificate chain, `TPMS_ATTEST`, signature, PCR values, TCG event log | The node measurement log of go-quicbaas `measured-launch`, whose entries replay to the launch register in the quote | The recipient key is a TPM key certified by the quoting AK: the caller sends its `TPM2B_PUBLIC`, the `TPMS_ATTEST` of the certification and the AK's signature over it |
+| `sev-snp` | `sev-snp-report` (`FormatSEVSNPReport`) | The 1184-byte attestation report and the certificate table the host supplied | The node measurement log, replaying to a register the guest owns: a vTPM whose attestation key the report binds | `REPORT_DATA` equals the binding digest of section 3 |
+| `sev-snp` with a bound vTPM | `sev-snp-report` plus `tpm-quote` in `Evidence.Bindings` | The report, and a quote from the guest's vTPM | As above | `REPORT_DATA` binds the vTPM attestation key (section 3); the recipient key is certified by that key as for `tpm` |
+| `tdx` | `tdx-quote` (`FormatTDXQuote`) | The TD quote | The node measurement log, replaying to the runtime measurement registers in the quote | `REPORTDATA` equals the binding digest of section 3 |
+| `trustzone` | `dice` | The DICE certificate chain with UCCS claims, as in ACME `device-attest-01` | none | Not a release target: a device of this class enrols and is appraised, and `ReleaseKey` refuses it with `ErrReleaseClassUnsupported` |
+
+The envelope every caller sends (**new**, in `sdk/go/evidence`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `Format` | string | One of the format names above |
+| `Body` | bytes | The format's body, unchanged from the hardware |
+| `Log` | bytes | The measurement log covering the launch register, in the encoding `measured-launch` writes |
+| `Bindings` | list of `{Format, Body}` | Further evidence the body binds: the vTPM quote under an SNP report, the key certification of a `tpm` recipient key |
+
+A host-driven quote of a guest's software TPM is not Evidence of the guest: the Verifier refuses a `tpm-quote` whose AK chain ends in a virtual TPM endorsement unless a report in the same envelope binds that key.
+
+## 3. Freshness and key binding
+
+- `ReleaseChallenge` returns a 32-byte random nonce. It is single use: the first `ReleaseKey` that presents it consumes it, whatever the outcome. An unused nonce expires after the configured challenge lifetime.
+- TPM: the nonce is the quote's qualifying data, as `AppraiseQuoteRequest.Nonce` requires today.
+- Confidential VM: the 64-byte report data is `SHA-512("xkms-key-release-v1" ‖ nonce ‖ SPKI)`, where `SPKI` is the DER SubjectPublicKeyInfo of the recipient key. For the vTPM binding it is `SHA-512("xkms-vtpm-binding-v1" ‖ nonce ‖ SPKI of the vTPM attestation key)`. The domain strings are ASCII with no terminator.
+- The recipient key is an ECDH key on P-256, generated by the caller for one release and held in a go-enclave handle. It is never reused across releases.
+- Evidence older than the key policy's `MaxEvidenceAge` is refused even with a valid nonce (the age is measured from the nonce's issue).
+
+## 4. Reference values, endorsements, collateral
+
+| Thing | Where | Signed by | Notes |
+|---|---|---|---|
+| Reference values | The per-tenant reference-values store (`pkg/attestation/appraisal`, `PutReferenceValues`), replicated in go-qrdb | The tenant's release signing key (`release-signing-key`), verified as a `reference-signer` endorsement | Signed CoRIM. A measurement key is a PCR index or a named register (**new**): `snp-measurement`, `snp-host-data`, `tdx-mrtd`, `tdx-rtmr0` to `tdx-rtmr3` |
+| Launch measurements of a release | The same store, named by the release | The same key, by the build that produced the image | The digests a release condition lists in `LaunchMeasurements` |
+| Vendor roots | The purpose-classified root store (`pkg/attestation/truststore`) | The vendor | Existing purposes for TPM, Android and IDevID roots; **new** purposes for the AMD and Intel roots |
+| Collateral (VCEK and VLEK certificates, TCB info, quoting-enclave identity, revocation lists) | A per-tenant cache (**new**) | The vendor | Fetched by the host through an injected fetcher. Appraisal reads the cache and makes no network call; missing or expired collateral is `ErrCollateralUnavailable`, never a pass |
+
+A reference value is used only if its signature verifies at appraisal time. No golden value ships in go-xkms.
+
+## 5. The release condition
+
+A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *ReleasePolicy`. A key with no release condition is never returned by `ReleaseKey`.
+
+| Field | Type | Meaning | Empty means |
+|---|---|---|---|
+| `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
+| `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
+| `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
+| `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
+| `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
+| `MaxEvidenceAge` | duration | Section 3 | the server's configured maximum |
+
+The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable.
+
+## 6. Verbs
+
+Served on every transport like the other `XKMSService` verbs, and re-exported by go-quicbaas. Both are **new**.
+
+`ReleaseChallenge(ctx, ReleaseChallengeRequest) (ReleaseChallengeResponse, error)`
+
+| Field | Direction | Meaning |
+|---|---|---|
+| `KeyID` | request | The key the caller will ask for; the challenge is bound to it and to the caller's identity |
+| `Nonce` | response | 32 bytes |
+| `ExpiresAt` | response | When the unused nonce lapses |
+
+`ReleaseKey(ctx, ReleaseRequest) (ReleaseResponse, error)`
+
+| Field | Direction | Meaning |
+|---|---|---|
+| `KeyID`, `KeyVersion` | request | The key; version 0 means current |
+| `Nonce` | request | From `ReleaseChallenge` |
+| `Evidence` | request | The envelope of section 2 |
+| `RecipientPublicKey` | request | DER SubjectPublicKeyInfo, P-256 |
+| `WrappedKey` | response | Section 8 |
+| `KeyVersion` | response | The version released |
+| `ResultID` | response | The attestation result the decision used |
+
+The caller's tenant is its identity's tenant; no request field names a tenant.
+
+## 7. The decision
+
+In this order; the first failure ends the call with the error named in section 10, and writes a refusal record.
+
+1. The caller is authenticated and its identity passes the key policy's principal lists and the `release_key` operation.
+2. The key has a release condition.
+3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now.
+4. The envelope's format is a release-target class.
+5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
+6. The evidence binds the nonce and the recipient key (section 3).
+7. The result's platform class is in `PlatformClasses`, and its TCB meets `MinTCB`.
+8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
+9. With `ForbidExceptions`, the log holds no policy-exception entry.
+10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
+
+A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
+
+## 8. The wrapped key
+
+HPKE (RFC 9180), base mode, suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM. `info` is `"xkms-key-release-v1" ‖ ResultID ‖ KeyID`. `WrappedKey` is the encapsulated key followed by the ciphertext. The caller opens it directly into a go-enclave handle of the best registered backend; the plaintext key never enters a heap buffer, a log line or an error value. A process on a confidential node for which go-enclave's `ConfinesProcess` is false does not call `ReleaseKey`.
+
+## 9. The audit record
+
+One record per call, release or refusal (**new**, appended to the audit log): tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released` or the refusal error name), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
+
+## 10. Errors
+
+All **new**, typed, mapped on every transport. A refusal never says which reference value differed beyond the failing check's name.
+
+| Error | Returned when |
+|---|---|
+| `ErrReleaseNotPermitted` | Step 1: the principal or operation is not allowed |
+| `ErrNoReleasePolicy` | Step 2: the key has no release condition |
+| `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
+| `ErrReleaseClassUnsupported` | Step 4: the format is not a release target |
+| `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
+| `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
+| `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
+| `ErrReleaseClassRefused` | Step 7: the class or TCB does not meet the condition |
+| `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
+| `ErrPolicyExceptionPresent` | Step 9 |
+| `ErrEvidenceStale` | The evidence is older than `MaxEvidenceAge` |
+
+## 11. What each caller sends
+
+| Caller | Sequence |
+|---|---|
+| Node agent on a TPM node | `ReleaseChallenge`; create a TPM key and certify it with the AK; quote the launch register over the nonce; send `tpm-quote` with the event log, the node measurement log and the certification |
+| Node agent in an SEV-SNP guest | `ReleaseChallenge`; generate the recipient key; request a report with the binding digest as report data; send `sev-snp-report` with the certificate table and the node measurement log (and the vTPM quote when the launch register is a vTPM) |
+| Node agent in a TDX guest | `ReleaseChallenge`; generate the recipient key; request a quote with the binding digest as report data; send `tdx-quote` and the node measurement log |
+| go-qrdb barrier key provider | The same sequence, made by the node's embedded go-xkms on the node's behalf, for the key reference the init statement names |
+| `pkg/luks` provider (`luks-key-release`) | The same sequence inside the provider's passphrase call; the key identifier comes from the volume's LUKS2 token |
+| ocicrypt key-provider unwrap (`image-key-wrap`) | The same sequence per image; the layer keys are unwrapped under the released image-key use, inside go-xkms |
+
+## 12. What this does not do
+
+- It does not make a per-tenant barrier protect a tenant from the node's operator: a barrier isolates tenants from each other. The operator is excluded only by a confidential node plus a release condition on the key.
+- It does not seal locally. A key sealed to a TPM policy or to the SEV-SNP derived key opens only on the machine that sealed it and is a cache, never the only copy.
+- It releases no Kubernetes cluster key: the cluster CA, token-signing and secrets-encryption keys are used in place.
