@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+
+	"github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
 
 // ErrGuardedBatchUnsupported is returned by a wrapper whose inner backend
@@ -26,18 +28,13 @@ var ErrGuardedBatchUnsupported = errors.New("storage: guarded batch write not su
 // Guard is one condition of a guarded batch, mirroring go-qrdb's
 // kvstore.Guard: a nil Value requires Key to be absent; a non-nil Value
 // (an empty slice included) requires Key to be present and hold exactly Value.
-type Guard struct {
-	Key   string
-	Value []byte
-}
+// It is defined in pkg/storage/qrdb, which this package imports, so the QRDB
+// backend can implement GuardedBatcher without an import cycle.
+type Guard = qrdb.Guard
 
 // KV is one write of a guarded batch, mirroring go-qrdb's kvstore.KV: a put
 // of Value under Key, or a delete of Key when Delete is set.
-type KV struct {
-	Key    string
-	Value  []byte
-	Delete bool
-}
+type KV = qrdb.KV
 
 // GuardedBatcher is an OPTIONAL capability a Backend may implement: an
 // atomic multi-key batch applied only while every guard holds. It is the
