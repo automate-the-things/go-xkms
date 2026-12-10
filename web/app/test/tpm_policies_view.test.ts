@@ -474,4 +474,24 @@ describe("TpmPoliciesView delete", () => {
     expect(await screen.findByText("Deleting…")).toBeInTheDocument();
     expect(dialogButton("Delete policy")).toBeDisabled();
   });
+
+  it("keeps the dialog open on Escape or a backdrop click while the delete is in flight", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    del.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Type boot to confirm", hidden: true }), {
+      target: { value: "boot" },
+    });
+    await fireEvent.click(dialogButton("Delete policy"));
+    expect(await screen.findByText("Deleting…")).toBeInTheDocument();
+
+    const dialog = screen.getByRole("dialog", { hidden: true }) as HTMLDialogElement;
+    await fireEvent.keyDown(dialog, { key: "Escape" });
+    await fireEvent.click(dialog);
+
+    expect(dialog.open).toBe(true);
+    expect(screen.getByText("Deleting…")).toBeInTheDocument();
+  });
 });
