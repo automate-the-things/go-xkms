@@ -498,6 +498,60 @@ func (s *adminServiceServer) ListCertificates(ctx context.Context, req *adminv1.
 	}, nil
 }
 
+// ListOrders lists ACME orders through the admin service.
+func (s *adminServiceServer) ListOrders(ctx context.Context, req *adminv1.ListOrdersRequest) (*adminv1.ListOrdersResponse, error) {
+	adminReq := admin.ListOrdersRequest{
+		Page:      int(req.Page),
+		PerPage:   int(req.PerPage),
+		AccountID: req.AccountId,
+		Status:    req.Status,
+	}
+
+	orders, pagination, err := s.adminService.ListOrders(ctx, adminReq)
+	if err != nil {
+		return nil, convertAdminErrorToGRPC(err)
+	}
+
+	protoOrders := make([]*adminv1.OrderInfo, len(orders))
+	for i, o := range orders {
+		protoOrders[i] = convertAdminOrderToProto(o)
+	}
+
+	return &adminv1.ListOrdersResponse{
+		Orders:     protoOrders,
+		Pagination: convertAdminPaginationToProto(pagination),
+	}, nil
+}
+
+// GetOrder returns one ACME order through the admin service.
+func (s *adminServiceServer) GetOrder(ctx context.Context, req *adminv1.GetOrderRequest) (*adminv1.OrderInfo, error) {
+	order, err := s.adminService.GetOrder(ctx, req.OrderId, req.AccountId)
+	if err != nil {
+		return nil, convertAdminErrorToGRPC(err)
+	}
+	return convertAdminOrderToProto(order), nil
+}
+
+func convertAdminOrderToProto(o *admin.OrderInfo) *adminv1.OrderInfo {
+	if o == nil {
+		return nil
+	}
+	pbOrder := &adminv1.OrderInfo{
+		Id:          o.ID,
+		AccountId:   o.AccountID,
+		Status:      o.Status,
+		Identifiers: o.Identifiers,
+		NotBefore:   o.NotBefore,
+		NotAfter:    o.NotAfter,
+		Expires:     o.Expires,
+		Certificate: o.Certificate,
+	}
+	if !o.CreatedAt.IsZero() {
+		pbOrder.CreatedAt = timestamppb.New(o.CreatedAt)
+	}
+	return pbOrder
+}
+
 func (s *adminServiceServer) GetCertificate(ctx context.Context, req *adminv1.GetCertificateRequest) (*adminv1.CertificateInfo, error) {
 	cert, err := s.adminService.GetCertificate(ctx, req.Serial)
 	if err != nil {
