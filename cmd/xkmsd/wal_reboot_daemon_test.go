@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
@@ -314,8 +313,14 @@ func walDaemonUnsealNotReady(status int, body []byte) bool {
 	if json.Unmarshal(body, &failed) == nil && (failed.BootFailed || failed.Stage != "") {
 		return false
 	}
-	return !strings.Contains(string(body), sealedwindow.ClosedMessage)
+	return !strings.Contains(string(body), walDaemonSealedWindowClosedMessage)
 }
+
+// walDaemonSealedWindowClosedMessage is go-qrdb's
+// pkg/api/sealedwindow.ClosedMessage, the refusal text of the boot-time
+// sealed-window listener once its barrier is unsealed. Tests reach go-qrdb
+// only through sdk/go (docs/18 V40), which exports no alias for it.
+const walDaemonSealedWindowClosedMessage = "sealed-window listener closed: barrier unsealed"
 
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
 // reproduction of the #2290 restart loop: after a post-unseal boot failure
