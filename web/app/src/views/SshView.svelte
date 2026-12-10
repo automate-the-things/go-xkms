@@ -99,7 +99,7 @@
             <td>{k.algorithm}</td>
             <td class="font-mono text-xs">{k.fingerprint}</td>
             <td class="text-right">
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(k)}>Delete</button>
+              <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(k)}>Delete</button>
             </td>
           </tr>
         {/each}

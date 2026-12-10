@@ -179,6 +179,7 @@ type DefaultUser struct {
 	sessionData []byte
 	lifecycle   qrdbsdk.Lifecycle
 	authMethods []string
+	roleIDs     []string
 }
 
 // NewDefaultUser creates a new DefaultUser with the given parameters. The
@@ -306,4 +307,30 @@ func (u *DefaultUser) AuthMethods() []string {
 // Empty states no restriction.
 func (u *DefaultUser) SetAuthMethods(methods []string) {
 	u.authMethods = methods
+}
+
+// RoleIDs returns a copy of the go-qrdb role IDs on the bound user record.
+// Role IDs, not role names, are the only form go-qrdb's authorizer
+// resolves, the same contract the mTLS path keeps.
+func (u *DefaultUser) RoleIDs() []string {
+	if len(u.roleIDs) == 0 {
+		return nil
+	}
+	return append([]string(nil), u.roleIDs...)
+}
+
+// SetRoleIDs stores a copy of the go-qrdb role IDs on the bound user record.
+func (u *DefaultUser) SetRoleIDs(ids []string) {
+	if len(ids) == 0 {
+		u.roleIDs = nil
+		return
+	}
+	u.roleIDs = append([]string(nil), ids...)
+}
+
+// RoleIDHolder is the optional interface of a User bound to a go-qrdb user
+// record: RoleIDs returns that record's role assignments as go-qrdb role
+// IDs. A User that does not implement it carries no roles.
+type RoleIDHolder interface {
+	RoleIDs() []string
 }
