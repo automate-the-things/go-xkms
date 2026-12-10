@@ -65,6 +65,10 @@ func openLocalCA(ctx context.Context, dir string) (transport.Client, func() erro
 
 // caLocalMode reports whether the CA commands use the local store.
 func caLocalMode(cmd *cobra.Command) bool {
+	// Local mode is only chosen by the --local flag on a real command.
+	if cmd == nil {
+		return false
+	}
 	local, err := cmd.Flags().GetBool("local")
 	return err == nil && local
 }
