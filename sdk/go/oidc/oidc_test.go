@@ -15,6 +15,7 @@ package oidc_test
 
 import (
 	"errors"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -60,10 +61,14 @@ func TestXkeyAliases_AreIdenticalToPkg(t *testing.T) {
 			t.Errorf("oidc.%s is not pkg.%s", name, name)
 		}
 	}
-	var redirect *pkg.RedirectURLError = &oidc.RedirectURLError{}
-	var host *pkg.CallbackHostError = &oidc.CallbackHostError{}
-	if redirect == nil || host == nil {
-		t.Fatal("alias types did not convert")
+	types := map[string][2]reflect.Type{
+		"RedirectURLError":  {reflect.TypeOf(oidc.RedirectURLError{}), reflect.TypeOf(pkg.RedirectURLError{})},
+		"CallbackHostError": {reflect.TypeOf(oidc.CallbackHostError{}), reflect.TypeOf(pkg.CallbackHostError{})},
+	}
+	for name, v := range types {
+		if v[0] != v[1] {
+			t.Errorf("oidc.%s is %v, want the alias of %v", name, v[0], v[1])
+		}
 	}
 }
 
