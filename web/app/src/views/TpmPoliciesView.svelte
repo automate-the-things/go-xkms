@@ -664,7 +664,12 @@
 {/if}
 
 {#if deleteName !== null}
-  <Modal open={deleteName !== null} onClose={() => (deleteName = null)} labelledby="delete-policy-title">
+  <Modal
+    open={deleteName !== null}
+    onClose={() => {
+      if (!deleteBusy) deleteName = null;
+    }}
+    labelledby="delete-policy-title">
       <h3 id="delete-policy-title" class="text-lg font-semibold mb-4">Delete policy "{deleteName}"?</h3>
       {#if deleteErr}
         <Alert kind="error" class="mb-3">
