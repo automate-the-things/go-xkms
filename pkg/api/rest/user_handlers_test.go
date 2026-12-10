@@ -91,17 +91,6 @@ func (m *restMockUserClient) AddCertBinding(ctx context.Context, userID uint64, 
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
-// ActivateWithCertBinding implements transport.UserClient. No test here
-// drives activation, so the mock refuses it rather than inventing a result.
-func (*restMockUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "restMockUserClient: ActivateWithCertBinding is not mocked"}
-}
-
-// ActivatePending implements transport.UserClient; refused as above.
-func (*restMockUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "restMockUserClient: ActivatePending is not mocked"}
-}
-
 func (m *restMockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errRestMockUnused
 }
@@ -126,6 +115,14 @@ func (m *restMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.L
 
 func (m *restMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
+}
+
+func (m *restMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (m *restMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
 }
 
 func (m *restMockUserClient) DisableUser(ctx context.Context, id uint64) error {

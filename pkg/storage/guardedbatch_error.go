@@ -14,8 +14,15 @@
 package storage
 
 import (
+	"errors"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
+
+// ErrGuardedBatchUnsupported is the refusal of a wrapper whose inner backend
+// does not implement GuardedBatcher; it is reported inside
+// GuardedBatchUnsupportedError.
+var ErrGuardedBatchUnsupported = errors.New("storage: guarded batch write not supported by backend")
 
 // GuardedBatchUnsupportedError reports a guarded batch refused because the
 // store behind it cannot run one atomically. go-xkms returns it from every

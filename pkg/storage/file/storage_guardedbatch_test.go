@@ -17,6 +17,8 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/storagetest"
 	"github.com/stretchr/testify/require"
@@ -48,14 +50,14 @@ func TestFileStorage_GuardedBatch_InvalidKey(t *testing.T) {
 	require.True(t, ok, "file storage claims the guarded-batch capability")
 
 	applied, err := gb.PutAllIfAllUnchanged(ctx, nil,
-		[]storage.KV{{Key: "keys/ok", Value: []byte("x")}, {Key: "../escape", Value: []byte("x")}})
+		[]qrdbsdk.KVWrite{{Key: "keys/ok", Value: []byte("x")}, {Key: "../escape", Value: []byte("x")}})
 	require.Error(t, err)
 	require.False(t, applied)
 	exists, err := fs.Exists(ctx, "keys/ok")
 	require.NoError(t, err)
 	require.False(t, exists, "a rejected batch writes nothing")
 
-	applied, err = gb.PutAllIfAllUnchanged(ctx, []storage.Guard{{Key: "../escape"}}, nil)
+	applied, err = gb.PutAllIfAllUnchanged(ctx, []qrdbsdk.KVGuard{{Key: "../escape"}}, nil)
 	require.Error(t, err)
 	require.False(t, applied)
 }

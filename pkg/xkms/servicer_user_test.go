@@ -94,15 +94,12 @@ func (m *mockUserClient) AddCertBinding(ctx context.Context, userID uint64, thum
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
-// ActivateWithCertBinding implements transport.UserClient. No test here
-// drives activation, so the mock refuses it rather than inventing a result.
-func (*mockUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "mockUserClient: ActivateWithCertBinding is not mocked"}
+func (m *mockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
 }
 
-// ActivatePending implements transport.UserClient; refused as above.
-func (*mockUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
-	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "mockUserClient: ActivatePending is not mocked"}
+func (m *mockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
 }
 
 func (m *mockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {

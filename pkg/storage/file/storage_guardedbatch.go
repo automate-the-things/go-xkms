@@ -17,6 +17,8 @@ import (
 	"context"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -25,7 +27,7 @@ import (
 // validated first, then the inner backend's atomic batch runs under the
 // cross-process lock, the same lock CompareAndSwap takes, so a second process
 // sharing rootDir cannot interleave between the guards and the writes.
-func (f *FileStorage) PutAllIfAllUnchanged(ctx context.Context, guards []storage.Guard, writes []storage.KV) (bool, error) {
+func (f *FileStorage) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	for _, g := range guards {
 		if err := validateStorageKey(g.Key); err != nil {
 			return false, &errs.Wrapped{Msg: fmt.Sprintf("file storage: invalid key %q", g.Key), Err: err}
@@ -38,7 +40,7 @@ func (f *FileStorage) PutAllIfAllUnchanged(ctx context.Context, guards []storage
 	}
 	gb, ok := f.backend.(storage.GuardedBatcher)
 	if !ok {
-		return false, storage.ErrGuardedBatchUnsupported
+		return false, &storage.GuardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
 	}
 
 	var applied bool

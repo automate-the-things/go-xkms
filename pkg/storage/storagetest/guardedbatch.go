@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -41,8 +43,8 @@ func RunGuardedBatchContract(t *testing.T, cfg Config) {
 		mustPut(t, be, k3, a)
 
 		applied, err := gb.PutAllIfAllUnchanged(ctx,
-			[]storage.Guard{{Key: k, Value: nil}, {Key: k2, Value: a}},
-			[]storage.KV{{Key: k, Value: b}, {Key: k2, Value: b}, {Key: k3, Delete: true}})
+			[]qrdbsdk.KVGuard{{Key: k, Value: nil}, {Key: k2, Value: a}},
+			[]qrdbsdk.KVWrite{{Key: k, Value: b}, {Key: k2, Value: b}, {Key: k3, Delete: true}})
 		if err != nil || !applied {
 			t.Fatalf("PutAllIfAllUnchanged = (%v, %v), want (true, nil)", applied, err)
 		}
@@ -59,8 +61,8 @@ func RunGuardedBatchContract(t *testing.T, cfg Config) {
 
 		// The first guard holds, the second does not (k2 holds a, not b).
 		applied, err := gb.PutAllIfAllUnchanged(ctx,
-			[]storage.Guard{{Key: k, Value: nil}, {Key: k2, Value: b}},
-			[]storage.KV{{Key: k, Value: b}, {Key: k2, Value: b}, {Key: k3, Delete: true}})
+			[]qrdbsdk.KVGuard{{Key: k, Value: nil}, {Key: k2, Value: b}},
+			[]qrdbsdk.KVWrite{{Key: k, Value: b}, {Key: k2, Value: b}, {Key: k3, Delete: true}})
 		if err != nil || applied {
 			t.Fatalf("PutAllIfAllUnchanged = (%v, %v), want (false, nil)", applied, err)
 		}
@@ -75,8 +77,8 @@ func RunGuardedBatchContract(t *testing.T, cfg Config) {
 		mustPut(t, be, k, a)
 
 		applied, err := gb.PutAllIfAllUnchanged(ctx,
-			[]storage.Guard{{Key: k, Value: nil}},
-			[]storage.KV{{Key: k, Value: b}, {Key: k2, Value: b}})
+			[]qrdbsdk.KVGuard{{Key: k, Value: nil}},
+			[]qrdbsdk.KVWrite{{Key: k, Value: b}, {Key: k2, Value: b}})
 		if err != nil || applied {
 			t.Fatalf("PutAllIfAllUnchanged = (%v, %v), want (false, nil)", applied, err)
 		}
@@ -106,8 +108,8 @@ func RunGuardedBatchContract(t *testing.T, cfg Config) {
 				defer wg.Done()
 				<-start
 				applied, err := gb.PutAllIfAllUnchanged(ctx,
-					[]storage.Guard{{Key: k, Value: a}},
-					[]storage.KV{{Key: k, Value: b}, {Key: fmt.Sprintf("%s-racer-%d", k, i), Value: a}})
+					[]qrdbsdk.KVGuard{{Key: k, Value: a}},
+					[]qrdbsdk.KVWrite{{Key: k, Value: b}, {Key: fmt.Sprintf("%s-racer-%d", k, i), Value: a}})
 				if err != nil {
 					errs <- err
 					return
