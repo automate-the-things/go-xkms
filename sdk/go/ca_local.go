@@ -15,10 +15,25 @@ package xkms
 
 import (
 	"context"
+	"errors"
 
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// ErrEmbeddedCAUnsupported is returned when a CA cannot serve the service's CA operations.
+var ErrEmbeddedCAUnsupported = errors.New("xkms: CA does not implement the service CA provider")
+
+// SetServiceCA attaches ca to svc as the CA its issue, revoke and CRL operations use.
+func SetServiceCA(svc *XKMSService, ca TrustedCA) error {
+	caProvider, ok := ca.(provider.CA)
+	if !ok {
+		return ErrEmbeddedCAUnsupported
+	}
+	svc.SetCA(caProvider)
+	return nil
+}
 
 // DefaultRootValidityYears is the default validity, in years, of a root CA certificate.
 const DefaultRootValidityYears = pkgca.DefaultRootValidityYears
