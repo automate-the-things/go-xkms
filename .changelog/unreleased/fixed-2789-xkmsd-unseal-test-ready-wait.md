@@ -1,0 +1,1 @@
+- xkmsd tests: the sealed-window unseal helper retries go-qrdb's not-ready (unconfirmed seal state) 503 within its 60 s bound and still fails at once on a boot-failure 503 or any other non-204 answer. Refs go-xkms#2789
