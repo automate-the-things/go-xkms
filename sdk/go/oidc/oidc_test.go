@@ -41,6 +41,32 @@ func TestDatabaseName_MatchesPkg(t *testing.T) {
 	}
 }
 
+// TestXkeyAliases_AreIdenticalToPkg asserts that each alias xkey reaches
+// through the SDK is the go-xkms symbol itself, not a copy.
+func TestXkeyAliases_AreIdenticalToPkg(t *testing.T) {
+	if oidc.TokenEncodingJSON != pkg.TokenEncodingJSON {
+		t.Errorf("oidc.TokenEncodingJSON = %q, want %q", oidc.TokenEncodingJSON, pkg.TokenEncodingJSON)
+	}
+	if oidc.CodexAuthModeChatGPT != pkg.CodexAuthModeChatGPT {
+		t.Errorf("oidc.CodexAuthModeChatGPT = %q, want %q", oidc.CodexAuthModeChatGPT, pkg.CodexAuthModeChatGPT)
+	}
+	errs := map[string][2]error{
+		"ErrInvalidTokenEncoding": {oidc.ErrInvalidTokenEncoding, pkg.ErrInvalidTokenEncoding},
+		"ErrCodexAuthInvalid":     {oidc.ErrCodexAuthInvalid, pkg.ErrCodexAuthInvalid},
+		"ErrCodexAuthMode":        {oidc.ErrCodexAuthMode, pkg.ErrCodexAuthMode},
+	}
+	for name, v := range errs {
+		if v[0] != v[1] {
+			t.Errorf("oidc.%s is not pkg.%s", name, name)
+		}
+	}
+	var redirect *pkg.RedirectURLError = &oidc.RedirectURLError{}
+	var host *pkg.CallbackHostError = &oidc.CallbackHostError{}
+	if redirect == nil || host == nil {
+		t.Fatal("alias types did not convert")
+	}
+}
+
 // TestNewDAOStore_NilFactory proves the re-exported constructor's error
 // path is reachable through the alias with the pkg/oidc error type intact.
 func TestNewDAOStore_NilFactory(t *testing.T) {
