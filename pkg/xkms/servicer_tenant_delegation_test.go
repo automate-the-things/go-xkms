@@ -142,6 +142,58 @@ func TestListTenants_DelegatesAndMaps(t *testing.T) {
 	assert.Equal(t, "b", resp.Tenants[1].ID)
 }
 
+// TestGetTenant_CarriesGoQRDBStatus proves the tenant lifecycle surfaces
+// go-qrdb's operational tenant status on the wire TenantInfo.
+func TestGetTenant_CarriesGoQRDBStatus(t *testing.T) {
+	fake := &fakeTenantServicer{
+		getReturn: &qrdbsdk.ServiceTenantInfo{ID: "t1", Name: "T1", Status: qrdbsdk.TenantStatusSuspended},
+	}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+
+	resp, err := svc.GetTenant(context.Background(), "t1")
+	require.NoError(t, err)
+	assert.Equal(t, "suspended", string(resp.Tenant.Status))
+}
+
+// TestListTenantDetails_FiltersOnGoQRDBStatus proves the tenant list filters
+// on go-qrdb's status. A tenant with no status (a record written before
+// go-qrdb carried the field) matches no filter: go-qrdb fails it closed.
+func TestListTenantDetails_FiltersOnGoQRDBStatus(t *testing.T) {
+	fake := &fakeTenantServicer{
+		listReturn: []qrdbsdk.ServiceTenantInfo{
+			{ID: "a", Name: "A", Status: qrdbsdk.TenantStatusActive},
+			{ID: "b", Name: "B", Status: qrdbsdk.TenantStatusSuspended},
+			{ID: "c", Name: "C", Status: qrdbsdk.TenantStatusDisabled},
+			{ID: "d", Name: "D"},
+		},
+	}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+	want := map[string]string{"a": "active", "b": "suspended", "c": "disabled", "d": ""}
+
+	for _, tc := range []struct {
+		status string
+		ids    []string
+	}{
+		{"", []string{"a", "b", "c", "d"}},
+		{"active", []string{"a"}},
+		{"suspended", []string{"b"}},
+		{"disabled", []string{"c"}},
+	} {
+		t.Run("status="+tc.status, func(t *testing.T) {
+			details, err := svc.ListTenantDetails(context.Background(), tc.status)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(details))
+			for i := range details {
+				ids = append(ids, details[i].Tenant.ID)
+				assert.Equal(t, want[details[i].Tenant.ID], string(details[i].Tenant.Status))
+			}
+			assert.Equal(t, tc.ids, ids)
+		})
+	}
+}
+
 func TestDeleteTenant_Delegates(t *testing.T) {
 	fake := &fakeTenantServicer{}
 	svc := &XKMSService{}
