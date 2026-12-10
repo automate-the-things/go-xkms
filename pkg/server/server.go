@@ -1056,6 +1056,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			svc.SetEscrowRegistry(s.escrowRegistry)
 		}
 		s.wirePeerEvidenceCollector(svc)
+		s.wireDEKStatus(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
 		// standalone node leaves it nil and has no redirect target. The shard

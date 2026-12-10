@@ -320,6 +320,9 @@ func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.s
 // counts; nil wires none.
 func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
 
+// DEKStatusSource returns the source SetDEKStatusSource wired, nil when none was.
+func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.load() }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
