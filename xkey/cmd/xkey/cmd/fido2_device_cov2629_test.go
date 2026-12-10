@@ -59,7 +59,7 @@ func TestRunDeviceScan_FailsWithoutABluetoothStack(t *testing.T) {
 
 	err := runDeviceScan(cmd, nil)
 	require.Error(t, err)
-	if !assert.ErrorIs(t, err, ErrDeviceBLEUnavailable) {
+	if !errors.Is(err, ErrDeviceBLEUnavailable) {
 		assert.Contains(t, err.Error(), "Bluetooth")
 	}
 }
