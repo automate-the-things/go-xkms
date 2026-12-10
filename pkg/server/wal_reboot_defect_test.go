@@ -84,7 +84,7 @@ func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
 }
 
 func TestWALRebootDefect_DamagedTailReplays(t *testing.T) {
-	for _, delta := range walRebootDamageDeltas {
+	for _, delta := range walRebootTruncatedTailDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
 			walRebootExpectDefect(t, "TestWALReboot_DamagedTailReplays", func(tb testing.TB) {
 				walRebootDamagedTailScenario(tb, delta)
@@ -131,9 +131,14 @@ func walRebootDamageWAL(t testing.TB, dataDir string, delta int64) {
 	require.NoError(t, os.Truncate(w, fi.Size()+delta))
 }
 
-// walRebootDamageDeltas are the WAL length changes the damaged-tail scenario
-// applies.
-var walRebootDamageDeltas = []int64{-1, -100, 1, 4096}
+// walRebootTruncatedTailDeltas cut the WAL short. go-qrdb v0.58.7-alpha still
+// refuses them (encfs: block authentication failed on a synced frame), so
+// they stay a wal_repro reproduction with a default-tag guard.
+var walRebootTruncatedTailDeltas = []int64{-1, -100}
+
+// walRebootExtendedTailDeltas zero-extend the WAL. go-qrdb v0.58.7-alpha
+// replays them, so TestWALReboot_ExtendedTailReplays runs them untagged.
+var walRebootExtendedTailDeltas = []int64{1, 4096}
 
 // (2c) A torn or zero-extended WAL tail must not make the store
 // unopenable: a durable prefix (run 0, synced by a clean Close and a
