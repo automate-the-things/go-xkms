@@ -17,22 +17,22 @@
 // ownership note for this task.
 
 import { describe, it, expect } from "vitest";
-import { navSections, type NavItem } from "../src/lib/nav.ts";
+import { navPlaces, type NavItem } from "../src/lib/nav.ts";
 
 function findItem(route: string): NavItem | undefined {
-  for (const section of navSections) {
+  for (const section of navPlaces) {
     const found = section.items.find((i) => i.route === route);
     if (found) return found;
   }
   return undefined;
 }
 
-describe("navSections", () => {
-  it("is a non-empty list of sections, each with a heading and at least one item", () => {
-    expect(navSections.length).toBeGreaterThan(0);
-    for (const section of navSections) {
-      expect(typeof section.heading).toBe("string");
-      expect(section.heading.length).toBeGreaterThan(0);
+describe("navPlaces", () => {
+  it("is a non-empty list of places, each with a label and at least one item", () => {
+    expect(navPlaces.length).toBeGreaterThan(0);
+    for (const section of navPlaces) {
+      expect(typeof section.label).toBe("string");
+      expect(section.label.length).toBeGreaterThan(0);
       expect(section.items.length).toBeGreaterThan(0);
     }
   });
@@ -67,7 +67,7 @@ describe("navSections", () => {
   });
 
   it("gives every item a non-empty label and icon key", () => {
-    for (const section of navSections) {
+    for (const section of navPlaces) {
       for (const item of section.items) {
         expect(item.label.length).toBeGreaterThan(0);
         expect(item.icon.length).toBeGreaterThan(0);
@@ -77,7 +77,7 @@ describe("navSections", () => {
   });
 
   it("has no duplicate route entries across all sections", () => {
-    const routes = navSections.flatMap((s) => s.items.map((i) => i.route));
+    const routes = navPlaces.flatMap((s) => s.items.map((i) => i.route));
     expect(new Set(routes).size).toBe(routes.length);
   });
 });
