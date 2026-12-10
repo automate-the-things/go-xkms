@@ -50,6 +50,10 @@ type EmbeddedServiceConfig struct {
 	// authorization decisions the service makes itself, such as users:invite
 	// on CreateUser). Nil leaves auditing off. The service never closes it.
 	AuditLogger QRDBNodeAuditLogger
+
+	// CA is the certificate authority the service issues, revokes and
+	// publishes CRLs with. Nil leaves the service without a CA.
+	CA TrustedCA
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -121,6 +125,12 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	}
 	if cfg.AuditLogger != nil {
 		svc.SetAuditLogger(cfg.AuditLogger)
+	}
+	if cfg.CA != nil {
+		if err := SetServiceCA(svc, cfg.CA); err != nil {
+			pkgxkms.Reset()
+			return nil, err
+		}
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
