@@ -49,7 +49,8 @@
   }
 
   let policies = $state<TPMPolicy[]>([]);
-  let objectCounts = $state<Record<string, number>>({});
+  // A policy's bound-object count; null when its lookup failed (unknown).
+  let objectCounts = $state<Record<string, number | null>>({});
   let error = $state<string | null>(null);
   let loading = $state(true);
   let busy = $state(false);
@@ -98,7 +99,7 @@
 
   /** loadCounts fetches each listed policy's bound-object count. */
   async function loadCounts(list: TPMPolicy[]): Promise<void> {
-    const counts: Record<string, number> = {};
+    const counts: Record<string, number | null> = {};
     await Promise.all(
       list.map(async (p) => {
         try {
@@ -107,7 +108,7 @@
         } catch {
           // Object counting is advisory; a failed lookup leaves it unknown
           // rather than blocking the whole list from rendering.
-          counts[p.name] = 0;
+          counts[p.name] = null;
         }
       }),
     );
@@ -429,7 +430,7 @@
                 {...gate("get")}
                 onclick={() => openDetail(p.name)}
               >
-                {allowed("get") ? (objectCounts[p.name] ?? 0) : "–"}
+                {allowed("get") ? (objectCounts[p.name] === null ? "?" : (objectCounts[p.name] ?? 0)) : "–"}
               </button>
             </td>
             <td class="text-right whitespace-nowrap">
