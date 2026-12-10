@@ -45,7 +45,7 @@ request → authenticator → auth.WithIdentity(ctx, id)
 | Piece | Where | Owner |
 |---|---|---|
 | `auth.Authorizer` — the only authorization seam | `pkg/auth/authorize.go` | go-xkms |
-| `qrdbsdk.HoldsSystemRole` — the only role-membership check, for the one decision that is membership rather than a permission; go-xkms supplies only the role-store lookup, `auth.NewRoleNameResolver` | `pkg/auth/rolemembership.go:62` | go-qrdb (go-xkms keeps the lookup adapter) |
+| `qrdbsdk.HoldsSystemRole` — the only role-membership check, with no go-xkms call site since the shared-password override became the permission `passwords:administer_shared` (#2681); go-xkms supplies only the role-store lookup, `auth.NewRoleNameResolver` | `pkg/auth/rolemembership.go:62` | go-qrdb (go-xkms keeps the lookup adapter) |
 | Resource / action identifiers | `pkg/auth/permissions.go` — "the ONLY authorization vocabulary in the xkms process" (doc comment) | go-xkms (mirrors qrdb's canonical strings; registers no parallel vocabulary) |
 | Role definitions, grants, permission registry, scope declarations | go-qrdb's identity plane (`pkg/permission`, `pkg/role` in go-qrdb) | **go-qrdb** |
 | The 5 self-scoped permission exceptions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
