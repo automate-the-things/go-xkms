@@ -1,0 +1,1 @@
+- `make lint` and `make vet` run their six passes concurrently, `LINT_JOBS`/`VET_JOBS` (default 3) at a time, with the same passes, tags and config; `LINT_JOBS=1` keeps the serial order, and every failed pass is named.
