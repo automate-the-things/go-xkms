@@ -170,7 +170,7 @@
               </td>
               <td class="text-right">
                 <GatedButton class="btn btn-ghost btn-xs" label={`Reseal ${name}`} allowed={canReseal} reason="Your role cannot reseal secrets." onclick={() => void reseal(name)}>Reseal</GatedButton>
-                <GatedButton class="btn btn-ghost btn-xs text-error" label={`Delete ${name}`} allowed={canDelete} reason="Your role cannot delete secrets." onclick={() => { delErr = null; pendingDelete = name; }}>Delete</GatedButton>
+                <GatedButton class="btn btn-ghost btn-xs text-wax-text" label={`Delete ${name}`} allowed={canDelete} reason="Your role cannot delete secrets." onclick={() => { delErr = null; pendingDelete = name; }}>Delete</GatedButton>
               </td>
             </tr>
           {/each}
