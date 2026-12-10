@@ -27,16 +27,17 @@ import (
 const (
 	preflightJob = "preflight"
 	// splitLintJob, splitBuildJob and splitCoverageJob are the three jobs
-	// that replace the image job (splitRemovedJob).
-	splitRemovedJob  = "image"
+	// #2261 split the old image job into. ci-template v1.86 names the
+	// build job image again (image-build is retired), and all three take
+	// the toolchain hand-over (v1.85.0) instead of needing ci-images.
 	splitLintJob     = "lint"
-	splitBuildJob    = "image-build"
+	splitBuildJob    = "image"
 	splitCoverageJob = "coverage"
 	// devcontainerRunsOn is the v1.48 Docker-job runs-on (ruling 1024):
 	// the preflight runner_docker output on github.com, so the job is
 	// hosted unless the run overflows, and never self-hosted for a fork.
 	devcontainerRunsOn = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}`
-	// splitHostedRunsOn is the lint and image-build runs-on: ubuntu-latest
+	// splitHostedRunsOn is the lint and image runs-on: ubuntu-latest
 	// on github.com, whatever the hosted pool's load.
 	splitHostedRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}`
 	buildStepID       = "build"
@@ -96,18 +97,25 @@ func readDigestWorkflow(t *testing.T) digestWorkflow {
 
 func TestCIImageJobSplit(t *testing.T) {
 	jobs := readSplitJobs(t)
-	if _, ok := jobs[splitRemovedJob]; ok {
-		t.Errorf("ci.yml still has the %s job: #2261 splits it into %s, %s and %s", splitRemovedJob, splitLintJob, splitBuildJob, splitCoverageJob)
+	// v1.85.0 retired ci-images (the toolchain job hands the image over)
+	// and v1.86 retired image-build (the build job is image again).
+	for _, retired := range []string{"ci-images", "image-build"} {
+		if _, ok := jobs[retired]; ok {
+			t.Errorf("ci.yml still has the retired %s job: the split is %s, %s and %s on the toolchain hand-over", retired, splitLintJob, splitBuildJob, splitCoverageJob)
+		}
 	}
 	for _, name := range []string{splitLintJob, splitBuildJob, splitCoverageJob} {
 		j, ok := jobs[name]
 		if !ok {
 			t.Fatalf("ci.yml has no %s job", name)
 		}
-		for _, need := range []string{preflightJob, "ci-images"} {
+		for _, need := range []string{preflightJob, "toolchain"} {
 			if !slices.Contains(j.Needs, need) {
 				t.Errorf("%s does not need %s", name, need)
 			}
+		}
+		if slices.Contains(j.Needs, "ci-images") {
+			t.Errorf("%s still needs the retired ci-images job", name)
 		}
 	}
 }
@@ -157,12 +165,29 @@ func TestCIIntegrationKeepsBigdiskDocker(t *testing.T) {
 func TestCIDevcontainerCoverageSkipsAfterFailedBuild(t *testing.T) {
 	jobs := readSplitJobs(t)
 	cov := jobs[splitCoverageJob]
-	if !slices.Contains(cov.Needs, splitBuildJob) {
-		t.Errorf("%s does not need %s, so it runs after a failed build", splitCoverageJob, splitBuildJob)
+	// v1.85/v1.86: the build coverage waits on is the toolchain image's,
+	// handed over by the toolchain job. coverage runs beside image (whose
+	// make build failure fails the gate on its own), not after it.
+	if !slices.Contains(cov.Needs, "toolchain") {
+		t.Errorf("%s does not need toolchain, so it runs after a failed toolchain build", splitCoverageJob)
 	}
-	for _, f := range []string{"always()", "!cancelled()", "failure()", "cancelled()"} {
-		if strings.Contains(cov.If, f) {
-			t.Errorf("%s if: %q contains %s, so it runs after a failed %s", splitCoverageJob, cov.If, f, splitBuildJob)
+	if slices.Contains(cov.Needs, splitBuildJob) {
+		t.Errorf("%s needs %s: v1.86 runs the unit suite beside the build, not after it", splitCoverageJob, splitBuildJob)
+	}
+	// The v1.85 hand-over prefix !cancelled() is the only status function,
+	// and only with a result term for each need: a failed toolchain or
+	// preflight still skips coverage.
+	rest := strings.ReplaceAll(cov.If, "!cancelled()", "")
+	for _, f := range []string{"always()", "failure()", "cancelled()"} {
+		if strings.Contains(rest, f) {
+			t.Errorf("%s if: %q contains %s, so it runs after a failed toolchain build", splitCoverageJob, cov.If, f)
+		}
+	}
+	if strings.Contains(cov.If, "!cancelled()") {
+		for _, term := range []string{"needs.preflight.result == 'success'", toolchainHandover} {
+			if !strings.Contains(cov.If, term) {
+				t.Errorf("%s if: %q has !cancelled() without %s, so it runs after a failed need", splitCoverageJob, cov.If, term)
+			}
 		}
 	}
 	if !strings.Contains(cov.If, "needs.preflight.outputs.verdict == 'run'") {
@@ -189,7 +214,7 @@ func TestCIImageSplitStages(t *testing.T) {
 		}
 	}
 	// Each stage runs once among the three: only coverage runs make
-	// coverage, only lint lints, only image-build builds.
+	// coverage, only lint lints, only image builds.
 	for name := range want {
 		j := jobs[name]
 		for owner, stages := range want {
