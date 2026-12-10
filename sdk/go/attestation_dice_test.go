@@ -5,6 +5,7 @@ package xkms_test
 
 import (
 	"crypto/x509"
+	"encoding/hex"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
@@ -106,6 +107,9 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"nil verify options", xkms.ErrDICENilVerifyOptions, dice.ErrNilVerifyOptions},
 		{"ueid conflict", xkms.ErrDICEUeidConflict, dice.ErrUeidConflict},
 		{"unknown root type", xkms.ErrDICEUnknownRootType, dice.ErrUnknownRootType},
+		{"application evidence mismatch", xkms.ErrDICEApplicationEvidenceMismatch, dice.ErrApplicationEvidenceMismatch},
+		{"invalid application reference", xkms.ErrDICEInvalidApplicationReference, dice.ErrInvalidApplicationReference},
+		{"measurements shape", xkms.ErrDICEMeasurementsShape, dice.ErrMeasurementsShape},
 	}
 
 	for _, pair := range pairs {
@@ -145,6 +149,54 @@ func TestDICERootTypeIsReachableFromTheSDK(t *testing.T) {
 		root, err = xkms.DICERootTypeFromPaths([][]*x509.Certificate{{nil}})
 		assert.Error(t, err)
 		assert.Equal(t, xkms.DICERootTypeUnreported, root)
+	})
+}
+
+// diceArduinoGenericMeasurements is a measurements claim (273) in the ruled
+// shape: one [258, CoSWID] entry whose file "app" carries the sha-256 of
+// "abc". It is the pre-rename producer vector device-attest-01 pins.
+const diceArduinoGenericMeasurements = "81821901025855a500505eec7874aaa557fdaaaef3f9fe0ccfb4016561672d667702a2181f62616718210103a111a20782015820ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad1818636170700c00"
+
+func TestDICEApplicationReferenceIsReachableFromTheSDK(t *testing.T) {
+	t.Run("the measurements claim key is the canonical one", func(t *testing.T) {
+		assert.Equal(t, dice.ClaimMeasurements, xkms.DICEClaimMeasurements)
+	})
+
+	t.Run("a nil reference checks nothing", func(t *testing.T) {
+		assert.NoError(t, xkms.DICEVerifyApplicationReference(&xkms.DICEClaimsSet{}, nil))
+	})
+
+	t.Run("a reference that is not 32 bytes is refused", func(t *testing.T) {
+		err := xkms.DICEVerifyApplicationReference(&xkms.DICEClaimsSet{}, make([]byte, 31))
+		assert.ErrorIs(t, err, xkms.ErrDICEInvalidApplicationReference)
+	})
+
+	t.Run("a leaf with no measurements claim does not match", func(t *testing.T) {
+		err := xkms.DICEVerifyApplicationReference(&xkms.DICEClaimsSet{}, make([]byte, 32))
+		assert.ErrorIs(t, err, xkms.ErrDICEApplicationEvidenceMismatch)
+	})
+
+	t.Run("a measurements claim that is not a list is refused", func(t *testing.T) {
+		evidence, err := xkms.DICEApplicationEvidence([]byte{0xa0})
+		assert.ErrorIs(t, err, xkms.ErrDICEMeasurementsShape)
+		assert.Nil(t, evidence)
+	})
+
+	t.Run("the ruled shape is read and matched", func(t *testing.T) {
+		vector, err := hex.DecodeString(diceArduinoGenericMeasurements)
+		require.NoError(t, err)
+
+		evidence, err := xkms.DICEApplicationEvidence(vector)
+		require.NoError(t, err)
+		require.Len(t, evidence, 32)
+
+		claims := &xkms.DICEClaimsSet{Other: map[int64][]byte{xkms.DICEClaimMeasurements: vector}}
+		assert.NoError(t, xkms.DICEVerifyApplicationReference(claims, evidence))
+
+		other := make([]byte, 32)
+		copy(other, evidence)
+		other[0] ^= 0xff
+		assert.ErrorIs(t, xkms.DICEVerifyApplicationReference(claims, other), xkms.ErrDICEApplicationEvidenceMismatch)
 	})
 }
 
