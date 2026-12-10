@@ -171,7 +171,7 @@ func (p *KeyProtector) protect(ctx context.Context, key []byte, template tpm2.TP
 	case seqErr != nil:
 		return nil, seqErr
 	}
-	return encodeBlob(public, private), nil
+	return encodeBlob(public, private)
 }
 
 // Unprotect opens blob into key. It refuses, with an error matching

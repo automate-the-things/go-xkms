@@ -752,7 +752,7 @@ func TestProtector_RefusesBeforeDeviceWork(t *testing.T) {
 		t.Fatalf("parseBlob: %v", err)
 	}
 	// Framed correctly, but one byte past the largest private area.
-	over := encodeBlob(public, bytes.Repeat([]byte{0x5a}, largestPrivateBytes+1))
+	over := mustEncodeBlob(t, public, bytes.Repeat([]byte{0x5a}, largestPrivateBytes+1))
 	start := len(d.commands())
 	cases := map[string]struct {
 		run    func() error

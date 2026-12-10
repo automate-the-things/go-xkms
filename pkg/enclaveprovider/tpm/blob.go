@@ -85,14 +85,19 @@ func sealedTemplate(unique []byte) tpm2.TPMTPublic {
 }
 
 // encodeBlob frames a sealed object: the version byte, then the TPMT_PUBLIC
-// and the TPM2B_PRIVATE buffer, each behind its TPM2B size field.
-func encodeBlob(public, private []byte) []byte {
-	blob := make([]byte, 0, 1+2+len(public)+2+len(private))
-	blob = append(blob, tpmBlobVersion)
-	blob = binary.BigEndian.AppendUint16(blob, uint16(len(public))) //nolint:gosec // a TPMT_PUBLIC fits a TPM2B
-	blob = append(blob, public...)
-	blob = binary.BigEndian.AppendUint16(blob, uint16(len(private))) //nolint:gosec // a TPM2B_PRIVATE fits a TPM2B
-	return append(blob, private...)
+// and the TPM2B_PRIVATE buffer, each behind its TPM2B size field. It refuses
+// an area whose length does not fit that 16-bit field.
+func encodeBlob(public, private []byte) ([]byte, error) {
+	blob := make([]byte, 1+2+len(public)+2+len(private))
+	blob[0] = tpmBlobVersion
+	off := 1
+	for _, area := range [][]byte{public, private} {
+		if err := putSize16(blob[off:off+2], len(area)); err != nil {
+			return nil, err
+		}
+		off += 2 + copy(blob[off+2:], area)
+	}
+	return blob, nil
 }
 
 // parseBlob splits a blob into its public and private areas without the
