@@ -170,6 +170,13 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
 
+		// passwords:administer_shared overrides ownership of a shared
+		// password-vault entry. The vault is the caller's tenant's store, so
+		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
+		// like qrdb's own passwords:* verbs. qrdb does not declare this
+		// name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+
 		// devicePermissions() (module_grants.go) is the device-share-policy
 		// family over the paired-device registry (pkg/devicereg). The
 		// registry binds every record to the caller's tenant (tenantPrefix),
