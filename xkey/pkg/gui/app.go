@@ -1452,6 +1452,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	a.keyService.SetLocalClient(localClient)
 	a.sealService.SetLocalClient(localClient)
 	a.sealService.AutoSelectDefault()
+	a.initLocalCA(svc, barrierBackend, localClient)
 
 	// Wire the PIV backend resolver so PIV key generation uses the
 	// actual configured backends (software, TPM2, PKCS11) instead of
@@ -2672,7 +2673,7 @@ func (a *App) applyConnectionEvent(eventType events.EventType, client xkmssdk.Cl
 	case events.EventServerDisconnected, events.EventServerError:
 		a.pivService.SetClient(nil)
 		a.certificateService.SetClient(nil)
-		a.caService.SetClient(nil)
+		a.caService.SetClient(a.localCAClient)
 		a.tpmPolicyService.SetClient(nil)
 		a.staticPWService.SetClient(nil)
 		a.oidcServerService.SetClient(nil)
