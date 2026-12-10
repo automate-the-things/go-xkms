@@ -3088,15 +3088,41 @@ ifneq ($(IMAGES_BUILDER),)
 integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)
 endif
 
+# #2690: a registry layer cache for these builds. IT_CACHE_REPO names the cache
+# repository (CI's integration-images job sets it). With it and a
+# docker-container builder (IMAGES_BUILDER; the docker driver exports no
+# registry cache), each compose project also loads
+# test/integration/cache/<project>.cache-from.yml, which reads one cache tag
+# per Dockerfile, and with IT_CACHE_WRITE set <project>.cache-to.yml, which
+# writes every stage (mode=max), so the softhsm, libtpms and swtpm source
+# builds are cached. IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime
+# stages' apk upgrade. Either one empty (a local run, a hosted runner, a
+# shard's fallback build) adds no file.
+# $(call it-cache,<project>[,<base compose file>]): the base file is named for
+# a project whose compose finds its file by the working directory.
+IT_CACHE_REPO ?=
+IT_CACHE_WRITE ?=
+IT_CACHE_EPOCH ?=
+IT_CACHE_DIR := $(CURDIR)/test/integration/cache
+it-cache = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER)),$(if $(2),-f $(2)) -f $(IT_CACHE_DIR)/$(1).cache-from.yml$(if $(and $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml)), -f $(IT_CACHE_DIR)/$(1).cache-to.yml))
+integration-images: export IT_CACHE_REPO := $(IT_CACHE_REPO)
+integration-images: export IT_CACHE_EPOCH := $(IT_CACHE_EPOCH)
+integration-images: DOCKER_COMPOSE += $(call it-cache,devcontainer)
+integration-images: SUITE_COMPOSE += $(call it-cache,suite)
+integration-images: API_COMPOSE += $(call it-cache,api,docker-compose.yml)
+
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
+# The api project's softhsm and swtpm are the devcontainer project's images
+# (same Dockerfile, contexts and go-xkms-softhsm/go-xkms-swtpm tag), built on
+# the first line, so its build names only its own two services (#2690).
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
 	$(DOCKER_COMPOSE) build softhsm swtpm xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
-	cd test/integration/challenges && $(call compose,challenges) build
-	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
-	$(API_COMPOSE) build
+	cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build
+	cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator
+	$(API_COMPOSE) build xkms-server integration-tests
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
