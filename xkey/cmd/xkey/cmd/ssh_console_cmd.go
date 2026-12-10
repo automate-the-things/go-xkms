@@ -98,8 +98,8 @@ func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
 		}
 		// The profile's owner applies with or without --key: only an
 		// explicit --key-owner changes it.
-		if keyOwner == "" && p.KeyOwner != "" {
-			keyOwner = p.KeyOwner
+		if keyOwner == "" {
+			keyOwner = savedSSHKeyOwner(p, sshTargetsServer(cmd))
 		}
 		if p.KeySource == "local" {
 			local = true

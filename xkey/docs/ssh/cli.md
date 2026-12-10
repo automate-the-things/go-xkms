@@ -156,7 +156,7 @@ binary.
 |---|---|---|
 | `--key` | *(from profile)* | xkey-managed key name to authenticate with |
 | `--key-scope` | `user` | Key scope |
-| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller; `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
+| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local`; `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
 | `--known-hosts-policy` | `barrier` | Where to record new pins: `barrier`\|`system`\|`both` |
@@ -194,7 +194,7 @@ works against OpenSSH 8.8 and later and FIPS targets that refuse `ssh-rsa`
 |---|---|---|
 | `--key` | *(from profile)* | xkey-managed key name |
 | `--key-scope` | `user` | Key scope |
-| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller; `local` for the local store (no server configured), `--local`, `--identity` or no key)* | Key owner |
+| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local`; `local` for the local store (no server configured), `--local`, `--identity` or no key)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities |

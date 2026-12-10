@@ -172,6 +172,57 @@ func TestResolveSSHConsole_ProfileKeyOwner(t *testing.T) {
 	}
 }
 
+// A profile saved before the owner default changed stores KeyOwner "local"
+// without KeySource "local". Against a server that saved "local" means the
+// caller's own key, so ssh connect and ssh console send no owner; without a
+// server, or with KeySource "local", the owner stays "local".
+func TestResolveSSH_OldSavedLocalOwner(t *testing.T) {
+	withCLIHome(t)
+	withSSHServer(t)
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "old", Host: "old.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop",
+	})
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "old-local-src", Host: "src.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop", KeySource: "local",
+	})
+
+	for target, want := range map[string]string{"old": "", "old-local-src": "local"} {
+		r, err := resolveSSHConnect(newSSHConnectCmd(t), []string{target})
+		if err != nil {
+			t.Fatalf("resolveSSHConnect(%s): %v", target, err)
+		}
+		if r.KeyOwner != want {
+			t.Fatalf("connect %s: KeyOwner = %q, want %q", target, r.KeyOwner, want)
+		}
+		if c := resolveSSHConsole(sshConsoleTestCmd(), target); c.keyOwner != want {
+			t.Fatalf("console %s: keyOwner = %q, want %q", target, c.keyOwner, want)
+		}
+	}
+}
+
+// Without a server the old saved "local" owner is the local store's owner.
+func TestResolveSSH_OldSavedLocalOwnerNoServer(t *testing.T) {
+	withCLIHome(t)
+	isolateXKMSdEndpoint(t)
+	addTestSSHProfile(t, &sshsdk.Profile{
+		Name: "old", Host: "old.example.com",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop",
+	})
+
+	r, err := resolveSSHConnect(newSSHConnectCmd(t), []string{"old"})
+	if err != nil {
+		t.Fatalf("resolveSSHConnect: %v", err)
+	}
+	if r.KeyOwner != "local" {
+		t.Fatalf("connect KeyOwner = %q, want local", r.KeyOwner)
+	}
+	if c := resolveSSHConsole(sshConsoleTestCmd(), "old"); c.keyOwner != "local" {
+		t.Fatalf("console keyOwner = %q, want local", c.keyOwner)
+	}
+}
+
 func sshProfileAddTestCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "add"}
 	cmd.SetOut(io.Discard)

@@ -211,8 +211,8 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 	}
 	// The profile's owner applies with or without --key: only an explicit
 	// --key-owner changes it.
-	if r.KeyOwner == "" && p.KeyOwner != "" {
-		r.KeyOwner = p.KeyOwner
+	if r.KeyOwner == "" {
+		r.KeyOwner = savedSSHKeyOwner(p, sshTargetsServer(cmd))
 	}
 	if p.KeySource == "local" {
 		r.Local = true
@@ -238,6 +238,17 @@ func defaultSSHKeyOwner(owner string, local bool) string {
 		return "local"
 	}
 	return owner
+}
+
+// savedSSHKeyOwner returns the owner a saved profile contributes. A profile
+// saved before the owner default changed stores "local" without KeySource
+// "local"; against a server that "local" means the caller's own key, so it
+// is treated as omitted and the server resolves the caller.
+func savedSSHKeyOwner(p *sshsdk.Profile, toServer bool) string {
+	if toServer && p.KeyOwner == "local" && p.KeySource != "local" {
+		return ""
+	}
+	return p.KeyOwner
 }
 
 // sshHostPinOwner returns the owner of the host-key pins a connect seeds from
@@ -520,7 +531,7 @@ func runSSHProfileGet(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(out, "Name: %s\nFolder: %s\nHost: %s\nPort: %d\nUser: %s\nKey: %s/%s/%s\nNotes: %s\n",
 		p.Name, p.FolderPath, p.Host, p.EffectivePort(), p.User, p.KeyScope,
-		defaultSSHKeyOwner(p.KeyOwner, p.KeySource == "local" || !sshTargetsServer(cmd)), p.KeyName, p.Notes)
+		defaultSSHKeyOwner(savedSSHKeyOwner(p, sshTargetsServer(cmd)), p.KeySource == "local" || !sshTargetsServer(cmd)), p.KeyName, p.Notes)
 	return nil
 }
 
