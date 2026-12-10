@@ -37,7 +37,9 @@ func (a *App) initLocalCA(svc *xkmssdk.XKMSService, barrierBackend xkmssdk.Stora
 		return
 	}
 	a.localCAClient = localClient
-	if a.connectionService.GetClient() == nil {
+	// With no connection service, or no connected server, the local CA
+	// serves: that is the fallback this CA exists for.
+	if a.caService != nil && (a.connectionService == nil || a.connectionService.GetClient() == nil) {
 		a.caService.SetClient(localClient)
 	}
 }
