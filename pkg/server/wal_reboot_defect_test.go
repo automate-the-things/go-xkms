@@ -83,8 +83,6 @@ func TestWALReboot_UnsyncedAcknowledgedWritesSurviveUncleanStop(t *testing.T) {
 	walRebootUnsyncedScenario(t)
 }
 
-// (2c) A torn or zero-extended WAL tail replays. go-qrdb v0.58.6 fixed this
-// encfs defect, so the reproduction runs in the default tag set.
 // (2c) A zero-extended WAL tail replays. go-qrdb v0.58.6 fixed this encfs
 // defect, so the reproduction runs in the default tag set.
 func TestWALReboot_ZeroExtendedTailReplays(t *testing.T) {
