@@ -169,7 +169,8 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		return nil, err
 	}
 	req.AKCertificatePEM = chainPEM
-	result, divergences, err := a.appraiseQuote(ctx, tenant, req, ev.LaunchPCRs)
+	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
+	result, divergences, launchDivergences, err := a.appraiseQuote(ctx, tenant, req, ev)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +196,9 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 					Quoted:   d.Quoted,
 				})
 			}
+		}
+		if check.Name == AppraisalCheckLaunchLog {
+			failure.PCRs = append(failure.PCRs, launchDivergences...)
 		}
 		appraisal.Failures = append(appraisal.Failures, failure)
 	}

@@ -239,7 +239,7 @@ type AppraiseQuoteRequest struct {
 // log, its launch registers the quoted registers the log has an entry on;
 // nil without a launch log.
 func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
-	if req.LaunchLog == nil {
+	if req == nil || req.LaunchLog == nil {
 		return nil
 	}
 	ev := &HostEvidence{
@@ -743,7 +743,7 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // evidence that fails appraisal is a successful call whose result says
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, err := a.appraiseQuote(ctx, tenant, req, nil)
+	result, _, _, err := a.appraiseQuote(ctx, tenant, req, req.launchEvidence())
 	return result, err
 }
 
@@ -751,16 +751,20 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 // divergent, which a host appraiser reports in detail. launchPCRs are quoted
 // registers extended at container launch: the event-log replay leaves them
 // to the baseline.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, launchPCRs []uint32) (*AttestationResult, []pcrDivergence, error) {
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, error) {
 	if req == nil {
-		return nil, nil, ErrNilRequest
+		return nil, nil, nil, ErrNilRequest
+	}
+	var launchPCRs []uint32
+	if host != nil {
+		launchPCRs = host.LaunchPCRs
 	}
 	now := a.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
 	akKey, akCheck, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
 
@@ -771,7 +775,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if reason := invalidPCRSet(req.PCRs); reason != "" {
 		result.Checks = append(result.Checks, AppraisalCheck{Name: AppraisalCheckQuote, Outcome: AppraisalForged, Reason: reason})
 		finishVerdict(result)
-		return result, nil, nil
+		return result, nil, nil, nil
 	}
 	proven := make(map[int][]byte, len(req.PCRs))
 	for idx, value := range req.PCRs {
@@ -797,14 +801,34 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
 
-	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, result)
+	baseline, divergences, err := a.appraiseBaseline(ctx, tenant, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, baseline)
 
+	// The launch-log verdict is part of the result before it is recorded:
+	// a forged log must never leave a verified result behind it.
+	var launchDivergences []PCRDivergence
+	if host != nil && host.LaunchLog != nil {
+		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
+		if failure := appraiseLaunchLog(host); failure != nil {
+			launchCheck.Outcome = AppraisalForged
+			launchCheck.Reason = failure.Reason
+			launchDivergences = failure.PCRs
+		}
+		result.Checks = append(result.Checks, launchCheck)
+	}
+
 	finishVerdict(result)
-	return result, divergences, nil
+	// Only a quote that verified carries a clock the results store can
+	// order by; a result that cannot be recorded fails the appraisal.
+	if a.results != nil && quote != nil {
+		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, quote.Clock.Clock); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return result, divergences, launchDivergences, nil
 }
 
 // invalidPCRSet returns why a caller's PCR set cannot be a quoted bank (more
@@ -948,7 +972,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, quote *evidence.Quote, proven map[int][]byte, host *HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -992,8 +1016,209 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
 	}
+	// A launch register the measurement log replays from reset is judged by
+	// the launch-log check, not by a fixed cumulative digest. It must be
+	// quoted, and the reference must list one of its logged launches (its
+	// from-reset value, or the register after the launches logged up to
+	// it): log consistency alone does not authorize a launch.
+	for idx := range exclude {
+		if host == nil {
+			continue
+		}
+		if _, quoted := proven[idx]; !quoted {
+			return absentCheck(AppraisalCheckBaseline, fmt.Sprintf("launch PCR %d is not in the quote", idx)), nil, nil
+		}
+		unlisted := fmt.Sprintf("PCR %d launch measurement is not in the signed reference values", idx)
+		listed, named := reference[idx]
+		register := make([]byte, bankHash.Size())
+		var last []byte
+		own := false
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != MeasurementLogLaunch {
+				continue
+			}
+			if !named {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted}, nil, nil
+			}
+			value := launchFromReset(bankHash, e.Measurement)
+			register = extendRegister(bankHash, register, e.Measurement)
+			last = value
+			if admits(listed, value) || admits(listed, register) {
+				own = true
+			}
+		}
+		if last != nil && !own {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted},
+				[]pcrDivergence{{Index: idx, Expected: listed, Quoted: last}}, nil
+		}
+	}
+	if len(exclude) > 0 {
+		boot := make(map[int][][]byte, len(reference))
+		for idx, value := range reference {
+			if !exclude[idx] {
+				boot[idx] = value
+			}
+		}
+		quoted := make(map[int][]byte, len(proven))
+		for idx, value := range proven {
+			if !exclude[idx] {
+				quoted[idx] = value
+			}
+		}
+		if len(boot) == 0 && len(quoted) == 0 {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, nil
+		}
+		proven, reference = quoted, boot
+	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
+}
+
+// LaunchNotApprovedError refuses a launch measurement the named signed
+// reference values do not list on its register.
+type LaunchNotApprovedError struct {
+	ReferenceValues string
+	PCR             int
+}
+
+func (e *LaunchNotApprovedError) Error() string {
+	return fmt.Sprintf("launch measurement on PCR %d is not approved by the signed reference values %q", e.PCR, e.ReferenceValues)
+}
+
+// ApproveLaunch admits a launch measurement before its extend: the tenant's
+// endorsed reference values name must list its from-reset value on pcr in
+// bank. A refusal is a *LaunchNotApprovedError; a store failure is returned.
+func (a *Appraiser) ApproveLaunch(ctx context.Context, tenant, name string, pcr int, bank crypto.Hash, measurement []byte) error {
+	refused := &LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
+	if name == "" || ValidateName(name) != nil {
+		return refused
+	}
+	record, err := a.store.GetReferenceValues(ctx, tenant, name)
+	if err != nil {
+		var missing *RecordNotFoundError
+		if errors.As(err, &missing) {
+			return refused
+		}
+		return err
+	}
+	manifest, err := a.verifyReferenceValues(ctx, tenant, record.Repository, record.SignedCoRIM)
+	if err != nil {
+		var rejected *ReferenceValuesRejectedError
+		if errors.As(err, &rejected) {
+			return refused
+		}
+		return err
+	}
+	if !slices.Contains(referenceBanks, bank) {
+		return refused
+	}
+	reference, err := manifest.PCRDigests(bank)
+	if err != nil {
+		return refused
+	}
+	listed, named := reference[pcr]
+	if !named || !admits(listed, launchFromReset(bank, measurement)) {
+		return refused
+	}
+	return nil
+}
+
+// launchFromReset is the value one launch of measurement leaves in a
+// register at its reset value: H(zero || H(measurement)).
+func launchFromReset(bankHash crypto.Hash, measurement []byte) []byte {
+	return extendRegister(bankHash, make([]byte, bankHash.Size()), measurement)
+}
+
+// extendRegister is register extended with one launch of measurement:
+// H(register || H(measurement)) in the bank's hash.
+func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
+	h := bankHash.New()
+	h.Write(measurement)
+	digest := h.Sum(nil)
+	h = bankHash.New()
+	h.Write(register)
+	h.Write(digest)
+	return h.Sum(nil)
+}
+
+// launchPCRsFromReset returns the launch registers the measurement log
+// covers from reset: those with a launch entry in the quoted bank whose
+// first entry is a launch or an anchor at the all-zero value. Without a
+// launch log it returns nil.
+func launchPCRsFromReset(host *HostEvidence) map[int]bool {
+	if host == nil || host.LaunchLog == nil {
+		return nil
+	}
+	var fromReset map[int]bool
+	for _, pcr := range host.LaunchPCRs {
+		idx := int(pcr)
+		var first *MeasurementLogEntry
+		launched := false
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank {
+				continue
+			}
+			if first == nil {
+				first = e
+			}
+			if e.Kind == MeasurementLogLaunch {
+				launched = true
+				break
+			}
+		}
+		if !launched {
+			continue
+		}
+		if first.Kind != MeasurementLogLaunch && (first.Kind != MeasurementLogAnchor || !bytes.Equal(first.Base, make([]byte, len(first.Base)))) {
+			continue
+		}
+		if fromReset == nil {
+			fromReset = make(map[int]bool)
+		}
+		fromReset[idx] = true
+	}
+	return fromReset
+}
+
+// appraiseLaunchLog replays the measurement log for each launch register
+// and compares it with the quoted value. It returns nil without a log or
+// when every register replays.
+func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
+	if ev.LaunchLog == nil {
+		return nil
+	}
+	failure := &HostAppraisalFailure{Check: AppraisalCheckLaunchLog, Outcome: string(AppraisalForged)}
+	// The replay reads only the quoted bank, so a launch register extended
+	// in another bank would pass unseen.
+	for _, entry := range ev.LaunchLog {
+		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+			continue
+		}
+		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
+		return failure
+	}
+	for _, index := range ev.LaunchPCRs {
+		quoted, ok := ev.PCRs[index]
+		if !ok {
+			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
+			return failure
+		}
+		replayed, err := ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
+		if err != nil {
+			failure.Reason = err.Error()
+			return failure
+		}
+		if !bytes.Equal(replayed, quoted) {
+			failure.Reason = fmt.Sprintf("measurement log does not reproduce quoted PCR %d", index)
+			failure.PCRs = append(failure.PCRs, PCRDivergence{Index: index, Expected: [][]byte{replayed}, Quoted: quoted})
+		}
+	}
+	if len(failure.PCRs) > 0 {
+		return failure
+	}
+	return nil
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that
