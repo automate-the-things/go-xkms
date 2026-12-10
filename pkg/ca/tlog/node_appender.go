@@ -58,7 +58,16 @@ func NewNodeAppender(client VlogSource, cfg NodeAppenderConfig) *NodeAppender {
 
 // Append appends one entry to log, creating the log when the node reports
 // it missing.
+//
+// When Keys reports a key that cannot sign a log checkpoint
+// (*UnsupportedKeyError: go-qrdb's verifiable log signs heads with Ed25519
+// and ECDSA P-256 only), Append appends nothing and returns nil: the CA's
+// log is off for that key and the CA goes on issuing. Every other key error
+// takes the normal path, so an unbound CA still fails the append.
 func (a *NodeAppender) Append(ctx context.Context, log string, entry []byte) error {
+	if a.keyUnsupported(ctx) {
+		return nil
+	}
 	if a.cfg.Context != nil {
 		c, err := a.cfg.Context(ctx)
 		if err != nil {
@@ -98,4 +107,21 @@ func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log 
 		return nil
 	}
 	return err
+}
+
+// keyUnsupported reports whether Keys names a key no log checkpoint can be
+// signed with.
+func (a *NodeAppender) keyUnsupported(ctx context.Context) bool {
+	if a.cfg.Keys == nil {
+		return false
+	}
+	_, err := a.cfg.Keys.KeyType(ctx)
+	return IsUnsupportedKey(err)
+}
+
+// IsUnsupportedKey reports whether err says the CA key cannot sign a log
+// checkpoint.
+func IsUnsupportedKey(err error) bool {
+	var unsupported *UnsupportedKeyError
+	return errors.As(err, &unsupported)
 }
