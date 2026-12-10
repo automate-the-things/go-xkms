@@ -1962,8 +1962,6 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
-// initializeCredentialService initializes the credential management service
-// for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 // nodeCredentials returns the embedded node's credential service, or nil
 // when no node is running or it exposes none.
 func (s *Server) nodeCredentials() credentialspkg.NodeCredentialStore {
@@ -1977,6 +1975,8 @@ func (s *Server) nodeCredentials() credentialspkg.NodeCredentialStore {
 	return svcs.Credential
 }
 
+// initializeCredentialService initializes the credential management service
+// for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
 	var (
 		svc *credentialspkg.Service
