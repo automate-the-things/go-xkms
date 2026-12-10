@@ -257,11 +257,11 @@ func TestProtocolParity_SealWithAAD(t *testing.T) {
 
 	testPlaintext := "secret-with-aad-67890"
 	testAAD := "additional-authenticated-data"
-	sealKeyName := "seal-aad-test-key"
-	// Use just the key name - the backend/type/algo are specified via separate flags
-	sealKeyID := sealKeyName
-
 	for _, protocol := range protocols {
+		// Delete keeps the name reserved, so each protocol generates its own key.
+		sealKeyName := "seal-aad-test-key-" + string(protocol)
+		// Use just the key name - the backend/type/algo are specified via separate flags
+		sealKeyID := sealKeyName
 		t.Run(string(protocol), func(t *testing.T) {
 			if !isProtocolAvailable(t, runner, protocol) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
@@ -406,11 +406,11 @@ func TestProtocolParity_SealInvalidInput(t *testing.T) {
 	keyDir := commands.CreateTempKeyDir(t)
 	runner = runner.WithKeyDir(keyDir).WithBackend("software")
 
-	sealKeyName := "seal-invalid-test-key"
-	// Use just the key name - the backend/type/algo are specified via separate flags
-	sealKeyID := sealKeyName
-
 	for _, protocol := range protocols {
+		// Delete keeps the name reserved, so each protocol generates its own key.
+		sealKeyName := "seal-invalid-test-key-" + string(protocol)
+		// Use just the key name - the backend/type/algo are specified via separate flags
+		sealKeyID := sealKeyName
 		t.Run(string(protocol), func(t *testing.T) {
 			if !isProtocolAvailable(t, runner, protocol) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
