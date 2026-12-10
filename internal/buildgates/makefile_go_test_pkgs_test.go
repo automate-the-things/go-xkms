@@ -18,7 +18,12 @@ const goTestPkgsPair = "./pkg/xkms ./pkg/api/rest"
 func envWithoutGoTestPkgs() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GO_TEST_PKGS=") || strings.HasPrefix(kv, "GO_LINT_PKGS=") {
+		name, _, _ := strings.Cut(kv, "=")
+		switch name {
+		// A parent make (make test-go GO_TEST_PKGS=...) hands its command-line
+		// variables to the child make through MAKEFLAGS, not the plain
+		// environment: drop them too, or the unset cases see the selection.
+		case "GO_TEST_PKGS", "GO_LINT_PKGS", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL":
 			continue
 		}
 		env = append(env, kv)
