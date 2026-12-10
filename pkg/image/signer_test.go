@@ -313,15 +313,13 @@ func TestSigner_SignImage_TransparencyLog(t *testing.T) {
 		require.NoError(t, err)
 		return signer
 	}
-	attestations := func(t *testing.T, f *signerFixture) []*Attestation {
+	attestations := func(t *testing.T, f *signerFixture) ([]*Attestation, error) {
 		t.Helper()
 		reference, err := ParseReference(f.ref)
 		require.NoError(t, err)
 		pinned, err := reference.WithDigest(f.digest)
 		require.NoError(t, err)
-		found, err := f.client.Attestations(t.Context(), pinned)
-		require.NoError(t, err)
-		return found
+		return f.client.Attestations(t.Context(), pinned)
 	}
 
 	t.Run("appended", func(t *testing.T) {
@@ -333,7 +331,9 @@ func TestSigner_SignImage_TransparencyLog(t *testing.T) {
 		assert.Equal(t, []string{f.digest}, log.digests)
 		assert.Equal(t, result.Envelope, log.entries[0].Envelope)
 		assert.NotEmpty(t, log.entries[0].Certificate)
-		assert.Len(t, attestations(t, f), 1)
+		pushed, err := attestations(t, f)
+		require.NoError(t, err)
+		assert.Len(t, pushed, 1)
 	})
 
 	t.Run("append fails", func(t *testing.T) {
@@ -344,7 +344,9 @@ func TestSigner_SignImage_TransparencyLog(t *testing.T) {
 		require.ErrorIs(t, err, errTestLog)
 		assert.Nil(t, result)
 		assert.Len(t, log.entries, 1)
-		assert.Empty(t, attestations(t, f), "an attestation the log refused is never pushed")
+		pushed, err := attestations(t, f)
+		require.ErrorIs(t, err, ErrNoAttestation, "an attestation the log refused is never pushed")
+		assert.Empty(t, pushed)
 	})
 }
 

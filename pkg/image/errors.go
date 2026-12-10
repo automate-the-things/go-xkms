@@ -74,6 +74,10 @@ var (
 	// ErrSigningFailed indicates the signer could not sign the envelope.
 	ErrSigningFailed = errors.New("image: signing failed")
 
+	// ErrTransparencyLogFailed indicates the caller's transparency log
+	// refused the signed attestation; nothing was pushed.
+	ErrTransparencyLogFailed = errors.New("image: transparency log append failed")
+
 	// ErrEncodingFailed indicates a statement, envelope or manifest could
 	// not be encoded.
 	ErrEncodingFailed = errors.New("image: encoding failed")
