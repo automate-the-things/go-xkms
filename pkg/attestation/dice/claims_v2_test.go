@@ -15,6 +15,8 @@ package dice
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/x509"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -234,4 +236,72 @@ func TestParseClaimsSetRefusesSubmodsNestedTooDeep(t *testing.T) {
 	claims, err := ParseClaimsSet(tooDeep)
 	assert.ErrorIs(t, err, ErrMalformedClaimsSet)
 	assert.Nil(t, claims)
+}
+
+// v2SignerChain is a v2 chain whose leaf the returned key signed, the shape
+// the device-attest-01 raw-key path presents: the leaf alone, anchored by
+// the key the caller holds for its issuer.
+func v2SignerChain(t *testing.T, extra ...chainOption) (*testChain, *ecdsa.PrivateKey) {
+	t.Helper()
+	signer := mustP256(t)
+	options := []chainOption{withNonce(v2Nonce()), withECAKey(signer)}
+	for key, value := range v2GoodOther(t, v2Record(t)) {
+		options = append(options, withClaim(key, value))
+	}
+	return newTestChain(t, append(options, extra...)...), signer
+}
+
+// TestVerifyLeafSignerKeyAnchorsAClaimsSetV2 covers LeafSignerKey directly:
+// with no TrustedRoots, a v2 set is accepted only from a leaf the key signed
+// with ECDSA and SHA-256.
+func TestVerifyLeafSignerKeyAnchorsAClaimsSetV2(t *testing.T) {
+	leafOnly := func(chain *testChain) []*x509.Certificate { return []*x509.Certificate{chain.leaf} }
+
+	t.Run("accepted when the signer verifies", func(t *testing.T) {
+		chain, signer := v2SignerChain(t)
+		evidence, err := Verify(leafOnly(chain), &VerifyOptions{ExpectedNonce: v2Nonce(), LeafSignerKey: &signer.PublicKey})
+		require.NoError(t, err)
+		require.NotNil(t, evidence.ClaimsV2)
+		assert.Equal(t, ProfileAliasClaimsSetV2, evidence.ClaimsV2.Profile)
+		assert.Equal(t, RootTypeUnreported, evidence.RootType, "a signer key is not a trusted root")
+	})
+
+	t.Run("refused with neither roots nor a signer", func(t *testing.T) {
+		chain, _ := v2SignerChain(t)
+		evidence, err := Verify(leafOnly(chain), &VerifyOptions{ExpectedNonce: v2Nonce()})
+		require.ErrorIs(t, err, ErrClaimsSetV2Unanchored)
+		assert.Nil(t, evidence)
+	})
+
+	t.Run("refused when another key signed the leaf", func(t *testing.T) {
+		chain, _ := v2SignerChain(t)
+		foreign := mustP256(t)
+		evidence, err := Verify(leafOnly(chain), &VerifyOptions{ExpectedNonce: v2Nonce(), LeafSignerKey: &foreign.PublicKey})
+		require.ErrorIs(t, err, ErrChainVerificationFailed)
+		assert.NotErrorIs(t, err, ErrClaimsSetV2Unanchored)
+		assert.Nil(t, evidence)
+	})
+
+	t.Run("refused when the leaf is not signed with ECDSA and SHA-256", func(t *testing.T) {
+		chain, signer := v2SignerChain(t, withLeafSignatureAlgorithm(x509.ECDSAWithSHA384))
+		require.Equal(t, x509.ECDSAWithSHA384, chain.leaf.SignatureAlgorithm)
+		evidence, err := Verify(leafOnly(chain), &VerifyOptions{ExpectedNonce: v2Nonce(), LeafSignerKey: &signer.PublicKey})
+		require.ErrorIs(t, err, ErrChainVerificationFailed)
+		assert.Nil(t, evidence)
+	})
+}
+
+// TestVerifyLeafSignatureRefuses covers the exported check on its own, the
+// one the device-attest-01 raw-key path calls before dice.Verify.
+func TestVerifyLeafSignatureRefuses(t *testing.T) {
+	chain, signer := v2SignerChain(t)
+	require.NoError(t, VerifyLeafSignature(chain.leaf, &signer.PublicKey))
+
+	foreign := mustP256(t)
+	assert.ErrorIs(t, VerifyLeafSignature(chain.leaf, &foreign.PublicKey), ErrChainVerificationFailed)
+	assert.ErrorIs(t, VerifyLeafSignature(chain.leaf, nil), ErrChainVerificationFailed)
+	assert.ErrorIs(t, VerifyLeafSignature(nil, &signer.PublicKey), ErrNilCertificate)
+
+	sha384, signer384 := v2SignerChain(t, withLeafSignatureAlgorithm(x509.ECDSAWithSHA384))
+	assert.ErrorIs(t, VerifyLeafSignature(sha384.leaf, &signer384.PublicKey), ErrChainVerificationFailed)
 }
