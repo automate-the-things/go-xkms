@@ -36,8 +36,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
-	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
 )
 
