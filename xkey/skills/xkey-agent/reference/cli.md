@@ -395,6 +395,7 @@ Inherited by subcommands:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--local` | bool | false | use the local trusted-CA store in the xkey data directory instead of an xkmsd server |
 | `--tls-ca` | string |  | TLS CA certificate file used to verify the xkmsd server |
 
 ## xkey ca bundle
