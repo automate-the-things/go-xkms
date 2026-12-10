@@ -265,7 +265,7 @@
       onChange={(v) => (searchQuery = v)}
     />
     <span class="text-body-small device-count">{tableRows.length} paired</span>
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button variant="primary" size="sm" icon={mdiPlus} on:click={openChooser}>
       Pair
     </Button>
