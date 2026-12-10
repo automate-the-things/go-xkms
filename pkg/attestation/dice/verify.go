@@ -35,6 +35,17 @@ type VerifyOptions struct {
 	// chain is self-consistent whoever generated it.
 	TrustedRoots *x509.CertPool
 
+	// LeafSignerKey, when set, is the key the caller holds for the leaf's
+	// issuer: the provisioned DeviceID key of device-attest-01's raw-key
+	// path, which anchors that path in place of TrustedRoots. Verify checks
+	// that the leaf is signed by it with ECDSA and SHA-256 and refuses the
+	// chain with ErrChainVerificationFailed otherwise. A leaf so verified
+	// anchors a version-2 claims set; the root type still reads unreported,
+	// because no root vouched for the chain's DiceTcbInfo. Nil checks
+	// nothing, and an unanchored version-2 set stays
+	// ErrClaimsSetV2Unanchored.
+	LeafSignerKey *ecdsa.PublicKey
+
 	// ExpectedNonce is the challenge this verifier issued. It is required:
 	// a DICE device has no clock, so a nonce is the only thing that can
 	// distinguish a live answer from a replayed recording.
@@ -177,8 +188,9 @@ type Evidence struct {
 //  4. The device echoed the verifier's nonce in the eat_nonce claim of its
 //     tcg-dice-UCCS-evidence extension.
 //     4a. A claims set that carries eat_profile (265) or submods (266) is a
-//     version-2 set. It is read only from a chain anchored to TrustedRoots
-//     (ErrClaimsSetV2Unanchored otherwise), and its profile and submodules
+//     version-2 set. It is read only from a chain anchored to TrustedRoots,
+//     or from a leaf signed by LeafSignerKey (ErrClaimsSetV2Unanchored
+//     otherwise), and its profile and submodules
 //     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
@@ -234,6 +246,14 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 			return nil, err
 		}
 	}
+	// The caller's own anchor, a key it holds for the leaf's issuer.
+	signerVerified := false
+	if opts.LeafSignerKey != nil {
+		if err := verifyLeafSigner(leaf, opts.LeafSignerKey); err != nil {
+			return nil, err
+		}
+		signerVerified = true
+	}
 
 	// TcbInfo is OPTIONAL, per section 6.1.4. A certificate carrying only a
 	// UCCS evidence extension is conforming, and this used to refuse it -- so
@@ -267,8 +287,9 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	var claimsV2 *ClaimsSetV2
 	if IsClaimsSetV2(claims) {
 		// The profile and submodules mean something only once the leaf
-		// that carries them descends from a root the operator configured.
-		if paths == nil {
+		// that carries them descends from a root the operator configured,
+		// or is signed by the key the caller holds for its issuer.
+		if paths == nil && !signerVerified {
 			return nil, ErrClaimsSetV2Unanchored
 		}
 		claimsV2, err = VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
@@ -401,6 +422,25 @@ func verifyDeviceSignature(cert *x509.Certificate) error {
 		return &errs.Detail{
 			Err:    ErrUnsupportedSignatureAlgorithm,
 			Detail: "certificate " + describeSubject(cert) + " is signed with " + cert.SignatureAlgorithm.String(),
+		}
+	}
+	return nil
+}
+
+// verifyLeafSigner checks that leaf is signed by key with ECDSA and SHA-256,
+// the one algorithm a device-resident issuer performs.
+func verifyLeafSigner(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
+	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+		return &errs.Detail{
+			Err:    ErrChainVerificationFailed,
+			Detail: "certificate " + describeSubject(leaf) + " is signed with " + leaf.SignatureAlgorithm.String() + ", not ECDSA with SHA-256",
+		}
+	}
+	digest := sha256.Sum256(leaf.RawTBSCertificate)
+	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
+		return &errs.Detail{
+			Err:    ErrChainVerificationFailed,
+			Detail: "certificate " + describeSubject(leaf) + " is not signed by LeafSignerKey",
 		}
 	}
 	return nil
