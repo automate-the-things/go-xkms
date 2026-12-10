@@ -51,8 +51,8 @@ behavior today.
 
 ## Repository signing keys
 
-The repository signing-key verbs (#1697) are the one appraisal capability
-served on every transport. Each acts on the caller's tenant. Without an
+The repository signing-key verbs (#1697) are served on every transport.
+Each acts on the caller's tenant. Without an
 Appraiser wired, each returns `ErrNotConfigured`.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
