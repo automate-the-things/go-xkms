@@ -5,9 +5,8 @@
 /* Premium security-focused palette: Deep Navy + Warm Gold + Rich Teal     */
 /* ====================================================================== */
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
 
 /* ====================================================================== */
 /* Light Theme (Default)                                                   */
