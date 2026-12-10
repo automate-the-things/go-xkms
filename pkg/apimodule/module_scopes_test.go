@@ -379,3 +379,60 @@ func TestCertsIssueServiceIsSelfScopedAndAdminOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedPasswordOverrideIsSelfScopedAdminAndSO proves the shared-password
+// override is a registered permission confined to the caller's tenant, of
+// governance duty, held by Admin and SO (and Owner through go-qrdb's
+// registration) and by no other role.
+func TestSharedPasswordOverrideIsSelfScopedAdminAndSO(t *testing.T) {
+	RegisterRoleGrants()
+	perm := qrdbsdk.Permission("passwords:administer_shared")
+
+	found := false
+	for _, p := range modulePermissions() {
+		found = found || p == perm
+	}
+	if !found {
+		t.Fatalf("modulePermissions() omits %s", perm)
+	}
+
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	scope, err := resolver.Scope(context.Background(), perm)
+	if err != nil {
+		t.Fatalf("Scope(%s): %v", perm, err)
+	}
+	if scope != qrdbsdk.PermissionScopeSelf {
+		t.Fatalf("%s scope = %v, want self", perm, scope)
+	}
+	if duty := qrdbsdk.LookupPermissionDuty(perm); duty != qrdbsdk.PermissionDutyGovernance {
+		t.Fatalf("%s duty = %v, want governance", perm, duty)
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleSO} {
+		if !qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s does not hold %s", role, perm)
+		}
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor} {
+		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s must not hold %s", role, perm)
+		}
+	}
+
+	// Owner holds it through go-qrdb's registration, not a role grant. The
+	// service refuses the override to Owner all the same (it stays with Admin
+	// and SO): TestCheckSharedPasswordOwnership_OwnerRefused in
+	// pkg/xkms/servicer_password_owner_test.go.
+	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm) {
+		t.Fatalf("Owner must hold %s through registration, not a role grant", perm)
+	}
+	inAll := false
+	for _, p := range qrdbsdk.AllPermissions() {
+		inAll = inAll || p == perm
+	}
+	if !inAll {
+		t.Fatalf("AllPermissions() omits %s", perm)
+	}
+}

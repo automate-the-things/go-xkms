@@ -1,0 +1,1 @@
+- **`make build-hsm-device`.** Builds the headless xkmsd (`noui`, the server tags, cgo) for linux/arm64 HSM device nodes such as the NXP FRDM-IMX95-PRO, as `xkmsd-noui-linux-arm64`. Unlike the arm64 leg of `release-server-noui` it has no fallback: a missing cross compiler (`HSM_DEVICE_CC`, default `aarch64-linux-gnu-gcc`) or a failed compile fails the target (#1573).

@@ -155,7 +155,7 @@
             <td class="text-right">
               <button class="btn btn-ghost btn-xs" onclick={() => copy(k.group_public_key)}>Copy key</button>
               {#if can("keys", "delete")}
-                <button class="btn btn-ghost btn-xs text-error" onclick={() => del(k.key_id)}>Delete</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(k.key_id)}>Delete</button>
               {/if}
             </td>
           </tr>

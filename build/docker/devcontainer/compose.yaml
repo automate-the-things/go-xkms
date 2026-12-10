@@ -107,6 +107,10 @@ services:
       - /dev/kvm:/dev/kvm
     # Shared memory for QEMU
     shm_size: '2gb'
+    # The PKCS#11 suites' token store (Makefile PKCS11_STORAGE_PATH): in
+    # memory, so the suites do not wait on the CI host's disk.
+    tmpfs:
+      - /var/lib/xkms-pkcs11:rw,nosuid,nodev,size=512m,mode=1777
     # Memory limits for TPM operations
     ulimits:
       memlock:
@@ -199,7 +203,7 @@ services:
       - XKMS_PKCS11_USER_PIN=87654321
       - XKMS_PKCS11_TOKEN_LABEL=test-token
       - XKMS_PKCS11_STORAGE_TYPE=file
-      - XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage
+      - XKMS_PKCS11_STORAGE_PATH=/var/lib/xkms-pkcs11/store
       # FIDO2 configuration (auto-detect device or use FIDO2_DEVICE_PATH).
       # FIDO2_USE_VIRTUAL only has any effect on an xkmsctl built with the
       # "integration,fido2" tags (see Makefile integration-test-fido2* targets
