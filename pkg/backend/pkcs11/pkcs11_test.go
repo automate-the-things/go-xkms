@@ -33,7 +33,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 
-	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -248,20 +247,18 @@ func TestBackend_FixedKeySlot(t *testing.T) {
 	}
 }
 
-// An application key an earlier release created under the login CA prefix
-// keeps the token ID its object carries while no tenant login CA key factory
-// runs in this process: the prefix alone does not re-address it.
-func TestCreateKeyID_LoginCAPrefixUnscopedWithoutFactory(t *testing.T) {
+// The login CA key name and its prefix are tenant-scoped in every process:
+// no tenant login CA key factory has to run for createKeyID to scope them.
+func TestCreateKeyID_LoginCAPrefixScopedUnconditionally(t *testing.T) {
 	for _, cn := range []string{"qrdb-login-ca", "qrdb-login-ca-app"} {
 		attrs := &types.KeyAttributes{CN: cn, KeyAlgorithm: x509.ECDSA, TenantID: "tenant-a"}
-		if got, want := createKeyID(attrs), cn+".ecdsa"; got != want {
-			t.Errorf("createKeyID(tenant-a, %q) = %q, want the existing unscoped ID %q", cn, got, want)
+		if got, want := createKeyID(attrs), "tenant=tenant-a/"+cn+".ecdsa"; got != want {
+			t.Errorf("createKeyID(tenant-a, %q) = %q, want the tenant-scoped ID %q", cn, got, want)
 		}
 	}
 }
 
 func TestCreateKeyID_TenantScoped(t *testing.T) {
-	t.Cleanup(loginca.Own())
 	attrs := func(tenant string) *types.KeyAttributes {
 		return &types.KeyAttributes{CN: "qrdb-login-ca", KeyAlgorithm: x509.ECDSA, TenantID: tenant}
 	}

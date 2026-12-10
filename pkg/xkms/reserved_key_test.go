@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -28,7 +27,6 @@ import (
 func TestLoginCAKey_RefusedToUserAddressableOperations(t *testing.T) {
 	const tenant = "acme"
 	const loginCA = "qrdb-login-ca"
-	t.Cleanup(loginca.Own())
 	svc := setupDeriveService(t)
 
 	b, err := svc.resolveTenantBackend("software", tenant)
