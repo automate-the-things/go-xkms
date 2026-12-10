@@ -3344,6 +3344,8 @@ jobs:
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
+      # CUSTOMIZE (go-xkms): #2690, the runs that hand the images to the shards.
+      IT_HANDOFF: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '1' || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
@@ -3392,16 +3394,16 @@ jobs:
       # integration-images builds (Makefile IT_CACHE_*, test/integration/
       # cache/). A job-scoped Docker config holds the login, so no runner-wide
       # config keeps the run's token; it is set before the builder step, which
-      # records the builder there. Every run reads the cache; pull requests
-      # from forks and Dependabot (read-only token) write none. A failed login
-      # builds without the cache.
+      # records the builder there. Every run reads the cache; only a push to
+      # main writes it (Tenant 02:32Z 12-10): merge_group, pull_request and
+      # fork runs write nothing. A failed login builds without the cache.
       - name: Log in to the image layer cache
         if: ${{ github.server_url == 'https://github.com' }}
         timeout-minutes: 5
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CACHE_WRITE: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '1' || '' }}
+          CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -3446,7 +3448,15 @@ jobs:
           cleanup: false
       # <<< CUSTOMIZE
 
+      # >>> CUSTOMIZE (go-xkms): #2690, Tenant 02:32Z 12-10. A run that hands
+      # the images over on the job's builder builds them in the handoff step
+      # below, which pushes them from the builder straight to the run's
+      # handoff repository (no image export into the daemon); the step after
+      # it pulls exactly those digests, as a shard does, and runs the Ruling
+      # 888 check on them. Any other run (a hosted runner, a fork's pull
+      # request, off github.com) builds and checks here, as before.
       - name: make integration-images
+        if: ${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
         env:
@@ -3456,19 +3466,34 @@ jobs:
       # Ruling 888: no image leaves this host carrying a private address.
       - name: Check the images carry no private address
         timeout-minutes: 20
-        if: ${{ runner.environment != 'github-hosted' }}
+        if: ${{ (steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1') && runner.environment != 'github-hosted' }}
         run: make check-run-images IT_IMAGE="$IT_IMAGE"
+      # <<< CUSTOMIZE
 
       - name: Hand the images to the shards
         id: handoff
-        timeout-minutes: 30
+        timeout-minutes: 90
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # CUSTOMIZE (go-xkms): #2690, the job's builder, which builds and
+          # pushes the images here (Makefile integration-images-push, which
+          # runs scripts/ci-registry.sh handoff bake).
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -n "$IT_BUILDER" ]; then
+            # A failed or partial build or push fails the step: the shards
+            # never get empty or partial refs.
+            published=$(make -s integration-images-push IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS")
+            refs=$(printf '%s\n' "$published" | tr '\n' ' ')
+            [ -n "${refs// /}" ] || { echo "::error::integration-images-push handed over no image"; exit 1; }
+            echo "pushed=1" >> "$GITHUB_OUTPUT"
+            echo "refs=$refs" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           images=$(make -s integration-images-list IT_PROJECT="$IT_PROJECT")
           [ -n "$images" ] || { echo "::error::integration-images built no image of this run's tag"; exit 1; }
           # A failed or partial publish fails the step: the shards never get
@@ -3486,6 +3511,22 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # >>> CUSTOMIZE (go-xkms): #2690, Ruling 888 on the pushed images: the
+      # digests the shards pull, pulled and tagged here as a shard does
+      # (integration-images-pull), then the same check-run-images. A finding
+      # fails the job, so no shard (needs: integration-images) starts.
+      - name: Check the handed-over images carry no private address
+        if: ${{ steps.handoff.outputs.pushed == '1' }}
+        timeout-minutes: 30
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INTEGRATION_IMAGE_REFS: ${{ steps.handoff.outputs.refs }}
+        run: |
+          make integration-images-pull IT_PROJECT="$IT_PROJECT" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make check-run-images IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
+      # <<< CUSTOMIZE
 
       - name: Tear down
         timeout-minutes: 15

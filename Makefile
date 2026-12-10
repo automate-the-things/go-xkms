@@ -3093,7 +3093,7 @@ endif
 # docker-container builder (IMAGES_BUILDER; the docker driver exports no
 # registry cache), each compose project also loads
 # test/integration/cache/<project>.cache-from.yml, which reads one cache tag
-# per Dockerfile, and with IT_CACHE_WRITE set <project>.cache-to.yml, which
+# per Dockerfile, and with IT_CACHE_WRITE set (CI: a push to main alone) <project>.cache-to.yml, which
 # writes every stage (mode=max), so the softhsm, libtpms and swtpm source
 # builds are cached. IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime
 # stages' apk upgrade. Either one empty (a local run, a hosted runner, a
@@ -3123,6 +3123,29 @@ integration-images:
 	cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator
 	$(API_COMPOSE) build xkms-server integration-tests
+
+# #2690: CI's integration-images job on its docker-container builder builds the
+# same services as integration-images, from the same compose files and cache
+# files, and pushes each straight to the run's handoff repository instead of
+# loading it into the daemon and pushing it from there (no image export). It
+# prints the <image>=<digest ref> lines handoff publish prints; the job then
+# pulls them as a shard does and runs check-run-images on them.
+# $(call it-bake,<project>,<compose file>,<services>)
+it-cache-files = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER)),$(comma)$(IT_CACHE_DIR)/$(1).cache-from.yml$(if $(and $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml)),$(comma)$(IT_CACHE_DIR)/$(1).cache-to.yml))
+it-bake = scripts/ci-registry.sh handoff bake $(1) $(CURDIR)/$(2)$(call it-cache-files,$(1)) $(3)
+integration-images-push: export BUILDX_BUILDER := $(IMAGES_BUILDER)
+integration-images-push: export IT_CACHE_REPO := $(IT_CACHE_REPO)
+integration-images-push: export IT_CACHE_EPOCH := $(IT_CACHE_EPOCH)
+.PHONY: integration-images-push
+## integration-images-push: CI only: build the integration-images set on IMAGES_BUILDER and push it to the run's handoff repository
+integration-images-push:
+	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@$(call it-bake,devcontainer,build/docker/devcontainer/compose.yaml,softhsm swtpm xkms-server)
+	@$(call it-bake,suite,test/integration/compose.suite.yml,suite suite-softhsm)
+	@$(call it-bake,challenges,test/integration/challenges/docker-compose.yml,acme-server test)
+	@$(call it-bake,bootstrap,test/integration/bootstrap/docker-compose.yml,xkms-server zone-generator)
+	@$(call it-bake,api,test/integration/api/docker-compose.yml,xkms-server integration-tests)
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).

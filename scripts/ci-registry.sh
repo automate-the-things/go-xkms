@@ -931,11 +931,12 @@ release() {
 # ref>, one per line (the image without its tag). use pulls each ref by digest
 # and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>..."
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff bake <project> <compose file>[,...] <service>... | handoff use <image=ref>..."
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
   case $cmd in
+    bake) handoff_bake "$@" ;;
     publish)
       run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
       [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
@@ -988,7 +989,7 @@ handoff() {
         echo "==> $image:$tag is $ref" >&2
       done
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>..." ;;
+    *) die "usage: handoff publish <image:tag>... | handoff bake <project> <compose file>[,...] <service>... | handoff use <image=ref>..." ;;
   esac
 }
 
@@ -1056,12 +1057,68 @@ retain() {
 # Dockerfile; test/integration/cache/*.yml name them). The login lands in the
 # caller's DOCKER_CONFIG, which must be a job-scoped directory: never the
 # runner user's own config, which other jobs share.
+# The job-scoped Docker config (DOCKER_CONFIG) a login may write to: never the
+# runner user's own, which every later job on the runner reads.
+job_config() {
+  local cfg=${DOCKER_CONFIG:-}
+  [ -n "$cfg" ] && [ -d "$cfg" ] || die "$1 needs DOCKER_CONFIG, a job-scoped Docker config directory"
+  [ "$(cd "$cfg" && pwd -P)" != "$(cd "${HOME:-/nonexistent}/.docker" 2>/dev/null && pwd -P)" ] ||
+    die "$1: DOCKER_CONFIG is the runner user's own config"
+}
+
+# handoff bake <project> <compose file>[,<compose file>...] <service>...
+# #2690: builds the services of one compose project on the job's
+# docker-container builder (BUILDX_BUILDER) and pushes each straight to the
+# run's handoff repository: no image is exported to the daemon. It runs in the
+# directory of the first compose file, where compose resolves the build
+# contexts. Prints one <image>=<repo>@<digest> per service, as handoff
+# publish does for a loaded image. The login goes to the job-scoped Docker
+# config, which also records the builder.
+handoff_bake() {
+  local run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-} project files host repo meta names svc digest f
+  local -a fargs=() sets=() list
+  local -A image=()
+  [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff bake needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
+  [ $# -ge 3 ] || die "usage: handoff bake <project> <compose file>[,<compose file>...] <service>..."
+  project=$1 files=$2
+  shift 2
+  [[ $project =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "handoff bake: '$project' is not a project name"
+  [ -n "${BUILDX_BUILDER:-}" ] || die "handoff bake needs BUILDX_BUILDER, a docker-container builder that can push"
+  command -v jq >/dev/null || die "handoff bake needs jq to read the build's image names and digests"
+  job_config "handoff bake"
+  IFS=, read -ra list <<<"$files"
+  for f in "${list[@]}"; do
+    [ -f "$f" ] || die "handoff bake: no compose file $f"
+    fargs+=(-f "$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")")
+  done
+  cd "$(dirname "${list[0]}")" || die "cannot enter the directory of ${list[0]}"
+  host=$(push_host) || exit 1
+  repo=$(main_repo handoff "$host") || exit 1
+  push_login "$host"
+  names=$(docker buildx bake "${fargs[@]}" --print "$@") || die "handoff bake: cannot read the $project build"
+  for svc in "$@"; do
+    [[ $svc =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "handoff bake: '$svc' is not a service name"
+    image[$svc]=$(jq -r --arg t "$svc" '.target[$t].tags[0] // empty' <<<"$names")
+    [[ ${image[$svc]} == *:* ]] || die "handoff bake: service $svc of $project names no tagged image"
+    sets+=(--set "$svc.tags=$repo:run-$run-$attempt-$project-$svc" --set "$svc.output=type=registry")
+  done
+  meta=$(mktemp) || die "cannot create the build's metadata file"
+  cleanup+=("$meta")
+  BUILDX_NO_DEFAULT_LOAD=1 BUILDX_BAKE_ENTITLEMENTS_FS=0 \
+    docker buildx bake "${fargs[@]}" "${sets[@]}" --metadata-file "$meta" "$@" >&2 ||
+    die "the build and push of the $project images failed"
+  for svc in "$@"; do
+    digest=$(jq -r --arg t "$svc" '.[$t]["containerimage.digest"] // empty' "$meta")
+    check_ref "$repo@$digest"
+    echo "==> handed over ${image[$svc]} as $repo@$digest" >&2
+    printf '%s=%s@%s\n' "${image[$svc]%:*}" "$repo" "$digest"
+  done
+}
+
 cache_login() {
   [ $# -eq 0 ] || die "usage: cache-login"
-  local host cfg=${DOCKER_CONFIG:-}
-  [ -n "$cfg" ] && [ -d "$cfg" ] || die "cache-login needs DOCKER_CONFIG, a job-scoped Docker config directory"
-  [ "$(cd "$cfg" && pwd -P)" != "$(cd "${HOME:-/nonexistent}/.docker" 2>/dev/null && pwd -P)" ] ||
-    die "cache-login: DOCKER_CONFIG is the runner user's own config"
+  local host
+  job_config cache-login
   host=$(push_host) || exit 1
   push_login "$host"
   main_repo buildcache "$host"
