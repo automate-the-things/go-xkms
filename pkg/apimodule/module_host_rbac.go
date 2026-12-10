@@ -34,3 +34,12 @@ func (r hostRBAC) ListPermissions(ctx context.Context, identity *qrdbtransport.I
 	}
 	return r.RBACClient.ListPermissions(ctx, identity)
 }
+
+// ListOwnPermissions lists the permissions of the caller ctx carries through
+// the host's SDK RBAC client, and fails closed when the host handed over none.
+func (r hostRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	if r.RBACClient == nil {
+		return nil, errNoHostRBACClient
+	}
+	return r.RBACClient.ListOwnPermissions(ctx)
+}
