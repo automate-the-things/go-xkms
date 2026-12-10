@@ -1,3 +1,9 @@
+//go:build qrdb_vlog
+
+// The node log tests need go-qrdb's verifiable-log service, compiled in only
+// with the qrdb_vlog tag (part of the repository's default tag set), so the
+// whole file builds with it and a node without the service is a failure.
+
 package server
 
 import (
@@ -135,12 +141,7 @@ func TestEmbeddedNode_LogCheckpointSignedWithCAKey(t *testing.T) {
 	// owner of the system tenant.
 	svcs := s.qrdbNode.Services()
 	require.NotNil(t, svcs)
-	if svcs.Log == nil {
-		if vlogBuiltIn {
-			t.Fatalf("built with qrdb_vlog, but the embedded node exposes no verifiable-log service (Services().Log is nil)")
-		}
-		t.Skip("the node's verifiable-log service is compiled in only with the qrdb_vlog build tag")
-	}
+	require.NotNil(t, svcs.Log, "built with qrdb_vlog, but the embedded node exposes no verifiable-log service (Services().Log is nil)")
 	owner, err := svcs.Role.GetRoleByName(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID),
 		qrdbsdk.SystemTenantID, "owner")
 	require.NoError(t, err)
@@ -184,13 +185,7 @@ func TestEmbeddedNode_TransparencyLogAppendsToNodeLog(t *testing.T) {
 	defer func() { _ = s.Shutdown() }()
 
 	appender := s.transparencyLog()
-	if s.qrdbNode.Services().Log == nil {
-		if vlogBuiltIn {
-			t.Fatalf("built with qrdb_vlog, but the embedded node exposes no verifiable-log service")
-		}
-		require.Nil(t, appender, "without a log service the CA gets no appender")
-		t.Skip("the node's verifiable-log service is compiled in only with the qrdb_vlog build tag")
-	}
+	require.NotNil(t, s.qrdbNode.Services().Log, "built with qrdb_vlog, but the embedded node exposes no verifiable-log service")
 	require.NotNil(t, appender, "a server with a qrdb client hands the CA an appender")
 
 	owner := &qrdbsdk.Identity{Subject: "owner", TenantID: qrdbsdk.SystemTenantID,

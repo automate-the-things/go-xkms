@@ -42,7 +42,6 @@ type NodeAppender struct {
 	mu     sync.Mutex
 }
 
-// NewNodeAppender returns an Appender over client.
 // LogExistsError is returned when a create names a log that already exists.
 type LogExistsError = vlog.LogExistsError
 
@@ -52,6 +51,7 @@ type LogNotFoundError = vlog.LogNotFoundError
 // VerifyHead checks a signed log head's signature over origin's checkpoint with a public key.
 var VerifyHead = vlog.VerifyHead
 
+// NewNodeAppender returns an Appender over client.
 func NewNodeAppender(client VlogSource, cfg NodeAppenderConfig) *NodeAppender {
 	return &NodeAppender{client: client, cfg: cfg}
 }
