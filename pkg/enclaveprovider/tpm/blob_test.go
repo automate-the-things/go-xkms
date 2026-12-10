@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -66,6 +67,29 @@ func TestBlob_RoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(gotPub, public) || !bytes.Equal(gotPriv, private) {
 		t.Fatal("parseBlob did not return the areas encodeBlob framed")
+	}
+}
+
+// TestBlob_EncodeRefusesOverLongField checks that encodeBlob refuses an
+// area whose length does not fit the 16-bit size field instead of writing a
+// truncated size.
+func TestBlob_EncodeRefusesOverLongField(t *testing.T) {
+	public := testPublic(t, nil)
+	overLong := make([]byte, math.MaxUint16+1)
+	cases := map[string][2][]byte{
+		"public":  {overLong, []byte{1}},
+		"private": {public, overLong},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			blob, err := encodeBlob(c[0], c[1])
+			if err == nil {
+				t.Fatalf("encodeBlob accepted a %d-byte %s area", len(overLong), name)
+			}
+			if blob != nil {
+				t.Fatal("encodeBlob returned a blob with its error")
+			}
+		})
 	}
 }
 
