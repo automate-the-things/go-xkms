@@ -13,10 +13,11 @@
 
 package logins
 
-import (
-	"github.com/jeremyhahn/go-xkms/test/integration/logins"
-)
-
-var (
-	VirtualAuthenticatorArgv = logins.VirtualAuthenticatorArgv
-)
+// VirtualAuthenticatorArgv is the argument vector the fido2 login leg passes
+// to the xkey binary to start the headless CTAP2 virtual authenticator that
+// stands in for an attached security key. The binary path is not part of it.
+//
+// It is defined here, not aliased from test/integration/logins, because a
+// production package must import no test-only helper (check-test-helpers);
+// logins_test.go keeps the two vectors equal.
+var VirtualAuthenticatorArgv = []string{"fido2", "--require-touch=false", "--pin=false"}
