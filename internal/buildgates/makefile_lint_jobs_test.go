@@ -117,8 +117,8 @@ func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 }
 
 // runLint runs `make lint` (actionlint taken as done) with the fake
-// golangci-lint and returns make's error, its output and the passes it ran.
-func runLint(t *testing.T, jobs, failOn string) (error, string, []lintJobsPass, []string) {
+// golangci-lint and returns its output, the passes it ran, their arguments and make's error.
+func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []string, error) {
 	t.Helper()
 	pathEnv, logPath := fakeGolangciLint(t, failOn)
 	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=")
@@ -149,7 +149,7 @@ func runLint(t *testing.T, jobs, failOn string) (error, string, []lintJobsPass, 
 		passes = append(passes, lintJobsPass{filepath.ToSlash(rel), tags})
 		args = append(args, a)
 	}
-	return runErr, string(out), passes, args
+	return string(out), passes, args, runErr
 }
 
 func lintJobsPassKey(p lintJobsPass) string { return p.dir + "|" + p.tags }
@@ -160,7 +160,7 @@ func lintJobsPassKey(p lintJobsPass) string { return p.dir + "|" + p.tags }
 func TestLintJobsRunsEveryPass(t *testing.T) {
 	want := expectedLintPasses(t)
 	for _, jobs := range []string{"1", "3"} {
-		runErr, out, got, args := runLint(t, jobs, "")
+		out, got, args, runErr := runLint(t, jobs, "")
 		if runErr != nil {
 			t.Fatalf("make lint LINT_JOBS=%s with every pass passing: %v\n%s", jobs, runErr, out)
 		}
@@ -199,7 +199,7 @@ func TestLintJobsFailingPassFailsTarget(t *testing.T) {
 	want := expectedLintPasses(t)
 	raft := want[len(want)-1].tags
 	for _, jobs := range []string{"1", "3"} {
-		runErr, out, got, _ := runLint(t, jobs, raft)
+		out, got, _, runErr := runLint(t, jobs, raft)
 		if runErr == nil {
 			t.Fatalf("make lint LINT_JOBS=%s passed with the raft pass failing:\n%s", jobs, out)
 		}
