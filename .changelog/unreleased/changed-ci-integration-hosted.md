@@ -1,1 +1,1 @@
-CI: Integration jobs follow the runner balance and may run on GitHub-hosted runners; each shard prints its disk use (Refs #2690)
+CI: Integration jobs follow the runner balance and may run on GitHub-hosted runners; each shard prints its disk use (Refs #2690). The private-address image check runs on the pulled image digests before the shards, on every runner kind.
