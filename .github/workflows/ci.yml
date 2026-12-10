@@ -2017,14 +2017,14 @@ jobs:
           # PR with no code change, or a docs-only one, runs no Integration.
           docs_only=false lint_gates=true integration_paths=true
           code_paths=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
+            full_paths=true
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
               printf '%s\n' "$files"
             fi
-          fi
-          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
-            full_paths=true
           fi
           if [ "$EVENT" = pull_request ] && { [ "$CI_FULL_TIER" != true ] || [ "$MERGE_QUEUE" = true ]; }; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -2032,8 +2032,10 @@ jobs:
                 docs_only=true
               fi
               printf '%s\n' "$files" | grep -qE "$LINT_GATES_PATTERN" || lint_gates=false
-              if [ "$CI_FULL_TIER" != true ] && ! printf '%s\n' "$files" | grep -qE "$FULL_TIER_PATTERN"; then
-                full_paths=false
+              if [ "$CI_FULL_TIER" != true ]; then
+                if ! printf '%s\n' "$files" | grep -qE "$FULL_TIER_PATTERN"; then
+                  full_paths=false
+                fi
               fi
               if [ "$MERGE_QUEUE" = true ]; then
                 rc=0
