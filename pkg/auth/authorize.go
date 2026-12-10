@@ -75,12 +75,11 @@ func (a *Authorizer) Authorize(ctx context.Context, identity *Identity, resource
 }
 
 // ListPermissions returns the "resource:action" name of every permission
-// the caller identity holds. The identity is bound to its tenant (an empty
-// tenant is the system tenant) and named explicitly in go-qrdb's
-// RBACClient.ListPermissions, so a remote datastore answers for the caller,
-// never for the daemon's own connection principal. Cross-scope permissions
-// are shown only to a system-tenant caller, the one tenant that holds them.
-// An identity without a subject is refused with ErrUnauthenticated.
+// identity can exercise in its own tenant, as qrdb resolves them from its
+// roles. qrdb surfaces every granted permission whatever its scope, so the
+// ones the identity's tenant cannot exercise are dropped: cross-tenant
+// permissions outside the system tenant, and tenant-only permissions inside
+// it.
 //
 // When authorization is not enforced every registered permission is
 // returned, because Authorize then admits every request.
@@ -93,26 +92,23 @@ func (a *Authorizer) ListPermissions(ctx context.Context, identity *Identity) ([
 		}
 		return names, nil
 	}
-	if identity == nil || identity.Subject == "" {
+	if identity == nil {
 		return nil, ErrUnauthenticated
 	}
 
-	// The listing names the caller explicitly: a remote datastore answers an
-	// "own permissions" call for its connection principal (the service
-	// account), never for the caller on ctx. bindIdentity puts a tenant-bound
-	// copy of identity on ctx; the caller's identity is never mutated.
-	listCtx, qid := bindIdentity(ctx, identity)
-	perms, err := a.rbac.ListPermissions(listCtx, qid)
+	authzCtx, qid := bindIdentity(ctx, identity)
+	perms, err := a.rbac.ListPermissions(authzCtx, qid)
 	if err != nil {
 		return nil, &PermissionListError{Err: err}
 	}
 
-	// Cross-scope permissions are held only in the system tenant; a tenant
-	// caller is never shown them, as go-qrdb's own-permissions listing does.
 	system := qid.TenantID == qrdbsdk.SystemTenantID
 	names := make([]string, 0, len(perms))
 	for _, p := range perms {
 		if p.Scope == qrdbtransport.PermissionScopeCross && !system {
+			continue
+		}
+		if p.Scope == qrdbtransport.PermissionScopeTenantOnly && system {
 			continue
 		}
 		names = append(names, p.Name)
