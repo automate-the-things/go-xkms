@@ -5,9 +5,141 @@
 /* Premium security-focused palette: Deep Navy + Warm Gold + Rich Teal     */
 /* ====================================================================== */
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Tailwind v4. Theme values are inlined into the utilities: this file's
+   :root and dark-theme custom properties reuse Tailwind's variable names
+   (--color-primary, --radius-md, --font-sans, ...), and the utilities keep
+   the fixed values they had under Tailwind 3. Classes are read from src only,
+   as Tailwind 3's content setting did. */
+@import "tailwindcss" source(none) theme(inline);
+@source "./**/*.{html,js,svelte,ts}";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  /* Primary: Deep Navy */
+  --color-primary: #1A237E;
+  --color-primary-variant: #0D1442;
+  --color-primary-container: #DEE0FF;
+  --color-primary-10: #00006E;
+  --color-primary-20: #0D1442;
+  --color-primary-30: #1A237E;
+  --color-primary-40: #303F9F;
+  --color-primary-50: #3949AB;
+  --color-primary-60: #5C6BC0;
+  --color-primary-70: #7986CB;
+  --color-primary-80: #9FA8DA;
+  --color-primary-90: #C5CAE9;
+  --color-primary-95: #DEE0FF;
+  --color-primary-99: #FEFBFF;
+
+  /* Secondary: Warm Gold */
+  --color-secondary: #FFB300;
+  --color-secondary-variant: #C68400;
+  --color-secondary-container: #FFDEA6;
+  --color-secondary-10: #271900;
+  --color-secondary-20: #3E2800;
+  --color-secondary-30: #5C3D00;
+  --color-secondary-40: #7C5500;
+  --color-secondary-50: #9E6D00;
+  --color-secondary-60: #C68400;
+  --color-secondary-70: #FFB300;
+  --color-secondary-80: #FFCA47;
+  --color-secondary-90: #FFDEA6;
+  --color-secondary-95: #FFEFD4;
+  --color-secondary-99: #FFFBFF;
+
+  /* Tertiary: Rich Teal */
+  --color-tertiary: #00897B;
+  --color-tertiary-variant: #00695C;
+  --color-tertiary-container: #A7F3EC;
+  --color-tertiary-10: #002020;
+  --color-tertiary-20: #003D3A;
+  --color-tertiary-30: #00695C;
+  --color-tertiary-40: #00897B;
+  --color-tertiary-50: #00A99B;
+  --color-tertiary-60: #26BFAC;
+  --color-tertiary-70: #4DD0C5;
+  --color-tertiary-80: #7DE0D8;
+  --color-tertiary-90: #A7F3EC;
+  --color-tertiary-95: #C8FFF8;
+  --color-tertiary-99: #F2FFFC;
+
+  /* Surface */
+  --color-surface: #FFFBFE;
+  --color-surface-dim: #DED8E1;
+  --color-surface-bright: #FFFBFE;
+  --color-surface-container-lowest: #FFFFFF;
+  --color-surface-container-low: #F7F2FA;
+  --color-surface-container: #F3EDF7;
+  --color-surface-container-high: #ECE6F0;
+  --color-surface-container-highest: #E6E0E9;
+  --color-surface-variant: #E7E0EC;
+
+  /* Background */
+  --color-background: #FFFBFE;
+  --color-on-background: #1C1B1F;
+  --color-on-surface: #1C1B1F;
+  --color-on-surface-variant: #49454F;
+
+  /* Error */
+  --color-error: #BA1A1A;
+  --color-error-container: #FFDAD6;
+
+  /* Security Status */
+  --color-security-verified: #1B8A50;
+  --color-security-verified-container: #C8F5D0;
+  --color-security-warning: #E6A700;
+  --color-security-warning-container: #FFEFD4;
+  --color-security-danger: #C62828;
+  --color-security-danger-container: #FFDAD6;
+  --color-security-neutral: #6B7280;
+  --color-security-neutral-container: #E5E7EB;
+
+  /* Connection Status */
+  --color-status-connected: #1B8A50;
+  --color-status-disconnected: #6B7280;
+  --color-status-advertising: #E6A700;
+  --color-status-error: #C62828;
+  --color-status-pairing: #5C6BC0;
+
+  /* Outline */
+  --color-outline: #79747E;
+  --color-outline-variant: #CAC4D0;
+
+  --radius-xkey-sm: 8px;
+  --radius-xkey-md: 12px;
+  --radius-xkey-lg: 16px;
+  --radius-xkey-xl: 24px;
+
+  --shadow-xkey-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --shadow-xkey-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+  --shadow-xkey-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+  --shadow-xkey-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
+
+  --font-sans: Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+/* Tailwind 3 preflight defaults that Tailwind 4 changed. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: #e5e7eb;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #9ca3af;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* ====================================================================== */
 /* Light Theme (Default)                                                   */
