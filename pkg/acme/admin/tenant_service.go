@@ -521,17 +521,56 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 	return info, nil
 }
 
-// UpdateTenantStatus updates a tenant's status.
-func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, _ string) error {
+// UpdateTenantStatus moves a tenant to status through go-qrdb, which owns the
+// tenant status (SPEC row tenant-status): active, suspended or disabled.
+// A foreign tenant answers as missing (*TenantBindingError), as for every
+// tenant op. Changing a status is a platform operation, refused for a caller
+// outside the system tenant, its own tenant included, with a *PlatformScopeError (ErrForbidden), so a suspended
+// tenant cannot reactivate itself. A status go-qrdb does not know is refused
+// with *InvalidTenantStatusError (ErrTenantStatusInvalid) before any read; a
+// move go-qrdb's transition table does not allow from the tenant's current
+// status with *TenantStatusTransitionError (ErrTenantStatusTransition).
+func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
 	}
+	// A foreign tenant answers as missing, like every other tenant op.
 	if err := admitTenant(ctx, "update tenant status", tenantID); err != nil {
 		return err
 	}
-	// SPEC.md:129: the status is a go-qrdb tenant field the pinned go-qrdb
-	// does not carry; refuse it before any storage read.
-	return TenantStatusUnsupported()
+	// Moving a tenant's status is a platform operation: a tenant-scoped
+	// caller must not suspend, disable or (above all) reactivate itself.
+	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+		return &PlatformScopeError{Op: "update tenant status", CallerTenantID: identity.TenantID}
+	}
+	want := qrdbsdk.TenantStatus(status)
+	if !want.Valid() {
+		return &InvalidTenantStatusError{Value: status}
+	}
+	if s.tenantSvc == nil {
+		return ErrTenantServiceUnavailable
+	}
+
+	current, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return ErrTenantNotFound
+		}
+		return caerrors.StorageFailureError("admin: failed to get tenant: %s", err)
+	}
+	if !current.Status.CanTransitionTo(want) {
+		return &TenantStatusTransitionError{TenantID: tenantID, From: string(current.Status), To: status}
+	}
+	if _, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Status: &want}); err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return ErrTenantNotFound
+		}
+		return caerrors.StorageFailureError("admin: failed to update tenant status: %s", err)
+	}
+
+	s.logger.Info("tenant status updated",
+		slog.String("id", tenantID), slog.String("from", string(current.Status)), slog.String("to", status))
+	return nil
 }
 
 // DeleteTenant deletes a tenant and all associated resources, delegating
@@ -579,9 +618,14 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 // ListTenants lists, with pagination, the tenants the caller may see: every
 // tenant for a cross-tenant caller, only its own tenant for a tenant-scoped
 // one. The pagination total counts only what the caller may see.
+//
+// req.Status filters on go-qrdb's tenant status (active, suspended,
+// disabled): empty lists every status, and a tenant with no status matches
+// no filter. A status go-qrdb does not know is refused with
+// *InvalidTenantStatusError before any tenant is read.
 func (s *TenantAwareAdminService) ListTenants(ctx context.Context, req ListTenantsRequest) ([]*TenantInfo, *Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, TenantStatusUnsupported()
+	if req.Status != "" && !qrdbsdk.TenantStatus(req.Status).Valid() {
+		return nil, nil, &InvalidTenantStatusError{Value: req.Status}
 	}
 	// Set defaults
 	if req.Page < 1 {
@@ -616,6 +660,9 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 	for i := range all {
 		qt := all[i]
 		if confined && qt.ID != caller {
+			continue
+		}
+		if req.Status != "" && qt.Status != qrdbsdk.TenantStatus(req.Status) {
 			continue
 		}
 		info := &TenantInfo{
