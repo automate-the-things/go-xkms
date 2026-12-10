@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -278,11 +279,15 @@ func provisionTenantCAKeysWith(ctx context.Context, svc qrdbsdk.ServiceTenantSer
 	}
 	// Tenants go-qrdb deleted natively left their login CA material: the
 	// boot pass reclaims it (see tenantCAKeyFactory.ReclaimWithdrawnTenants).
+	// The reclaim is best-effort, as on onboarding: a cleanup failure for a
+	// tenant already gone is reported, and the next onboarding or boot
+	// retries it, but it never keeps the live tenants from being served.
 	if r, ok := keys.(interface {
 		ReclaimWithdrawnTenants(context.Context) error
 	}); ok {
 		if err := r.ReclaimWithdrawnTenants(ctx); err != nil {
-			return &tenantProvisionError{Err: err}
+			slog.Default().Warn("tenant login CA reclaim of deleted tenants failed; retried on the next onboarding or boot",
+				"error", err)
 		}
 	}
 	return nil
