@@ -17,7 +17,6 @@ import (
 	pkgtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // The attestation Verifier: appraisal of TPM evidence against a tenant's
@@ -158,9 +157,9 @@ const AttestationReleaseSigningKeyID = appraisal.ReleaseSigningKeyID
 // a repository's signing key through its backend crypto.Signer.
 type (
 	// SignReleaseCoRIMRequest names the repository and the unsigned CoRIM.
-	SignReleaseCoRIMRequest = pkgxkms.SignReleaseCoRIMRequest
+	SignReleaseCoRIMRequest = appraisal.SignReleaseCoRIMRequest
 	// SignReleaseCoRIMResponse is the signed CoRIM and the key that signed it.
-	SignReleaseCoRIMResponse = pkgxkms.SignReleaseCoRIMResponse
+	SignReleaseCoRIMResponse = appraisal.SignReleaseCoRIMResponse
 )
 
 // A release CoRIM is signed by the server with the repository's key through
