@@ -116,7 +116,13 @@
       <tbody>
         {#each users as u (u.username)}
           <tr>
-            <td>{u.username}</td>
+            <td>
+              {#if can("users", "read")}
+                <a class="link" href={`#/users/${encodeURIComponent(u.username)}`}>{u.username}</a>
+              {:else}
+                {u.username}
+              {/if}
+            </td>
             <td>{u.display_name ?? "—"}</td>
             <td>{u.roles?.length ? u.roles.join(", ") : "—"}</td>
             <td>{u.enabled ? "yes" : "no"}</td>
