@@ -206,7 +206,9 @@ describe('TPMPolicyPanel', () => {
     const row = view.getByTestId('policy-row-boot');
     await fireEvent.click(within(row).getByText('Update'));
     await waitFor(() => expect(tpm.UpdatePolicy).toHaveBeenCalledWith('boot'));
-    await fireEvent.click(within(view.getByTestId('policy-row-boot')).getByText('Revoke'));
+    // The update reloads the list, which unmounts the table until it returns.
+    await waitFor(() => expect(tpm.ListPolicies).toHaveBeenCalledTimes(2));
+    await fireEvent.click(within(await view.findByTestId('policy-row-boot')).getByText('Revoke'));
     await waitFor(() => expect(tpm.RevokePolicy).toHaveBeenCalledWith('boot'));
   });
 
