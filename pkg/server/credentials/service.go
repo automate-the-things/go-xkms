@@ -148,6 +148,53 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	return &Service{store: svcStore, strategy: strategy}, nil
 }
 
+// NodeCredentialStore is the credential surface of the embedded go-qrdb
+// node (Services().Credential). From go-qrdb v0.58.7 the node owns the
+// __sys:credentials layout and moves barrier records into its replicated
+// system-shard store on boot, so barrier-strategy credentials must be read
+// and written through it rather than through the system barrier directly.
+type NodeCredentialStore interface {
+	CredentialStore(ctx context.Context, name string, value []byte) error
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
+	CredentialSubmit(ctx context.Context, name string, value []byte) error
+	CredentialDelete(ctx context.Context, name string) error
+	CredentialList(ctx context.Context) ([]string, error)
+}
+
+// NewNodeBacked returns a barrier-strategy Service that delegates every
+// operation to the node's credential service. go-xkms keeps no second copy.
+func NewNodeBacked(node NodeCredentialStore) (*Service, error) {
+	if node == nil {
+		return nil, ErrNilNodeCredentials
+	}
+	return &Service{store: nodeCredentials{node: node}, strategy: StrategyBarrier}, nil
+}
+
+// nodeCredentials adapts NodeCredentialStore to credentialStore.
+type nodeCredentials struct {
+	node NodeCredentialStore
+}
+
+func (n nodeCredentials) StoreCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialStore(ctx, name, value)
+}
+
+func (n nodeCredentials) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	return n.node.CredentialRetrieveBuffer(ctx, name)
+}
+
+func (n nodeCredentials) SubmitCredential(ctx context.Context, name string, value []byte) error {
+	return n.node.CredentialSubmit(ctx, name, value)
+}
+
+func (n nodeCredentials) DeleteCredential(ctx context.Context, name string) error {
+	return n.node.CredentialDelete(ctx, name)
+}
+
+func (n nodeCredentials) ListCredentials(ctx context.Context) ([]string, error) {
+	return n.node.CredentialList(ctx)
+}
+
 // StoreCredential seals a named credential using the configured strategy.
 func (s *Service) StoreCredential(ctx context.Context, name string, value []byte) error {
 	if err := validateInput(name, value); err != nil {
