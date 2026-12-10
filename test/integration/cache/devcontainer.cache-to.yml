@@ -1,0 +1,19 @@
+# Registry layer cache for `make integration-images` (#2690), write side of
+# the devcontainer project's builds: every stage (mode=max), so the softhsm,
+# libtpms and swtpm source builds are cached too. The Makefile adds this file
+# only with IT_CACHE_WRITE set and a docker-container builder (IMAGES_BUILDER);
+# fork and Dependabot pull requests read the cache and write none. A failed
+# cache export does not fail the build.
+services:
+  softhsm:
+    build:
+      cache_to:
+        - type=registry,ref=${IT_CACHE_REPO}:softhsm,mode=max,ignore-error=true
+  swtpm:
+    build:
+      cache_to:
+        - type=registry,ref=${IT_CACHE_REPO}:swtpm,mode=max,ignore-error=true
+  xkms-server:
+    build:
+      cache_to:
+        - type=registry,ref=${IT_CACHE_REPO}:server,mode=max,ignore-error=true

@@ -1,0 +1,11 @@
+# Registry layer cache for `make integration-images` (#2690), read side of the
+# shared suite images (see devcontainer.cache-from.yml).
+services:
+  suite:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:suite
+  suite-softhsm:
+    build:
+      cache_from:
+        - type=registry,ref=${IT_CACHE_REPO}:suite-softhsm

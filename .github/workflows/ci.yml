@@ -3388,6 +3388,41 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # >>> CUSTOMIZE (go-xkms): #2690, the registry layer cache of the
+      # integration-images builds (Makefile IT_CACHE_*, test/integration/
+      # cache/). A job-scoped Docker config holds the login, so no runner-wide
+      # config keeps the run's token; it is set before the builder step, which
+      # records the builder there. Every run reads the cache; pull requests
+      # from forks and Dependabot (read-only token) write none. A failed login
+      # builds without the cache.
+      - name: Log in to the image layer cache
+        if: ${{ github.server_url == 'https://github.com' }}
+        timeout-minutes: 5
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHE_WRITE: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '1' || '' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          home_cfg=${DOCKER_CONFIG:-$HOME/.docker}
+          cfg=$RUNNER_TEMP/docker-config
+          mkdir -p "$cfg" && chmod 700 "$cfg" || { echo "::warning::cannot create the job's Docker config; building without the layer cache"; exit 0; }
+          [ ! -d "$home_cfg/cli-plugins" ] || ln -sfn "$home_cfg/cli-plugins" "$cfg/cli-plugins"
+          [ ! -f "$home_cfg/config.json" ] || cp "$home_cfg/config.json" "$cfg/config.json"
+          echo "DOCKER_CONFIG=$cfg" >> "$GITHUB_ENV"
+          export DOCKER_CONFIG=$cfg
+          if ! repo=$(scripts/ci-registry.sh cache-login); then
+            echo "::warning::the layer cache login failed; building without the cache"
+            exit 0
+          fi
+          {
+            echo "IT_CACHE_REPO=$repo"
+            echo "IT_CACHE_WRITE=$CACHE_WRITE"
+            echo "IT_CACHE_EPOCH=$(date -u +%F)"
+          } >> "$GITHUB_ENV"
+      # <<< CUSTOMIZE
+
       # >>> CUSTOMIZE (go-xkms)
       # DS-11365 / DS-11374: the run's one integration-images build (#2525)
       # runs on a per-job docker-container builder on a self-hosted runner,

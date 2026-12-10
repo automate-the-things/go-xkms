@@ -1050,6 +1050,23 @@ retain() {
   done <<<"$generations"
 }
 
+# cache-login: log in to the run registry for the integration-images job's
+# registry layer cache (#2690) and print the cache repository, next to the
+# handoff repository in the registry owner's namespace (one tag per
+# Dockerfile; test/integration/cache/*.yml name them). The login lands in the
+# caller's DOCKER_CONFIG, which must be a job-scoped directory: never the
+# runner user's own config, which other jobs share.
+cache_login() {
+  [ $# -eq 0 ] || die "usage: cache-login"
+  local host cfg=${DOCKER_CONFIG:-}
+  [ -n "$cfg" ] && [ -d "$cfg" ] || die "cache-login needs DOCKER_CONFIG, a job-scoped Docker config directory"
+  [ "$(cd "$cfg" && pwd -P)" != "$(cd "${HOME:-/nonexistent}/.docker" 2>/dev/null && pwd -P)" ] ||
+    die "cache-login: DOCKER_CONFIG is the runner user's own config"
+  host=$(push_host) || exit 1
+  push_login "$host"
+  main_repo buildcache "$host"
+}
+
 main() {
   [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff ..."
   local cmd=$1
@@ -1062,6 +1079,7 @@ main() {
     release) release "$@" ;;
     retain) retain "$@" ;;
     handoff) handoff "$@" ;;
+    cache-login) cache_login "$@" ;;
     *) die "unknown command '$cmd'" ;;
   esac
 }
