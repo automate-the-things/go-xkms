@@ -16,30 +16,24 @@ package seal
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
-
-// guardedBatchUnsupportedError is the SDK's guarded-batch refusal. sdk/go
-// does not re-export it, and go-xkms tests must not import go-qrdb pkg/*
-// (docs/18 V40), so this package's tests name it through this alias.
-type guardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
 
 // PutAllIfAllUnchanged forwards go-qrdb's guarded batch from the Barrier to
 // the xkms backend. The Barrier has already read and decrypted each guard
 // key, so the guards arriving here carry the exact stored CIPHERTEXT, and the
 // writes are already encrypted; the backend's own atomic batch then decides.
 //
-// A backend without storage.GuardedBatcher is refused with go-qrdb's
-// GuardedBatchUnsupportedError, the error kvstore.ProbeGuardedBatch reads as
-// "this store cannot", so the SDK fails closed instead of running the batch
+// A backend without storage.GuardedBatcher is refused with
+// storage.GuardedBatchUnsupportedError, which matches the SDK's
+// ErrKVAtomicWriteUnsupported that its probe reads as "this store cannot", so the SDK fails closed instead of running the batch
 // as a loop of independent writes.
 func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	gb, ok := g.Backend.(storage.GuardedBatcher)
 	if !ok {
-		return false, &guardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
+		return false, &storage.GuardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
 	}
 	sg := make([]storage.Guard, len(guards))
 	for i, gd := range guards {

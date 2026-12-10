@@ -17,20 +17,11 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
 )
-
-// guardedBatchUnsupportedError and probeGuardedBatch are the SDK's
-// guarded-batch refusal and capability probe. sdk/go does not re-export
-// them, and go-xkms tests must not import go-qrdb pkg/* (docs/18 V40), so
-// this package's tests reach them through these names.
-type guardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
-
-var probeGuardedBatch = kvstore.ProbeGuardedBatch
 
 // guardedBatchKVStoreAdapter adds go-qrdb's MultiGuardedBatchKVStore to the
 // atomic adapter. New returns it only for a backend with guarded writes that
@@ -43,8 +34,9 @@ type guardedBatchKVStoreAdapter struct {
 }
 
 // PutAllIfAllUnchanged implements qrdbsdk.MultiGuardedBatchKVStore. A run-time
-// refusal of the capability is reported as kvstore.GuardedBatchUnsupportedError,
-// which kvstore.ProbeGuardedBatch reads as "this store cannot".
+// refusal of the capability is reported as storage.GuardedBatchUnsupportedError,
+// which matches qrdbsdk.ErrKVAtomicWriteUnsupported, so the SDK's probe reads
+// it as "this store cannot".
 func (a *guardedBatchKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	sg := make([]storage.Guard, len(guards))
 	for i, g := range guards {
@@ -56,7 +48,7 @@ func (a *guardedBatchKVStoreAdapter) PutAllIfAllUnchanged(ctx context.Context, g
 	}
 	applied, err := a.batcher.PutAllIfAllUnchanged(ctx, sg, sw)
 	if err != nil && (errors.Is(err, storage.ErrGuardedBatchUnsupported) || errors.Is(err, qrdb.ErrTransactionsUnsupported)) {
-		return false, &guardedBatchUnsupportedError{Err: err}
+		return false, &storage.GuardedBatchUnsupportedError{Err: err}
 	}
 	return applied, err
 }
