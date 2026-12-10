@@ -158,16 +158,17 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 		"elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n                  echo \"SKIP $1 (no changed file matches INTEGRATION_PATTERN)\"\n",
 		// v1.73: a draft's held PR run skips CI Gate under the merge queue.
 		"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}\n",
-		// v1.77: ci-images pulls the toolchain image from the cache first.
-		"      - name: Pull the toolchain image from the registry cache\n        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}\n",
+		// v1.77, moved by v1.85 (ci-images retired): each consumer pulls the
+		// toolchain image from the cache first, with the hand-over refs.
+		"      - name: Pull the toolchain image from the registry cache\n        id: tcache\n        env:\n          GHCR_TOKEN: ",
 		"GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read\n",
 	} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("%s lacks %q", path, want)
 		}
 	}
-	if strings.Index(ci, "id: tcache") > strings.Index(ci, "      - name: Publish the CI images\n") {
-		t.Errorf("%s: the toolchain cache pull must come before Publish the CI images", path)
+	if i := strings.Index(ci, "id: tcache"); i < 0 || i > strings.Index(ci, "      - name: Build the toolchain image\n") {
+		t.Errorf("%s: the toolchain cache pull must come before the fallback Build the toolchain image", path)
 	}
 }
 
@@ -382,6 +383,13 @@ func (p *pushParser) call(name string, args []any) any {
 		return true
 	case "cancelled", "failure":
 		return false
+	case "fromJSON":
+		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]');
+		// the JSON text stands in for the array, which contains() then searches.
+		if len(args) != 1 {
+			return p.fail(fmt.Errorf("fromJSON takes 1 argument"))
+		}
+		return args[0]
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
@@ -618,12 +626,18 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
 		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
 		"needs.preflight.outputs.mq_skip", "",
+		// v1.85: the toolchain job skips on preflight's hit; the images job
+		// succeeded for a push run that reaches integration.
+		"needs.toolchain.result", "skipped",
+		"needs.integration-images.result", "success",
 	)
 
-	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
-	// and reads no pull-request-only field.
-	images := cw.Jobs["ci-images"]
-	holds("ci.yml job ci-images if:", images.If, needs)
+	// v1.77, moved by v1.85/v1.86 (ci-images retired): lint, the toolchain
+	// consumer that runs on every push, runs, and its toolchain cache pull
+	// runs, on the push and reads no pull-request-only field.
+	const consumer = "lint"
+	images := cw.Jobs[consumer]
+	holds("ci.yml job "+consumer+" if:", images.If, needs)
 	found = false
 	for _, s := range images.Steps {
 		if s.ID != "tcache" {
@@ -633,20 +647,24 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		ctx := maps.Clone(envCtx)
 		maps.Copy(ctx, needs)
 		ctx["secrets.GITHUB_TOKEN"] = "token"
-		holds("ci.yml step tcache if:", s.If, ctx)
+		if s.If != "" {
+			holds("ci.yml step tcache if:", s.If, ctx)
+		}
 		prOnly("ci.yml step tcache if:", s.If)
 		prOnly("ci.yml step tcache run", s.Run)
 		for k, v := range s.Env {
 			prOnly("ci.yml step tcache env "+k, v)
-			if r, err := pushEval(v, ctx); err != nil {
-				problems = append(problems, "ci.yml step tcache env "+k+": "+err.Error())
-			} else if pushString(r) == "" {
-				problems = append(problems, "ci.yml step tcache env "+k+" is empty on a push to main")
-			}
+		}
+		// The registry token is the one env value a push must fill; the
+		// hand-over refs come from preflight and toolchain outputs.
+		if r, err := pushEval(s.Env["GHCR_TOKEN"], ctx); err != nil {
+			problems = append(problems, "ci.yml step tcache env GHCR_TOKEN: "+err.Error())
+		} else if pushString(r) == "" {
+			problems = append(problems, "ci.yml step tcache env GHCR_TOKEN is empty on a push to main")
 		}
 	}
 	if !found {
-		problems = append(problems, "ci.yml: ci-images has no step id tcache")
+		problems = append(problems, "ci.yml: "+consumer+" has no step id tcache")
 	}
 
 	// v1.76 Integration and v1.73 CI Gate, found by their clauses.
@@ -730,8 +748,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	script := read("../../scripts/ci-image-cache.sh")
 	cases := []struct{ name, file, old, new, want string }{
 		{"tcache gated on pull_request", "ci",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}",
+			"        id: tcache\n        env:\n          GHCR_TOKEN: ",
+			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        env:\n          GHCR_TOKEN: ",
 			"step tcache if:"},
 		{"tcache keyed on head_ref", "ci",
 			"          GHCR_TOKEN: ${{ github.server_url",
@@ -754,10 +772,11 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}",
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && github.event_name == 'pull_request' }}",
 			"integration job"},
-		{"ci-images draft gate needs a PR payload", "ci",
-			"    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
-			"    if: ${{ github.event.pull_request.draft == 'false' && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
-			"job ci-images if:"},
+		// v1.85: ci-images retired; lint is the consumer the push check reads.
+		{"lint draft gate needs a PR payload", "ci",
+			"needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}",
+			"needs.toolchain.result) && github.event.pull_request.draft == 'false' && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}",
+			"job lint if:"},
 		{"CI Gate draft skip without the PR test", "ci",
 			"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true'",
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
