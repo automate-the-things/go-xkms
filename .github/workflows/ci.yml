@@ -4417,6 +4417,10 @@ jobs:
 
       - name: xkey tests (toolchain image)
         if: runner.environment == 'github-hosted'
+        env:
+          # The container runs on a copy of the checkout: copy the cover
+          # profiles back for the gate step below.
+          IN_IMAGE_COPY_OUT: xkey/build/coverage/ci
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
