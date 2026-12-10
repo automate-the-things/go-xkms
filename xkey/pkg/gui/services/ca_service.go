@@ -80,20 +80,22 @@ type CAService struct {
 }
 
 // NewCAService creates a new CAService. A nil client leaves it unbound
-// until SetClient binds the connected server.
+// until SetClient binds a client: the connected server's, or the local CA
+// kept in the barrier store while no server is connected.
 func NewCAService(client transport.Client) *CAService {
 	return &CAService{client: client}
 }
 
-// SetClient binds the service to the connected server's client; nil
-// unbinds it when the server goes away.
+// SetClient binds the service to a CA client: the connected server's, or
+// the local CA's when no server is connected; nil unbinds it.
 func (s *CAService) SetClient(client transport.Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.client = client
 }
 
-// currentClient returns the bound client, or nil when no server is bound.
+// currentClient returns the bound client (server or local CA), or nil
+// when none is bound.
 func (s *CAService) currentClient() transport.Client {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
