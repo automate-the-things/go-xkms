@@ -16,6 +16,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -27,15 +28,29 @@ import (
 // ErrCALocalOpenFailed is returned when the local trusted-CA store cannot be opened.
 var ErrCALocalOpenFailed = errors.New("ca: opening the local CA store failed")
 
+// ErrCALocalNoBarrier is returned when local mode is asked for but no
+// barrier is initialised: the CA root key is never kept unencrypted.
+var ErrCALocalNoBarrier = errors.New("ca: local mode needs an initialised barrier (run \"xkey barrier init\")")
+
+// ErrCALocalBarrierSealed is returned when the barrier that holds the
+// local CA root key will not unseal.
+var ErrCALocalBarrierSealed = errors.New("ca: the barrier holding the local CA is sealed")
+
 // localCACommonName is the subject common name of the local root CA.
 const localCACommonName = "xKey Local CA"
 
-// openLocalCA opens the embedded trusted-CA store rooted at dir; the returned func closes it.
-func openLocalCA(ctx context.Context, dir string) (transport.Client, func() error, error) {
-	store, err := openEngineStore(dir)
-	if err != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: err}
-	}
+// localCAEmbeddedKeysPrefix is where, behind the barrier, the embedded
+// service keeps its own key material.
+const localCAEmbeddedKeysPrefix = "ca/embedded/keys/"
+
+// localCAEmbeddedDir, under the xkey data directory, holds only the
+// embedded service's non-secret state (certificates, attestation data).
+const localCAEmbeddedDir = "ca-embedded"
+
+// openLocalCA serves the local trusted CA from store, the barrier backend
+// that holds the root key; dir keeps only non-secret embedded-service
+// state. The returned func closes the store.
+func openLocalCA(ctx context.Context, store xkms.StorageBackend, dir string) (transport.Client, func() error, error) {
 	fail := func(cause error) (transport.Client, func() error, error) {
 		return nil, nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: errors.Join(cause, store.Close())}
 	}
@@ -44,9 +59,15 @@ func openLocalCA(ctx context.Context, dir string) (transport.Client, func() erro
 	if err != nil {
 		return fail(err)
 	}
+	// The embedded service's own key material sits behind the barrier too.
+	keyStorage, err := xkms.NewStoragePrefixBackend(store, localCAEmbeddedKeysPrefix)
+	if err != nil {
+		return fail(err)
+	}
 	svc, err := xkms.NewEmbeddedService(xkms.EmbeddedServiceConfig{
-		KeyDir: filepath.Join(dir, "embedded"),
-		CA:     root,
+		KeyDir:     dir,
+		KeyStorage: keyStorage,
+		CA:         root,
 	})
 	if err != nil {
 		return fail(err)
@@ -84,17 +105,30 @@ func (c *localCAClient) Close() error {
 	return errors.Join(c.Client.Close(), c.closeStore())
 }
 
-// connectLocalCA opens the local CA in the xkey data directory.
+// connectLocalCA opens the local CA through the xkey barrier, refusing when
+// no barrier is initialised or it will not unseal.
 func connectLocalCA(cmd *cobra.Command) (transport.Client, error) {
-	dir, err := featureDataDir("ca")
+	dataDir, err := resolveDataDir("")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: err}
+	}
+	// The CA root private key is kept only behind the barrier: with no
+	// barrier there is nowhere to keep it sealed, so local mode refuses.
+	if !barrierRootKeyExists(dataDir) {
+		return nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: ErrCALocalNoBarrier}
+	}
+	store, _, err := resolveSecretStoreBackend(cmd, dataDir, "CA", slog.Default())
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: errors.Join(ErrCALocalBarrierSealed, err)}
+	}
+	if store == nil {
+		return nil, &SentinelCauseError{Sentinel: ErrCALocalOpenFailed, Cause: ErrCALocalNoBarrier}
 	}
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	client, closeStore, err := openLocalCA(ctx, dir)
+	client, closeStore, err := openLocalCA(ctx, store, filepath.Join(dataDir, localCAEmbeddedDir))
 	if err != nil {
 		return nil, err
 	}

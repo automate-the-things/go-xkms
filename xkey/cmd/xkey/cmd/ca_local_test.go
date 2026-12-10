@@ -29,9 +29,10 @@ import (
 
 func TestCALocal_IssueRevokeCRLRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	client, closeStore, err := openLocalCA(ctx, t.TempDir())
+	initLocalCABarrier(t)
+	client, err := connectLocalCA(newLocalCACmd(t))
 	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, closeStore()) })
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
 	info, err := client.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	require.NoError(t, err)
@@ -55,19 +56,31 @@ func TestCALocal_IssueRevokeCRLRoundTrip(t *testing.T) {
 	assert.Contains(t, string(crl.CRLPEM), "X509 CRL")
 }
 
+// initLocalCABarrier gives the test an isolated xkey home with an
+// initialised barrier and its password in the environment.
+func initLocalCABarrier(t *testing.T) string {
+	t.Helper()
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	t.Setenv("XKEY_BARRIER_PASSWORD", password)
+	return dataDir
+}
+
 func TestCALocal_RootPersistsAcrossOpens(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
+	initLocalCABarrier(t)
 
-	first, closeFirst, err := openLocalCA(ctx, dir)
+	first, err := connectLocalCA(newLocalCACmd(t))
 	require.NoError(t, err)
 	before, err := first.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	require.NoError(t, err)
-	require.NoError(t, closeFirst())
+	require.NoError(t, first.Close())
 
-	second, closeSecond, err := openLocalCA(ctx, dir)
+	second, err := connectLocalCA(newLocalCACmd(t))
 	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, closeSecond()) })
+	t.Cleanup(func() { assert.NoError(t, second.Close()) })
 	after, err := second.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	require.NoError(t, err)
 
@@ -80,9 +93,20 @@ func TestCALocal_NoFlagStaysRemote(t *testing.T) {
 	require.NotNil(t, flag, "ca carries a persistent --local flag")
 	assert.Equal(t, "false", flag.DefValue)
 
+	isolateXKMSdEndpoint(t)
 	cmd := &cobra.Command{Use: "probe"}
 	cmd.Flags().Bool("local", false, "")
 	assert.False(t, caLocalMode(cmd), "without --local the CA commands use the server")
+
+	// Without --local and with no server configured, getSDKClient and a
+	// subcommand both fail on the missing server URL.
+	client, err := getSDKClient(cmd)
+	if client != nil {
+		assert.NoError(t, client.Close())
+	}
+	require.ErrorIs(t, err, ErrXKMSdURLRequired)
+	err = runCAInfo(cmd, nil)
+	require.ErrorIs(t, err, ErrXKMSdURLRequired)
 
 	require.NoError(t, cmd.Flags().Set("local", "true"))
 	assert.True(t, caLocalMode(cmd))
