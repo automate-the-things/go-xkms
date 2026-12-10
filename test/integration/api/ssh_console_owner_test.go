@@ -24,11 +24,13 @@ import (
 const consoleOwnerTimeout = 30 * time.Second
 
 // TestXkeySSHConsoleNoKeyOwner drives `xkey ssh console` against the
-// server over every remote transport with a user-scope key the caller
-// generated without --owner. With no --key-owner the console resolves the
-// caller's own key and opens a shell on a loopback echo target; with a
-// foreign --key-owner the key lookup is refused as not found and no shell
-// opens.
+// server over every remote transport with a user-scope key owned by the
+// caller, generated with the caller's subject as --owner: a key write needs
+// an explicit owner, and `keys generate` without --owner sends $USER, not
+// the subject the server resolves for the client certificate. With no
+// --key-owner the console resolves the caller's own key and opens a shell
+// on a loopback echo target; with a foreign --key-owner the key lookup is
+// refused as not found and no shell opens.
 func TestXkeySSHConsoleNoKeyOwner(t *testing.T) {
 	cfg := LoadTestConfig()
 	bin := xkeyBinary(t)
@@ -45,14 +47,16 @@ func TestXkeySSHConsoleNoKeyOwner(t *testing.T) {
 			keyName := "xkey-console-" + string(proto) + "-" + sshRunSuffix
 			host, port, hostKey := startOwnerConsoleEcho(t)
 
-			// The key is generated against the server with no --owner.
+			// The key is generated against the server under the caller's
+			// own subject, the owner an omitted --key-owner resolves to.
+			owner := sshOwner(t)
 			if out, errOut, err := runXkeySSH(t, bin, serverURL, tlsCA, home,
-				"keys", "generate", "--scope", "user", "--name", keyName, "--type", "ecdsa-p256"); err != nil {
+				"keys", "generate", "--scope", "user", "--owner", owner, "--name", keyName, "--type", "ecdsa-p256"); err != nil {
 				t.Fatalf("generate failed: %v\nstdout: %s\nstderr: %s", err, out, errOut)
 			}
 			t.Cleanup(func() {
 				_, _, _ = runXkeySSH(t, bin, serverURL, tlsCA, home,
-					"keys", "delete", "--scope", "user", "--name", keyName)
+					"keys", "delete", "--scope", "user", "--owner", owner, "--name", keyName)
 			})
 
 			// A console against a server verifies the target's host key in
