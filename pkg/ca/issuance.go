@@ -165,7 +165,10 @@ type CertificateSpec struct {
 //     certificate policies and any extensions it owns;
 //  4. the issuer's identity stamps the revocation and Authority Information
 //     Access endpoints the profile did not already claim;
-//  5. the caller's extra extensions are appended last.
+//  5. the caller's extra extensions are appended last;
+//  6. when the request names a tenant, the finished subject (the raw
+//     subject when one is set) must carry the tenant as OU[0] unless its
+//     kind is exempt (OwnerOUKindFor), or ErrOwnerOUMissing is returned.
 //
 // Returns ErrInvalidIssuer when the issuer has no signer, and an error
 // wrapping ErrInvalidProfile when no profile was supplied or the profile
@@ -281,6 +284,20 @@ func (iss *Issuer) Template(spec *CertificateSpec) (*x509.Certificate, error) {
 				Detail: fmt.Sprintf("profile %q", spec.Profile.Name()),
 				Cause:  err,
 			}
+		}
+	}
+
+	// The finished subject of a tenant issuance must still name the tenant
+	// as OU[0]: a profile may have rewritten the stamped OU or set a raw
+	// subject without it.
+	if spec.Request != nil && spec.Request.TenantID != "" {
+		kind := OwnerOUKindFor(spec.Profile.Name(), template.IsCA, spec.Request.TenantID)
+		subject, err := certificateSubject(template)
+		if err != nil {
+			return nil, err
+		}
+		if err := CheckOwnerOU(kind, spec.Request.TenantID, subject); err != nil {
+			return nil, err
 		}
 	}
 
