@@ -238,6 +238,14 @@ func (s *Service) authorize(ctx context.Context, resource, action, resourceID st
 	return nil
 }
 
+// authorizePermission gates an RPC on a permission go-qrdb's SDK
+// re-exports. The gate names the SDK constant, so the name is go-qrdb's
+// and no local resource:action pair can drift from it; the audit event
+// authorize emits still records the resource and the action.
+func (s *Service) authorizePermission(ctx context.Context, perm qrdbsdk.Permission, resourceID string) error {
+	return s.authorize(ctx, qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm), resourceID)
+}
+
 // extractRoleFromIdentity returns the first role on an identity, or "" if none.
 // It is a thin wrapper over auth.FirstRole used so audit / authorization-request
 // builders in this package can stay symmetric with the REST/QUIC analogues.

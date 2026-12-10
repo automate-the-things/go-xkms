@@ -768,15 +768,16 @@ func (s *TenantAwareAdminService) CreateTenantRootCA(ctx context.Context, tenant
 	cert, err := (&ca.Issuer{Signer: signer}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
 		Profile:   s.caProfile(),
 		Request: &ca.CertificateRequest{
-			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:    ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:   tenantID,
 			IsCA:       true,
 			MaxPathLen: 1, // Allow one level of intermediate CAs
@@ -927,15 +928,16 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	}).Issue(rand.Reader, &ca.CertificateSpec{
 		Serial: serialNumber,
 		Subject: pkix.Name{
-			CommonName:   req.CommonName,
-			Organization: []string{tenantID},
+			CommonName:         req.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore: now,
 		NotAfter:  now.AddDate(req.ValidityYears, 0, 0),
 		PublicKey: publicKey,
 		Profile:   s.caProfile(),
 		Request: &ca.CertificateRequest{
-			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID},
+			Subject:        ca.Subject{CommonName: req.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
 			TenantID:       tenantID,
 			IsCA:           true,
 			MaxPathLen:     0, // Cannot issue CA certificates
