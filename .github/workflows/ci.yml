@@ -2536,6 +2536,41 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
 
+      # >>> CUSTOMIZE (go-xkms#2801, owner ruling 1931: build speed)
+      # A pull request lints its diff's scope: `make lint` reads LINT_BASE
+      # from the git directory's ci-lint-base (Makefile LINT_BASE_FILE) and
+      # lints what scripts/lint-scope.sh prints for that base..HEAD, the
+      # packages scripts/touched-packages.sh selects for unit tests (each
+      # changed package and its direct importers) plus the nested modules the
+      # diff reaches, or every module when the selector cannot scope it
+      # (go.mod, .golangci.yml, a top-level file, a package that does not
+      # load). The base is the first parent of the pull request's merge
+      # commit, so the scope is exactly what the merge adds to the base
+      # branch. Every other event, merge_group and push included, removes
+      # the file and lints every module; so does a pull request whose merge
+      # commit is not read. The file carries HEAD, and make lint ignores a
+      # file naming another HEAD (a reused runner's leftover).
+      - name: Lint scope (pull request only)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          f=$(git rev-parse --git-path ci-lint-base)
+          rm -f "$f"
+          if [ "$EVENT" != pull_request ]; then
+            echo "$EVENT: every module is linted"
+            exit 0
+          fi
+          head=$(git rev-parse HEAD)
+          if git fetch --no-tags --quiet --depth=2 origin "$head" &&
+            [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            printf '%s %s\n' "$head" "$(git rev-parse HEAD^1)" >"$f"
+            echo "pull request: lint scope from the base $(git rev-parse --short HEAD^1)"
+          else
+            echo "pull request: the merge commit's base is not read; every module is linted"
+          fi
+      # <<< CUSTOMIZE
+
       # make lint: gofmt, vet, golangci-lint, actionlint with shellcheck
       # (devops.md §4). .golangci.yml enables staticcheck, errcheck, unused,
       # ineffassign, misspell and gocritic (devops.md §8). v1.27: a repo's

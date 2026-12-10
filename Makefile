@@ -1150,6 +1150,7 @@ test-scripts:
 	@bash test/scripts/in-toolchain-image.test.sh
 	@bash test/scripts/touched-features.test.sh
 	@bash test/scripts/touched-packages.test.sh
+	@bash test/scripts/lint-scope.test.sh
 	@echo "$(GREEN)✓ Shell script tests passed$(RESET)"
 
 # test-buildgates: the CI tier gate (#1483) -- every ci.yml job is in CI Gate
@@ -4586,8 +4587,23 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull
+# request's diff: set to a revision, `make lint` lints only what
+# scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
+# scripts/touched-packages.sh selects for unit tests (each changed package and
+# its direct importers), under every root tag set, plus each nested module in
+# LINT_MODULES that the diff changes or that imports a selected package, whole
+# -- or ALL, and then every module as with LINT_BASE unset. actionlint always
+# runs whole. Unset (the default), `make lint` lints every module. CI's lint
+# job leaves it unset and writes `<HEAD> <base>` to the git directory's
+# LINT_BASE_FILE on a pull_request event only; the recipe takes the base from
+# that file only when its first field is HEAD, so a merge_group or push run,
+# or a file left by an earlier run on a reused runner, lints every module.
+LINT_BASE ?=
+LINT_BASE_FILE := ci-lint-base
+
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh)
 lint: actionlint
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
@@ -4608,12 +4624,69 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
+	lint_base="$(LINT_BASE)"; \
+	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
+		lb_head=""; lb_base=""; \
+		read -r lb_head lb_base <"$$lb_file" || true; \
+		if [ -n "$$lb_head" ] && [ "$$lb_head" = "$$(git rev-parse HEAD 2>/dev/null)" ]; then \
+			lint_base=$$lb_base; \
+		else \
+			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is linted$(RESET)"; \
+		fi; \
+	fi; \
+	scoped=""; scope_pkgs=""; scope_mods=" "; \
+	if [ -n "$$lint_base" ]; then \
+		if ! scope=$$(scripts/lint-scope.sh "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
+			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
+		elif [ "$$scope" = ALL ]; then \
+			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
+		else \
+			scoped=1; \
+			for e in $$scope; do \
+				case "$$e" in \
+					pkg:*) scope_pkgs="$$scope_pkgs ./$${e#pkg:}" ;; \
+					module:*) scope_mods="$$scope_mods$${e#module:} " ;; \
+					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
+				esac; \
+			done; \
+			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${scope_pkgs:- none}; nested modules:$$scope_mods$(RESET)"; \
+		fi; \
+	fi; \
+	lint_root() { \
+		lr_env=$$1; lr_tags=$$2; lr_dirs=""; \
+		if [ -n "$$scoped" ]; then \
+			if [ -n "$$scope_pkgs" ]; then \
+				lr_dirs=$$(env $$lr_env $(GO) list -e $${lr_tags:+-tags "$$lr_tags"} -f '{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $$scope_pkgs) || return 1; \
+			fi; \
+			if [ -z "$$lr_dirs" ]; then \
+				echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}: no package in the scope$(RESET)"; \
+				return 0; \
+			fi; \
+		fi; \
+		lint_ci_before "$$lr_tags"; \
+		echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}$${scoped:+ [scoped]}$(RESET)"; \
+		env $$lr_env $$GOLANGCI_LINT_BIN run $${lr_tags:+--build-tags "$$lr_tags"} $$lr_dirs || return 1; \
+		lint_ci_after "(.)$${lr_tags:+ [tags: $$lr_tags]}"; \
+	}; \
 	for m in $(LINT_MODULES); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
+		if [ "$$m" = . ]; then \
+			if ! lint_root "" "$$tags"; then \
+				echo "$(RED)$(BOLD)✗ Linting failed in .$(RESET)"; \
+				exit 1; \
+			fi; \
+			continue; \
+		fi; \
+		if [ -n "$$scoped" ]; then \
+			case "$$scope_mods" in \
+				*" $$m "*) ;; \
+				*) echo "$(CYAN)  → golangci-lint ($$m): not in the scope$(RESET)"; continue ;; \
+			esac; \
+		fi; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
@@ -4623,15 +4696,16 @@ lint: actionlint
 		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
 	done; \
 	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
+		if ! lint_root CGO_ENABLED=1 "$$tags"; then \
 			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
 			exit 1; \
 		fi; \
-		lint_ci_after "(.) [tags: $$tags]"; \
 	done; \
-	echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"
+	if [ -n "$$scoped" ]; then \
+		echo "$(GREEN)✓ Linting complete (the scope of $$lint_base..HEAD)$(RESET)"; \
+	else \
+		echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"; \
+	fi
 
 # --------------------------------------------------------------------------
 # pkg/secure/analyzer sweep (go-xkms#549)
