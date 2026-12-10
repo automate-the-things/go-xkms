@@ -154,7 +154,7 @@ func TestLeaseAcquireRefusal(t *testing.T) {
 	leases := newFaultyLeases()
 	e := newEnv(t, WithLeases(leases))
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 	_, err := e.svc.Create(ctx, alice, shared("device"), e.customConfig(), nil)
 	require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestLeaseReleaseFailureKeepsRefresh(t *testing.T) {
 	logs := newLogWatch("oidc credential: refresh lease release failed")
 	e := newEnv(t, WithLeases(leases), WithLogger(slog.New(logs)))
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 
 	leases.failRelease.Store(true)
@@ -209,7 +209,7 @@ func TestLeaseReleaseFailureKeepsRefresh(t *testing.T) {
 // and records no device authorisation.
 func TestStartDeviceLoginRefusals(t *testing.T) {
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 
 	t.Run("provider refuses device authorisation", func(t *testing.T) {
 		e := newEnv(t)
@@ -253,11 +253,11 @@ func TestStartDeviceLoginRefusals(t *testing.T) {
 // treats a sealed tenant, a refused refresh and an expiry it cannot record.
 func TestRefreshDueReportsFailures(t *testing.T) {
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 
 	t.Run("a sealed tenant is skipped", func(t *testing.T) {
 		e, back := newFaultyEnv(t)
-		e.importDue(t, user(tenantB, "bob"), shared("codex"))
+		e.importDue(t, user(tenantB, 9), shared("codex"))
 		back.sealed.Store(true)
 
 		n, err := e.svc.RefreshDue(ctx)
@@ -362,7 +362,7 @@ func TestBarrierFaults(t *testing.T) {
 // or the provider refuses returns its typed error and leaves the pending
 // device login in place, with no tokens recorded.
 func TestDeviceLoginRefusals(t *testing.T) {
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	tests := []struct {
 		name   string
 		ref    Ref

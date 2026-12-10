@@ -380,6 +380,10 @@ func TestBuilders_StorageFailureIsFeatureBuildError(t *testing.T) {
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, staticpw.DatabaseName, unavailable.Database)
 
+	_, err = BuildPlatformStore(nil, failingStorage, PlatformSealer{Strategy: "passphrase", Sealer: hostdeps.NewSealer(t)})
+	require.ErrorAs(t, err, &buildErr)
+	assert.Equal(t, FeaturePlatformStore, buildErr.Feature)
+
 	// A backend whose TPM is not a pkg/tpm2 TPM cannot run the TPM policy
 	// service; it is refused before any storage is opened.
 	_, err = BuildTPMPolicyService(TPMPolicyParams{Backend: &tpm2backend.Backend{}, DAOs: testutil.NewMemoryDAOFactory()})
@@ -431,7 +435,11 @@ func TestTPM2Backend_NoneRegistered(t *testing.T) {
 // its database, and that a missing factory and a factory without the database
 // are typed errors naming the feature.
 func TestBuildKeyVersionStore(t *testing.T) {
-	_, err := BuildKeyVersionStore(nil)
+	store, err := BuildKeyVersionStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NotNil(t, store)
+
+	_, err = BuildKeyVersionStore(nil)
 	var nilDep *NilDependencyError
 	require.ErrorAs(t, err, &nilDep)
 	assert.Equal(t, FeatureKeyVersions, nilDep.Feature)
@@ -445,7 +453,11 @@ func TestBuildKeyVersionStore(t *testing.T) {
 }
 
 func TestBuildKeyPolicyStore(t *testing.T) {
-	_, err := BuildKeyPolicyStore(nil)
+	store, err := BuildKeyPolicyStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NotNil(t, store)
+
+	_, err = BuildKeyPolicyStore(nil)
 	var nilDep *NilDependencyError
 	require.ErrorAs(t, err, &nilDep)
 	assert.Equal(t, FeatureKeyPolicies, nilDep.Feature)
@@ -459,7 +471,11 @@ func TestBuildKeyPolicyStore(t *testing.T) {
 }
 
 func TestBuildTrustRootStore(t *testing.T) {
-	_, err := BuildTrustRootStore(nil)
+	store, err := BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NotNil(t, store)
+
+	_, err = BuildTrustRootStore(nil)
 	var nilDep *NilDependencyError
 	require.ErrorAs(t, err, &nilDep)
 	assert.Equal(t, FeatureTrustRoots, nilDep.Feature)

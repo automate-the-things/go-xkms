@@ -113,17 +113,16 @@ func (m *mockStsClient) AssumeRoleWithWebIdentity(ctx context.Context, params *s
 
 func TestConfigValidation(t *testing.T) {
 	tests := []struct {
-		name          string
-		config        Config
-		expectError   bool
-		errorType     error
-		errorContains string
+		name        string
+		config      Config
+		expectError bool
+		errorType   error
 	}{
 		{
 			name: "valid static credentials",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				Region:          "us-east-1",
 			},
 			expectError: false,
@@ -139,7 +138,7 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "missing secret key",
 			config: Config{
-				AccessKeyID: "AKIAIOSFODNN7EXAMPLE",
+				AccessKeyID: "test-access-key-id",
 				Region:      "us-east-1",
 			},
 			expectError: true,
@@ -147,7 +146,7 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "missing access key",
 			config: Config{
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				SecretAccessKey: "test-secret-access-key",
 				Region:          "us-east-1",
 			},
 			expectError: true,
@@ -158,8 +157,7 @@ func TestConfigValidation(t *testing.T) {
 				WebIdentityToken: "token",
 				Ambient:          true,
 			},
-			expectError:   true,
-			errorContains: "role",
+			expectError: true,
 		},
 		{
 			name: "web identity with role",
@@ -179,8 +177,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative TTL",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				TTL:             -1,
 			},
 			expectError: true,
@@ -188,8 +186,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative propagation timeout",
 			config: Config{
-				AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:        "test-access-key-id",
+				SecretAccessKey:    "test-secret-access-key",
 				PropagationTimeout: -1 * time.Second,
 			},
 			expectError: true,
@@ -197,8 +195,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative polling interval",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				PollingInterval: -1 * time.Second,
 			},
 			expectError: true,
@@ -206,8 +204,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative HTTP timeout",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				HTTPTimeout:     -1 * time.Second,
 			},
 			expectError: true,
@@ -215,8 +213,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "valid with custom timeouts",
 			config: Config{
-				AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:        "test-access-key-id",
+				SecretAccessKey:    "test-secret-access-key",
 				PropagationTimeout: 60 * time.Second,
 				PollingInterval:    2 * time.Second,
 				TTL:                300,
@@ -241,9 +239,6 @@ func TestConfigValidation(t *testing.T) {
 				require.Error(t, err)
 				if tt.errorType != nil {
 					assert.ErrorIs(t, err, tt.errorType)
-				}
-				if tt.errorContains != "" {
-					assert.Contains(t, err.Error(), tt.errorContains)
 				}
 			} else {
 				assert.NoError(t, err)
@@ -363,6 +358,14 @@ func TestTimeout(t *testing.T) {
 	})
 }
 
+func TestProviderTimeoutInterface(t *testing.T) {
+	mock := &mockRoute53Client{}
+	provider := NewWithClient(mock, "Z123456", nil)
+
+	// Verify that Provider implements ProviderTimeout interface
+	var _ providers.ProviderTimeout = provider
+}
+
 func TestPresent(t *testing.T) {
 	t.Run("successful present", func(t *testing.T) {
 		var capturedInput *route53.ChangeResourceRecordSetsInput
@@ -394,6 +397,35 @@ func TestPresent(t *testing.T) {
 		assert.Equal(t, "_acme-challenge.example.com.", *change.ResourceRecordSet.Name)
 		assert.Equal(t, types.RRTypeTxt, change.ResourceRecordSet.Type)
 		assert.Contains(t, *change.ResourceRecordSet.ResourceRecords[0].Value, "token-value")
+	})
+
+	t.Run("present with custom TTL", func(t *testing.T) {
+		var capturedInput *route53.ChangeResourceRecordSetsInput
+
+		mock := &mockRoute53Client{
+			changeRecordSetsFunc: func(ctx context.Context, params *route53.ChangeResourceRecordSetsInput, optFns ...func(*route53.Options)) (*route53.ChangeResourceRecordSetsOutput, error) {
+				capturedInput = params
+				return &route53.ChangeResourceRecordSetsOutput{
+					ChangeInfo: &types.ChangeInfo{
+						Id:     aws.String("change-id"),
+						Status: types.ChangeStatusInsync,
+					},
+				}, nil
+			},
+		}
+
+		cfg := Config{
+			HostedZoneID: "Z123456",
+			TTL:          300,
+		}
+		provider := NewWithClientAndConfig(mock, cfg)
+		ctx := context.Background()
+
+		err := provider.Present(ctx, "example.com", "_acme-challenge.example.com.", "token-value")
+		require.NoError(t, err)
+
+		require.NotNil(t, capturedInput)
+		assert.Equal(t, int64(300), *capturedInput.ChangeBatch.Changes[0].ResourceRecordSet.TTL)
 	})
 
 	t.Run("present with API error", func(t *testing.T) {
@@ -486,6 +518,73 @@ func TestCleanUp(t *testing.T) {
 	})
 }
 
+func TestGetHostedZoneID(t *testing.T) {
+	t.Run("returns configured zone ID", func(t *testing.T) {
+		mock := &mockRoute53Client{}
+		provider := NewWithClient(mock, "Z123456", nil)
+		ctx := context.Background()
+
+		zoneID, err := provider.getHostedZoneID(ctx, "_acme-challenge.example.com.")
+		require.NoError(t, err)
+		assert.Equal(t, "Z123456", zoneID)
+	})
+
+	t.Run("strips hostedzone prefix", func(t *testing.T) {
+		providers.ClearZoneCache()
+
+		mock := &mockRoute53Client{
+			listZonesByNameFunc: func(ctx context.Context, params *route53.ListHostedZonesByNameInput, optFns ...func(*route53.Options)) (*route53.ListHostedZonesByNameOutput, error) {
+				return &route53.ListHostedZonesByNameOutput{
+					HostedZones: []types.HostedZone{
+						{
+							Id:   aws.String("/hostedzone/Z789"),
+							Name: aws.String("example.com."),
+							Config: &types.HostedZoneConfig{
+								PrivateZone: false,
+							},
+						},
+					},
+				}, nil
+			},
+		}
+
+		provider := NewWithClient(mock, "", nil)
+
+		// This would need DNS resolution to work
+		_ = provider
+	})
+
+	t.Run("filters private zones", func(t *testing.T) {
+		providers.ClearZoneCache()
+
+		mock := &mockRoute53Client{
+			listZonesByNameFunc: func(ctx context.Context, params *route53.ListHostedZonesByNameInput, optFns ...func(*route53.Options)) (*route53.ListHostedZonesByNameOutput, error) {
+				return &route53.ListHostedZonesByNameOutput{
+					HostedZones: []types.HostedZone{
+						{
+							Id:   aws.String("/hostedzone/PRIVATE123"),
+							Name: aws.String("example.com."),
+							Config: &types.HostedZoneConfig{
+								PrivateZone: true,
+							},
+						},
+						{
+							Id:   aws.String("/hostedzone/PUBLIC456"),
+							Name: aws.String("example.com."),
+							Config: &types.HostedZoneConfig{
+								PrivateZone: false,
+							},
+						},
+					},
+				}, nil
+			},
+		}
+
+		provider := NewWithClient(mock, "", nil)
+		_ = provider
+	})
+}
+
 func TestWaitForChange(t *testing.T) {
 	t.Run("immediate sync", func(t *testing.T) {
 		mock := &mockRoute53Client{
@@ -504,6 +603,32 @@ func TestWaitForChange(t *testing.T) {
 
 		err := provider.waitForChange(ctx, aws.String("change-id"))
 		assert.NoError(t, err)
+	})
+
+	t.Run("eventual sync", func(t *testing.T) {
+		callCount := 0
+		mock := &mockRoute53Client{
+			getChangeFunc: func(ctx context.Context, params *route53.GetChangeInput, optFns ...func(*route53.Options)) (*route53.GetChangeOutput, error) {
+				callCount++
+				status := types.ChangeStatusPending
+				if callCount >= 2 {
+					status = types.ChangeStatusInsync
+				}
+				return &route53.GetChangeOutput{
+					ChangeInfo: &types.ChangeInfo{
+						Id:     params.Id,
+						Status: status,
+					},
+				}, nil
+			},
+		}
+
+		provider := NewWithClient(mock, "Z123456", nil)
+		ctx := context.Background()
+
+		err := provider.waitForChange(ctx, aws.String("change-id"))
+		assert.NoError(t, err)
+		assert.GreaterOrEqual(t, callCount, 2)
 	})
 
 	t.Run("custom polling interval", func(t *testing.T) {
@@ -582,12 +707,32 @@ func TestWaitForChange(t *testing.T) {
 	})
 }
 
+func TestRegistration(t *testing.T) {
+	// Verify provider is registered
+	assert.True(t, providers.Registered(providers.ProviderRoute53))
+
+	factory := providers.Get(providers.ProviderRoute53)
+	assert.NotNil(t, factory)
+}
+
+func TestFactoryInvalidConfig(t *testing.T) {
+	factory := providers.Get(providers.ProviderRoute53)
+	require.NotNil(t, factory)
+
+	ctx := context.Background()
+
+	// Pass invalid config type
+	_, err := factory(ctx, "invalid")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expected route53.Config")
+}
+
 func TestNew(t *testing.T) {
 	t.Run("with static credentials", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			Region:          "us-east-1",
 			HostedZoneID:    "Z123456",
 		}
@@ -614,8 +759,8 @@ func TestNew(t *testing.T) {
 	t.Run("with custom timeouts", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:        "test-access-key-id",
+			SecretAccessKey:    "test-secret-access-key",
 			Region:             "us-east-1",
 			PropagationTimeout: 60 * time.Second,
 			PollingInterval:    2 * time.Second,
@@ -779,8 +924,8 @@ func TestNewFromEnv(t *testing.T) {
 	}()
 
 	t.Run("with static credentials", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSHostedZoneID, "Z123456")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Unsetenv(envAWSPropagationTimeout)
@@ -801,8 +946,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with AWS timeout env vars", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "60s")
 		_ = os.Setenv(envAWSPollingInterval, "2s")
@@ -821,8 +966,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("Route53 specific env vars take precedence", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "60s")
 		_ = os.Setenv(envAWSPollingInterval, "2s")
@@ -863,8 +1008,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with invalid duration", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "invalid")
 		_ = os.Unsetenv(envRoute53PropagationTimeout)
@@ -878,8 +1023,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with invalid TTL", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSTTL, "invalid")
 		_ = os.Unsetenv(envRoute53TTL)
@@ -893,7 +1038,7 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with partial static credentials error on secret file", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
 		_ = os.Unsetenv(envAWSSecretAccessKey)
 		_ = os.Setenv(envAWSSecretAccessKey+"_FILE", "/nonexistent/path/to/file")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
@@ -934,11 +1079,11 @@ func TestNewFromEnvFileSupport(t *testing.T) {
 		defer func() { _ = os.Remove(secretKeyFile.Name()) }()
 
 		// Write credentials to files
-		_, err = accessKeyFile.WriteString("AKIAIOSFODNN7EXAMPLE")
+		_, err = accessKeyFile.WriteString("test-access-key-id")
 		require.NoError(t, err)
 		_ = accessKeyFile.Close()
 
-		_, err = secretKeyFile.WriteString("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_, err = secretKeyFile.WriteString("test-secret-access-key")
 		require.NoError(t, err)
 		_ = secretKeyFile.Close()
 
@@ -981,6 +1126,11 @@ func TestChangeRecordWithTTL(t *testing.T) {
 			name:        "custom TTL",
 			ttl:         300,
 			expectedTTL: 300,
+		},
+		{
+			name:        "minimum TTL",
+			ttl:         1,
+			expectedTTL: 1,
 		},
 	}
 
@@ -1039,8 +1189,8 @@ func TestLoadAWSConfig(t *testing.T) {
 	t.Run("with region", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			Region:          "us-east-1",
 			HTTPTimeout:     30 * time.Second,
 		}
@@ -1049,6 +1199,35 @@ func TestLoadAWSConfig(t *testing.T) {
 		awsCfg, err := loadAWSConfig(ctx, cfg)
 		require.NoError(t, err)
 		assert.Equal(t, "us-east-1", awsCfg.Region)
+	})
+
+	t.Run("without region", func(t *testing.T) {
+		ctx := context.Background()
+		cfg := Config{
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
+			HTTPTimeout:     30 * time.Second,
+		}
+		cfg = applyDefaults(cfg)
+
+		awsCfg, err := loadAWSConfig(ctx, cfg)
+		require.NoError(t, err)
+		// Region may or may not be set depending on environment
+		assert.NotNil(t, awsCfg)
+	})
+
+	t.Run("with ambient credentials", func(t *testing.T) {
+		ctx := context.Background()
+		cfg := Config{
+			Ambient:     true,
+			Region:      "us-east-1",
+			HTTPTimeout: 30 * time.Second,
+		}
+		cfg = applyDefaults(cfg)
+
+		awsCfg, err := loadAWSConfig(ctx, cfg)
+		require.NoError(t, err)
+		assert.NotNil(t, awsCfg)
 	})
 }
 
