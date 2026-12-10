@@ -3348,6 +3348,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
 
+      # A hosted runner is a fresh VM per job, so nothing is pruned: the step
+      # only removes preinstalled toolchains this job never uses (#2690).
+      - name: Free runner disk
+        timeout-minutes: 10
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
       - name: Mask the forge credentials
         timeout-minutes: 2
         run: |
@@ -3532,11 +3542,11 @@ jobs:
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
-    # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing), Tenant
-    # order 2026-11-27 17:18Z: Integration always takes the bigdisk-docker
-    # pool on a push to main or a same-repository pull request (the
-    # preflight's `runner_integration`), whatever the balance picks: a
-    # hosted runner's disk is too small for the integration image build. A
+    # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing): Integration
+    # takes the preflight's `runner_integration`, which follows the runner
+    # balance like every other job (the Tenant withdrew the 2026-11-27 17:18Z
+    # order that kept it on bigdisk-docker, 12-10 05:15Z, #2690). On a hosted
+    # runner the Free runner disk step makes room for the image build. A
     # fork pull request and a refused event stay on ubuntu-latest.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # v1.48
     timeout-minutes: 180      # CUSTOMIZE (go-xkms): the Integration job's bound before v1.25
@@ -3554,6 +3564,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
+
+      # A hosted runner is a fresh VM per job, so nothing is pruned: the step
+      # only removes preinstalled toolchains this job never uses (#2690).
+      - name: Free runner disk
+        timeout-minutes: 10
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -3683,6 +3703,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+
+      # Every shard records its disk need, on either runner kind (#2690).
+      - name: Disk after the shard
+        timeout-minutes: 2
+        if: ${{ always() }}
+        run: df -h /
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
