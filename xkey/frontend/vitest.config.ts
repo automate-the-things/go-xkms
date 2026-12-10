@@ -10,7 +10,7 @@ const webstorageOff = process.allowedNodeEnvironmentFlags.has('--experimental-we
 // than merging vite.config.ts's plugin list) so the Svelte plugin is
 // instantiated exactly once, with vitest-appropriate options (hot: false).
 export default defineConfig({
-  plugins: [svelte({ hot: false })],
+  plugins: [svelte()],
   resolve: {
     alias: {
       '$lib': path.resolve('./src/lib'),
@@ -22,10 +22,7 @@ export default defineConfig({
     globals: true,
     // Node 26 enables Web Storage by default; its global localStorage
     // shadows jsdom's (#2167). Workers run without it.
-    poolOptions: {
-      forks: { execArgv: webstorageOff },
-      threads: { execArgv: webstorageOff },
-    },
+    execArgv: webstorageOff,
     setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.ts'],
     coverage: {
