@@ -19,8 +19,11 @@ const pem = (body: string): string => `-----BEGIN CERTIFICATE-----\n${body}\n---
 
 async function mockCerts(page: Page): Promise<void> {
   const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  // Like ListCertsHandler: a list naming no backend is a 400.
   await page.route(/\/api\/v1\/certs(\?.*)?$/, (route) =>
-    route.fulfill(
+    !new URL(route.request().url()).searchParams.get('backend')
+      ? route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'backend is required' }) })
+      : route.fulfill(
       json({
         certificates: [
           {

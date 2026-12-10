@@ -9,6 +9,7 @@
   import { downloadText } from "$lib/pem.ts";
   import { certExpiry } from "$lib/certExpiry.ts";
   import { certTabs, certTabPath, chainEntries, formatCertDate, type CertTab } from "$lib/certDetail.ts";
+  import { findCertBackend } from "$lib/certList.ts";
   import type { CertificateInfo } from "@go-xkms/sdk";
 
   interface Props {
@@ -39,23 +40,8 @@
   const expiry = $derived(certExpiry(info?.not_after));
 
   // findBackend returns the backend holding the certificate with that backend's certificates.
-  async function findBackend(certId: string): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
-    const client = getSDKClient();
-    const { backends } = await client.backends.list();
-    for (const b of backends) {
-      const certs: CertificateInfo[] = [];
-      try {
-        for (let page = 1; ; page++) {
-          const resp = await client.certs.list(b.id, { page });
-          certs.push(...resp.certificates);
-          if (resp.pagination?.has_more !== true) break;
-        }
-      } catch {
-        continue;
-      }
-      if (certs.some((c) => c.key_id === certId)) return { backend: b.id, certs };
-    }
-    return null;
+  function findBackend(certId: string): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
+    return findCertBackend(getSDKClient(), certId);
   }
 
   async function load(certId: string): Promise<void> {

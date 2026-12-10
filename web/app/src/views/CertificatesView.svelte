@@ -7,14 +7,15 @@
   import Alert from "$components/Alert.svelte";
   import { certTabPath, formatCertDate } from "$lib/certDetail.ts";
   import { certExpiry, sortByExpiry } from "$lib/certExpiry.ts";
-  import type { CertificateInfo } from "@go-xkms/sdk";
+  import { listAllCerts, type BackendCert } from "$lib/certList.ts";
 
-  let certs = $state<CertificateInfo[]>([]);
+  let certs = $state<BackendCert[]>([]);
   let error = $state<string | null>(null);
   let loading = $state(true);
 
   const columns = [
     { key: "key_id", label: "Key ID" },
+    { key: "backend", label: "Backend" },
     { key: "subject", label: "Subject" },
     { key: "issuer", label: "Issuer" },
     { key: "state", label: "State" },
@@ -22,15 +23,16 @@
   ];
 
   const now = new Date();
+  const certKey = (backend: unknown, keyId: unknown): string => `${String(backend)}\u0000${String(keyId)}`;
   const rows = $derived(sortByExpiry(certs).map((c) => ({ ...c, not_after: formatCertDate(c.not_after) })));
-  const expiryById = $derived(new Map(certs.map((c) => [c.key_id, certExpiry(c.not_after, now)])));
+  const expiryById = $derived(new Map(certs.map((c) => [certKey(c.backend, c.key_id), certExpiry(c.not_after, now)])));
 
   async function load(): Promise<void> {
     loading = true;
     error = null;
     try {
-      const resp = await getSDKClient().certs.list();
-      certs = resp.certificates;
+      // GET /certs needs a backend: list each backend and read every page.
+      certs = await listAllCerts(getSDKClient());
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -69,6 +71,6 @@
 {/if}
 
 {#snippet expiryCell(row: Record<string, unknown>)}
-  {@const e = expiryById.get(String(row.key_id))}
+  {@const e = expiryById.get(certKey(row.backend, row.key_id))}
   {#if e}<span class={e.textClass}>{e.label}</span>{/if}
 {/snippet}
