@@ -58,12 +58,12 @@
     "@xterm/xterm": "^6.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^22.20.7",
     "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^24.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^2.1.9"
+    "vitest": "^5.1.2"
   },
   "sideEffects": false
 }
