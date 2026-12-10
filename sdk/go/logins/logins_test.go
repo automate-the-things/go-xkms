@@ -20,8 +20,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/test/integration/logins"
 )
 
-func TestAliasesAreTheSourceSymbols(t *testing.T) {
+// TestVirtualAuthenticatorArgvMatchesHarness keeps the production copy equal
+// to the argv the logins integration harness execs.
+func TestVirtualAuthenticatorArgvMatchesHarness(t *testing.T) {
 	if !reflect.DeepEqual(VirtualAuthenticatorArgv, logins.VirtualAuthenticatorArgv) {
-		t.Error("VirtualAuthenticatorArgv is not test/integration/logins.VirtualAuthenticatorArgv")
+		t.Errorf("VirtualAuthenticatorArgv = %q, test/integration/logins.VirtualAuthenticatorArgv = %q",
+			VirtualAuthenticatorArgv, logins.VirtualAuthenticatorArgv)
 	}
 }
