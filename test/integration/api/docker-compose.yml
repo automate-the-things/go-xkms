@@ -53,12 +53,18 @@ services:
         condition: service_healthy
       softhsm:
         condition: service_healthy
+    # Ready means the final daemon is up: the start script's marker (written
+    # after its last boot, never by the transient seed boot of a fresh volume),
+    # the unix socket the CLI suites dial, and /health. The start script bounds
+    # every wait itself and exits non-zero when one runs out, which fails the
+    # dependents at once; start_period only has to outlast a slow host's boot.
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "-O", "/dev/null", "--ca-certificate=/etc/xkms/certs/ca.crt", "https://localhost:8443/health"]
+      test: ["CMD-SHELL", "test -f /run/xkms-server-ready && test -S /var/run/xkms/xkms.sock && wget --quiet --tries=1 -O /dev/null --ca-certificate=/etc/xkms/certs/ca.crt https://localhost:8443/health"]
       interval: 5s
       timeout: 5s
       retries: 15
-      start_period: 20s
+      start_period: 10m
+      start_interval: 2s
     networks:
       - xkms-integration
     # Run as root for integration tests (allows cert generation and UDP buffer config)
