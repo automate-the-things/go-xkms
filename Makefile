@@ -1164,14 +1164,22 @@ test-buildgates:
 UNIT_TEST_SCOPE := ./pkg/... ./cmd/... ./sdk/...
 UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smartcardhsm)
 
-# GO_TEST_PKGS selects the packages test-go, coverage-unit-shard, race and
-# (through GO_LINT_PKGS) lint run: CI's affected-package selection (ci-template
-# v1.86) hands it the packages a PR touches, as space-separated import paths or
-# ./ patterns. Unset (the default), every target runs every package exactly as
-# before. The selection is still filtered by UNIT_TEST_EXCLUDE.
+# GO_TEST_PKGS selects the packages unit-test-pkgs, test-go and race run, and
+# (through GO_LINT_PKGS) the root-module packages lint runs: CI's
+# affected-package selection (ci-template v1.86) hands it the packages a PR
+# touches, as space-separated import paths or ./ patterns. Unset (the
+# default), every target runs every package exactly as before. The selection
+# is still filtered by UNIT_TEST_EXCLUDE; a selection it empties fails test-go.
+# The coverage gates (coverage, coverage-unit-shard, coverage-total) never
+# honour it: they always measure every package and judge COVERAGE_THRESHOLD.
 GO_TEST_PKGS ?=
-# unit_test_pkg_list is the shell pipeline printing test-go's package list.
-unit_test_pkg_list = go list -e $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# unit_test_list is the shell pipeline printing the unit-test packages of the
+# patterns $(1), less UNIT_TEST_EXCLUDE.
+unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
+# unit_test_full_pkg_list prints the full list the coverage gates measure.
+unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
 
 ## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
@@ -1181,8 +1189,13 @@ test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
+	pkgs=$$($(unit_test_pkg_list)); \
+	if [ -z "$$pkgs" ]; then \
+		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
+		exit 1; \
+	fi; \
 	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$($(unit_test_pkg_list)) \
+		$$pkgs \
 		2>&1 | tee $(COVERAGE_DIR)/test.log; \
 	EXIT_CODE=$${PIPESTATUS[0]}; \
 	if [ $$EXIT_CODE -eq 0 ]; then \
@@ -1264,18 +1277,17 @@ race:
 # GOMEMLIMIT and -p=2 bound the suite's memory: under -race the Argon2-heavy
 # REST/MCP packages exhaust a runner's memory without them. Under CI the suite
 # must leave the tree as it found it (#454). The per-package report is
-# advisory (#704). The COVERAGE_THRESHOLD floor is judged by the full run
-# (GO_TEST_PKGS unset) only: a GO_TEST_PKGS selection still runs its tests and
-# prints its total, but a subset's total says nothing about the floor, so the
-# check is skipped and the recipe says why.
-coverage_floor_check = awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
-coverage_floor_skipped = echo "Coverage floor not judged: GO_TEST_PKGS selects a subset of packages; the $(COVERAGE_THRESHOLD)% floor is judged by the full run (GO_TEST_PKGS unset)"
+# advisory (#704). The suite always runs on every package and the
+# COVERAGE_THRESHOLD floor is always judged: make test runs with GO_TEST_PKGS
+# cleared, so a selection in the environment or on the command line never
+# narrows it.
 coverage: export GOMEMLIMIT := 10GiB
 coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
-coverage: test
+coverage:
+	@$(MAKE) --no-print-directory test GO_TEST_PKGS=
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
-	$(if $(strip $(GO_TEST_PKGS)),$(coverage_floor_skipped),$(coverage_floor_check))
+	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage left the tree dirty (#454)"; exit 1; \
 	fi
@@ -1297,11 +1309,12 @@ coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
-## packages with test-go's flags and write its coverprofile and package list
-## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
+## full package list (GO_TEST_PKGS never narrows it) with test-go's flags and
+## write its coverprofile and package list to $(COVERAGE_SHARD_DIR)
+## (scripts/coverage-shard-pkgs.sh picks the packages)
 coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@$(unit_test_pkg_list) \
+	@$(unit_test_full_pkg_list) \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
 	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
 		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
@@ -4587,20 +4600,19 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
-# GO_LINT_PKGS narrows lint to the named packages of the root module (CI's
+# GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
 # affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
-# runs on those packages in the root module only, under each of its tag sets,
-# and the other LINT_MODULES are skipped. Unset, lint runs every module as
-# before. actionlint runs either way.
+# runs on those packages in the root module, under each of its tag sets. It
+# never drops a module: every other LINT_MODULES module is linted whole either
+# way. Unset, lint runs every module as before. actionlint runs either way.
 GO_LINT_PKGS ?= $(GO_TEST_PKGS)
 lint_pkgs = $(strip $(GO_LINT_PKGS))
-lint_modules = $(if $(lint_pkgs),.,$(LINT_MODULES))
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (GO_LINT_PKGS narrows it to root-module packages)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: actionlint
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
-	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: lint only the root module's packages: $(lint_pkgs)$(RESET)")
+	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
 		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
@@ -4619,15 +4631,16 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
-	for m in $(lint_modules); do \
+	for m in $(LINT_MODULES); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
+		if [ "$$m" = . ]; then pkgs="$(lint_pkgs)"; else pkgs=""; fi; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $(lint_pkgs) ); then \
+		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $$pkgs ); then \
 			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
 			exit 1; \
 		fi; \
