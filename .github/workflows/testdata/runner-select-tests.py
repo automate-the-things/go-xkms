@@ -189,7 +189,7 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
 
 def case(label, resp, runner, docker, want=(), not_want=(), calls=None, integ=None, **kw):
     """integ, when given, is the runner_integration output wanted (Tenant
-    order 2026-11-27 17:18Z: Integration keeps bigdisk-docker)."""
+    order 2026-11-27 17:18Z, withdrawn by the hosted move: Integration follows the balance)."""
     global FAILS
     rc, out, outs, log = run(resp, **kw)
     ok = (rc == 0 and outs.get("runner") == runner and outs.get("runner_docker") == docker
@@ -445,14 +445,14 @@ PR = dict(event="pull_request", head="o/r", ref="refs/pull/7/merge")
 for who, ekw in (("a push to main", {}), ("a same-repository pull request", PR)):
     case(f"H {who}, self-hosted picked: Integration on bigdisk-docker",
          WIN, SELF, SELF_D, ["run on the Dells"], integ=SELF_D, **ekw)
-    case(f"H {who}, hosted picked: Integration still on bigdisk-docker",
-         pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells"], integ=SELF_D, **ekw)
+    case(f"H {who}, hosted picked: Integration hosted too (hosted-move)",
+         pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells"], integ=HOSTED, **ekw)
     case(f"H {who}, self-hosted full: Integration still on bigdisk-docker",
-         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], integ=SELF_D, **ekw)
+         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], integ=HOSTED, **ekw)
     case(f"H {who}, a count cannot be read (403): Integration still on bigdisk-docker",
-         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], integ=SELF_D, **ekw)
+         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], integ=HOSTED, **ekw)
     case(f"H {who}, a self-hosted capacity unset: Integration still on bigdisk-docker",
-         pool(h=10), HOSTED, HOSTED, ["::warning::"], calls=0, integ=SELF_D, c1="", **ekw)
+         pool(h=10), HOSTED, HOSTED, ["::warning::"], calls=0, integ=HOSTED, c1="", **ekw)
 case("H a fork's pull request: Integration hosted, no call",
      WIN, HOSTED, HOSTED, ["a fork"], calls=0, integ=HOSTED, event="pull_request", head="fork/r")
 case("H a pull request whose head repository is gone: Integration hosted",
@@ -469,7 +469,7 @@ case("H off github.com: Integration hosted default, no call",
 # a push to main or a same-repository pull request); v1.63 main-only labels;
 # v1.62 overflow on a public repository.
 case("I POOL unset, a same-repository pull request: hosted, Integration on bigdisk-docker, no call",
-     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None, **PR)
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=HOSTED, pool=None, **PR)
 case("I POOL unset, a fork's pull request: all hosted",
      WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
      event="pull_request", head="fork/r")
@@ -479,13 +479,13 @@ case("I POOL unset, a fork's pull request: all hosted",
 # like one. merge_group off a queue ref stays a refused event.
 QREF = "refs/heads/gh-readonly-queue/main/pr-1-" + "0123456789" * 4
 case("I POOL unset, a merge_group run: hosted, Integration on bigdisk-docker, no call (v1.66)",
-     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None,
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
      event="merge_group", ref=QREF)
 case("V6 POOL=balanced, merge_group, self-hosted use lower: self-hosted (v1.66)",
      WIN, SELF, SELF_D, ["run on the Dells"], ["self-hosted runners refuse"], integ=SELF_D,
      event="merge_group", ref=QREF)
 case("V8 POOL=balanced, merge_group, hosted use lower: hosted by the balance, Integration on bigdisk-docker (v1.66)",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells", "self-hosted runners refuse"], integ=SELF_D,
+     pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells", "self-hosted runners refuse"], integ=HOSTED,
      event="merge_group", ref=QREF)
 case("V9 POOL=balanced, merge_group with main labels set: balanced, never the main-only label (v1.66)",
      WIN, SELF, SELF_D, ["run on the Dells"], ["m1"], integ=SELF_D,
@@ -498,7 +498,7 @@ case("I POOL=balanced, a push to main with main-only labels: those labels, no ca
      ["ci-template v1.63"], calls=0, integ='["self-hosted","linux","x64","m1-docker"]', ml="m1", mld="m1-docker")
 case("I POOL=balanced, PRIVATE=false, a bigdisk-docker job queued 900 s, hosted below its share: overflow to hosted (v1.79 now places it)",
      pool(h=5, extra=[jobj(101, "queued", SH, age=900)]), HOSTED, HOSTED, ["two-way overflow (v1.79), self-hosted backlogged"], ["run on the Dells"],
-     integ=SELF_D, private="false")
+     integ=HOSTED, private="false")
 
 # O. v1.62 overflow: base pool(h=5, s2=2) picks self-hosted on use.
 OLD_D = [jobj(101, "queued", SH, age=900)]
@@ -624,8 +624,8 @@ case("Q9 merge_group, label set, hosted by the balance: hosted, no label, no not
 # LOCAL (go-xkms): Integration keeps bigdisk-docker under CI_RUNNER_POOL unset
 # (Tenant order 2026-11-27 17:18Z), so on a merge_group run it takes the queue
 # label beside its pool label; every other job is hosted with no label.
-case("Q10 merge_group, label set, CI_RUNNER_POOL unset: hosted, no label; Integration on bigdisk-docker with the queue label",
-     pool(h=9), HOSTED, HOSTED, ["queue runner label merge-queue"], [V68], calls=0, integ=QSELF_D, pool=None,
+case("Q10 merge_group, label set, CI_RUNNER_POOL unset: hosted, no label; Integration hosted too (hosted-move)",
+     pool(h=9), HOSTED, HOSTED, [], [V68, "queue runner label merge-queue"], calls=0, integ=HOSTED, pool=None,
      event="merge_group", ref=QREF, ql="merge-queue")
 case("Q11 push to main with the main-only labels and the queue label: the main-only lists unchanged, no queue label (v1.68)",
      pool(h=9), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
