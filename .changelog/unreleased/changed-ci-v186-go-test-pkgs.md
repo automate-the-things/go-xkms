@@ -1,0 +1,1 @@
+- **`GO_TEST_PKGS` selects the packages `make` tests.** `make test`, `race`, `coverage` and `lint` honour `GO_TEST_PKGS` / `GO_LINT_PKGS` (CI's affected-package selection, ci-template v1.86); unset, every target runs every package as before.
