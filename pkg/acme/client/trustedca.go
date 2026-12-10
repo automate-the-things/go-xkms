@@ -688,7 +688,12 @@ func (tca *TrustedCA) Close() error {
 // qrdb-backed PermissionGate then decides what that caller may do.
 func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 	if tca.authClient != nil {
-		return admin.NewAuthMiddleware(tca.authClient)
+		// A bearer token's roles are the role IDs of the go-qrdb user it
+		// binds to; with no go-qrdb client it grants no roles (#2605).
+		if tca.qrdbClient != nil {
+			return admin.NewAuthMiddleware(tca.authClient, tca.qrdbClient.Users())
+		}
+		return admin.NewAuthMiddleware(tca.authClient, nil)
 	}
 	// The caller's tenant is the one qrdbsdk.TenantFromClientCert names and its
 	// roles are those of the go-qrdb user the certificate binds to (with

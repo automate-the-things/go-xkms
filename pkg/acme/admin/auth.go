@@ -17,10 +17,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	acmeauth "github.com/jeremyhahn/go-xkms/pkg/acme/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -102,14 +104,46 @@ func withUser(ctx context.Context, user *AuthenticatedUser) context.Context {
 }
 
 // AuthMiddleware provides JWT authentication using QRDB Auth.
+//
+// A token's roles are the role IDs of the go-qrdb user its UserID names,
+// never its roles claim (go-xkms#2605): the claim is whatever the token's
+// issuer wrote, the user's RoleIDs are what go-qrdb grants.
 type AuthMiddleware struct {
 	client acmeauth.Client
+	users  qrdbtransport.UserClient
 }
 
-// NewAuthMiddleware creates a new authentication middleware.
-func NewAuthMiddleware(client acmeauth.Client) *AuthMiddleware {
-	return &AuthMiddleware{client: client}
+// NewAuthMiddleware creates a new authentication middleware. users looks up
+// the go-qrdb user a token binds to; with a nil users every token
+// authenticates its subject with no roles.
+func NewAuthMiddleware(client acmeauth.Client, users qrdbtransport.UserClient) *AuthMiddleware {
+	return &AuthMiddleware{client: client, users: users}
 }
+
+// boundUser returns the active go-qrdb user claims.UserID names, refusing a
+// user ID that is not a go-qrdb user ID, a user that does not exist or is
+// not active, and a tenant claim that names another tenant than the user's.
+func (am *AuthMiddleware) boundUser(ctx context.Context, claims *acmeauth.TokenClaims) (*qrdbtransport.User, error) {
+	id, err := strconv.ParseUint(claims.UserID, 10, 64)
+	if err != nil {
+		return nil, errTokenUnbound
+	}
+	u, err := am.users.GetUser(ctx, id)
+	if err != nil || u == nil {
+		return nil, errTokenUnbound
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecycleActive) {
+		return nil, errTokenUnbound
+	}
+	if claims.TenantID != "" && claims.TenantID != u.TenantID {
+		return nil, errTokenUnbound
+	}
+	return u, nil
+}
+
+// errTokenUnbound refuses a token that names no active go-qrdb user of its
+// tenant.
+var errTokenUnbound = errors.New("token names no active go-qrdb user of its tenant")
 
 // Authenticate validates JWT tokens and adds user info to context.
 func (am *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
@@ -136,11 +170,21 @@ func (am *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 			Username:  claims.Username,
 			Email:     claims.Email,
 			TenantID:  claims.TenantID,
-			Roles:     claims.Roles,
 			Groups:    claims.Groups,
 			SessionID: claims.SessionID,
 			IssuedAt:  claims.IssuedAt,
 			ExpiresAt: claims.ExpiresAt,
+		}
+		if am.users != nil {
+			bound, err := am.boundUser(r.Context(), claims)
+			if err != nil {
+				writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Invalid token")
+				return
+			}
+			user.TenantID = bound.TenantID
+			if len(bound.RoleIDs) > 0 {
+				user.Roles = append([]string(nil), bound.RoleIDs...)
+			}
 		}
 
 		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), user)))
