@@ -3388,6 +3388,29 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # >>> CUSTOMIZE (go-xkms): #2690, a run whose image inputs match an
+      # earlier run's reuses that run's handed images (keyed on the content
+      # of every input, scripts/integration-images-key.sh), so a merge_group
+      # run of a tree a PR run proved skips the build. A miss prints nothing.
+      - name: Look up the images of this content key
+        id: cached
+        timeout-minutes: 15
+        if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(scripts/integration-images-key.sh)
+          echo "IMAGES_KEY=$key" >> "$GITHUB_ENV"
+          found=$(scripts/ci-registry.sh handoff find "$key")
+          refs=$(printf '%s\n' "$found" | tr '\n' ' ')
+          refs=${refs#"${refs%%[! ]*}"}
+          refs=${refs%"${refs##*[! ]}"}
+          echo "refs=$refs" >> "$GITHUB_OUTPUT"
+      # <<< CUSTOMIZE
+
       # >>> CUSTOMIZE (go-xkms)
       # DS-11365 / DS-11374: the run's one integration-images build (#2525)
       # runs on a per-job docker-container builder on a self-hosted runner,
@@ -3396,7 +3419,7 @@ jobs:
       # daemon, so integration-images-list and the handoff find them.
       - name: Set up the image builder (self-hosted)
         id: buildx
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ runner.environment == 'self-hosted' && steps.cached.outputs.refs == '' }}
         timeout-minutes: 10
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
@@ -3413,6 +3436,7 @@ jobs:
 
       - name: make integration-images
         timeout-minutes: 90
+        if: ${{ steps.cached.outputs.refs == '' }}   # CUSTOMIZE (go-xkms): #2690, a key hit builds nothing
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
@@ -3421,7 +3445,7 @@ jobs:
       # Ruling 888: no image leaves this host carrying a private address.
       - name: Check the images carry no private address
         timeout-minutes: 20
-        if: ${{ runner.environment != 'github-hosted' }}
+        if: ${{ runner.environment != 'github-hosted' && steps.cached.outputs.refs == '' }}
         run: make check-run-images IT_IMAGE="$IT_IMAGE"
 
       - name: Hand the images to the shards
@@ -3431,9 +3455,12 @@ jobs:
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHED_REFS: ${{ steps.cached.outputs.refs }}   # CUSTOMIZE (go-xkms): #2690
         shell: bash
         run: |
           set -euo pipefail
+          # CUSTOMIZE (go-xkms): #2690, a key hit hands the cached refs over.
+          if [ -n "$CACHED_REFS" ]; then echo "refs=$CACHED_REFS" >> "$GITHUB_OUTPUT"; exit 0; fi
           images=$(make -s integration-images-list IT_PROJECT="$IT_PROJECT")
           [ -n "$images" ] || { echo "::error::integration-images built no image of this run's tag"; exit 1; }
           # A failed or partial publish fails the step: the shards never get
@@ -3451,6 +3478,11 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+          # CUSTOMIZE (go-xkms): #2690, the refs under the content key for the
+          # next run of the same inputs; a failed save only costs a rebuild.
+          # shellcheck disable=SC2086 # one ref per word
+          scripts/ci-registry.sh handoff save "$IMAGES_KEY" $refs ||
+            echo "::warning::not saved under key $IMAGES_KEY; the next run builds"
 
       - name: Tear down
         timeout-minutes: 15
@@ -3478,48 +3510,58 @@ jobs:
   integration:
     name: Integration [integration image] (${{ matrix.shard }})   # CUSTOMIZE (go-xkms): one job per shard
     # >>> CUSTOMIZE (go-xkms)
-    # Each shard runs one suite group. v1.80 (Tenant Agent order 2026-12-03
-    # 15:33Z, item 3): nine groups in place of the Makefile's five
-    # (INTEGRATION_SHARDS), whose longest took 58 min (shard 1) and 47 min
-    # (shard 3) at the median. The job names the suites itself and runs them
-    # as integration-test-shard-<n> does: clean-test-containers and
-    # integration-images first, then the suites in one make, with
+    # Each shard runs one suite group. The job names the suites itself and
+    # runs them as integration-test-shard-<n> does: clean-test-containers
+    # and integration-images first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the nine groups run
-    # every suite of `make integration-test`, each once:
-    #   old 1 -> 1, 2, 3 (bootstrap stays first in its group, ruling 981;
-    #            pkcs11-compat-all and pkcs11-openssl-all stay together,
-    #            since both name integration-test-pkcs11-openssl and one make
-    #            runs it once)
-    #   old 2 -> 4
-    #   old 3 -> 5, 6
-    #   old 4 -> 7, 8 (integration-test-api-all's suites; each group starts
-    #            with integration-test-api-kill, as api-all does)
-    #   old 5 -> 9
-    # The split is by suite count, not by measured suite time (none is
-    # recorded per suite); re-balance from the first runs' step times.
+    # images integration-images built (#2266). Together the groups run every
+    # leaf suite of `make integration-test`, each in exactly one group
+    # (aggregates such as pkcs11-compat-all and pkcs11-openssl-all are named
+    # by their leaves, so pkcs11-openssl runs once); bootstrap stays first in
+    # its group (ruling 981), challenges runs alone, and each api group
+    # starts with integration-test-api-kill, as api-all does.
+    # #2690: fifteen groups in place of v1.80's nine. Estimate basis: #2527's
+    # per-suite minutes (its shard time less the image build: about 17
+    # bootstrap..pkcs11-barrier, 10 challenges, 16 cloud KMS + vault +
+    # storage + utils, 12 api-all, 9 sdk-go, 18 pkcs11-module-all + tpm2,
+    # 15 quantum..cli, 6 sshagent + initceremony), spread evenly within each
+    # group. The nine groups' largest summed to about 18 min; these to about
+    # 10 (challenges, one target that cannot split). Re-balance from the
+    # first runs' step times.
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
+            suites: integration-test-bootstrap integration-test-software
           - shard: 2
-            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+            suites: integration-test-pkcs8 integration-test-pkcs11
           - shard: 3
-            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
+            suites: integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-module-external
           - shard: 4
-            suites: integration-test-challenges
+            suites: integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-pkcs11-tool integration-test-pkcs11-openssl integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login
           - shard: 5
-            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+            suites: integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider
           - shard: 6
-            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+            suites: integration-test-challenges
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv
           - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+            suites: integration-test-vault integration-test-storage integration-test-utils
           - shard: 9
-            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+            suites: integration-test-quantum integration-test-frost
+          - shard: 10
+            suites: integration-test-webauthn integration-test-fido2 integration-test-cli
+          - shard: 11
+            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest
+          - shard: 12
+            suites: integration-test-api-kill integration-test-api-grpc
+          - shard: 13
+            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+          - shard: 14
+            suites: integration-test-sdk-go
+          - shard: 15
+            suites: integration-test-sshagent integration-test-initceremony
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.

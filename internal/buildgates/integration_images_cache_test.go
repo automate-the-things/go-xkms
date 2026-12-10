@@ -295,13 +295,7 @@ func imagesCacheProblems(wf shardWorkflow) []string {
 	return problems
 }
 
-// ciYMLPending marks the gates whose ci.yml change has not landed yet: the
-// lane that wrote them could not edit ci.yml (#2690, wip commit). Delete it
-// with the ci.yml commit.
-const ciYMLPending = "#2690: ci.yml's images cache and Integration groups follow in the next slice"
-
 func TestIntegrationImagesReuseByKey(t *testing.T) {
-	t.Skip(ciYMLPending)
 	for _, p := range imagesCacheProblems(readShardWorkflow(t)) {
 		t.Error(p)
 	}
@@ -353,7 +347,6 @@ func groupSuiteProblems(mk string, wf shardWorkflow) []string {
 }
 
 func TestIntegrationGroupsRunEachSuiteOnce(t *testing.T) {
-	t.Skip(ciYMLPending)
 	for _, p := range groupSuiteProblems(readMakefile(t), readShardWorkflow(t)) {
 		t.Error(p)
 	}
