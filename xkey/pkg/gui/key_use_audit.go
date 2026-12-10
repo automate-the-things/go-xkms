@@ -30,11 +30,11 @@ const keyUseOutcomeAllow = "allow"
 // key-use event into the app's audit store, the one its audit service
 // queries, so the audit view shows every key use and the store keeps them.
 type keyUseAuditSink struct {
-	store *audit.BackendStore
+	store audit.Store
 }
 
 // newKeyUseAuditSink returns the key-use sink that writes into store.
-func newKeyUseAuditSink(store *audit.BackendStore) qrdbsdk.NodeAuditLogger {
+func newKeyUseAuditSink(store audit.Store) qrdbsdk.NodeAuditLogger {
 	return &keyUseAuditSink{store: store}
 }
 
@@ -69,11 +69,14 @@ func (s *keyUseAuditSink) Emit(_ context.Context, ev qrdbsdk.NodeAuditEvent) err
 // offset, so a cursor is not supported: the page is every match up to
 // f.Limit.
 func (s *keyUseAuditSink) Query(_ context.Context, f qrdbsdk.NodeAuditFilter) (*qrdbsdk.NodeAuditPage, error) {
-	entries := s.store.Query(audit.QueryFilter{
+	entries, err := s.store.Query(audit.QueryFilter{
 		Operation: audit.OperationType(f.Action),
 		Since:     f.From,
 		Until:     f.To,
 	})
+	if err != nil {
+		return nil, err
+	}
 	page := &qrdbsdk.NodeAuditPage{}
 	for _, e := range entries {
 		ev := qrdbsdk.NodeAuditEvent{

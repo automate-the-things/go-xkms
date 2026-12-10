@@ -15,7 +15,6 @@ package gui
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -28,9 +27,9 @@ import (
 // The desktop app's key uses land in the store its audit service queries,
 // not in a private ring the audit view cannot see.
 func TestKeyUseAuditSink_UsesAreVisibleThroughTheAuditService(t *testing.T) {
-	store, err := audit.NewBackendStore(xkmssdk.NewStorageMemory(), 100, slog.Default())
+	store, err := audit.NewQRDBStore(xkmssdk.NewQRDBAuditRingBuffer(100))
 	if err != nil {
-		t.Fatalf("NewBackendStore: %v", err)
+		t.Fatalf("NewQRDBStore: %v", err)
 	}
 	sink := newKeyUseAuditSink(store)
 	ctx := context.Background()
@@ -45,7 +44,10 @@ func TestKeyUseAuditSink_UsesAreVisibleThroughTheAuditService(t *testing.T) {
 		}
 	}
 
-	entries, err := services.NewAuditService(store).GetEntries(&services.AuditFilter{Operation: "key_use", KeyID: "signer"})
+	auditSvc := services.NewAuditService(store)
+	auditSvc.SetAuthorizer(&auditReadGrantAuthorizer{subject: "auditor"})
+	auditSvc.SetContext(xkmssdk.QRDBWithIdentity(ctx, &xkmssdk.QRDBIdentity{Subject: "auditor", TenantID: "system"}))
+	entries, err := auditSvc.GetEntries(&services.AuditFilter{Operation: "key_use", KeyID: "signer"})
 	if err != nil {
 		t.Fatalf("GetEntries: %v", err)
 	}

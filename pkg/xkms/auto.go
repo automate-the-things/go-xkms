@@ -19,6 +19,7 @@ import (
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -64,6 +65,11 @@ type AutoConfig struct {
 	// written to. When nil, none is installed and every key use fails closed
 	// with ErrKeyUseAuditNotConfigured; a key use never runs unaudited.
 	KeyUseAudit qrdbsdk.NodeAuditLogger
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports use. Nil leaves RBAC off, as
+	// SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // AutoInitialize discovers compiled-in backends via the registry and
@@ -221,6 +227,7 @@ func AutoInitialize(config *AutoConfig) (err error) {
 		// replaced with a private sink the host cannot read: with none,
 		// every key use fails closed with ErrKeyUseAuditNotConfigured.
 		KeyUseAudit: config.KeyUseAudit,
+		Authorizer:  config.Authorizer,
 	})
 }
 
