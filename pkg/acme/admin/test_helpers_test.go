@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/auth"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -87,14 +87,12 @@ func addUserToRequest(r *http.Request, user *AuthenticatedUser) *http.Request {
 // newTestAuthMiddleware creates an AuthMiddleware for testing with a user of the given role
 func newTestAuthMiddleware(role string) *AuthMiddleware {
 	client := auth.NewMemoryClient()
-	// The token's roles are the bound go-qrdb user's role IDs (#2605), so
-	// the role lives on a seeded fake user and the token names that user.
-	users, userID := newBoundUser(nil, "test-tenant", role)
 	claims := &auth.TokenClaims{
 		Valid:    true,
-		UserID:   userID,
+		UserID:   "test-user",
 		Username: "testuser",
 		TenantID: "test-tenant",
+		Roles:    []string{role},
 	}
 	// Register the generic "test-key", the role-specific key, and the legacy
 	// role-named keys the handler tests use. The legacy names ("viewer",
@@ -104,34 +102,35 @@ func newTestAuthMiddleware(role string) *AuthMiddleware {
 	for _, label := range []string{role, "viewer", "super-admin", "endorser", "admin", "operator", "auditor", "so"} {
 		client.AddToken("test-"+strings.ToLower(strings.ReplaceAll(label, "_", "-"))+"-key", claims)
 	}
+	users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+		TenantID: claims.TenantID,
+		Username: claims.Username,
+		RoleIDs:  []string{role},
+	})
 	return NewAuthMiddleware(client, users)
 }
 
 // newTestAuthMiddlewareInvalid creates an AuthMiddleware with no valid tokens for testing
 func newTestAuthMiddlewareInvalid() *AuthMiddleware {
 	client := auth.NewMemoryClient()
-	return NewAuthMiddleware(client, testutil.NewQRDBFakeTransport())
+	return NewAuthMiddleware(client, nil)
 }
 
-// newBoundUser seeds a fake go-qrdb holding one active user of tenantID
-// with roleIDs and returns the fake and the user's ID as a token's UserID
-// carries it. t may be nil for helpers that have no *testing.T; a seeding
-// failure then panics.
-func newBoundUser(t testing.TB, tenantID string, roleIDs ...string) (*testutil.QRDBFakeTransport, string) {
-	users := testutil.NewQRDBFakeTransport()
-	u, err := users.CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
-		Username:             "testuser",
-		TenantID:             tenantID,
-		RoleIDs:              roleIDs,
-		WithoutEmailLoginKey: true,
-	})
-	if err != nil {
-		if t != nil {
-			t.Fatalf("seed go-qrdb user: %v", err)
+// qrdbUserResolver is the go-qrdb user binding the JWT admin middleware
+// takes a token's roles from (issue #2605): the production
+// QRDBUserResolver over a fake go-qrdb user store holding one active user
+// per request. The store is returned too, for tests that change a user.
+func qrdbUserResolver(users ...*qrdbtransport.CreateUserRequest) (*xkmsauth.QRDBUserResolver, *testutil.QRDBFakeTransport) {
+	store := testutil.NewQRDBFakeTransport()
+	for _, u := range users {
+		if u.Email == "" {
+			u.WithoutEmailLoginKey = true
 		}
-		panic(err)
+		if _, err := store.CreateUser(context.Background(), u); err != nil {
+			panic(err)
+		}
 	}
-	return users, strconv.FormatUint(u.ID, 10)
+	return xkmsauth.NewQRDBUserResolver(store), store
 }
 
 // createTestInfrastructure creates a test CA and storage factory for testing

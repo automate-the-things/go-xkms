@@ -579,10 +579,10 @@ func (a *OIDCAuthenticator) validateAudience(claims jwt.MapClaims) error {
 //   - name                → Identity.Metadata["display_name"]
 //   - preferred_username  → Identity.Metadata["username"]
 //
-// Identity.Roles stays empty: an IdP's roles, groups and Keycloak
-// realm_access / resource_access claims grant no xkms roles. Roles are the
-// role IDs of the go-qrdb user a token binds to (#2605), and go-qrdb offers
-// no binding from an IdP subject to its user yet.
+// Role claims (roles, groups, Keycloak realm_access / resource_access) are
+// never read: the roles a token carries are the role IDs of the bound
+// go-qrdb user (issue #2605), and go-qrdb does not yet bind an IdP claim
+// subject to a user, so an OIDC identity carries no roles.
 func (a *OIDCAuthenticator) claimsToIdentity(claims map[string]interface{}) *Identity {
 	identity := &Identity{
 		Metadata: make(map[string]string),
