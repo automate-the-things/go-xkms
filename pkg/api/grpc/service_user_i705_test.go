@@ -102,6 +102,17 @@ func (f *grpcFakeUserClient) AddCertBinding(_ context.Context, userID uint64, th
 	return u, nil
 }
 
+// ActivateWithCertBinding implements transport.UserClient. No test here
+// drives activation, so the mock refuses it rather than inventing a result.
+func (*grpcFakeUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "grpcFakeUserClient: ActivateWithCertBinding is not mocked"}
+}
+
+// ActivatePending implements transport.UserClient; refused as above.
+func (*grpcFakeUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	return nil, &qrdbtransport.CapabilityUnsupportedError{Message: "grpcFakeUserClient: ActivatePending is not mocked"}
+}
+
 func (f *grpcFakeUserClient) RemoveCertBinding(context.Context, uint64, string) (*qrdbtransport.User, error) {
 	return nil, errors.New("not used")
 }
