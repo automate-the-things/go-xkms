@@ -1,1 +1,2 @@
 - **Nightly integration tests no longer run sudo on a self-hosted runner.** The nightly integration job's "Free up disk space" step now runs only on a GitHub-hosted runner: on the self-hosted runner sudo is refused, so the step failed every shard before checkout.
+- **The integration-images job retries a refused handoff push.** `scripts/ci-registry.sh handoff publish` tries each image push up to three times with a growing backoff, as the shards' pulls already do, so one transient GHCR refusal no longer fails the run.
