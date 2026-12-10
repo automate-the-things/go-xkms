@@ -5,7 +5,6 @@ package awskms
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -13,21 +12,26 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
+// testLifecycleTTL is the lifecycle lease TTL of a test node.
+const testLifecycleTTL = 150 * time.Millisecond
+
 // newNodeBackend builds a Backend that stands in for a separate process: it
-// shares the KMS account and key store with its peers but has its own CN lock
-// table, so only the shared lifecycle lease can serialize it with them.
-func newNodeBackend(t *testing.T, keys storage.Backend, client KMSClient) *Backend {
+// shares the KMS account, key store and lease service with its peers but has
+// its own Locker, so only the shared lease can serialize it with them.
+func newNodeBackend(t *testing.T, keys storage.Backend, leases *leaselocktest.Leases, client KMSClient) *Backend {
 	t.Helper()
-	b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: keys, CertStorage: storage.New()}, client)
+	b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: keys, CertStorage: storage.New(), Leases: leases}, client)
 	if err != nil {
 		t.Fatalf("NewBackendWithClient: %v", err)
 	}
-	b.localLocks = newCNLockTable()
+	b.locks = leaselock.New(leases, lifecycleLockPrefix, testLifecycleTTL)
 	return b
 }
 
@@ -55,6 +59,18 @@ func assertReplacementKept(t *testing.T, fake *aliasKMS, keys storage.Backend, b
 	}
 }
 
+// waitExpired waits until key's lease is no longer held.
+func waitExpired(t *testing.T, leases *leaselocktest.Leases, key string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for leases.Held(key) {
+		if time.Now().After(deadline) {
+			t.Fatalf("lease %q still held", key)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // TestBackend_PausedDeleteOnAnotherNodeKeepsReplacement pauses node A's
 // Delete after its final alias check; node B, which shares no process lock
 // with A, must wait for A's lifecycle lease before deleting the CN and
@@ -64,9 +80,9 @@ func TestBackend_PausedDeleteOnAnotherNodeKeepsReplacement(t *testing.T) {
 	ctx := context.Background()
 	fake := newAliasKMS(t)
 	client := &pausingAliasKMS{aliasKMS: fake, paused: make(chan struct{}), resume: make(chan struct{})}
-	keys := storage.New()
-	a := newNodeBackend(t, keys, client)
-	b := newNodeBackend(t, keys, client)
+	keys, leases := storage.New(), leaselocktest.New()
+	a := newNodeBackend(t, keys, leases, client)
+	b := newNodeBackend(t, keys, leases, client)
 	attrs := leaseAttrs("qrdb-login-ca-tenant-node-race")
 	if _, err := a.CreateKey(attrs); err != nil {
 		t.Fatalf("CreateKey: %v", err)
@@ -92,7 +108,7 @@ func TestBackend_PausedDeleteOnAnotherNodeKeepsReplacement(t *testing.T) {
 	select {
 	case <-secondDone:
 		t.Fatal("node B changed the CN while node A held its lifecycle lease")
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(3 * testLifecycleTTL):
 	}
 	close(client.resume)
 	if err := <-firstDone; err != nil {
@@ -108,17 +124,16 @@ func TestBackend_PausedDeleteOnAnotherNodeKeepsReplacement(t *testing.T) {
 	assertReplacementKept(t, fake, keys, b, attrs, second.newID)
 }
 
-// TestBackend_ExpiredLeaseHolderKeepsReplacement pauses node A's Delete past
-// its lease's expiry; node B takes the expired lease, deletes the CN and
-// creates a replacement. A must then refuse with errLifecycleLeaseLost and
-// leave the replacement's alias and metadata in place.
-func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
+// TestBackend_LostLeaseHolderKeepsReplacement pauses node A's Delete while its
+// lease is lost (its renewals stop, as for a partitioned node); node B takes
+// the lease, deletes the CN and creates a replacement. A must then refuse
+// with leaselock.ErrLost and leave the replacement's alias and metadata.
+func TestBackend_LostLeaseHolderKeepsReplacement(t *testing.T) {
 	ctx := context.Background()
 	fake := newAliasKMS(t)
-	keys := storage.New()
-	a := newNodeBackend(t, keys, fake)
-	a.leaseTTL = 50 * time.Millisecond
-	b := newNodeBackend(t, keys, fake)
+	keys, leases := storage.New(), leaselocktest.New()
+	a := newNodeBackend(t, keys, leases, fake)
+	b := newNodeBackend(t, keys, leases, fake)
 	attrs := leaseAttrs("qrdb-login-ca-tenant-expired-lease")
 	if _, err := a.CreateKey(attrs); err != nil {
 		t.Fatalf("CreateKey: %v", err)
@@ -140,7 +155,9 @@ func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- a.DeleteKey(ctx, attrs) }()
 	<-paused
-	time.Sleep(100 * time.Millisecond)
+	key := a.locks.Key(attrs.CN)
+	leases.Kill(key)
+	waitExpired(t, leases, key)
 
 	if err := b.DeleteKey(ctx, attrs); err != nil {
 		t.Fatalf("node B DeleteKey: %v", err)
@@ -150,8 +167,8 @@ func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
 		t.Fatalf("node B replacement CreateKey: %v", err)
 	}
 	close(resume)
-	if err := <-firstDone; !errors.Is(err, errLifecycleLeaseLost) {
-		t.Fatalf("expired holder's DeleteKey = %v, want errLifecycleLeaseLost", err)
+	if err := <-firstDone; !errors.Is(err, leaselock.ErrLost) {
+		t.Fatalf("lost holder's DeleteKey = %v, want leaselock.ErrLost", err)
 	}
 	assertReplacementKept(t, fake, keys, b, attrs, newID)
 }
@@ -162,20 +179,20 @@ func TestBackend_ExpiredLeaseHolderKeepsReplacement(t *testing.T) {
 func TestBackend_LiveLeaseOnAnotherNodeBlocksDelete(t *testing.T) {
 	ctx := context.Background()
 	fake := newAliasKMS(t)
-	keys := storage.New()
-	b := newNodeBackend(t, keys, fake)
+	keys, leases := storage.New(), leaselocktest.New()
+	b := newNodeBackend(t, keys, leases, fake)
 	b.leaseWait = 50 * time.Millisecond
 	attrs := leaseAttrs("qrdb-login-ca-tenant-busy")
 	keyID, err := b.CreateKey(attrs)
 	if err != nil {
 		t.Fatalf("CreateKey: %v", err)
 	}
-	if ok, _ := keys.Exists(ctx, lifecycleLeasePrefix+attrs.CN); ok {
-		t.Fatal("CreateKey left its lifecycle lease behind")
+	key := b.locks.Key(attrs.CN)
+	if leases.Held(key) {
+		t.Fatal("CreateKey left its lifecycle lease held")
 	}
-	live, _ := json.Marshal(lifecycleLeaseRecord{Holder: "other-node", Expires: time.Now().Add(time.Hour).UnixNano()})
-	if err := keys.Put(ctx, lifecycleLeasePrefix+attrs.CN, live); err != nil {
-		t.Fatalf("Put lease: %v", err)
+	if _, err := leases.AcquireLease(ctx, key, time.Hour); err != nil {
+		t.Fatalf("other node's AcquireLease: %v", err)
 	}
 	if err := b.DeleteKey(ctx, attrs); !errors.Is(err, errLifecycleBusy) {
 		t.Fatalf("DeleteKey = %v, want errLifecycleBusy", err)
@@ -186,29 +203,81 @@ func TestBackend_LiveLeaseOnAnotherNodeBlocksDelete(t *testing.T) {
 	if pending {
 		t.Fatal("DeleteKey scheduled the key while another node held its lease")
 	}
-	if held, err := keys.Get(ctx, lifecycleLeasePrefix+attrs.CN); err != nil || string(held) != string(live) {
-		t.Fatalf("other node's lease = %q, %v; want it untouched", held, err)
+	if !leases.Held(key) {
+		t.Fatal("other node's lease was released")
 	}
 }
 
-// TestBackend_ExpiredLeaseIsReclaimed leaves the lease of a node that stopped
-// mid-change; the next change takes it over once it has expired.
-func TestBackend_ExpiredLeaseIsReclaimed(t *testing.T) {
+// TestBackend_DeadHolderLeaseIsTakenOver leaves the lease of a node that
+// stopped mid-change; the next change takes it over once it has expired.
+func TestBackend_DeadHolderLeaseIsTakenOver(t *testing.T) {
 	ctx := context.Background()
-	keys := storage.New()
-	b := newNodeBackend(t, keys, newAliasKMS(t))
+	keys, leases := storage.New(), leaselocktest.New()
+	b := newNodeBackend(t, keys, leases, newAliasKMS(t))
 	attrs := leaseAttrs("qrdb-login-ca-tenant-stale")
-	stale, _ := json.Marshal(lifecycleLeaseRecord{Holder: "stopped-node", Expires: time.Now().Add(-time.Second).UnixNano()})
-	if err := keys.Put(ctx, lifecycleLeasePrefix+attrs.CN, stale); err != nil {
-		t.Fatalf("Put lease: %v", err)
+	key := b.locks.Key(attrs.CN)
+	if _, err := leases.AcquireLease(ctx, key, testLifecycleTTL); err != nil {
+		t.Fatalf("stopped node's AcquireLease: %v", err)
 	}
 	if _, err := b.CreateKey(attrs); err != nil {
-		t.Fatalf("CreateKey over an expired lease: %v", err)
+		t.Fatalf("CreateKey over a dead holder's lease: %v", err)
 	}
 	if err := b.DeleteKey(ctx, attrs); err != nil {
 		t.Fatalf("DeleteKey: %v", err)
 	}
-	if ok, _ := keys.Exists(ctx, lifecycleLeasePrefix+attrs.CN); ok {
-		t.Fatal("lifecycle lease left behind")
+	if leases.Held(key) {
+		t.Fatal("lifecycle lease left held")
 	}
+	if got := leases.Acquired(key); got != 3 {
+		t.Fatalf("lease granted %d times, want 3 (dead holder, CreateKey, DeleteKey)", got)
+	}
+}
+
+// TestBackend_StalledAliasReleaseKeepsReplacement checks that a node stalled
+// inside DeleteAlias past its lease TTL keeps the lease renewed, so another
+// node never replaces the key under it.
+func TestBackend_StalledAliasReleaseKeepsReplacement(t *testing.T) {
+	ctx := context.Background()
+	fake := newAliasKMS(t)
+	keys, leases := storage.New(), leaselocktest.New()
+	pausing := &pausingAliasKMS{aliasKMS: fake, paused: make(chan struct{}), resume: make(chan struct{})}
+	a := newNodeBackend(t, keys, leases, pausing)
+	b := newNodeBackend(t, keys, leases, fake)
+	b.leaseWait = 10 * time.Second
+	attrs := leaseAttrs("qrdb-login-ca-tenant-stalled-alias")
+	if _, err := a.CreateKey(attrs); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- a.DeleteKey(ctx, attrs) }()
+	<-pausing.paused
+
+	type result struct {
+		id  string
+		err error
+	}
+	secondDone := make(chan result, 1)
+	go func() {
+		// Node B may find the key already gone once A finishes; only the
+		// replacement it creates matters.
+		_ = b.DeleteKey(ctx, attrs)
+		id, err := b.CreateKey(attrs)
+		secondDone <- result{id, err}
+	}()
+
+	select {
+	case <-secondDone:
+		t.Fatal("node B replaced the key while node A's renewed lease was live")
+	case <-time.After(4 * testLifecycleTTL):
+	}
+	close(pausing.resume)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("stalled holder's DeleteKey = %v, want nil (its lease is kept alive)", err)
+	}
+	second := <-secondDone
+	if second.err != nil {
+		t.Fatalf("node B replacement CreateKey: %v", second.err)
+	}
+	assertReplacementKept(t, fake, keys, b, attrs, second.id)
 }
