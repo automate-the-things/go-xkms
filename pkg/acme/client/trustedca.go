@@ -504,6 +504,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	acmeRouter.HandleFunc("/authz/{id}", restService.AuthorizationHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/challenge/{id}", restService.ChallengeHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/cert/{id}", restService.CertificateHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/renewal-info/{id}", restService.RenewalInfoHandler).Methods("GET")
 	acmeRouter.HandleFunc("/revoke-cert", restService.RevokeCertHandler).Methods("POST")
 	acmeRouter.HandleFunc("/key-change", restService.KeyChangeHandler).Methods("POST")
 	acmeRouter.HandleFunc("/orders/{id}", restService.OrdersListHandler).Methods("POST", "GET")
@@ -688,12 +689,14 @@ func (tca *TrustedCA) Close() error {
 // qrdb-backed PermissionGate then decides what that caller may do.
 func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 	if tca.authClient != nil {
-		// A bearer token's roles are the role IDs of the go-qrdb user it
-		// binds to; with no go-qrdb client it grants no roles (#2605).
+		// The token's roles are those of the go-qrdb user it binds to (with
+		// WithQRDB); without a go-qrdb client no token binds and the admin
+		// API refuses every JWT caller.
+		var users admin.UserResolver
 		if tca.qrdbClient != nil {
-			return admin.NewAuthMiddleware(tca.authClient, tca.qrdbClient.Users())
+			users = xkmsauth.NewQRDBUserResolver(tca.qrdbClient.Users())
 		}
-		return admin.NewAuthMiddleware(tca.authClient, nil)
+		return admin.NewAuthMiddleware(tca.authClient, users)
 	}
 	// The caller's tenant is the one qrdbsdk.TenantFromClientCert names and its
 	// roles are those of the go-qrdb user the certificate binds to (with

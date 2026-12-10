@@ -643,74 +643,80 @@ func TestOIDCAuthenticator_JWKSCache(t *testing.T) {
 	}
 }
 
-// TestOIDCAuthenticator_ClaimsGrantNoRoles proves an IdP's role claims never
-// become xkms roles (#2605): an OIDC token authenticates its subject only,
-// whichever claim (roles, groups, Keycloak realm or client roles) carries them.
-func TestOIDCAuthenticator_ClaimsGrantNoRoles(t *testing.T) {
-	mock := newMockOIDCProvider(t)
-	defer mock.close()
-
-	tests := []struct {
-		name   string
-		claims jwt.MapClaims
-	}{
-		{
-			name: "roles claim",
-			claims: jwt.MapClaims{
-				"roles": []interface{}{"admin", "user"},
-			},
+// TestOIDCAuthenticator_IgnoresIdPRoleClaims proves an OIDC identity never
+// carries role names taken from IdP claims (issue #2605): the roles a token
+// carries are the role IDs of the bound go-qrdb user, and go-qrdb has no
+// claim-subject binding yet, so roles, groups, realm_access and
+// resource_access claims must all be ignored on both the ID-token and the
+// userinfo path.
+func TestOIDCAuthenticator_IgnoresIdPRoleClaims(t *testing.T) {
+	roleClaims := map[string]interface{}{
+		"roles":  []interface{}{"admin", "user"},
+		"groups": []interface{}{"developers", "admins"},
+		"realm_access": map[string]interface{}{
+			"roles": []interface{}{"realm_admin"},
 		},
-		{
-			name: "roles claim as a string",
-			claims: jwt.MapClaims{
-				"roles": "admin",
-			},
-		},
-		{
-			name: "groups claim",
-			claims: jwt.MapClaims{
-				"groups": []interface{}{"developers", "admins"},
-			},
-		},
-		{
-			name: "keycloak realm_access roles",
-			claims: jwt.MapClaims{
-				"realm_access": map[string]interface{}{
-					"roles": []interface{}{"realm_admin"},
-				},
-			},
-		},
-		{
-			name: "keycloak resource_access roles",
-			claims: jwt.MapClaims{
-				"resource_access": map[string]interface{}{
-					"my-client": map[string]interface{}{
-						"roles": []interface{}{"client_role"},
-					},
-				},
+		"resource_access": map[string]interface{}{
+			"my-client": map[string]interface{}{
+				"roles": []interface{}{"client_role"},
 			},
 		},
 	}
 
+	tests := []struct {
+		name  string
+		claim string
+	}{
+		{name: "roles claim", claim: "roles"},
+		{name: "groups claim", claim: "groups"},
+		{name: "keycloak realm_access roles", claim: "realm_access"},
+		{name: "keycloak resource_access roles", claim: "resource_access"},
+	}
+
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run("id token/"+tt.name, func(t *testing.T) {
+			mock := newMockOIDCProvider(t)
+			defer mock.close()
+
 			auth, err := NewOIDCAuthenticator(context.Background(), &OIDCConfig{
 				Issuer:   mock.issuer,
 				ClientID: "test-client",
 			})
 			require.NoError(t, err)
 
-			claims := jwt.MapClaims{"sub": "user1", "aud": "test-client"}
-			for k, v := range tt.claims {
-				claims[k] = v
-			}
+			token := mock.createIDToken(t, jwt.MapClaims{
+				"sub":    "user1",
+				"aud":    "test-client",
+				tt.claim: roleClaims[tt.claim],
+			})
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Header.Set("Authorization", "Bearer "+mock.createIDToken(t, claims))
+			req.Header.Set("Authorization", "Bearer "+token)
 
 			identity, err := auth.AuthenticateHTTP(req)
 			require.NoError(t, err)
 			require.Equal(t, "user1", identity.Subject)
-			require.Empty(t, identity.Roles, "IdP claims must grant no roles")
+			require.Empty(t, identity.Roles, "IdP %s claim must not become Identity.Roles", tt.claim)
+		})
+
+		t.Run("userinfo/"+tt.name, func(t *testing.T) {
+			mock := newMockOIDCProvider(t)
+			defer mock.close()
+			mock.userInfoData[tt.claim] = roleClaims[tt.claim]
+			mock.registerValidAccessToken("opaque-role-claims-token")
+
+			auth, err := NewOIDCAuthenticator(context.Background(), &OIDCConfig{
+				Issuer:   mock.issuer,
+				ClientID: "test-client",
+			})
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer opaque-role-claims-token")
+
+			identity, err := auth.AuthenticateHTTP(req)
+			require.NoError(t, err)
+			require.Equal(t, "user123", identity.Subject)
+			require.Empty(t, identity.Roles, "IdP %s claim must not become Identity.Roles", tt.claim)
 		})
 	}
 }
