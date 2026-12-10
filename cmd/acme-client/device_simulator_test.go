@@ -165,6 +165,62 @@ func TestDeviceEnrollCmd_Success(t *testing.T) {
 }
 
 func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+	template, out := enrollWritingDeviceConfiguration(t, outPath)
+	assertDeviceConfigurationFile(t, outPath, template)
+	if !strings.Contains(out, outPath) {
+		t.Errorf("expected the output to name %s: %q", outPath, out)
+	}
+}
+
+// TestDeviceEnrollCmd_ConfigOutReplacesAnExistingFileAt0600 proves an
+// existing --config-out file that is world-readable does not keep its mode:
+// the template may carry secrets, so the written file is 0600 whatever was
+// there before, and it holds only the new template.
+func TestDeviceEnrollCmd_ConfigOutReplacesAnExistingFileAt0600(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+	if err := os.WriteFile(outPath, []byte("an older and much longer configuration\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	template, _ := enrollWritingDeviceConfiguration(t, outPath)
+	assertDeviceConfigurationFile(t, outPath, template)
+	entries, err := os.ReadDir(filepath.Dir(outPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("the configuration directory holds %d entries, want only the configuration file", len(entries))
+	}
+}
+
+// assertDeviceConfigurationFile checks path holds exactly template at 0600.
+func assertDeviceConfigurationFile(t *testing.T, path string, template []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the written configuration: %v", err)
+	}
+	if !bytes.Equal(got, template) {
+		t.Errorf("written configuration = %q, want %q", got, template)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("configuration file mode = %o, want 600", st.Mode().Perm())
+	}
+}
+
+// enrollWritingDeviceConfiguration runs device enroll against a fake
+// directory that holds a configuration for the device, with --config-out
+// set to outPath, and returns the template the server delivered and the
+// command's output.
+func enrollWritingDeviceConfiguration(t *testing.T, outPath string) ([]byte, string) {
+	t.Helper()
 	template := []byte("hostname: edge01\n")
 	idevid := selfSignedDeviceCLICert(t, "cli-test-idevid")
 	server := testutil.NewFakeACMEDirectory(t,
@@ -194,7 +250,6 @@ func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
 		},
 	})
 
-	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
 	cmd := deviceEnrollCmd
 	if err := cmd.Flags().Set("config-out", outPath); err != nil {
 		t.Fatalf("set --config-out: %v", err)
@@ -208,23 +263,7 @@ func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
 	if err := deviceEnrollCmd.RunE(cmd, []string{"edge01"}); err != nil {
 		t.Fatalf("expected successful enrollment, got: %v", err)
 	}
-	got, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatalf("read the written configuration: %v", err)
-	}
-	if !bytes.Equal(got, template) {
-		t.Errorf("written configuration = %q, want %q", got, template)
-	}
-	st, err := os.Stat(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Errorf("configuration file mode = %o, want 600", st.Mode().Perm())
-	}
-	if out := buf.String(); !strings.Contains(out, outPath) {
-		t.Errorf("expected the output to name %s: %q", outPath, out)
-	}
+	return template, buf.String()
 }
 
 // TestDeviceAttestCmd_Success proves `device attest <name>` drives a real
