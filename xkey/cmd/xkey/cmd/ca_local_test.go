@@ -15,12 +15,15 @@ package cmd
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -83,4 +86,108 @@ func TestCALocal_NoFlagStaysRemote(t *testing.T) {
 
 	require.NoError(t, cmd.Flags().Set("local", "true"))
 	assert.True(t, caLocalMode(cmd))
+}
+
+// newLocalCACmd returns a detached command with --local set and the barrier
+// password flags, the way `xkey ca --local` reaches connectLocalCA.
+func newLocalCACmd(t *testing.T) *cobra.Command {
+	t.Helper()
+	cmd := &cobra.Command{Use: "probe"}
+	cmd.Flags().Bool("local", true, "")
+	addBarrierPasswordFlags(cmd)
+	cmd.SetContext(t.Context())
+	return cmd
+}
+
+// parsesAsPrivateKey reports whether raw, as DER or PEM, is a private key.
+func parsesAsPrivateKey(raw []byte) bool {
+	ders := [][]byte{raw}
+	if block, _ := pem.Decode(raw); block != nil {
+		ders = append(ders, block.Bytes)
+	}
+	for _, der := range ders {
+		if _, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+			return true
+		}
+		if _, err := x509.ParseECPrivateKey(der); err == nil {
+			return true
+		}
+		if _, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// assertNoPlainCAKeys fails when a record under ca/keys/ in engine parses as
+// a private key, closes engine, and returns how many records it read.
+func assertNoPlainCAKeys(t *testing.T, engine xkms.StorageBackend) int {
+	t.Helper()
+	defer func() { require.NoError(t, engine.Close()) }()
+	keys, err := engine.List(t.Context(), "ca/keys/")
+	require.NoError(t, err)
+	for _, key := range keys {
+		raw, err := engine.Get(t.Context(), key)
+		require.NoError(t, err)
+		assert.False(t, parsesAsPrivateKey(raw), "record %s holds a plaintext private key", key)
+	}
+	return len(keys)
+}
+
+func TestCALocal_RootKeyNotPlaintextOnDisk(t *testing.T) {
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	t.Setenv("XKEY_BARRIER_PASSWORD", password)
+
+	client, err := connectLocalCA(newLocalCACmd(t))
+	require.NoError(t, err)
+	_, err = client.GetCACertificate(t.Context(), &transport.GetCACertificateRequest{})
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+
+	// The barrier's backing engine holds the root key, and only as ciphertext.
+	barrierEngine, err := xkms.NewFileStorageBackend(dataDir)
+	require.NoError(t, err)
+	assert.Positive(t, assertNoPlainCAKeys(t, barrierEngine), "the local CA root key lives in the barrier store")
+
+	// No plain engine in the CA feature directory holds a key either.
+	caDir, err := featureDataDir("ca")
+	require.NoError(t, err)
+	plain, err := openEngineStore(caDir)
+	require.NoError(t, err)
+	assertNoPlainCAKeys(t, plain)
+}
+
+func TestCALocal_RefusesWhileBarrierSealed(t *testing.T) {
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	initTestOATHBarrier(t, home, "correct-password")
+
+	for name, password := range map[string]string{"no password": "", "wrong password": "wrong-password"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XKEY_BARRIER_PASSWORD", password)
+			client, err := connectLocalCA(newLocalCACmd(t))
+			if client != nil {
+				assert.NoError(t, client.Close())
+			}
+			require.Error(t, err, "local mode must refuse while the barrier is sealed")
+			assert.ErrorIs(t, err, ErrCALocalOpenFailed)
+			assert.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
+		})
+	}
+}
+
+func TestCALocal_RefusesWithoutBarrier(t *testing.T) {
+	isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+
+	client, err := connectLocalCA(newLocalCACmd(t))
+	if client != nil {
+		assert.NoError(t, client.Close())
+	}
+	require.Error(t, err, "with no barrier there is nowhere to keep the root key sealed")
+	assert.ErrorIs(t, err, ErrCALocalOpenFailed)
 }
