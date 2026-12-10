@@ -60,7 +60,6 @@ export const ALL_PERMISSIONS: Record<string, boolean> = {
   'keys:rotate': true,
   'keys:delete': true,
   'keys:export': true,
-  'backends:read': true,
   'certs:list': true,
   'certs:read': true,
   'certs:issue': true,

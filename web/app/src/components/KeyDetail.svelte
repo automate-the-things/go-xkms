@@ -4,6 +4,7 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import { textToB64, randomB64 } from "$lib/b64.ts";
+  import { listBackendCerts } from "$lib/certList.ts";
   import Alert from "$components/Alert.svelte";
   import { drawerA11y } from "$components/Modal.svelte";
   import EncryptPanel from "$components/keys/EncryptPanel.svelte";
@@ -200,14 +201,9 @@
     certId = null;
     if (!can("certs", "list")) return;
     try {
-      const client = getSDKClient();
-      for (let page = 1; ; page++) {
-        const resp = await client.certs.list(k.backend, { page });
-        if (resp.certificates.some((c) => c.key_id === k.key_id)) {
-          if (k.key_id === keyInfo.key_id && k.backend === keyInfo.backend) certId = k.key_id;
-          return;
-        }
-        if (resp.pagination?.has_more !== true) return;
+      const certs = await listBackendCerts(getSDKClient(), k.backend);
+      if (certs.some((c) => c.key_id === k.key_id) && k.key_id === keyInfo.key_id && k.backend === keyInfo.backend) {
+        certId = k.key_id;
       }
     } catch {
       // No certificate link when the list cannot be read.

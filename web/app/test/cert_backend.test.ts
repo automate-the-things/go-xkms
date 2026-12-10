@@ -72,6 +72,7 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
 vi.mock("../src/lib/pem.ts", () => ({ downloadText: vi.fn() }));
 
 import CertDetailView from "../src/views/CertDetailView.svelte";
+import CertificatesView from "../src/views/CertificatesView.svelte";
 import { loadSession, clearSession } from "../src/stores/session.svelte.ts";
 
 async function signIn(perms: Record<string, boolean>): Promise<void> {
@@ -153,5 +154,36 @@ describe("certificate delete permission", () => {
     await screen.findByText("CN=a");
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.getByText(/You cannot delete certificates/)).toBeInTheDocument();
+  });
+});
+
+describe("certificate list backend", () => {
+  it("lists each backend's certificates and never asks for an empty backend", async () => {
+    await signIn(reader);
+    render(CertificatesView);
+
+    expect(await screen.findByText("cert-1")).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith("pkcs8", { page: 1 });
+    expect(list).toHaveBeenCalledWith("tpm2", { page: 1 });
+    expect(list.mock.calls.every(([b]) => typeof b === "string" && b !== "")).toBe(true);
+    expect(screen.getByText("tpm2")).toBeInTheDocument();
+    expect(screen.queryByText(/backend is required/)).toBeNull();
+  });
+
+  it("opens the certificate detail from its row", async () => {
+    await signIn(reader);
+    render(CertificatesView);
+
+    await fireEvent.click(await screen.findByText("cert-1"));
+    await waitFor(() => expect(window.location.hash).toContain("cert-1"));
+  });
+
+  it("says backends:list is needed when the backends cannot be listed", async () => {
+    backendsList.mockRejectedValue(new Error("forbidden"));
+    await signIn(reader);
+    render(CertificatesView);
+
+    expect(await screen.findByText(/needs backends:list/)).toBeInTheDocument();
+    expect(list).not.toHaveBeenCalled();
   });
 });
