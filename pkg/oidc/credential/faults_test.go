@@ -318,7 +318,7 @@ func TestRefreshDueReportsFailures(t *testing.T) {
 func TestBarrierFaults(t *testing.T) {
 	e, back := newFaultyEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	tokens := Tokens{AccessToken: "at", RefreshToken: e.idp.currentToken(), ExpiresAt: time.Now().Add(time.Minute)}
 
 	back.failWrites.Store(true)
@@ -452,7 +452,7 @@ func TestDeviceLoginRefusals(t *testing.T) {
 func TestDPoPBoundCredentialRefreshes(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("dpop"))
 
 	key, err := oidc.GenerateDPoPKey()
