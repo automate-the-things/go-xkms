@@ -591,8 +591,10 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	old := time.Now().Add(-900 * time.Second).UTC().Format("2006-01-02T15:04:05Z")
 	queuedSelfHosted := `{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker"],"run_id":7,"created_at":"` + old + `"}`
 	waiting := []string{hostedJob, hostedJob, hostedJob, hostedJob, hostedJob, queuedSelfHosted}
-	// bothWaiting adds a hosted job queued as long: neither pool alone is
-	// backlogged, so the v1.79 two-way overflow passes and v1.62 decides.
+	// bothWaiting adds a hosted job queued as long. v1.86 (ruling 1914,
+	// hosted first) retired the v1.62 600 s overflow: a hosted job that
+	// waits no longer than the self-hosted one leaves the self-hosted pool
+	// the backlogged one, so the v1.79 two-way overflow sends the run hosted.
 	bothWaiting := []string{hostedJob, hostedJob, hostedJob, hostedJob,
 		`{"status":"queued","labels":["ubuntu-latest"],"run_id":7,"created_at":"` + old + `"}`, queuedSelfHosted}
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
@@ -627,7 +629,7 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
 			[]string{"PRIVATE=false"}, hosted, "::notice::runner selection: two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past 90s", true},
 		{"balanced, public, both pools queued 900 s", "false", "push", "refs/heads/main", bothWaiting,
-			[]string{"PRIVATE=false"}, hosted, "::notice::runner selection: overflow: the oldest queued self-hosted job waited past 600s", true},
+			[]string{"PRIVATE=false"}, hosted, "::notice::runner selection: two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past 90s (bigdisk 0s, bigdisk-docker 900s) and no hosted job waits past it", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectJobs(t, script, tc.fork, tc.event, tc.ref, tc.jobs, len(tc.jobs), tc.env...)
@@ -674,9 +676,9 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		// 12 of 20 listed: the listed jobs alone fill the hosted pool
 		// (CI_HOSTED_SHARE 12), so the run goes self-hosted.
 		{"short list that fills the hosted pool", 12, overflow, "::notice::runner selection: the hosted pool is full (12 of 12)"},
-		// 5 of 20 listed: hosted use 5/12 against no self-hosted use, so
-		// the run goes self-hosted on the balanced rule.
-		{"short list below every limit", 5, overflow, "::notice::runner selection: use hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
+		// 5 of 20 listed: hosted use 5/12 with room on both pools, so the
+		// run goes hosted on the v1.86 hosted-first rule (ruling 1914).
+		{"short list below every limit", 5, "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n", "::notice::runner selection: hosted first (ruling 1914): hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectListing(t, script, "false", tc.listed, 20)
