@@ -22,7 +22,10 @@ func TestNewVerifierRefusesMissingConfig(t *testing.T) {
 
 func TestVerifyPolicyAcceptsTenantSignerThroughIntermediate(t *testing.T) {
 	root := newTestCA(t, "root")
-	signer := root.intermediate(t, "issuing").signer(t, "tenant-a", "ops")
+	// crypto/x509 encodes several OUs as one multi-valued RDN, a DER SET
+	// whose values sort by encoding (shorter first): OU[0] is the first
+	// value of the encoding, so the second OU here is the longer one.
+	signer := root.intermediate(t, "issuing").signer(t, "tenant-a", "operations-team")
 	v := newTestVerifier(t, rootsOf(root.cert))
 
 	payload := []byte(`{"tenant":"tenant-a","response":"key-wipe"}`)
