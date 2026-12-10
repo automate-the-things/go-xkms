@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -102,10 +103,18 @@ func NewLocalTrustedCA(ctx context.Context, store StorageBackend, commonName str
 		return nil, err
 	}
 
-	if _, lookupErr := certStore.GetCertificate(commonName); lookupErr == nil {
+	// Only a missing root means first use. Any other lookup error (a
+	// transient read failure, a corrupt record, a store not yet readable)
+	// is returned: Init there would replace the existing root and orphan
+	// its key and every certificate it issued.
+	_, lookupErr := certStore.GetCertificate(commonName)
+	switch {
+	case lookupErr == nil:
 		err = root.Load(ctx)
-	} else {
+	case errors.Is(lookupErr, ErrCertNotFound):
 		err = root.Init(ctx)
+	default:
+		return nil, fmt.Errorf("look up local CA root %q: %w", commonName, lookupErr)
 	}
 	if err != nil {
 		return nil, err
