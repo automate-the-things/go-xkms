@@ -7,6 +7,8 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 )
 
 // tenantProvisionError reports a tenant whose login CA key could not be
@@ -157,12 +159,33 @@ func (s *Server) provisionTenantCAKeys(ctx context.Context) error {
 	if err != nil {
 		return &tenantProvisionError{Err: err}
 	}
-	if err := s.tenantCAKeys.Bind(base, s.sharedStorage()); err != nil {
+	leases, err := s.clusterLeases()
+	if err != nil {
 		return &tenantProvisionError{Err: err}
 	}
-	s.tenantCAKeys.FenceHolders(s.tenantLoginCAFencedHolders)
+	if err := s.tenantCAKeys.Bind(base, s.sharedStorage(), leases); err != nil {
+		return &tenantProvisionError{Err: err}
+	}
 	s.tenantCAKeys.TrackTenants(s.tenantService)
 	return provisionTenantCAKeysWith(ctx, s.tenantService, s.tenantCAKeys)
+}
+
+// clusterLeases is the go-qrdb lease service cluster locks are held on (see
+// internal/leaselock): nil, a process-local lock, when the server has no
+// go-qrdb client. A client without a coordinator fails: a lock it could not
+// share would let two nodes provision one tenant's key.
+func (s *Server) clusterLeases() (leaselock.Leases, error) {
+	if s.qrdbClient == nil {
+		return nil, nil
+	}
+	coord, err := s.qrdbClient.Coordination()
+	if err != nil {
+		return nil, fmt.Errorf("cluster lease service: %w", err)
+	}
+	if coord == nil {
+		return nil, nil
+	}
+	return coord, nil
 }
 
 // resumeTenantCreateUndo prepares a listed tenant for the boot pass. A
