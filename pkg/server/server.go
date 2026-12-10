@@ -1964,8 +1964,33 @@ func (s *Server) detachAEADNonceStore() {
 
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
+// nodeCredentials returns the embedded node's credential service, or nil
+// when no node is running or it exposes none.
+func (s *Server) nodeCredentials() credentialspkg.NodeCredentialStore {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	// go-qrdb v0.58.7 owns the __sys:credentials layout: on boot the node's
+	// credential service moves barrier records into its replicated store
+	// (BindStoreFrom), so barrier credentials go through the node and are
+	// never written to the system barrier directly.
+	if node := s.nodeCredentials(); node != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		svc, err = credentialspkg.NewNodeBacked(node)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
