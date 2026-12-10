@@ -161,6 +161,19 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **seed-signing** — sign the first-boot seed and supply the verification go-qrdb's seed seam calls — [SPEC](docs/SPEC.md#features) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the release-candidate freeze — [SPEC](docs/SPEC.md#features) — open
 - **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [docs/crypto-agility/](docs/crypto-agility/) — open
+- **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
+- **confidential-vm-appraisal** — Verifier-side appraisal of SEV-SNP reports, then TDX quotes — [docs/confidential-vm-appraisal/](docs/confidential-vm-appraisal/) — open
+- **attested-key-release** — release a tenant key or secret to a remote caller only against appraised evidence — [docs/attested-key-release/](docs/attested-key-release/) — open
+- **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [docs/attested-workload-identity/](docs/attested-workload-identity/) — open
+- **kubernetes-pki** — certificate profiles for a tenant's Kubernetes cluster — [docs/kubernetes-pki/](docs/kubernetes-pki/) — open
+- **kubernetes-token-signer** — the external service-account signer over a tenant key held in go-xkms — [docs/kubernetes-token-signer/](docs/kubernetes-token-signer/) — open
+- **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — open
+- **kubernetes-pod-certificates** — sign Kubernetes pod certificates as the unit's x509-SVID — [docs/kubernetes-pod-certificates/](docs/kubernetes-pod-certificates/) — open
+- **attested-cluster-join** — issue a clustered node's certificate and unseal its barrier only on appraised evidence — [docs/attested-cluster-join/](docs/attested-cluster-join/) — open
+- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence — [docs/luks-key-release/](docs/luks-key-release/) — open
+- **image-key-wrap** — the ocicrypt key-provider wrap and release of image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
+- **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
+- **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 
@@ -172,19 +185,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **media-signing** — multi-signer photo and video signing — [xkey/docs/roadmap/media.md](xkey/docs/roadmap/media.md) — open
 - **piv-i** — PIV-I profiles on FIPS-validated hardware — [xkey/docs/roadmap/piv.md](xkey/docs/roadmap/piv.md) — open
 - **browser-mode** — the GUI as a WebAuthn-authenticated web app — [xkey/docs/roadmap/web.md](xkey/docs/roadmap/web.md) — open
-- **attested-key-release** — release a tenant key or secret to a remote caller only against appraised evidence — [docs/attested-key-release/](docs/attested-key-release/) — open
-- **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [docs/attested-workload-identity/](docs/attested-workload-identity/) — open
-- **confidential-vm-appraisal** — Verifier-side appraisal of SEV-SNP reports, then TDX quotes — [docs/confidential-vm-appraisal/](docs/confidential-vm-appraisal/) — open
-- **image-key-wrap** — the ocicrypt key-provider wrap and release of image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
-- **kubernetes-pki** — certificate profiles for a tenant's Kubernetes cluster — [docs/kubernetes-pki/](docs/kubernetes-pki/) — open
-- **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — open
-- **kubernetes-token-signer** — the external service-account signer over a tenant key held in go-xkms — [docs/kubernetes-token-signer/](docs/kubernetes-token-signer/) — open
-- **attested-cluster-join** — issue a clustered node's certificate and unseal its barrier only on appraised evidence — [docs/attested-cluster-join/](docs/attested-cluster-join/) — open
-- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence — [docs/luks-key-release/](docs/luks-key-release/) — open
-- **kubernetes-pod-certificates** — sign Kubernetes pod certificates as the unit's x509-SVID — [docs/kubernetes-pod-certificates/](docs/kubernetes-pod-certificates/) — open
-- **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
-- **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
-- **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 
 ## Dependencies
 
