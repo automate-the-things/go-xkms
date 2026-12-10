@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -58,6 +60,72 @@ func TestNewLocalTrustedCA_LoadsTheSameRootOnReopen(t *testing.T) {
 	}
 	if first.Subject.CommonName != "Local Test CA" {
 		t.Fatalf("root CN = %q, want %q", first.Subject.CommonName, "Local Test CA")
+	}
+}
+
+// failingLookupStore fails every read under the CA's cert database prefix
+// with readErr and records every write under the CA's key prefix.
+type failingLookupStore struct {
+	StorageBackend
+	readErr error
+
+	mu        sync.Mutex
+	keyWrites []string
+}
+
+func (s *failingLookupStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasPrefix(key, "ca/db/") {
+		return nil, s.readErr
+	}
+	return s.StorageBackend.Get(ctx, key)
+}
+
+func (s *failingLookupStore) recordWrite(key string) {
+	if strings.HasPrefix(key, "ca/keys/") {
+		s.mu.Lock()
+		s.keyWrites = append(s.keyWrites, key)
+		s.mu.Unlock()
+	}
+}
+
+func (s *failingLookupStore) Put(ctx context.Context, key string, value []byte) error {
+	s.recordWrite(key)
+	return s.StorageBackend.Put(ctx, key, value)
+}
+
+func (s *failingLookupStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.recordWrite(key)
+	return s.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+// A failed root lookup that is not "not found" must be returned, never taken
+// as "no root yet": initialising there would replace the existing root CA and
+// orphan its key and everything it issued.
+func TestNewLocalTrustedCA_LookupErrorDoesNotInitANewRoot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	base, err := NewFileStorageBackend(dir)
+	if err != nil {
+		t.Fatalf("NewFileStorageBackend() returned error: %v", err)
+	}
+	if _, err := NewLocalTrustedCA(ctx, base, "Local Test CA"); err != nil {
+		t.Fatalf("NewLocalTrustedCA() returned error: %v", err)
+	}
+
+	readErr := errors.New("transient read failure")
+	reopened, err := NewFileStorageBackend(dir)
+	if err != nil {
+		t.Fatalf("NewFileStorageBackend() returned error: %v", err)
+	}
+	store := &failingLookupStore{StorageBackend: reopened, readErr: readErr}
+
+	_, err = NewLocalTrustedCA(ctx, store, "Local Test CA")
+	if !errors.Is(err, readErr) {
+		t.Fatalf("NewLocalTrustedCA() error = %v, want the lookup error %v", err, readErr)
+	}
+	if len(store.keyWrites) != 0 {
+		t.Fatalf("NewLocalTrustedCA() wrote CA keys %v after a failed lookup; Init must not run", store.keyWrites)
 	}
 }
 
