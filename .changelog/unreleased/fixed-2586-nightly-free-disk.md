@@ -1,0 +1,1 @@
+- **Nightly integration tests no longer run sudo on a self-hosted runner.** The nightly integration job's "Free up disk space" step now runs only on a GitHub-hosted runner: on the self-hosted runner sudo is refused, so the step failed every shard before checkout.
