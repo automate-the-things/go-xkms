@@ -3086,13 +3086,21 @@ devcontainer-server-build:
 IMAGES_BUILDER ?=
 ifneq ($(IMAGES_BUILDER),)
 integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)
+integration-dev-image: export BUILDX_BUILDER := $(IMAGES_BUILDER)
 endif
+
+# #2690: the devcontainer service's image (go-xkms-dev at this run's tag) is
+# built here with the rest, so the integration-images CI job hands it to the
+# shards with the others (integration-images-list names every go-xkms-* image
+# of the tag). Before, no shard had it, and each shard's first
+# `up -d devcontainer` built it again: 4 to 27 min per shard.
+INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(DOCKER_COMPOSE) build softhsm swtpm xkms-server
+	$(DOCKER_COMPOSE) build devcontainer softhsm swtpm xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
@@ -3114,11 +3122,23 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS); \
+		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		if ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
+			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
+			$(MAKE) --no-print-directory integration-dev-image; \
+		fi; \
 	else \
-		echo "$(YELLOW)No handed-over images; building them (integration-images)$(RESET)"; \
+		echo "::notice::No handed-over images; building them here (integration-images)"; \
 		$(MAKE) --no-print-directory integration-images; \
 	fi
+
+# The fallback of integration-images-pull when the handed-over refs carry no
+# devcontainer image (a handoff from a run before #2690): only that image.
+.PHONY: integration-dev-image
+## integration-dev-image: Build the devcontainer service's image (go-xkms-dev at XKMS_IMAGE_TAG)
+integration-dev-image:
+	@$(MAKE) --no-print-directory stage-gomodauth
+	$(DOCKER_COMPOSE) build devcontainer
 
 .PHONY: integration-gocache
 ## integration-gocache: Create the Go build cache volume the suite containers share
