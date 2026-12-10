@@ -409,6 +409,18 @@ var (
 	// as a credential mismatch), so the result is not proof that the
 	// barrier has a password of its own.
 	ErrBarrierCredentialUnverified = errors.New("barrier_service: credential did not verify against the barrier")
+
+	// ErrBarrierPostUnsealFailed reports that the barrier unsealed but the
+	// post-unseal hook failed, so the barrier was sealed and dropped again.
+	ErrBarrierPostUnsealFailed = errors.New("barrier_service: post-unseal initialization failed - barrier sealed again")
+
+	// ErrBarrierAlreadyBound reports that start-up work was refused because
+	// downstream stores are already bound to the barrier.
+	ErrBarrierAlreadyBound = errors.New("barrier_service: stores already bound to the barrier")
+
+	// ErrBarrierSealed reports that start-up work was refused because the
+	// barrier is sealed.
+	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy
@@ -476,6 +488,11 @@ var (
 	// invalid PIN both contradicts them and hides storage corruption behind
 	// credential retries.
 	ErrAppLockStorageCorrupt = errors.New("app_lock: encrypted storage is corrupt - the PIN was not checked")
+
+	// ErrAppLockPostUnsealFailed reports that the PIN unsealed the barrier
+	// but the services behind it (e.g. the audit sink) failed to start, so
+	// the app stays locked.
+	ErrAppLockPostUnsealFailed = errors.New("app_lock: encrypted storage services failed to start - the app stays locked")
 
 	// ErrAppLockBarrierInitFailed indicates that the barrier could not be
 	// initialized during unlock. This is a critical error that prevents

@@ -39,6 +39,10 @@ type Config struct {
 	// TrustedRoots and/or fetched CA bundles (for isolated/private CA environments).
 	SystemCertPool bool `yaml:"system-cert-pool" json:"system_cert_pool" mapstructure:"system-cert-pool"`
 
+	// RequireHTTPS refuses a directory URL, request or redirect that is not
+	// https, so the trusted roots above always authenticate the server.
+	RequireHTTPS bool `yaml:"require-https" json:"require_https" mapstructure:"require-https"`
+
 	// RequestServerBundle indicates whether to request the server's CA bundle
 	RequestServerBundle bool `yaml:"request-server-bundle" json:"request_server_bundle" mapstructure:"request-server-bundle"`
 
