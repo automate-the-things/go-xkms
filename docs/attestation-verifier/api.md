@@ -92,7 +92,7 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:330`).
+(`pkg/api/apierrors/tables.go:332`).
 
 ## Endorsements, reference values and quote appraisal
 
@@ -184,11 +184,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:355-371`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:375`).
+(`pkg/api/apierrors/tables.go:357-380`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:384`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:385`).
+`pkg/api/apierrors/tables.go:394`).
 
 ## Host and container evidence (embedded)
 

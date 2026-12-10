@@ -287,7 +287,7 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:121`):
 - in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:182`).
 
 One table, `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:330`), classifies these errors for gRPC, MCP
+(`pkg/api/apierrors/tables.go:332`), classifies these errors for gRPC, MCP
 and REST.
 
 Tests:
