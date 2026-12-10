@@ -174,7 +174,10 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	}
 	// Only a copy of the public key is kept: the backend signer may be the
 	// private key itself, and a new one is obtained for every Sign.
-	pinned := copyPublicKey(signer.Public())
+	pinned, err := copyPublicKey(signer.Public())
+	if err != nil {
+		return nil, &ErrKeyOperation{Operation: "pin repository signing key", KeyID: key.KeyID, Err: err}
+	}
 	// Each Sign is admitted like XKMSService.Sign, under the tenant, key and
 	// caller captured here: a retained signer stops when the key is disabled,
 	// revoked or its policy expires, and every use is charged to the key.
@@ -312,21 +315,25 @@ var errOpaqueSignerUnbound = errors.New("xkms: repository signer has no signing 
 
 // copyPublicKey returns a copy of pub that shares no memory with it, so a
 // caller cannot change the key a signer reports. A key x509 cannot encode
-// is returned as is.
-func copyPublicKey(pub crypto.PublicKey) crypto.PublicKey {
+// is an error: returning it as is would pin the backend's own value.
+func copyPublicKey(pub crypto.PublicKey) (crypto.PublicKey, error) {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
-		return pub
+		return nil, err
 	}
-	out, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return pub
-	}
-	return out
+	return x509.ParsePKIXPublicKey(der)
 }
 
 // Public returns the backend key's public half.
-func (o opaqueSigner) Public() crypto.PublicKey { return copyPublicKey(o.pub) }
+// The pinned key was itself made by copyPublicKey, so copying it again
+// cannot fail; a signer with no pinned key reports none.
+func (o opaqueSigner) Public() crypto.PublicKey {
+	pub, err := copyPublicKey(o.pub)
+	if err != nil {
+		return nil
+	}
+	return pub
+}
 
 // Sign signs digest through the backend.
 func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
