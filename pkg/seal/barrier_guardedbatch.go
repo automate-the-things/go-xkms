@@ -22,6 +22,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
+// guardedBatchUnsupportedError is the SDK's guarded-batch refusal. sdk/go
+// does not re-export it, and go-xkms tests must not import go-qrdb pkg/*
+// (docs/18 V40), so this package's tests name it through this alias.
+type guardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
+
 // PutAllIfAllUnchanged forwards go-qrdb's guarded batch from the Barrier to
 // the xkms backend. The Barrier has already read and decrypted each guard
 // key, so the guards arriving here carry the exact stored CIPHERTEXT, and the
@@ -34,7 +39,7 @@ import (
 func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
 	gb, ok := g.Backend.(storage.GuardedBatcher)
 	if !ok {
-		return false, &kvstore.GuardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
+		return false, &guardedBatchUnsupportedError{Err: storage.ErrGuardedBatchUnsupported}
 	}
 	sg := make([]storage.Guard, len(guards))
 	for i, gd := range guards {
