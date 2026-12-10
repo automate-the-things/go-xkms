@@ -209,16 +209,3 @@ func TestRunDevicePair_ConnectFailureIsWrapped(t *testing.T) {
 	assert.Equal(t, "AA:BB:CC:DD:EE:FF", transport.connected)
 	assert.Zero(t, *saves)
 }
-
-// withEmptyStdin points os.Stdin at an empty file for the test.
-func withEmptyStdin(t *testing.T) {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "stdin")
-	require.NoError(t, err)
-	previous := os.Stdin
-	os.Stdin = f
-	t.Cleanup(func() {
-		os.Stdin = previous
-		_ = f.Close()
-	})
-}
