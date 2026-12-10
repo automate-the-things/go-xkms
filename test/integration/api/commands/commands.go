@@ -606,6 +606,12 @@ func SealingCommands() []CommandDefinition {
 // unseal/can-seal above. The policy has a current and a next branch, as the
 // row's image-update flow uses, and verify expects both to match and be
 // approved.
+//
+// "tpm policy update" is not listed: a pcr policy moves only through a CoRIM
+// signed under the server's reference signer, and the integration xkmsd has
+// neither a signer nor a CoRIM. The signed update is proved against the TPM
+// simulator in pkg/tpm2/policy (TestService_UpdateBranchFromReferenceValues)
+// and xkey (TestTPMPolicyCommands_LocalSignedBranchUpdate).
 func PolicyCommands() []CommandDefinition {
 	return []CommandDefinition{
 		{
@@ -658,20 +664,6 @@ func PolicyCommands() []CommandDefinition {
 				"Branch current: PCRs match, approved: true",
 				"Branch next: PCRs match, approved: true",
 			},
-		},
-		{
-			Name:           "tpm-policy-update",
-			Category:       CategoryPolicy,
-			Command:        []string{"tpm", "policy", "update"},
-			Description:    "Update one TPM policy branch from a signed CoRIM and re-approve it",
-			RequiresServer: true,
-			RequiresSetup:  true,
-			RequiredArgs: []ArgDefinition{
-				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
-				{Flag: "branch", Value: "next", Description: "Branch to update"},
-				{Flag: "reference-values", Value: "it-tpm-policy.corim", Description: "Signed CoRIM file"},
-			},
-			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
 		{
 			Name:           "tpm-policy-objects",
