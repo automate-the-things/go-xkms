@@ -210,6 +210,13 @@ external IdP's claims carry none either: an OIDC token's `roles`, `groups`
 and Keycloak realm/client role claims (`claimsToIdentity`,
 `pkg/auth/oidc.go`) and an external-issuer JWT's `roles`/`role` claims
 (`JWTConfig.ExternalIssuer`, `pkg/auth/jwt.go`) grant no roles (go-xkms#2605).
+The ACME admin plane's bearer tokens (`AuthMiddleware`,
+`pkg/acme/admin/auth.go`) take their roles from the `RoleIDs` of the go-qrdb
+user the token's user ID names, never from its roles claim; a token naming no
+active user of its tenant is refused, and with no go-qrdb client the token
+grants no roles. The desktop loopback token (`pkg/server/loopback`) carries
+no claims at all: its identity is fixed in code with go-qrdb's system Admin
+role ID.
 
 So no authorization decision compares `Roles` against a role name. Three
 places once did (go-xkms#1074), each with a different effect:
