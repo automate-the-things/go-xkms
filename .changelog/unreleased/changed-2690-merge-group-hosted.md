@@ -1,0 +1,1 @@
+- **ci:** the Dockerfiles' `aptx` helper bounds only `apt-get update` and the `-d` download with `timeout 300` and unpacks unbounded, so a timeout no longer kills apt-get with dpkg mid-install (the dpkg lock and "dpkg was interrupted" failures of Integration shards 2 and 9) (#2690).

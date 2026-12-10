@@ -988,7 +988,75 @@ handoff() {
         echo "==> $image:$tag is $ref" >&2
       done
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>..." ;;
+    find | save)
+      # #2690: the images of a content key (scripts/integration-images-key.sh)
+      # outlive their run. save pushes the <image>=<ref> pairs publish printed
+      # as a one-file image, <repo>:images-<key>; find prints them again
+      # when that index exists and each ref still resolves, and prints
+      # nothing (a miss, exit 0) otherwise, so the caller builds. A failed
+      # lookup is a miss as well: building is always safe.
+      local key=${1:-}
+      [[ $key =~ ^[0-9a-f]{32}$ ]] || die "handoff $cmd: '$key' is not a 32-hex image key"
+      shift
+      host=$(push_host)
+      repo=$(main_repo handoff "$host")
+      target=$repo:images-$key
+      private_config
+      push_login "$host"
+      d=$(mktemp -d)
+      cleanup+=("$d")
+      if [ "$cmd" = save ]; then
+        [ $# -ge 1 ] || die "handoff save: no <image>=<ref> pair to save"
+        for pair in "$@"; do
+          image=${pair%%=*} ref=${pair#*=}
+          [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
+          check_ref "$ref"
+          [ "${ref%@*}" = "$repo" ] || die "'$ref' is not in the handoff repository"
+          printf '%s\n' "$pair"
+        done >"$d/refs"
+        printf 'FROM scratch\nCOPY refs /refs\n' >"$d/Dockerfile"
+        docker build --quiet -t "$target" "$d" >/dev/null || die "cannot build the image index $target"
+        docker push "$target" >&2 || die "$(registry_name "$host") refused the push of $target"
+        docker rmi "$target" >/dev/null 2>&1 || true
+        echo "==> saved $# images under key $key" >&2
+        return 0
+      fi
+      [ $# -eq 0 ] || die "handoff find takes the key alone"
+      if ! docker pull --quiet "$target" >/dev/null 2>&1; then
+        echo "==> no images saved under key $key; building them" >&2
+        return 0
+      fi
+      image=""
+      if image=$(docker create "$target" /refs) && docker cp "$image:/refs" "$d/refs" >/dev/null; then
+        :
+      else
+        warn "handoff find: cannot read the index $target; building the images"
+        : >"$d/refs"
+      fi
+      [ -z "$image" ] || docker rm "$image" >/dev/null 2>&1 || true
+      docker rmi "$target" >/dev/null 2>&1 || true
+      local -a found=()
+      while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        ref=${pair#*=}
+        if [ "${pair%%=*}" = "$pair" ] || ! [[ $ref =~ $ref_re ]] || [ "${ref%@*}" != "$repo" ]; then
+          warn "handoff find: the index $target holds '$pair'; building the images"
+          return 0
+        fi
+        if ! docker manifest inspect "$ref" >/dev/null 2>&1; then
+          echo "==> $ref of key $key is gone; building the images" >&2
+          return 0
+        fi
+        found+=("$pair")
+      done <"$d/refs"
+      if [ ${#found[@]} -eq 0 ]; then
+        echo "==> the index of key $key names no image; building them" >&2
+        return 0
+      fi
+      echo "==> reusing ${#found[@]} images of key $key" >&2
+      printf '%s\n' "${found[@]}"
+      ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <key> | handoff save <key> <image=ref>..." ;;
   esac
 }
 

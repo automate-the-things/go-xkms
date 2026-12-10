@@ -100,8 +100,14 @@ func dockerfileInstructions(src string) []string {
 	return out
 }
 
+// aptUnpackAfterDownload precedes the one apt-get that runs unbounded: aptx's
+// unpack of the archives the bounded -d call just downloaded. Under timeout
+// a kill mid-install leaves dpkg running, and the retry fails on its lock
+// (#2690); the unpack fetches nothing, so it needs no bound.
+const aptUnpackAfterDownload = `timeout 300 apt-get $p -d "$@" && `
+
 // aptTimeout300Problems lists every apt-get call in a RUN instruction that is
-// not preceded by `timeout 300`.
+// not preceded by `timeout 300`, save aptx's unpack after its download.
 func aptTimeout300Problems(name, src string) []string {
 	var problems []string
 	for _, ins := range dockerfileInstructions(src) {
@@ -113,7 +119,7 @@ func aptTimeout300Problems(name, src string) []string {
 			if ins[start] != 'a' {
 				start++
 			}
-			if !strings.HasSuffix(ins[:start], aptTimeoutGuard) {
+			if !strings.HasSuffix(ins[:start], aptTimeoutGuard) && !(strings.HasSuffix(ins[:start], aptUnpackAfterDownload) && strings.HasPrefix(ins[start:], `apt-get $p "$@";`)) {
 				end := min(len(ins), start+60)
 				problems = append(problems, name+": apt-get without `timeout 300`: "+ins[max(0, start-20):end])
 			}
@@ -178,6 +184,15 @@ func TestAptTimeoutCheckCatchesARegression(t *testing.T) {
 	bad := "FROM debian\nRUN timeout 300 apt-get update && \\\n    apt-get install -y x\n"
 	if p := aptTimeout300Problems("bad", bad); len(p) != 1 {
 		t.Fatalf("unbounded apt-get not flagged once: %v", p)
+	}
+	// #2690: aptx's unpack after its bounded download runs unbounded; an
+	// unbounded install that downloaded nothing first is still flagged.
+	if p := aptTimeout300Problems("aptx", "FROM debian\nRUN "+aptFallbackDef+"; aptx update\n"); len(p) != 0 {
+		t.Fatalf("aptx's unpack after its download flagged: %v", p)
+	}
+	unbounded := "FROM debian\nRUN timeout 300 apt-get $p -d install -y x && apt-get $p install -y x; apt-get $p \"$@\";\n"
+	if p := aptTimeout300Problems("unbounded", unbounded); len(p) != 2 {
+		t.Fatalf("unbounded installs not flagged twice: %v", p)
 	}
 }
 
