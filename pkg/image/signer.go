@@ -16,11 +16,15 @@ package image
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -33,7 +37,9 @@ import (
 // SignerConfig configures an image Signer.
 type SignerConfig struct {
 	// Signer is the KMS key that signs: a TPM, PKCS#11 or cloud KMS
-	// crypto.Signer. pkg/image never loads a key file.
+	// crypto.Signer. pkg/image never loads a key file, and NewSigner
+	// refuses a software private key (*rsa.PrivateKey, *ecdsa.PrivateKey,
+	// ed25519.PrivateKey) with ErrSoftwareKey.
 	Signer crypto.Signer
 
 	// Certificate is Signer's code-signing certificate, issued under
@@ -102,6 +108,9 @@ type CertificateIssuer interface {
 func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil || cfg.Signer == nil {
 		return nil, ErrSignerRequired
+	}
+	if err := checkKMSSigner(cfg.Signer); err != nil {
+		return nil, err
 	}
 	if cfg.Certificate == nil {
 		return nil, ErrCertificateRequired
@@ -226,6 +235,9 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	if signer == nil {
 		return nil, ErrSignerRequired
 	}
+	if err := checkKMSSigner(signer); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, ca.ErrTenantRequired
 	}
@@ -253,6 +265,19 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 
 // checkCodeSigning returns nil when certificate certifies publicKey, a
 // supported key, for code signing and is valid at now.
+// checkKMSSigner refuses a software private key: the standard library's
+// RSA, ECDSA and Ed25519 private key types hold their key material in
+// process memory, which is what loading a key file yields. pkg/image signs
+// only through a KMS crypto.Signer (TPM, PKCS#11 or cloud) that keeps its
+// private key out of the process.
+func checkKMSSigner(signer crypto.Signer) error {
+	switch signer.(type) {
+	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey:
+		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T", signer)}
+	}
+	return nil
+}
+
 func checkCodeSigning(certificate *x509.Certificate, publicKey crypto.PublicKey, now time.Time) error {
 	if _, _, err := signatureInput(publicKey, nil); err != nil {
 		return err
