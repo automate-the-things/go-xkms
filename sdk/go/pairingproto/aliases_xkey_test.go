@@ -61,6 +61,10 @@ func TestXkeyAliases_AreIdenticalToPkg(t *testing.T) {
 		}
 	}
 
+	if pairingproto.PIVSlotAuthentication != pkg.PIVSlotAuthentication {
+		t.Errorf("pairingproto.PIVSlotAuthentication = %q, want %q", pairingproto.PIVSlotAuthentication, pkg.PIVSlotAuthentication)
+	}
+
 	if reflect.TypeOf(pairingproto.RemoteListBackupsParams{}) != reflect.TypeOf(pkg.RemoteListBackupsParams{}) {
 		t.Error("pairingproto.RemoteListBackupsParams is not pkg.RemoteListBackupsParams")
 	}
