@@ -350,6 +350,37 @@ describe("KeysView", () => {
       await at("#/keys");
     });
 
+    it("moves an open drawer to the section a new key link names", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "true");
+
+      // Same key, another section, while the drawer is open.
+      await at("#/keys/rsa-1/operations");
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true"),
+      );
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "false");
+
+      // Another key and operation, still without closing the drawer.
+      await at("#/keys/ec-1/operations/sign");
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Sign" })).toHaveAttribute("aria-selected", "true"));
+      expect(screen.queryByText("rsa · rsa-2048 · software")).toBeNull();
+      await at("#/keys");
+    });
+
+    it("starts a row click on the overview even after a link opened another section", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      await fireEvent.click(screen.getByText("ec-1"));
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+      await at("#/keys");
+    });
+
     it("redirects an old per-key operation route to its Operations tab", async () => {
       await at("#/keys/ec-1/sign");
       expect(window.location.hash).toBe("#/keys/ec-1/operations/sign");
