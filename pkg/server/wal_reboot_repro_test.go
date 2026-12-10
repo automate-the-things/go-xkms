@@ -26,9 +26,10 @@ import (
 // wal_reboot_defect_test.go, whose TestWALRebootDefect_ guards run them in
 // the default tag set and require the defects to still reproduce.
 
-// (2c) A torn or zero-extended WAL tail replays.
+// (2c) A truncated WAL tail replays. The zero-extended deltas are fixed and
+// run untagged in TestWALReboot_ExtendedTailReplays.
 func TestWALReboot_DamagedTailReplays(t *testing.T) {
-	for _, delta := range walRebootDamageDeltas {
+	for _, delta := range walRebootTruncatedTailDeltas {
 		t.Run(fmt.Sprintf("delta=%d", delta), func(t *testing.T) {
 			walRebootDamagedTailScenario(t, delta)
 		})
