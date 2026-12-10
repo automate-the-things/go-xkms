@@ -977,19 +977,31 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 // testJWTAuthConfig configures accepts: RS256 over the package test key, with
 // the configured issuer and audience, holding the system tenant's built-in
 // Admin role as a login-minted administrator session does.
-func mintTestSessionJWT(t *testing.T) string {
+func mintTestSessionJWT(t *testing.T, s *Server) string {
 	t.Helper()
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
+	// go-qrdb v0.58.7 (auth.Identity.Roles, SPEC authz-claim-roles) takes an
+	// identity's roles only from its bound user record and discards a token's
+	// roles claim, so the session names the first-boot administrator's
+	// account by username; the auth middleware resolves it and binds the
+	// account's Admin@system role.
+	require.NotNil(t, s.qrdbNode, "session JWT needs the started embedded node")
+	svcs := s.qrdbNode.Services()
+	require.NotNil(t, svcs)
+	require.NotNil(t, svcs.User)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+	admin, err := svcs.User.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, "admin")
+	require.NoError(t, err, "first-boot administrator account")
+
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
-		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-		"iss":   "test-issuer",
-		"aud":   []string{"test-audience"},
-		"iat":   now.Unix(),
-		"exp":   now.Add(5 * time.Minute).Unix(),
+		"sub": admin.Username,
+		"iss": "test-issuer",
+		"aud": []string{"test-audience"},
+		"iat": now.Unix(),
+		"exp": now.Add(5 * time.Minute).Unix(),
 	})
 	signed, err := token.SignedString(key)
 	require.NoError(t, err)
