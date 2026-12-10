@@ -38,7 +38,18 @@ func testPublic(t *testing.T, mutate func(*tpm2.TPMTPublic)) []byte {
 
 func testBlob(t *testing.T) []byte {
 	t.Helper()
-	return encodeBlob(testPublic(t, nil), bytes.Repeat([]byte{0x5a}, sealedPrivateBytes))
+	return mustEncodeBlob(t, testPublic(t, nil), bytes.Repeat([]byte{0x5a}, sealedPrivateBytes))
+}
+
+// mustEncodeBlob frames public and private with encodeBlob and fails the
+// test if encodeBlob refuses them.
+func mustEncodeBlob(tb testing.TB, public, private []byte) []byte {
+	tb.Helper()
+	blob, err := encodeBlob(public, private)
+	if err != nil {
+		tb.Fatalf("encodeBlob: %v", err)
+	}
+	return blob
 }
 
 func requireAuth(t *testing.T, err error) {
@@ -54,7 +65,7 @@ func TestBlob_RoundTrip(t *testing.T) {
 		t.Fatalf("sealed public area is %d bytes, want %d", len(public), sealedPublicBytes)
 	}
 	private := bytes.Repeat([]byte{0x5a}, sealedPrivateBytes)
-	blob := encodeBlob(public, private)
+	blob := mustEncodeBlob(t, public, private)
 	if want := 1 + 2 + sealedPublicBytes + 2 + sealedPrivateBytes; len(blob) != want {
 		t.Fatalf("blob is %d bytes, want %d", len(blob), want)
 	}
@@ -126,9 +137,9 @@ func TestBlob_Refused(t *testing.T) {
 			b[3+sealedPublicBytes] = 0xff
 			return b
 		}(),
-		"public_does_not_unmarshal": encodeBlob([]byte{0x00, 0x08, 0x00}, []byte{1}),
-		"public_has_trailing_bytes": encodeBlob(append(testPublic(t, nil), 0), []byte{1}),
-		"private_over_bound":        encodeBlob(testPublic(t, nil), bytes.Repeat([]byte{0x5a}, largestPrivateBytes+1)),
+		"public_does_not_unmarshal": mustEncodeBlob(t, []byte{0x00, 0x08, 0x00}, []byte{1}),
+		"public_has_trailing_bytes": mustEncodeBlob(t, append(testPublic(t, nil), 0), []byte{1}),
+		"private_over_bound":        mustEncodeBlob(t, testPublic(t, nil), bytes.Repeat([]byte{0x5a}, largestPrivateBytes+1)),
 	}
 	for name, blob := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +152,7 @@ func TestBlob_Refused(t *testing.T) {
 // TestBlob_PrivateAtBound parses a private area as large as Protect makes.
 func TestBlob_PrivateAtBound(t *testing.T) {
 	private := bytes.Repeat([]byte{0x5a}, largestPrivateBytes)
-	_, got, err := parseBlob(encodeBlob(testPublic(t, nil), private))
+	_, got, err := parseBlob(mustEncodeBlob(t, testPublic(t, nil), private))
 	if err != nil {
 		t.Fatalf("parseBlob: %v", err)
 	}
@@ -180,7 +191,7 @@ func TestBlob_TemplateFieldChanged(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			blob := encodeBlob(testPublic(t, mutate), []byte{1})
+			blob := mustEncodeBlob(t, testPublic(t, mutate), []byte{1})
 			_, _, err := parseBlob(blob)
 			requireAuth(t, err)
 		})

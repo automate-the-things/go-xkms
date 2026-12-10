@@ -36,7 +36,7 @@ func FuzzParseBlob(f *testing.F) {
 		return tpm2.Marshal(pub)
 	}
 	public := seedPublic(nil)
-	good := encodeBlob(public, bytes.Repeat([]byte{0x5a}, sealedPrivateBytes))
+	good := mustEncodeBlob(f, public, bytes.Repeat([]byte{0x5a}, sealedPrivateBytes))
 
 	f.Add([]byte(nil))
 	f.Add(good)
@@ -46,10 +46,10 @@ func FuzzParseBlob(f *testing.F) {
 	f.Add(append([]byte{tpmBlobVersion + 1}, good[1:]...))
 	f.Add(append([]byte{0}, good[1:]...))
 	f.Add(append(bytes.Clone(good), 0))
-	f.Add(encodeBlob(public, nil))
-	f.Add(encodeBlob(public, bytes.Repeat([]byte{0x5a}, maxPrivateBytes)))
-	f.Add(encodeBlob(public, bytes.Repeat([]byte{0x5a}, maxPrivateBytes+1)))
-	f.Add(encodeBlob(append(bytes.Clone(public), 0), []byte{1}))
+	f.Add(mustEncodeBlob(f, public, nil))
+	f.Add(mustEncodeBlob(f, public, bytes.Repeat([]byte{0x5a}, maxPrivateBytes)))
+	f.Add(mustEncodeBlob(f, public, bytes.Repeat([]byte{0x5a}, maxPrivateBytes+1)))
+	f.Add(mustEncodeBlob(f, append(bytes.Clone(public), 0), []byte{1}))
 	for _, mutate := range []func(*tpm2.TPMTPublic){
 		func(p *tpm2.TPMTPublic) { p.NameAlg = tpm2.TPMAlgSHA384 },
 		func(p *tpm2.TPMTPublic) { p.ObjectAttributes.FixedTPM = false },
@@ -58,7 +58,7 @@ func FuzzParseBlob(f *testing.F) {
 		func(p *tpm2.TPMTPublic) { p.Unique = sealedTemplate(make([]byte, 20)).Unique },
 		func(p *tpm2.TPMTPublic) { *p = storageTemplate(make([]byte, 32)) },
 	} {
-		f.Add(encodeBlob(seedPublic(mutate), []byte{1}))
+		f.Add(mustEncodeBlob(f, seedPublic(mutate), []byte{1}))
 	}
 
 	f.Fuzz(func(t *testing.T, in []byte) {
@@ -76,7 +76,7 @@ func FuzzParseBlob(f *testing.F) {
 			}
 			return
 		}
-		if !bytes.Equal(encodeBlob(pub, priv), in) {
+		if !bytes.Equal(mustEncodeBlob(t, pub, priv), in) {
 			t.Fatal("the accepted blob is not the framing of its two areas")
 		}
 		if len(priv) > maxPrivateBytes {
