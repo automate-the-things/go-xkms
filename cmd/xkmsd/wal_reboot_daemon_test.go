@@ -305,52 +305,37 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		if err == nil {
 			answer, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
+			// The request was written and answered: never retried. The
+			// sealed window always serves the unseal verb (go-qrdb
+			// pkg/api/sealedwindow Decide), so a 503 here is
+			// handleBarrierUnseal mapping a BarrierUnseal error of class
+			// Unavailable (pkg/api/rest/handlers_barrier.go, mapHTTPError),
+			// for which go-qrdb documents no retryable refusal code.
+			if err := walDaemonUnsealAnswer(resp.StatusCode, answer); err != nil {
+				t.Fatal(err)
 			}
-			if !walDaemonUnsealNotReady(resp.StatusCode, answer) {
-				t.Fatalf("sealed-window unseal answered %d %s, want 204", resp.StatusCode, answer)
-			}
-			// go-qrdb's gate refuses as RefuseUnconfirmed (503) until the
-			// node has read its seal records once: retryable, not a refusal.
-			if time.Now().After(deadline) {
-				t.Fatalf("sealed-window unseal still not ready at the deadline: %d %s", resp.StatusCode, answer)
-			}
-		} else {
-			if wrote {
-				t.Fatalf("sealed-window unseal sent but not answered: %v", err)
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("sealed-window listener never answered the unseal: %v", err)
-			}
+			return
+		}
+		if wrote {
+			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sealed-window listener never answered the unseal: %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-// walDaemonUnsealNotReady reports whether an unseal answer is go-qrdb's
-// retryable not-ready refusal (sealedwindow.RefuseUnconfirmed, a 503). The
-// boot-failure 503 of pkg/server.ServeBootFailure (its body names the failed
-// stage) and the closed-listener refusal are final, as is any other status.
-func walDaemonUnsealNotReady(status int, body []byte) bool {
-	if status != http.StatusServiceUnavailable {
-		return false
+// walDaemonUnsealAnswer checks the answer to a written unseal request: only
+// 204 passes. Every other answer, any 503 included, is a failure carrying
+// the status and body, so an unseal-path error under load is never hidden
+// by a later attempt.
+func walDaemonUnsealAnswer(status int, body []byte) error {
+	if status == http.StatusNoContent {
+		return nil
 	}
-	var failed struct {
-		BootFailed bool   `json:"boot_failed"`
-		Stage      string `json:"stage"`
-	}
-	if json.Unmarshal(body, &failed) == nil && (failed.BootFailed || failed.Stage != "") {
-		return false
-	}
-	return !strings.Contains(string(body), walDaemonSealedWindowClosedMessage)
+	return fmt.Errorf("sealed-window unseal answered %d %s, want 204", status, body)
 }
-
-// walDaemonSealedWindowClosedMessage is go-qrdb's
-// pkg/api/sealedwindow.ClosedMessage, the refusal text of the boot-time
-// sealed-window listener once its barrier is unsealed. Tests reach go-qrdb
-// only through sdk/go (docs/18 V40), which exports no alias for it.
-const walDaemonSealedWindowClosedMessage = "sealed-window listener closed: barrier unsealed"
 
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
 // reproduction of the #2290 restart loop: after a post-unseal boot failure
