@@ -49,7 +49,10 @@ const minModulePermissions = 69
 // test, and claiming TestMain for the whole package to take it would put a
 // package-wide hook in the way of the next person who needs one.
 var (
-	upstreamDeclared    map[qrdbsdk.Permission]qrdbsdk.PermissionScope
+	upstreamDeclared map[qrdbsdk.Permission]qrdbsdk.PermissionScope
+	// upstreamDuty is the duty go-qrdb alone gives each module permission,
+	// taken in the same snapshot, before xkms declares any.
+	upstreamDuty        map[qrdbsdk.Permission]qrdbsdk.PermissionDuty
 	upstreamSnapshotErr error
 )
 
@@ -61,7 +64,9 @@ func init() {
 	}
 	ctx := context.Background()
 	upstreamDeclared = map[qrdbsdk.Permission]qrdbsdk.PermissionScope{}
+	upstreamDuty = map[qrdbsdk.Permission]qrdbsdk.PermissionDuty{}
 	for _, p := range modulePermissions() {
+		upstreamDuty[p] = qrdbsdk.LookupPermissionDuty(p)
 		scope, err := resolver.Scope(ctx, p)
 		if err != nil {
 			continue // undeclared upstream; xkms must declare it
@@ -397,8 +402,9 @@ func TestDevicePermissionsAreSelfScopedAndAdminOnly(t *testing.T) {
 }
 
 // TestDeviceFamilyFeedsScopeAndDuty holds the device family to one list:
-// devicePermissions() names exactly the four device permissions, and the
-// self-scoped and governance lists each carry every one of them once.
+// devicePermissions() names exactly the four device permissions, go-qrdb
+// declares the scope of each (ScopeSelf) so module_scopes.go declares none of
+// them, and the governance list carries every one of them once.
 func TestDeviceFamilyFeedsScopeAndDuty(t *testing.T) {
 	want := []qrdbsdk.Permission{"device:pair", "device:revoke", "device:share", "device:sync"}
 	got := devicePermissions()
@@ -411,18 +417,31 @@ func TestDeviceFamilyFeedsScopeAndDuty(t *testing.T) {
 		}
 	}
 
-	for name, list := range map[string][]qrdbsdk.Permission{
-		"selfScopedPermissions": selfScopedPermissions(),
-		"governancePermissions": governancePermissions(),
-	} {
-		count := map[qrdbsdk.Permission]int{}
-		for _, p := range list {
-			count[p]++
+	if upstreamSnapshotErr != nil {
+		t.Fatalf("upstream scope snapshot failed: %v", upstreamSnapshotErr)
+	}
+	for _, p := range want {
+		if scope, ok := upstreamDeclared[p]; !ok || scope != qrdbsdk.PermissionScopeSelf {
+			t.Fatalf("go-qrdb declares %s scope = %v (declared %v), want self", p, scope, ok)
 		}
-		for _, p := range want {
-			if count[p] != 1 {
-				t.Fatalf("%s() carries %s %d times, want once", name, p, count[p])
-			}
+	}
+	owned := map[qrdbsdk.Permission]bool{}
+	for _, p := range ownedScopedPermissions() {
+		owned[p] = true
+	}
+	for _, p := range want {
+		if owned[p] {
+			t.Fatalf("module_scopes.go declares %s, whose scope go-qrdb owns", p)
+		}
+	}
+
+	count := map[qrdbsdk.Permission]int{}
+	for _, p := range governancePermissions() {
+		count[p]++
+	}
+	for _, p := range want {
+		if count[p] != 1 {
+			t.Fatalf("governancePermissions() carries %s %d times, want once", p, count[p])
 		}
 	}
 }

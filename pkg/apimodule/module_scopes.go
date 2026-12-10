@@ -61,7 +61,7 @@ import (
 // than the family it belongs to would deny reach the family's more powerful
 // members still have, which is incoherent rather than safe.
 func selfScopedPermissions() []qrdbsdk.Permission {
-	return append([]qrdbsdk.Permission{
+	return []qrdbsdk.Permission{
 		// keys:update gates the compare-and-swap routes on the PKCS#11 state
 		// store and the platform-sealed store's reseal-in-place operation
 		// (PKCS11StateCAS, SealStoreReseal). go-xkms#1249 retired the coarse
@@ -176,13 +176,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// like qrdb's own passwords:* verbs. qrdb does not declare this
 		// name; xkms owns it.
 		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
-
-		// devicePermissions() (module_grants.go) is the device-share-policy
-		// family over the paired-device registry (pkg/devicereg). The
-		// registry binds every record to the caller's tenant (tenantPrefix),
-		// so each is ScopeSelf; qrdb does not declare these names, xkms owns
-		// them.
-	}, devicePermissions()...)
+	}
 }
 
 // crossScopedPermissions returns the permissions xkms declares ScopeCross:
