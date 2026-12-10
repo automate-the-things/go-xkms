@@ -6,6 +6,7 @@
   import PageHeader from "$components/PageHeader.svelte";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -84,13 +85,31 @@
     }
   }
 
-  async function unbind(repository: string): Promise<void> {
+  // Unbind changes which key signs a repository's images, so it asks for
+  // the repository name before any SDK call.
+  let pendingUnbind = $state<string | null>(null);
+  let uBusy = $state(false);
+  let uError = $state<string | null>(null);
+
+  function askUnbind(repository: string): void {
+    uError = null;
+    pendingUnbind = repository;
+  }
+
+  async function unbind(): Promise<void> {
+    if (pendingUnbind === null) return;
+    const repository = pendingUnbind;
+    uBusy = true;
+    uError = null;
     try {
       await getSDKClient().signingKeys.delete(repository);
       showToast("success", `${repository} now uses the tenant release key.`);
+      pendingUnbind = null;
       await load();
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : String(e));
+      uError = e instanceof Error ? e.message : String(e);
+    } finally {
+      uBusy = false;
     }
   }
 
@@ -151,7 +170,7 @@
                 <button
                   class="btn btn-ghost btn-xs text-wax-text"
                   aria-label={`Unbind ${b.repository}`}
-                  onclick={() => unbind(b.repository)}
+                  onclick={() => askUnbind(b.repository)}
                 >
                   Unbind
                 </button>
@@ -228,4 +247,17 @@
       </button>
     </div>
   </Modal>
+{/if}
+
+{#if pendingUnbind !== null}
+  <TypedConfirm
+    open={pendingUnbind !== null}
+    action="Unbind signing key"
+    name={pendingUnbind}
+    description={`Images and OTA updates for ${pendingUnbind} are signed by the tenant release key from now on.`}
+    busy={uBusy}
+    error={uError}
+    onConfirm={() => void unbind()}
+    onCancel={() => (pendingUnbind = null)}
+  />
 {/if}
