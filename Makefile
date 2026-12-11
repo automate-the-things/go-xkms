@@ -1169,7 +1169,8 @@ test-buildgates:
 #                            this job's environment doesn't install
 #                            libssl-dev, only the dedicated tpm2-simulator job
 #                            does. Measured by `make coverage-tpm2-simulator`
-#                            and merged into the report by `coverage-packages`.
+#                            (coverage-lanes) and merged into the report by
+#                            `coverage-packages`.
 #   /mocks, /testutil       - generated/hand-written test doubles, not
 #   pkcs11test, /proto        production code; excluded from the per-package
 #                              threshold report in scripts/check-coverage.sh
@@ -1291,8 +1292,8 @@ COVERAGE_SHARD ?= 1
 COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
 
 coverage-unit-shard coverage-extras: export XKMS_DENY_HARDWARE_TPM := 1
-coverage-unit-shard coverage-extras coverage-total: export GOMEMLIMIT := 10GiB
-coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOMEMLIMIT := 10GiB
+coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
@@ -1376,6 +1377,7 @@ coverage-total:
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-total left the tree dirty (#454)"; exit 1; \
 	fi
+	$(if $(filter given,$(COVERAGE_LANE_PROFILES)),@$(MAKE) --no-print-directory coverage-lanes-given)
 	@$(MAKE) --no-print-directory coverage-threshold-report || echo "per-package report is non-blocking (#704)"
 
 .PHONY: coverage-full
@@ -1794,7 +1796,8 @@ test-rand-all: test-rand test-rand-tpm2
 # package -- the TCG specification vectors, the CSR structure test, the
 # provisioning fail-closed tests -- runs under `make test`. These targets are
 # the single entry point for the suite, and the CI job `tpm2-simulator` calls
-# the first one. The simulator is cgo (go-tpm-tools links -lcrypto), so the
+# the first one. CI's coverage job runs the second (through coverage-lanes)
+# for coverage-total's per-package report. The simulator is cgo (go-tpm-tools links -lcrypto), so the
 # suite runs without -race: measured at ~90 s on a workstation without it, and
 # the 20-minute timeout bounds a loaded runner rather than a healthy run.
 TPM2_SIMULATOR_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator
@@ -1890,12 +1893,38 @@ coverage-pkcs11-tagged:
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/pkcs11-tagged.out | tail -1
 	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/pkcs11-tagged.html$(RESET)"
 
+# Two coverage lanes test-go cannot reach: the pkg/tpm2 simulator suite and
+# the pkcs11-tagged suite. CI's coverage job runs `make coverage-lanes` as its
+# lanes part, beside the unit shards, and uploads COVERAGE_LANE_OUTS;
+# coverage-total merges them with COVERAGE_LANE_PROFILES=given instead of
+# running the two suites after the shards; coverage-lanes-given fails when
+# either profile is missing, empty or not mode: atomic. Empty (a local run)
+# runs the lanes in coverage-packages, as before. coverage-lanes takes
+# coverage-total's GOMEMLIMIT and -p=2, under which the lanes ran there.
+COVERAGE_LANES := coverage-tpm2-simulator coverage-pkcs11-tagged
+COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-tagged.out
+COVERAGE_LANE_PROFILES ?=
+
+.PHONY: coverage-lanes
+## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS)
+coverage-lanes: $(COVERAGE_LANES)
+
+.PHONY: coverage-lanes-given
+## coverage-lanes-given: Fail unless COVERAGE_LANE_OUTS hold the profiles another job's coverage-lanes wrote
+coverage-lanes-given:
+	@for f in $(COVERAGE_LANE_OUTS); do \
+		if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
+			echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_LANE_PROFILES=given)$(RESET)"; exit 1; \
+		fi; \
+		echo "$(GREEN)✓ $$f: $$(($$(wc -l < "$$f") - 1)) blocks from the coverage-lanes run$(RESET)"; \
+	done
+
 .PHONY: coverage-packages
 ## coverage-packages: Merge every per-package coverage lane (main unit lane,
 ## tpm2 simulator, pkcs11-tagged, GODEBUG=fips140=on for pkg/crypto/fips) into one profile (issue #703). Requires
 ## $(COVERAGE_FILE) to already exist -- run `make coverage` (or `test-go`)
 ## first; this target only runs the lanes `test-go` cannot reach itself.
-coverage-packages: coverage-tpm2-simulator coverage-pkcs11-tagged coverage-fips
+coverage-packages: $(if $(filter given,$(COVERAGE_LANE_PROFILES)),coverage-lanes-given,$(COVERAGE_LANES)) coverage-fips
 	@if [ ! -f "$(COVERAGE_FILE)" ]; then \
 		echo "$(RED)✗ $(COVERAGE_FILE) not found -- run 'make coverage' first$(RESET)"; \
 		exit 1; \
