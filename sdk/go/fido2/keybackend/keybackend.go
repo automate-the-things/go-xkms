@@ -49,3 +49,14 @@ var (
 	NewTPM2AttestingBackend        = keybackend.NewTPM2AttestingBackend
 	ValidateAttestationCertificate = keybackend.ValidateAttestationCertificate
 )
+
+// Attestation certificate profile values xkey checks.
+const AttestationCertificateOU = keybackend.AttestationCertificateOU
+
+var (
+	MarshalAAGUIDExtensionValue = keybackend.MarshalAAGUIDExtensionValue
+	OIDFIDOGenCEAAGUID          = keybackend.OIDFIDOGenCEAAGUID
+
+	ErrAttestationAAGUIDMismatch = keybackend.ErrAttestationAAGUIDMismatch
+	ErrAttestationCertInvalid    = keybackend.ErrAttestationCertInvalid
+)
