@@ -15,7 +15,7 @@ Facts are from go-xkms c9a1cdb25, go-qrdb b65df70 and #722, go-quicbaas 0f45b54 
 | `image-signing` | planned | nothing |
 | `workload-identity` | planned | go-qrdb accepting `spiffe://<tenant>/...` (ordered 00:32Z) |
 | `transparency-log` | planned | go-qrdb's verifiable-log type (#721/#722) |
-| `hsm-self-defence` | future | `hsm-device-protocol` (#1521), the HSM node |
+| `hsm-self-defence` | future | `hsm-device-protocol` (#1573), the HSM node |
 
 ## 1. Attested-caller gate (`attested-caller-gate`)
 
@@ -200,7 +200,7 @@ The other test files:
 
 ## 6. HSM self-defence (`hsm-self-defence`, future)
 
-- Consumes `hsm-device-protocol` (#1521).
+- Consumes `hsm-device-protocol` (#1573).
 - Two predetermined responses:
   - **lockdown**, the default: key operations and unseal are refused until a tenant quorum-signed unlock;
   - **key wipe**: the backend's tenant keys are zeroized. It is refused without a corroborating deterministic signal.
