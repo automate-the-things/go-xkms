@@ -75,8 +75,8 @@ signer metadata is a 400 / `InvalidArgument`; a missing key is a 503 /
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1052`–`:1073`. MCP routes them in
-`pkg/api/mcp/server.go:540`–`:544`. The TypeScript SDK serves them as
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1041`. MCP routes them in
+`pkg/api/mcp/server.go:542`–`:546`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -98,7 +98,7 @@ The classes come from `apierrors.SigningKeySentinelClasses`
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:486-498`, handled in
+`pkg/api/rest/routes.go:489-501`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
@@ -106,7 +106,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:548-555`, handles them in
+routes the tools in `pkg/api/mcp/server.go:550-557`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 
@@ -139,7 +139,7 @@ which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1037-1077`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
 `Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
 and classifies errors with the shared table below
