@@ -7,6 +7,18 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
   import { detailPath, pickTab, tenantAction, tenantTabs, type TenantTabId } from "$lib/access.ts";
+  import {
+    checkEntitlements,
+    checkQuotas,
+    emptyQuotaForm,
+    entitlementFlags,
+    entitlementFormFrom,
+    entitlementLists,
+    quotaFields,
+    quotaFormFrom,
+    type EntitlementForm,
+    type QuotaForm,
+  } from "$lib/tenantLimits.ts";
   import type { TenantInfoResponse } from "@go-xkms/sdk";
 
   interface Props {
@@ -32,6 +44,22 @@
   let tpmMode = $state<string | null>(null);
   let tpmError = $state<string | null>(null);
   let tpmNext = $state("none");
+
+  // No SDK call reads a tenant's quotas or entitlements: the forms start
+  // empty and hold the server's answer after a save (lib/tenantLimits.ts).
+  let quotaForm = $state<QuotaForm>(emptyQuotaForm());
+  let quotaSaved = $state<QuotaForm | null>(null);
+  let quotaError = $state<string | null>(null);
+  let quotaDone = $state(false);
+  let entForm = $state<EntitlementForm>(entitlementFormFrom());
+  let entSaved = $state<EntitlementForm>(entitlementFormFrom());
+  let entError = $state<string | null>(null);
+  let entDone = $state(false);
+
+  const quotaCheck = $derived(checkQuotas(quotaForm, quotaSaved));
+  const entCheck = $derived(checkEntitlements(entForm, entSaved));
+  const quotaReason = $derived(quotasAct.allowed ? quotaCheck.reason : quotasAct.reason);
+  const entReason = $derived(entitlementsAct.allowed ? entCheck.reason : entitlementsAct.reason);
 
   function select(next: TenantTabId): void {
     navigateTo(detailPath({ kind: "tenant", id, tab: next }));
@@ -74,6 +102,14 @@
     loadError = null;
     tpmMode = null;
     tpmError = null;
+    quotaForm = emptyQuotaForm();
+    quotaSaved = null;
+    quotaError = null;
+    quotaDone = false;
+    entForm = entitlementFormFrom();
+    entSaved = entitlementFormFrom();
+    entError = null;
+    entDone = false;
     if (target !== "" && canView) {
       void loadTenant(target);
     }
@@ -84,6 +120,67 @@
       void loadTPM(tenantId);
     }
   });
+
+  function editQuota(key: keyof QuotaForm, value: string): void {
+    quotaForm[key] = value;
+    quotaDone = false;
+  }
+
+  function editEntitlement(edit: Partial<EntitlementForm>): void {
+    entForm = { ...entForm, ...edit };
+    entDone = false;
+  }
+
+  async function saveQuotas(): Promise<void> {
+    const quotas = quotaCheck.value;
+    if (!quotasAct.allowed || quotas === undefined) {
+      return;
+    }
+    const target = id;
+    busy = true;
+    quotaError = null;
+    quotaDone = false;
+    try {
+      const got = (await getSDKClient().tenants.updateQuotas(target, { tenant_id: target, quotas })).tenant;
+      if (target === id) {
+        quotaSaved = quotaFormFrom(got?.quotas ?? quotas);
+        quotaForm = { ...quotaSaved };
+        quotaDone = true;
+      }
+    } catch (e) {
+      if (target === id) {
+        quotaError = (e as Error).message;
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveEntitlements(): Promise<void> {
+    const entitlements = entCheck.value;
+    if (!entitlementsAct.allowed || entitlements === undefined) {
+      return;
+    }
+    const target = id;
+    busy = true;
+    entError = null;
+    entDone = false;
+    try {
+      const got = (await getSDKClient().tenants.updateEntitlements(target, { tenant_id: target, entitlements }))
+        .tenant;
+      if (target === id) {
+        entSaved = entitlementFormFrom(got?.entitlements ?? entitlements);
+        entForm = { ...entSaved };
+        entDone = true;
+      }
+    } catch (e) {
+      if (target === id) {
+        entError = (e as Error).message;
+      }
+    } finally {
+      busy = false;
+    }
+  }
 
   async function saveTPM(): Promise<void> {
     if (!tpmAct.allowed) {
@@ -127,14 +224,74 @@
 {:else if active === "quotas"}
   <section data-testid="tenant-quotas" class="space-y-2 max-w-xl">
     {#if !quotasAct.allowed}<Alert kind="info">{quotasAct.reason}</Alert>{/if}
-    <button class="btn btn-primary btn-sm" disabled={!quotasAct.allowed} title={quotasAct.reason}>Save quotas</button>
+    {#if quotaError !== null}<Alert kind="error">{quotaError}</Alert>{/if}
+    {#if quotaDone}<Alert kind="success">Quotas saved.</Alert>{/if}
+    {#if quotaSaved === null}
+      <p class="text-sm opacity-70">
+        The server reports no current quotas: enter every one. Save replaces them all.
+      </p>
+    {/if}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {#each quotaFields as f (f.key)}
+        <label class="form-control">
+          <span class="label-text">{f.label}</span>
+          <input
+            class="input input-bordered input-sm"
+            type="number"
+            min="0"
+            step="1"
+            value={quotaForm[f.key]}
+            disabled={busy || !quotasAct.allowed}
+            oninput={(e) => editQuota(f.key, e.currentTarget.value)}
+          />
+        </label>
+      {/each}
+    </div>
+    <button
+      class="btn btn-primary btn-sm"
+      disabled={busy || quotaReason !== undefined}
+      title={quotaReason}
+      onclick={saveQuotas}>Save quotas</button
+    >
+    {#if quotasAct.allowed && quotaReason !== undefined}<p class="text-xs opacity-70">{quotaReason}</p>{/if}
   </section>
 {:else if active === "entitlements"}
   <section data-testid="tenant-entitlements" class="space-y-2 max-w-md">
     {#if !entitlementsAct.allowed}<Alert kind="info">{entitlementsAct.reason}</Alert>{/if}
-    <button class="btn btn-primary btn-sm" disabled={!entitlementsAct.allowed} title={entitlementsAct.reason}
-      >Save entitlements</button
+    {#if entError !== null}<Alert kind="error">{entError}</Alert>{/if}
+    {#if entDone}<Alert kind="success">Entitlements saved.</Alert>{/if}
+    {#each entitlementFlags as f (f.key)}
+      <label class="label cursor-pointer justify-start gap-2">
+        <input
+          class="checkbox checkbox-sm"
+          type="checkbox"
+          checked={entForm[f.key]}
+          disabled={busy || !entitlementsAct.allowed}
+          onchange={(e) => editEntitlement({ [f.key]: e.currentTarget.checked })}
+        />
+        <span class="label-text">{f.label}</span>
+      </label>
+    {/each}
+    {#each entitlementLists as l (l.key)}
+      <label class="form-control">
+        <span class="label-text">{l.label}</span>
+        <input
+          class="input input-bordered input-sm"
+          type="text"
+          placeholder="comma-separated"
+          value={entForm[l.key]}
+          disabled={busy || !entitlementsAct.allowed}
+          oninput={(e) => editEntitlement({ [l.key]: e.currentTarget.value })}
+        />
+      </label>
+    {/each}
+    <button
+      class="btn btn-primary btn-sm"
+      disabled={busy || entReason !== undefined}
+      title={entReason}
+      onclick={saveEntitlements}>Save entitlements</button
     >
+    {#if entitlementsAct.allowed && entReason !== undefined}<p class="text-xs opacity-70">{entReason}</p>{/if}
   </section>
 {:else if active === "tpm"}
   <section data-testid="tenant-tpm" class="space-y-2 max-w-md">
