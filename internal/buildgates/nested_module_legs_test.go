@@ -16,9 +16,9 @@ import (
 // groups, so each leg finishes in about ten minutes.
 const nestedModuleJob = "nested-module-test"
 
-// nestedModuleProofPrefix is the job's line in the preflight's MQ_PROOF_JOBS:
-// a merge_group run skips the job only when every PR-run job whose name has
-// this prefix succeeded, so every leg's name must carry it.
+// nestedModuleProofPrefix is the prefix every leg's name carries, so the
+// legs read as one job in CI Gate and in the run summary. The job is not an
+// MQ_PROOF_JOBS key: a pull request run scopes its legs.
 const nestedModuleProofPrefix = "Nested Module Tests ("
 
 // nestedModuleModules are the modules the job tests, each by at least one leg.
@@ -321,18 +321,18 @@ func TestNestedModuleLegsAreEachRequired(t *testing.T) {
 		t.Errorf("%s name %q must start %q and name ${{ matrix.leg }}", nestedModuleJob, spec.Name, nestedModuleProofPrefix)
 	}
 
-	proof := ""
+	// A pull request run scopes the legs (scripts/nested-module-scope.sh), so
+	// its green result proves nothing for the merge queue: MQ_PROOF_JOBS must
+	// not name the job, and the merge_group run runs every leg
+	// (mq_proof_jobs_test.go holds the general rule).
 	for _, j := range wf.Jobs {
 		for _, step := range j.Steps {
 			for _, line := range strings.Split(step.Env["MQ_PROOF_JOBS"], "\n") {
-				if key, prefix, ok := strings.Cut(strings.TrimSpace(line), "="); ok && key == nestedModuleJob {
-					proof = prefix
+				if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && key == nestedModuleJob {
+					t.Errorf("MQ_PROOF_JOBS names %s, whose pull request run is scoped: a merge_group run could skip legs that never ran", nestedModuleJob)
 				}
 			}
 		}
-	}
-	if proof != nestedModuleProofPrefix {
-		t.Errorf("MQ_PROOF_JOBS names %s with prefix %q, want %q", nestedModuleJob, proof, nestedModuleProofPrefix)
 	}
 }
 
