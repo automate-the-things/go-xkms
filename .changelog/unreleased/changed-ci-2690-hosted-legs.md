@@ -1,0 +1,1 @@
+CI: the Race Detector job is folded into the coverage job as its parts race-1 and race-2 (the same command, backend tag set with FROST and odd/even package split, now run on every coverage run); Static Analysis runs as two parallel parts (the secure-analyzer sweep, and vet-integration with the analyzer selftest); coverage-total no longer waits on image-build (#2690).
