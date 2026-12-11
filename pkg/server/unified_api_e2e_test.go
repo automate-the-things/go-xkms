@@ -258,8 +258,8 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 
 	// A session JWT as xkmsd's login plane mints it: signed by the key the
 	// configured authenticator verifies against.
-	session := mintTestSessionJWT(t)
-	unprivilegedSession := mintTestSessionJWTWithRoles(t, "e2e-no-roles")
+	session := mintTestSessionJWT(t, server)
+	unprivilegedSession := mintTestSessionJWTForSubject(t, "e2e-no-roles")
 
 	// Admin plane: the node's chain refuses an anonymous caller before the
 	// admin router runs, over HTTP/1.1-2 and over HTTP/3 alike; the session
@@ -378,7 +378,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	// whose roles grant no admin permission is refused the tool, and the
 	// admin session JWT drives admin.getStatus to the configured service.
 	unprivilegedConfig := *mcpConfig
-	unprivilegedConfig.JWTToken = mintTestSessionJWTWithRoles(t, "e2e-no-roles")
+	unprivilegedConfig.JWTToken = mintTestSessionJWTForSubject(t, "e2e-no-roles")
 	unprivilegedMCP := mcptool.NewClient(&unprivilegedConfig)
 	require.NoError(t, unprivilegedMCP.Connect(ctx), "any valid session opens an MCP session")
 	t.Cleanup(func() { _ = unprivilegedMCP.Close() })
@@ -418,7 +418,7 @@ func assertAdminServiceServed(ctx context.Context, t *testing.T, name string, co
 	_, err := admin.GetStatus(ctx, &emptypb.Empty{})
 	assert.Equal(t, codes.Unauthenticated, status.Code(err), "%s: an anonymous AdminService call must be refused: %v", name, err)
 
-	unprivileged := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWTWithRoles(t, "e2e-no-roles"))
+	unprivileged := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWTForSubject(t, "e2e-no-roles"))
 	_, err = admin.GetStatus(unprivileged, &emptypb.Empty{})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "%s: a session without the admin permission must be denied: %v", name, err)
 
