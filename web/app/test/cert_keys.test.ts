@@ -69,7 +69,7 @@ beforeEach(() => {
 
 describe("certificate key link", () => {
   it("routes #/keys/<id> to the key list with the id", () => {
-    expect(parseHash("#/keys/cert-1")).toMatchObject({ name: "keys", params: { id: "cert-1" } });
+    expect(parseHash("#/keys/cert-1")).toMatchObject({ name: "keys", params: { key: "cert-1", tab: "overview" } });
   });
 
   it("links the certificate to its key detail", async () => {
