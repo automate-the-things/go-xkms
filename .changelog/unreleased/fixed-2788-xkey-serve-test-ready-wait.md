@@ -1,0 +1,1 @@
+- The xkey serve tests wait for the daemon's readiness with a bound instead of a fixed 10 seconds; Refs go-xkms#2788.

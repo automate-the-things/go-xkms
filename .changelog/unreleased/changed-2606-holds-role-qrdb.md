@@ -1,0 +1,1 @@
+- **authz-holds-role:** role membership is decided by go-qrdb's `HoldsSystemRole` (go-qrdb v0.58.7-alpha); go-xkms keeps only the role-store lookup, and `auth.HoldsSystemRole` and `auth.ErrRoleClientRequired` are removed (#2606).
