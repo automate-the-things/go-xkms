@@ -287,8 +287,6 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	return certificate, nil
 }
 
-// checkCodeSigning returns nil when certificate certifies publicKey, a
-// supported key, for code signing and is valid at now.
 // checkKMSSigner refuses a software private key: the standard library's
 // RSA, ECDSA and Ed25519 private key types hold their key material in
 // process memory, which is what loading a key file yields. pkg/image signs
@@ -302,6 +300,8 @@ func checkKMSSigner(signer crypto.Signer) error {
 	return nil
 }
 
+// checkCodeSigning returns nil when certificate certifies publicKey, a
+// supported key, for code signing and is valid at now.
 func checkCodeSigning(certificate *x509.Certificate, publicKey crypto.PublicKey, now time.Time) error {
 	if _, _, err := signatureInput(publicKey, nil); err != nil {
 		return err
