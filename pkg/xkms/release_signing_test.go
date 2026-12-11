@@ -256,6 +256,7 @@ func TestRepositorySigner_StaleSignerDoesNotChargeTheReplacement(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", appraisal.ReleaseSigningKeyID))
+	purgeDeletedKeys(t, svc)
 	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	_, err = svc.SetKeyPolicy(ctx, oneUse)
 	require.NoError(t, err)
@@ -370,12 +371,17 @@ func TestRepositorySigner_RefusesAnUnusableVersion(t *testing.T) {
 			_, err = svc.RetireKeyVersion(ctx, version(1))
 			require.NoError(t, err)
 		},
+		// DeleteKey schedules deletion, which needs the key policy store
+		// (kms-key-state, #2416); a pending-deletion key refuses Sign.
 		"deleted": func(t *testing.T, svc *XKMSService, ctx context.Context) {
+			withKeyPolicyStore(t, svc)
 			require.NoError(t, svc.DeleteKey(ctx, "software", appraisal.ReleaseSigningKeyID))
 		},
 		// A new key under the same ID is not the key the signer reports.
 		"deleted and re-created": func(t *testing.T, svc *XKMSService, ctx context.Context) {
+			withKeyPolicyStore(t, svc)
 			require.NoError(t, svc.DeleteKey(ctx, "software", appraisal.ReleaseSigningKeyID))
+			purgeDeletedKeys(t, svc)
 			generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 		},
 	}
