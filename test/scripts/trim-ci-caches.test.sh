@@ -403,8 +403,8 @@ fi
 
 # --------------------------------------------------------------------------
 start_case "a build in another job container holding the volumes keeps the trim out"
-# Two job containers on one Docker daemon: each has its own local lock
-# directory (CI_CACHE_LOCK_DIR), but both reach the same cache volumes. A stage
+# Two job containers on one Docker daemon: each has its own filesystem, but
+# both reach the same cache volumes, whose lock lives in the volume. A stage
 # of scripts/in-toolchain-image.sh runs in job A; the trim runs in job B and
 # must still see the volumes held.
 setup "p-ci-cache-locked-pr-gobuild 1100000" "p-ci-cache-locked-pr-golangci 300000"
@@ -420,7 +420,6 @@ rm -f "$gate" "$gate.started"
         FAKE_DOCKER_LOG="$WORK_DIR/job-a/docker.log" FAKE_SIZES="$SIZES" \
         FAKE_INUSE="" FAKE_ROOT="$VOLROOT" FAKE_STAGE_GATE="$gate" \
         CI_STACK_PREFIX=p-ci- CI_CACHE_CLASS=pr IN_IMAGE_CPUS=2 IN_IMAGE_MEMORY=1g \
-        CI_CACHE_LOCK_DIR="$WORK_DIR/job-a/locks" \
         bash "$REPO_ROOT/scripts/in-toolchain-image.sh" toolchain:test true \
         >"$WORK_DIR/job-a/stdout" 2>&1
 ) &
@@ -434,8 +433,7 @@ if [ -e "$gate.started" ]; then
 else
     fail "the job A stage never started: $(tr '\n' ' ' < "$WORK_DIR/job-a/stdout")"
 fi
-run_script 0 "p-ci-cache-locked-pr-gobuild p-ci-cache-locked-pr-golangci" \
-    CI_CACHE_LOCK_DIR="$WORK_DIR/job-b/locks"
+run_script 0 "p-ci-cache-locked-pr-gobuild p-ci-cache-locked-pr-golangci"
 : > "$gate"
 wait "$stage"
 if grep -q -- "clean -cache" "$CALL_LOG" || ! has_files p-ci-cache-locked-pr-gobuild ||
