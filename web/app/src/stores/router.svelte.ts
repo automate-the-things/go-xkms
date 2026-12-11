@@ -37,6 +37,7 @@ export type RouteName =
   | "tpmPolicies"
   | "users"
   | "frost"
+  | "signingKeys"
   | "settings"
   | "not-found";
 
@@ -70,6 +71,7 @@ export const staticRoutes: Record<string, RouteName> = {
   "/tpm/policies": "tpmPolicies",
   "/users": "users",
   "/frost": "frost",
+  "/signing-keys": "signingKeys",
   "/settings": "settings",
 };
 
