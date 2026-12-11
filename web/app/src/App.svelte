@@ -120,6 +120,8 @@
       <TpmPoliciesView />
     {:else if routerStore.name === "seal"}<SealView />
     {:else if routerStore.name === "tpmKeyPolicy"}<TpmKeyPolicyView />
+    {:else if routerStore.name === "signingKeys"}
+      <SigningKeysView />
     {:else if routerStore.name === "users"}
       <UsersView />
     {:else if routerStore.name === "addPasskey"}<AddPasskeyView />
@@ -154,8 +156,6 @@
     {:else if routerStore.name === "passwordAccessMode"}<PasswordAccessModeView />
     {:else if routerStore.name === "oidcCredentials"}
       <OidcCredentialsView />
-    {:else if routerStore.name === "signingKeys"}
-      <SigningKeysView />
     {:else if routerStore.name === "platform"}
       <PlatformView />
     {:else if routerStore.name === "systemHealth"}<SystemHealthView />
