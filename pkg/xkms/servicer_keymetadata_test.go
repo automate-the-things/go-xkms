@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -228,6 +229,10 @@ func TestKeyMetadata_DeletedKeyLeavesNoCounters(t *testing.T) {
 	_, err := svc.EncryptAsym(ctx, &transport.EncryptAsymRequest{Backend: "software", KeyID: "reused", Plaintext: []byte("secret"), Hash: "SHA-256"})
 	require.NoError(t, err)
 	require.NoError(t, svc.DeleteKey(ctx, "software", "reused"))
+	// DeleteKey schedules the deletion; the purge after the window frees the ID.
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, []string{"reused"}, purged)
 
 	generate()
 	got, err := svc.GetKeyMetadata(ctx, keyRequest("reused"))

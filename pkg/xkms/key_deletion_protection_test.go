@@ -3,12 +3,14 @@ package xkms
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 )
 
 func protect(t *testing.T, svc *XKMSService, keyID string, on *bool) *transport.KeyMetadata {
@@ -104,4 +106,23 @@ func TestDeletionProtection_ConcurrentProtectDuringDelete(t *testing.T) {
 		_, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("kept")})
 		require.NoError(t, err)
 	}
+}
+
+// A key protected while it waits out its deletion window is not purged.
+func TestDeletionProtection_PurgeSkipsAKeyProtectedWhilePending(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	on := true
+
+	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+	_, err := svc.UpdateKeyMetadata(ctx, &transport.UpdateKeyMetadataRequest{
+		Backend: "software", KeyID: "aead", DeletionProtection: &on,
+	})
+	require.NoError(t, err)
+
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, purged, "a protected key was purged")
+	_, err = svc.GetKeyMetadata(ctx, keyRequest("aead"))
+	require.NoError(t, err, "the protected key is still there")
 }
