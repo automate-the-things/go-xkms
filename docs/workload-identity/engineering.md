@@ -38,8 +38,8 @@ login verifies under, and no tenant may be that trust domain.
   (`x509.UnknownAuthorityError`), and that tenant's CA cannot issue them: the CA
   refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
   through the ACME admin service carry the tenant as their only permitted URI
-  domain (`CreateTenantRootCA`, `CreateTenantIntermediateCA`,
-  `pkg/acme/admin/tenant_service.go:803`, `:976`), under the tenant's own root
+  domain, in a critical name constraints extension (`CreateTenantRootCA`,
+  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:803`, `:977`), under the tenant's own root
   or the platform root, so a tenant CA cannot issue another trust domain's
   SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
   names stay unconstrained
