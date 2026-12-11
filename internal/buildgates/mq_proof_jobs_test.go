@@ -18,6 +18,11 @@ const scopedRunMarker = "scripts/nested-module-scope.sh"
 
 type proofWorkflow struct {
 	Jobs map[string]struct {
+		Strategy struct {
+			Matrix struct {
+				Include []map[string]string `yaml:"include"`
+			} `yaml:"matrix"`
+		} `yaml:"strategy"`
 		Steps []struct {
 			Env map[string]string `yaml:"env"`
 			Run string            `yaml:"run"`
@@ -47,8 +52,19 @@ func mqProofProblems(body []byte) []string {
 	}
 	var problems []string
 	for _, key := range keys {
-		for _, s := range wf.Jobs[key].Steps {
-			if strings.Contains(s.Run, scopedRunMarker) {
+		job := wf.Jobs[key]
+		// The scope call may sit in a step or in a matrix leg's value.
+		var texts []string
+		for _, s := range job.Steps {
+			texts = append(texts, s.Run)
+		}
+		for _, leg := range job.Strategy.Matrix.Include {
+			for _, v := range leg {
+				texts = append(texts, v)
+			}
+		}
+		for _, text := range texts {
+			if strings.Contains(text, scopedRunMarker) {
 				problems = append(problems, "MQ_PROOF_JOBS lists "+key+", whose pull request run is scoped by "+scopedRunMarker+": a merge_group run would skip tests that never ran")
 				break
 			}
@@ -79,8 +95,14 @@ func TestMQProofProblemsCatchAScopedKey(t *testing.T) {
     steps:
       - run: make lint
   nested-module-test:
+    strategy:
+      matrix:
+        include:
+          - leg: xkey
+            scope: scripts/nested-module-scope.sh xkey changed.txt
+            run: go test ./...
     steps:
-      - run: scripts/nested-module-scope.sh xkey changed.txt || exit 0
+      - run: echo "$LEG_SCOPE || exit 0; $LEG_RUN"
 `)
 	if got := mqProofProblems(bad); len(got) != 1 || !strings.Contains(got[0], "nested-module-test") {
 		t.Errorf("got %q, want one problem naming nested-module-test", got)
