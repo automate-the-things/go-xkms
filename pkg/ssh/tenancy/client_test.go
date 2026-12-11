@@ -229,9 +229,9 @@ func TestKeys_OwnerBinding(t *testing.T) {
 // access, so a client that sends no --key-owner still reaches its own signer.
 func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, bobA, "user", "bob", "bob-key")
+	generate(t, c, bobA, "user", "8", "bob-key")
 
-	created := generate(t, c, aliceA, "user", "alice", "laptop")
+	created := generate(t, c, aliceA, "user", "7", "laptop")
 
 	own := sdkssh.GetKeyRequest{Scope: "user", Owner: "", Name: "laptop"}
 	got, err := c.Keys().Get(as(aliceA), own)
@@ -254,28 +254,28 @@ func TestKeys_OmittedUserOwnerIsCaller(t *testing.T) {
 	// Known-host pins are written under an explicit owner (an ownerless
 	// Add is refused: TestAdd_OmittedOwnerRefused) and listed under it.
 	line, _ := publicLine(t)
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
-	pins, err := c.KnownHosts().List(as(aliceA), sdkssh.ListKnownHostsRequest{Scope: "user", Owner: "alice"})
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "7", Host: "h.example.com", PublicKey: line}))
+	pins, err := c.KnownHosts().List(as(aliceA), sdkssh.ListKnownHostsRequest{Scope: "user", Owner: "7"})
 	require.NoError(t, err)
 	require.Len(t, pins, 1)
-	assert.Equal(t, "alice", pins[0].Owner)
+	assert.Equal(t, "7", pins[0].Owner)
 
 	// Mutations other than create still need an explicit owner (Codex
 	// round 3 on #2360): an omitted owner is refused as before.
 	require.Error(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest(own)))
-	_, err = c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	_, err = c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "laptop"})
 	require.NoError(t, err, "a delete with an omitted owner left the caller's key")
 }
 
 // TestKeys_OmittedUserOwnerEverySurface runs each surface of #2284 with an omitted user-scope owner.
 func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	created := generate(t, c, aliceA, "user", "alice", "laptop")
-	generate(t, c, bobA, "user", "bob", "laptop")
+	created := generate(t, c, aliceA, "user", "7", "laptop")
+	generate(t, c, bobA, "user", "8", "laptop")
 	own := sdkssh.GetKeyRequest{Scope: "user", Name: "laptop"}
 	h1, h2 := newHandshakeServer(t), newHandshakeServer(t)
-	pinHost(t, c, aliceA, "user", "alice", h1.hostLine)
-	pinHost(t, c, bobA, "user", "bob", h2.hostLine)
+	pinHost(t, c, aliceA, "user", "7", h1.hostLine)
+	pinHost(t, c, bobA, "user", "8", h2.hostLine)
 
 	t.Run("key read", func(t *testing.T) {
 		got, err := c.Keys().Get(as(aliceA), own)
@@ -285,20 +285,20 @@ func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
 	t.Run("export", func(t *testing.T) {
 		got, err := c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest(own))
 		require.NoError(t, err)
-		want, err := c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+		want, err := c.Keys().ExportPublic(as(aliceA), sdkssh.ExportRequest{Scope: "user", Owner: "7", Name: "laptop"})
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	})
 	t.Run("signing", func(t *testing.T) {
 		got, err := c.Keys().Signer(as(aliceA), own)
 		require.NoError(t, err)
-		want, err := c.Keys().Signer(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+		want, err := c.Keys().Signer(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "laptop"})
 		require.NoError(t, err)
 		assert.Equal(t, want.PublicKey().Marshal(), got.PublicKey().Marshal())
 	})
 	t.Run("known-host check", func(t *testing.T) {
 		line, pub := publicLine(t)
-		require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "kh.example.com", PublicKey: line}))
+		require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "7", Host: "kh.example.com", PublicKey: line}))
 		require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "", "kh.example.com", pub))
 		require.Error(t, c.KnownHosts().Verify(as(bobA), "user", "", "kh.example.com", pub), "bob's check read alice's pin")
 	})
@@ -323,7 +323,7 @@ func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
 	})
 	t.Run("authorized-key verification", func(t *testing.T) {
 		line, pub := publicLine(t)
-		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "ak", Line: line}))
+		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "7", Name: "ak", Line: line}))
 		_, err := c.AuthorizedKeys().Verify(as(aliceA), "user", "", pub)
 		require.NoError(t, err)
 		_, err = c.AuthorizedKeys().Verify(as(bobA), "user", "", pub)
@@ -331,7 +331,7 @@ func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
 	})
 	t.Run("authorized-key lookup by name refused", func(t *testing.T) {
 		line, _ := publicLine(t)
-		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "by-name", Line: line}))
+		require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "7", Name: "by-name", Line: line}))
 		_, err := c.AuthorizedKeys().Get(as(aliceA), "user", "", "by-name")
 		require.Error(t, err)
 	})
@@ -348,19 +348,19 @@ func TestKeys_OmittedUserOwnerEverySurface(t *testing.T) {
 // leave the record in place.
 func TestKeys_OmittedUserOwnerRefusesRemovals(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, aliceA, "user", "alice", "laptop")
+	generate(t, c, aliceA, "user", "7", "laptop")
 	line, pub := publicLine(t)
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
-	require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "alice", Name: "entry", Line: line}))
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "7", Host: "h.example.com", PublicKey: line}))
+	require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Owner: "7", Name: "entry", Line: line}))
 
 	require.Error(t, c.Keys().Delete(as(aliceA), sdkssh.DeleteKeyRequest{Scope: "user", Name: "laptop"}))
 	require.Error(t, c.KnownHosts().Remove(as(aliceA), sdkssh.RemoveKnownHostRequest{Scope: "user", Host: "h.example.com"}))
 	require.Error(t, c.AuthorizedKeys().Remove(as(aliceA), "user", "", "entry"))
 
-	_, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	_, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "laptop"})
 	require.NoError(t, err, "key survived")
-	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "alice", "h.example.com", pub), "pin survived")
-	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "entry")
+	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "7", "h.example.com", pub), "pin survived")
+	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "7", "entry")
 	require.NoError(t, err, "authorized entry survived")
 }
 
@@ -370,7 +370,7 @@ func TestKeys_OmittedUserOwnerRefusesRemovals(t *testing.T) {
 // signing only.
 func TestKeys_OmittedUserOwnerRefusesWrites(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	original := generate(t, c, aliceA, "user", "alice", "laptop")
+	original := generate(t, c, aliceA, "user", "7", "laptop")
 
 	_, err := c.Keys().Generate(as(aliceA), sdkssh.GenerateRequest{Scope: "user", Name: "laptop", Algorithm: "ed25519"})
 	require.Error(t, err, "an ownerless Generate was accepted")
@@ -382,7 +382,7 @@ func TestKeys_OmittedUserOwnerRefusesWrites(t *testing.T) {
 	_, err = c.Keys().Import(as(aliceA), sdkssh.ImportRequest{Scope: "user", Name: "laptop", PEM: pem.EncodeToMemory(block)}, nil)
 	require.Error(t, err, "an ownerless Import was accepted")
 
-	got, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "laptop"})
+	got, err := c.Keys().Get(as(aliceA), sdkssh.GetKeyRequest{Scope: "user", Owner: "7", Name: "laptop"})
 	require.NoError(t, err)
 	assert.Equal(t, original.Fingerprint, got.Fingerprint, "the stored key was replaced")
 }
@@ -393,16 +393,16 @@ func TestKeys_OmittedUserOwnerRefusesWrites(t *testing.T) {
 // Known-host Verify and Callback resolve an omitted owner the same way.
 func TestSession_OmittedKeyOwnerIsCaller(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, bobA, "user", "bob", "bob-key")
+	generate(t, c, bobA, "user", "8", "bob-key")
 	generate(t, c, adminB, "tenant", tenantB, "b-key")
 	h1, h2 := newHandshakeServer(t), newHandshakeServer(t)
 	// 127.0.0.1 is pinned to H1 for the caller and to H2 for another
 	// owner of the same scope, so the handshake passes only when the
 	// dial reads the caller's own pins.
-	pinHost(t, c, bobA, "user", "bob", h1.hostLine)
-	pinHost(t, c, aliceA, "user", "alice", h2.hostLine)
-	pinHost(t, c, adminB, "user", "b-admin", h1.hostLine)
-	pinHost(t, c, aliceB, "user", "alice", h2.hostLine)
+	pinHost(t, c, bobA, "user", "8", h1.hostLine)
+	pinHost(t, c, aliceA, "user", "7", h2.hostLine)
+	pinHost(t, c, adminB, "user", "9", h1.hostLine)
+	pinHost(t, c, aliceB, "user", "7", h2.hostLine)
 
 	cases := map[string]struct {
 		id  *auth.Identity
@@ -411,13 +411,13 @@ func TestSession_OmittedKeyOwnerIsCaller(t *testing.T) {
 		"omitted key owner": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyName: "bob-key"}},
 		"omitted key and host-key owner": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyName: "bob-key",
 			HostKeyScope: "user"}},
-		"explicit key owner, omitted host-key owner": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "bob",
+		"explicit key owner, omitted host-key owner": {bobA, sdkssh.SessionDialRequest{KeyScope: "user", KeyOwner: "8",
 			KeyName: "bob-key"}},
 		// A tenant key owner names the tenant, not a user, so the caller's
 		// user pins are named explicitly: an omitted host-key owner would
 		// reuse the key owner, as SessionDialRequest documents.
 		"user host keys under a tenant key": {adminB, sdkssh.SessionDialRequest{KeyScope: "tenant", KeyOwner: tenantB,
-			KeyName: "b-key", HostKeyScope: "user", HostKeyOwner: "b-admin"}},
+			KeyName: "b-key", HostKeyScope: "user", HostKeyOwner: "9"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -437,7 +437,7 @@ func TestSession_OmittedKeyOwnerIsCaller(t *testing.T) {
 	}
 
 	line, pub := publicLine(t)
-	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "alice", Host: "h.example.com", PublicKey: line}))
+	require.NoError(t, c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Owner: "7", Host: "h.example.com", PublicKey: line}))
 	require.NoError(t, c.KnownHosts().Verify(as(aliceA), "user", "", "h.example.com", pub))
 	require.NoError(t, c.KnownHosts().Callback(as(aliceA), "user", "")("h.example.com:22", &net.TCPAddr{}, pub))
 }
@@ -541,14 +541,14 @@ func requireHostKeyRefused(t *testing.T, session interface{ Close() error }, err
 // covered in xkey/cmd/xkey/cmd/ssh_console_server_test.go.
 func TestConsole_OmittedKeyOwnerIsCaller(t *testing.T) {
 	c, _ := newTestClient(t, false)
-	generate(t, c, aliceA, "user", "alice", "laptop")
-	generate(t, c, bobA, "user", "bob", "bob-key")
+	generate(t, c, aliceA, "user", "7", "laptop")
+	generate(t, c, bobA, "user", "8", "bob-key")
 	h1, h2 := newHandshakeServer(t), newHandshakeServer(t)
-	pinHost(t, c, bobA, "user", "bob", h1.hostLine)
-	pinHost(t, c, aliceA, "user", "alice", h2.hostLine)
+	pinHost(t, c, bobA, "user", "8", h1.hostLine)
+	pinHost(t, c, aliceA, "user", "7", h2.hostLine)
 	cfg := sdkssh.ConsoleConfig{}
 
-	for name, owner := range map[string]string{"omitted key owner": "", "explicit key owner": "bob"} {
+	for name, owner := range map[string]string{"omitted key owner": "", "explicit key owner": "8"} {
 		t.Run(name, func(t *testing.T) {
 			req := sdkssh.ConsoleConnectRequest{KeyScope: "user", KeyOwner: owner, KeyName: "bob-key",
 				Host: "127.0.0.1", Port: h1.port, User: "u"}

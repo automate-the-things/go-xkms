@@ -18,12 +18,12 @@ func TestAdd_OmittedOwnerRefused(t *testing.T) {
 
 	err := c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{Scope: "user", Name: "laptop", Line: line})
 	require.Error(t, err, "an ownerless authorized-key Add was accepted")
-	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "laptop")
+	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "7", "laptop")
 	assert.Error(t, err, "an ownerless authorized-key Add stored a key")
 
 	err = c.KnownHosts().Add(as(aliceA), sdkssh.AddKnownHostRequest{Scope: "user", Host: "h.example.com", PublicKey: line})
 	require.Error(t, err, "an ownerless host-pin Add was accepted")
-	pins, err := c.KnownHosts().List(as(aliceA), sdkssh.ListKnownHostsRequest{Scope: "user", Owner: "alice"})
+	pins, err := c.KnownHosts().List(as(aliceA), sdkssh.ListKnownHostsRequest{Scope: "user", Owner: "7"})
 	require.NoError(t, err)
 	assert.Empty(t, pins, "an ownerless host-pin Add stored a pin")
 }
@@ -36,10 +36,10 @@ func TestAuthorizedKeysGet_OmittedOwnerRefused(t *testing.T) {
 	c, _ := newTestClient(t, false)
 	line, _ := publicLine(t)
 	require.NoError(t, c.AuthorizedKeys().Add(as(aliceA), sdkssh.AddAuthorizedKeyRequest{
-		Scope: "user", Owner: "alice", Name: "laptop", Line: line}))
+		Scope: "user", Owner: "7", Name: "laptop", Line: line}))
 
 	_, err := c.AuthorizedKeys().Get(as(aliceA), "user", "", "laptop")
 	assert.Error(t, err, "an ownerless authorized-key Get resolved to the caller")
-	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "alice", "laptop")
+	_, err = c.AuthorizedKeys().Get(as(aliceA), "user", "7", "laptop")
 	assert.NoError(t, err)
 }
