@@ -566,6 +566,8 @@ type (
 	RevokeKeyResponse              = transport.RevokeKeyResponse
 	UpdateKeyStatusRequest         = transport.UpdateKeyStatusRequest
 	UpdateKeyStatusResponse        = transport.UpdateKeyStatusResponse
+	ScheduleKeyDeletionRequest     = transport.ScheduleKeyDeletionRequest
+	KeyDeletionResponse            = transport.KeyDeletionResponse
 	KeyMetadata                    = transport.KeyMetadata
 	KeyMetadataResponse            = transport.KeyMetadataResponse
 	UpdateKeyMetadataRequest       = transport.UpdateKeyMetadataRequest
