@@ -40,6 +40,7 @@ var authzSeams = []authzscan.Seam{
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -366,7 +367,7 @@ func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
 // entries of the wire contract.
 func TestRESTPermissions_PasswordRoutesNameQRDBPermissions(t *testing.T) {
 	seams := []authzscan.Seam{
-		{Method: "password", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+		{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	}
 	sites, err := authzscan.Scan(".", seams)
 	require.NoError(t, err, "scanning the password routes for go-qrdb permission constants must succeed")

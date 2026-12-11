@@ -379,20 +379,25 @@ func Routes() []RouteSpec {
 	permIf("PUT", "/tenants/{tenantID}/quotas", auth.ResourceTenants, auth.ActionSetQuotas, hasTenants, func(s *Server) http.HandlerFunc { return s.tenantHandlers.UpdateTenantQuotasHandler })
 
 	// --- Passwords. The passwords:* pairs of pkg/api/grpc/service_password.go
-	// and the MCP password.* methods; qrdb's coarse read/write model for this
-	// family (pkg/auth/permissions.go), not per-verb CRUD. POST
+	// and the MCP password.* methods; go-qrdb's coarse read/write model for
+	// this family (qrdbsdk.PermissionPasswords*), not per-verb CRUD. POST
 	// /passwords/access-mode gates on passwords:write, matching gRPC's
 	// PasswordStoreSetAccessMode and MCP's password.setAccessMode
 	// (go-xkms#1249: it used to be the one route on this family left
 	// session-authenticated with no RBAC permission of its own). ---
 	hasPasswords := func(s *Server) bool { return s.passwordHandlers != nil }
-	permIf("POST", "/passwords/", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.AddPasswordHandler })
-	permIf("GET", "/passwords/", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.ListPasswordsHandler })
-	permIf("GET", "/passwords/{id}", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GetPasswordHandler })
-	permIf("PUT", "/passwords/{id}", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UpdatePasswordHandler })
-	permIf("DELETE", "/passwords/{id}", auth.ResourcePasswords, auth.ActionDelete, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.DeletePasswordHandler })
-	permIf("POST", "/passwords/access-mode", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.SetAccessModeHandler })
-	permIf("POST", "/passwords/generate", auth.ResourcePasswords, auth.ActionGenerate, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GeneratePasswordHandler })
+	// password appends an optional password route gated on one whole
+	// go-qrdb permission, so the pair is go-qrdb's own constant (#2610).
+	password := func(method, pattern string, perm qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(perm), Action: qrdbsdk.PermissionAction(perm), Enabled: hasPasswords, Handler: h})
+	}
+	password("POST", "/passwords/", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.AddPasswordHandler })
+	password("GET", "/passwords/", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.ListPasswordsHandler })
+	password("GET", "/passwords/{id}", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GetPasswordHandler })
+	password("PUT", "/passwords/{id}", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UpdatePasswordHandler })
+	password("DELETE", "/passwords/{id}", qrdbsdk.PermissionPasswordsDelete, func(s *Server) http.HandlerFunc { return s.passwordHandlers.DeletePasswordHandler })
+	password("POST", "/passwords/access-mode", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.SetAccessModeHandler })
+	password("POST", "/passwords/generate", qrdbsdk.PermissionPasswordsGenerate, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GeneratePasswordHandler })
 	// The caller's personal vault and its session. They live beside the
 	// entries, not under /passwords, so every entry name -- "vault" and
 	// "status" included -- is fetchable on GET /passwords/{id}. Reading the
@@ -400,14 +405,14 @@ func Routes() []RouteSpec {
 	// session and managing one's own factors use the session verbs -- the
 	// same pairs as gRPC's PasswordStore*/PasswordVault* RPCs and MCP's
 	// password.unlock/lock/status and password.vault.* methods.
-	permIf("GET", "/password-vault", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultStatusHandler })
-	permIf("GET", "/password-vault/session", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.StatusHandler })
-	permIf("POST", "/password-vault/unlock", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UnlockHandler })
-	permIf("POST", "/password-vault/lock", auth.ResourcePasswords, auth.ActionLock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.LockHandler })
-	permIf("POST", "/password-vault/factors", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultEnrollHandler })
-	permIf("PUT", "/password-vault/factors/{id}", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRotateHandler })
-	permIf("DELETE", "/password-vault/factors/{id}", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRemoveFactorHandler })
-	permIf("POST", "/password-vault/recover", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRecoverHandler })
+	password("GET", "/password-vault", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultStatusHandler })
+	password("GET", "/password-vault/session", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.StatusHandler })
+	password("POST", "/password-vault/unlock", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UnlockHandler })
+	password("POST", "/password-vault/lock", qrdbsdk.PermissionPasswordsLock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.LockHandler })
+	password("POST", "/password-vault/factors", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultEnrollHandler })
+	password("PUT", "/password-vault/factors/{id}", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRotateHandler })
+	password("DELETE", "/password-vault/factors/{id}", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRemoveFactorHandler })
+	password("POST", "/password-vault/recover", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRecoverHandler })
 
 	// --- PKCS#11 remote state. Records are a token's key/object state, so
 	// they gate on the keys resource. All POST so opaque binary values

@@ -458,21 +458,21 @@ var rpcMethods = map[string]rpcMethod{
 	// pkg/api/rest/routes.go /passwords decorators. The caller's personal
 	// vault: reading it is passwords:read, managing one's own factors is
 	// gated with the session verb, passwords:unlock.
-	"password.add":                handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordAdd),
-	"password.get":                handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordGet),
-	"password.list":               handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordList),
-	"password.update":             handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordUpdate),
-	"password.delete":             handle(auth.ResourcePasswords, auth.ActionDelete, (*Server).handlePasswordDelete),
-	"password.unlock":             handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordUnlock),
-	"password.lock":               handle(auth.ResourcePasswords, auth.ActionLock, (*Server).handlePasswordLock),
-	"password.status":             handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordStatus),
-	"password.generate":           handle(auth.ResourcePasswords, auth.ActionGenerate, (*Server).handlePasswordGenerate),
-	"password.setAccessMode":      handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordSetAccessMode),
-	"password.vault.status":       handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordVaultStatus),
-	"password.vault.enroll":       handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultEnroll),
-	"password.vault.rotate":       handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRotate),
-	"password.vault.removeFactor": handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRemoveFactor),
-	"password.vault.recover":      handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRecover),
+	"password.add":                handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordAdd),
+	"password.get":                handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordGet),
+	"password.list":               handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordList),
+	"password.update":             handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordUpdate),
+	"password.delete":             handlePermission(qrdbsdk.PermissionPasswordsDelete, (*Server).handlePasswordDelete),
+	"password.unlock":             handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordUnlock),
+	"password.lock":               handlePermission(qrdbsdk.PermissionPasswordsLock, (*Server).handlePasswordLock),
+	"password.status":             handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordStatus),
+	"password.generate":           handlePermission(qrdbsdk.PermissionPasswordsGenerate, (*Server).handlePasswordGenerate),
+	"password.setAccessMode":      handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordSetAccessMode),
+	"password.vault.status":       handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordVaultStatus),
+	"password.vault.enroll":       handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultEnroll),
+	"password.vault.rotate":       handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRotate),
+	"password.vault.removeFactor": handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRemoveFactor),
+	"password.vault.recover":      handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRecover),
 
 	// Platform-sealed store (machine-local sealed credential store). Secrets
 	// sealed here are key-protection material, so the actions mirror the
