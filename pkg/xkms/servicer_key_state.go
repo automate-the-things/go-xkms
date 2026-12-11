@@ -44,7 +44,17 @@ func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, ke
 	if err != nil {
 		return nil, err
 	}
-	return s.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, now time.Time) error {
+	if testHookBeforeKeyMaterialDelete != nil {
+		testHookBeforeKeyMaterialDelete()
+	}
+	// Deletion protection is checked against the record the schedule is
+	// saved over, so protection enabled by another writer in between fails
+	// the swap and is seen on the next read. Scheduling deletes no key
+	// material, so a version retirement's live claim does not refuse it.
+	return s.updatePolicyRecordWith(ctx, k, policyUpdate{resolved: true, keepClaim: true}, func(rec *keypolicy.Record, now time.Time) error {
+		if rec.DeletionProtection {
+			return &KeyDeletionProtectedError{KeyID: k.keyID}
+		}
 		return rec.ScheduleDeletion(window, now)
 	})
 }
@@ -180,7 +190,9 @@ func (s *XKMSService) purgeIfDue(ctx context.Context, store *keypolicy.Store, te
 	if err != nil {
 		return false, err
 	}
-	if !found || !rec.PurgeDue(now) {
+	// A key protected while it waited out its window keeps its material
+	// until the protection is cleared and the deletion cancelled.
+	if !found || !rec.PurgeDue(now) || rec.DeletionProtection {
 		return false, nil
 	}
 	if s.purgeDueHook != nil {
