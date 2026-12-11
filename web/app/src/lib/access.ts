@@ -126,23 +126,12 @@ export const tenantActionPermissions: Record<TenantActionId, string> = {
 };
 
 /**
- * Writes the console cannot offer safely: each PUT replaces every value,
- * and no SDK call reads the tenant's current values to start the edit from.
+ * Whether the role may run a tenant write, and why not. The quota and
+ * entitlement forms add their own reason (nothing changed, a bad value) in
+ * lib/tenantLimits.ts.
  */
-const tenantActionUnreadable: Partial<Record<TenantActionId, string>> = {
-  quotas: "The server offers no read of the tenant's current quotas; saving would replace every quota blind.",
-  entitlements:
-    "The server offers no read of the tenant's current entitlements; saving would replace every entitlement blind.",
-};
-
-/** Whether the role may run a tenant write, and why not. */
 export function tenantAction(can: CanFn, which: TenantActionId): AccessAction {
-  const byRole = action(can, "tenants", tenantActionPermissions[which]);
-  if (!byRole.allowed) {
-    return byRole;
-  }
-  const blind = tenantActionUnreadable[which];
-  return blind === undefined ? byRole : { allowed: false, reason: blind };
+  return action(can, "tenants", tenantActionPermissions[which]);
 }
 
 export interface DetailRoute {
