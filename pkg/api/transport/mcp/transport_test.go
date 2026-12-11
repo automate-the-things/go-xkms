@@ -476,6 +476,8 @@ var mockToolMethods = []string{
 	"xkms.getPublicKey",
 	"xkms.revokeKey",
 	"xkms.updateKeyStatus",
+	"xkms.scheduleKeyDeletion",
+	"xkms.cancelKeyDeletion",
 	"xkms.getKeyMetadata",
 	"xkms.updateKeyMetadata",
 	"xkms.setKeyPolicy",
