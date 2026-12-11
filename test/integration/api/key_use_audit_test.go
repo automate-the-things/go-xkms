@@ -123,7 +123,9 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 	}
 
 	keyDir := t.TempDir()
-	for _, proto := range RemoteProtocols() {
+	// The CLI's key verbs run on the four CLI transports; MCP is not one of
+	// them (SDK transport / server protocol mismatch, commands.CLIProtocols).
+	for _, proto := range getAvailableProtocols(t, cfg) {
 		t.Run(string(proto), func(t *testing.T) {
 			if !cfg.IsProtocolAvailable(t, proto) {
 				t.Fatalf("Server not available for protocol %s - server must be running", proto)
