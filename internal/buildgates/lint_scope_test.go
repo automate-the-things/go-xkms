@@ -109,41 +109,39 @@ func TestLintScopeStepLeavesNoScopeOffPullRequest(t *testing.T) {
 		t.Skip("git is not installed")
 	}
 	run := lintScopeRun(t)
-	script := filepath.Join(t.TempDir(), "scope.sh")
-	if err := os.WriteFile(script, []byte("set -e\n"+run), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, event := range []string{"merge_group", "push", "schedule"} {
 		t.Run(event, func(t *testing.T) {
 			repo := t.TempDir()
-			git := func(args ...string) string {
-				t.Helper()
-				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...) // #nosec G204 -- fixed arguments
-				cmd.Dir = repo
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
-				}
-				return strings.TrimSpace(string(out))
-			}
-			git("init", "-q")
-			git("commit", "-q", "--allow-empty", "-m", "base")
-			head := git("rev-parse", "HEAD")
+			head := bashStdin(t, repo, "set -e\n"+
+				"git init -q\n"+
+				"git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base\n"+
+				"git rev-parse HEAD\n")
 			stale := filepath.Join(repo, ".git", "ci-lint-base")
 			if err := os.WriteFile(stale, []byte(head+" "+head+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("bash", script) // #nosec G204 -- the workflow's own step
-			cmd.Dir = repo
-			cmd.Env = append(os.Environ(), "EVENT="+event)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("the step failed on %s: %v: %s", event, err, out)
-			}
+			bashStdin(t, repo, "set -e\n"+run, "EVENT="+event)
 			if _, err := os.Stat(stale); !os.IsNotExist(err) {
 				t.Fatalf("on %s the step left ci-lint-base in place (stat: %v): make lint would lint a scope", event, err)
 			}
 		})
 	}
+}
+
+// bashStdin runs script with bash in dir, the script on standard input so
+// the command line is constant, and returns its trimmed output; extra
+// environment entries go after the process's own.
+func bashStdin(t *testing.T, dir, script string, env ...string) string {
+	t.Helper()
+	cmd := exec.Command("bash", "-s")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash in %s: %v: %s", dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // TestMakeLintScopesOnlyFromItsOwnHead: LINT_BASE is empty by default, and
