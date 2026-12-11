@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import DataTable from "$components/DataTable.svelte";
   import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
@@ -124,6 +124,7 @@
       detailTab = undefined;
       detailOp = undefined;
       selected = k;
+      detailSeq++;
     }
   }
 
@@ -133,6 +134,9 @@
   let detailTab = $state<KeyTab | undefined>(undefined);
   let detailOp = $state<KeyOperation | undefined>(undefined);
   let openedFor = "";
+  // Each open (a row click or a key link) remounts the drawer, so it starts
+  // on the section that open names even while another drawer is showing.
+  let detailSeq = $state(0);
 
   $effect(() => {
     const p = routerStore.params;
@@ -149,6 +153,7 @@
     detailTab = p.tab !== undefined && isKeyTab(p.tab) ? p.tab : undefined;
     detailOp = p.op !== undefined && isKeyOperation(p.op) ? p.op : undefined;
     selected = k;
+    untrack(() => detailSeq++);
   });
 
   /** closeDetail closes the drawer and leaves a key link for the list. */
@@ -276,15 +281,17 @@
 {/if}
 
 {#if selected}
-  <KeyDetail
-    keyInfo={selected}
-    allKeys={keys}
-    initialTab={detailTab}
-    initialOp={detailOp}
-    onClose={closeDetail}
-    onChanged={() => {
-      closeDetail();
-      void load();
-    }}
-  />
+  {#key detailSeq}
+    <KeyDetail
+      keyInfo={selected}
+      allKeys={keys}
+      initialTab={detailTab}
+      initialOp={detailOp}
+      onClose={closeDetail}
+      onChanged={() => {
+        closeDetail();
+        void load();
+      }}
+    />
+  {/key}
 {/if}

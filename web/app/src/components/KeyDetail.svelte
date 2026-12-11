@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import FingerprintGlyph from "./FingerprintGlyph.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { can } from "$stores/session.svelte.ts";
@@ -36,12 +37,13 @@
   let { keyInfo, allKeys, onClose, onChanged, initialTab, initialOp }: Props = $props();
 
   const tabs = $derived(visibleKeyTabs(keyInfo, can));
-  // svelte-ignore state_referenced_locally
-  let chosen = $state<KeyTab>(initialTab ?? "overview");
+  // The props seed the first section only: KeysView remounts this drawer
+  // (a {#key} block) for every key it opens, so a later link that names
+  // another section arrives as a fresh drawer, not as a changed prop.
+  let chosen = $state<KeyTab>(untrack(() => initialTab) ?? "overview");
   const tab = $derived<KeyTab>(tabs.includes(chosen) ? chosen : "overview");
   const allOps: KeyOperation[] = KEY_OPERATIONS.map((o) => o.id);
-  // svelte-ignore state_referenced_locally
-  let chosenOp = $state<KeyOperation | null>(initialOp ?? null);
+  let chosenOp = $state<KeyOperation | null>(untrack(() => initialOp) ?? null);
 
   function tabLabel(id: KeyTab): string {
     return KEY_TABS.find((t) => t.id === id)?.label ?? id;
