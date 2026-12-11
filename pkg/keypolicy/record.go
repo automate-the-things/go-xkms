@@ -122,6 +122,10 @@ type Policy struct {
 	RotationRequired  bool        `json:"rotation_required,omitempty"`
 	MaxUsageCount     uint64      `json:"max_usage_count,omitempty"`
 	UpdatedAt         int64       `json:"updated_at"`
+
+	// Release is the attestation a workload must present for the key to
+	// be released to it; nil means the key is never released.
+	Release *ReleaseCondition `json:"release,omitempty"`
 }
 
 // Rotation is a key's automatic rotation policy.

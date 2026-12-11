@@ -1850,6 +1850,35 @@ bench-tpm2-simulator:
 	@echo "$(CYAN)→ Running tpm2 simulator benchmarks...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" -bench=. -benchmem -run=^$$ ./pkg/tpm2/...
 
+# pkg/enclaveprovider/tpm on a real TPM 2.0 (swtpm).
+#
+# The `swtpm` build tag guards the conformance tests that the fake device
+# cannot prove: the label binding, the sealed blob length and the handle
+# reclaim on a TPM without a resource manager. The target starts swtpm in
+# socket mode on a temporary state directory, points GO_ENCLAVE_SWTPM at its
+# command socket and stops it on exit, pass or fail. The CI job
+# `enclaveprovider-swtpm` calls it.
+SWTPM ?= swtpm
+ENCLAVEPROVIDER_SWTPM_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-swtpm
+## test-enclaveprovider-swtpm: Run the pkg/enclaveprovider/tpm conformance tests against swtpm
+test-enclaveprovider-swtpm:
+	@echo "$(CYAN)→ Testing enclaveprovider/tpm on swtpm...$(RESET)"
+	@command -v $(SWTPM) >/dev/null 2>&1 || { echo "$(SWTPM) not found: install swtpm (Ubuntu/Debian: swtpm swtpm-tools)"; exit 1; }
+	@state=$$(mktemp -d); pid=; \
+	trap 'if [ -n "$$pid" ]; then kill $$pid 2>/dev/null; wait $$pid 2>/dev/null; fi; rm -rf "$$state"' EXIT; \
+	$(SWTPM) socket --tpm2 --tpmstate dir="$$state" \
+		--server type=unixio,path="$$state/tpm.sock" \
+		--ctrl type=unixio,path="$$state/ctrl.sock" \
+		--flags not-need-init,startup-clear --log file="$$state/swtpm.log" & pid=$$!; \
+	i=0; while [ ! -S "$$state/tpm.sock" ] && [ $$i -lt 100 ]; do sleep 0.1; i=$$((i+1)); done; \
+	[ -S "$$state/tpm.sock" ] || { echo "swtpm did not open its command socket"; exit 1; }; \
+	GO_ENCLAVE_SWTPM="unix:$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_SWTPM_TIMEOUT) \
+		-tags="$(call go_tags,swtpm)" ./pkg/enclaveprovider/tpm/; \
+	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
+	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
+
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
 # pkg/factor/pkcs11 and pkg/pivcert/pkcs11 have no buildable files at all
