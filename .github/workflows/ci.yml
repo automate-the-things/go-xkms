@@ -580,9 +580,10 @@
 # `|` as everywhere else (devops.md §2a): Go falls through a `,` only on a
 # 404 or 410, and through a `|` on any error, so a cache that answers the
 # probe and then fails a fetch no longer fails the build. "$bp" stays one
-# quoted make argument; the repository's Makefile quotes the value on its
-# docker build line (`--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)"`), where
-# an unquoted `|` is a shell pipe. v1.29.4's `,` and its Makefile exception
+# quoted make argument; the repository's Makefile writes the value to a
+# private temporary file and hands it to docker build only as the BuildKit
+# secret goproxy (`--secret id=goproxy,src=...`), never as a build argument,
+# so no proxy address lands in the image history (#2784). v1.29.4's `,` and its Makefile exception
 # go. Every job, gate, tier and in-toolchain-image.sh v4 is v1.29.4's. A
 # repository adopts v1.29.5 in the one CI-file PR that adopts v1.29.4, with
 # its Makefile's quoting line.
@@ -4343,7 +4344,11 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-test:
-    name: Nested Module Tests (sdk/go, xkey, web/desktop)
+    # #2837: one leg per module, and xkey in four package groups, run in
+    # parallel. The MQ_PROOF_JOBS prefix "Nested Module Tests (" matches
+    # every leg, and CI Gate's needs.nested-module-test.result is success
+    # only when every leg is, so every leg is required as the one job was.
+    name: Nested Module Tests (${{ matrix.leg }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -4353,6 +4358,55 @@ jobs:
       contents: read
       packages: read
     timeout-minutes: 110  # #1587: ~2x 55m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    # #2837: each leg's `run` is the shell both the toolchain-image step and
+    # the native step run, so the two paths cannot drift. Every go test and
+    # go vet command of the single job is in exactly one leg, with the same
+    # flags (internal/buildgates/nested_module_legs_test.go pins it).
+    # fail-fast off: a failing leg does not cancel the others, so one run
+    # reports every failing module.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: sdk/go
+            run: |
+              cd sdk/go
+              go test -race -timeout 60m -v -tags codec_json ./...
+          - leg: web/desktop
+            run: |
+              cd web/desktop
+              go test -race -timeout 60m -v ./...
+          - leg: xkey core
+            run: |
+              cd xkey
+              go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
+              go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
+              go vet -tags ble ./...
+              go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
+              go test -timeout 60m ./pkg/attestation/... -count=1
+          - leg: xkey cmd
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+                ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd
+          # ./cmd/xkey/cmd is the slowest package under either tag set (about
+          # 6 and 5 minutes of a local run), so each tag set has its own leg.
+          - leg: xkey cmd ble
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
+          - leg: xkey pkg
+            run: |
+              cd xkey
+              go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
+                ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
+                ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
+                ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
+                ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
+                ./pkg/oidc/aws ./pkg/oidc/handlers \
+                ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
+                ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
+                ./pkg/tokenstore ./pkg/usb ./pkg/xhome
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4413,38 +4467,13 @@ jobs:
           fi
           scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
 
-      - name: sdk/go and web/desktop tests (toolchain image)
+      - name: ${{ matrix.leg }} tests (toolchain image)
         if: runner.environment == 'github-hosted'
+        env:
+          LEG_RUN: ${{ matrix.run }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
-            set -e
-            (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-            (cd web/desktop && go test -race -timeout 60m -v ./...)
-          '
-
-      - name: xkey tests (toolchain image)
-        if: runner.environment == 'github-hosted'
-        run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
-            set -e
-            cd xkey
-            go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-            go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-            go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-              ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
-              ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-              ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-              ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-              ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-              ./pkg/oidc/aws ./pkg/oidc/handlers \
-              ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-              ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-              ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-            go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-            go vet -tags ble ./...
-            go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-            go test -timeout 60m ./pkg/attestation/... -count=1
-          '
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e
+          $LEG_RUN"
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
@@ -4457,42 +4486,15 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: sdk/go and web/desktop tests (native)
+      - name: ${{ matrix.leg }} tests (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          LEG_RUN: ${{ matrix.run }}
         run: |
           scripts/ci-go-integrity.sh
-          set -e
-          (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-          (cd web/desktop && go test -race -timeout 60m -v ./...)
-
-      - name: xkey tests (native)
-        if: ${{ runner.environment == 'self-hosted' }}
-        env:
-          GOTOOLCHAIN: local
-          XKMS_NATIVE_BUILD: '1'
-        run: |
-          scripts/ci-go-integrity.sh
-          set -e
-          cd xkey
-          go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-          go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-          go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-            ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
-            ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
-            ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
-            ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
-            ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
-            ./pkg/oidc/aws ./pkg/oidc/handlers \
-            ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-            ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
-            ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-          go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
-          go vet -tags ble ./...
-          go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-          go test -timeout 60m ./pkg/attestation/... -count=1
+          bash -ec "$LEG_RUN"
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
