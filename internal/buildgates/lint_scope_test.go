@@ -100,6 +100,59 @@ func TestMergeQueueLintHasNoPackageScope(t *testing.T) {
 	}
 }
 
+// TestScopedPullRequestLintCannotProveMergeGroupLint holds that a green
+// pull_request run, whose lint covers only the touched packages, never lets
+// the merge_group run skip its whole-module lint: no MQ_PROOF_JOBS entry
+// names the lint job (by key or by job-name prefix), and the lint job's
+// condition does not read mq_skip.
+func TestScopedPullRequestLintCannotProveMergeGroupLint(t *testing.T) {
+	body, err := os.ReadFile(ciWorkflow)
+	if err != nil {
+		t.Fatalf("read %s: %v", ciWorkflow, err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Name  string `yaml:"name"`
+			If    string `yaml:"if"`
+			Steps []struct {
+				Env map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse %s: %v", ciWorkflow, err)
+	}
+	lint, ok := wf.Jobs["lint"]
+	if !ok || !strings.HasPrefix(lint.Name, "Devcontainer lint") {
+		t.Fatalf("%s has no Devcontainer lint job under jobs.lint", ciWorkflow)
+	}
+	if strings.Contains(lint.If, "mq_skip") {
+		t.Errorf("lint job condition reads mq_skip: a scoped pull_request lint would skip the merge_group lint: %q", lint.If)
+	}
+	found := false
+	for _, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			proof, ok := s.Env["MQ_PROOF_JOBS"]
+			if !ok {
+				continue
+			}
+			found = true
+			for _, line := range strings.Split(proof, "\n") {
+				key, prefix, ok := strings.Cut(strings.TrimSpace(line), "=")
+				if !ok {
+					continue
+				}
+				if key == "lint" || strings.HasPrefix(lint.Name, prefix) {
+					t.Errorf("MQ_PROOF_JOBS entry %q lets a scoped pull_request lint prove the merge_group lint", line)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("%s has no MQ_PROOF_JOBS step env", ciWorkflow)
+	}
+}
+
 // TestLintScopeStepLeavesNoScopeOffPullRequest runs the step's script in a
 // throwaway repository holding a scope file from an earlier run: on
 // merge_group and push it removes the file and writes none, so make lint
