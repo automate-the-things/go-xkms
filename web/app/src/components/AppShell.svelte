@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Sun, Moon, LogOut } from "lucide-svelte";
+  import { Sun, Moon, LogOut, Menu } from "lucide-svelte";
   import Sidebar from "./Sidebar.svelte";
   import { themeStore, toggleTheme } from "$stores/theme.svelte.ts";
   import { sessionStore, clearSession } from "$stores/session.svelte.ts";
@@ -16,6 +16,9 @@
     children: import("svelte").Snippet;
   }
   let { children }: Props = $props();
+
+  // The narrow-screen navigation drawer.
+  let navOpen = $state(false);
 
   async function logout(): Promise<void> {
     try {
@@ -34,9 +37,18 @@
 </script>
 
 <div class="flex h-screen w-screen overflow-hidden">
-  <Sidebar />
+  <Sidebar open={navOpen} onnavigate={() => (navOpen = false)} />
   <div class="flex-1 flex flex-col overflow-hidden">
     <header class="h-14 shrink-0 flex items-center justify-end gap-2 px-4 border-b border-base-300 bg-base-100">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm btn-square md:hidden mr-auto"
+        aria-label="Menu"
+        aria-expanded={navOpen}
+        onclick={() => (navOpen = !navOpen)}
+      >
+        <Menu size={18} aria-hidden="true" />
+      </button>
       <span class="text-sm text-base-content/70">{sessionStore.displayName}</span>
       <button
         class="btn btn-ghost btn-sm btn-square"

@@ -72,13 +72,13 @@ describe("visiblePlaces", () => {
 
   it("hides a place where the role can list nothing", () => {
     const keysOnly = (r: string, a: string) => r === "keys" && a === "list";
-    const ids = visiblePlaces(keysOnly, all).map((p) => p.id);
+    const ids = visiblePlaces(keysOnly, none).map((p) => p.id);
     expect(ids).toContain("keys");
     expect(ids).not.toContain("ssh");
     expect(ids).not.toContain("certificates");
-    const keys = visiblePlaces(keysOnly, all).find((p) => p.id === "keys")!;
+    const keys = visiblePlaces(keysOnly, none).find((p) => p.id === "keys")!;
     expect(keys.items.map((i) => i.route)).toContain("keys");
-    const system = visiblePlaces(keysOnly, all).find((p) => p.id === "system")!;
+    const system = visiblePlaces(keysOnly, none).find((p) => p.id === "system")!;
     expect(system.items.map((i) => i.route)).toEqual(["settings"]);
   });
 
