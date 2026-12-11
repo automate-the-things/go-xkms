@@ -30,7 +30,7 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.83.0 ", []string{
+		{"ci.yml", "# ci-template: v1.84.0 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
@@ -42,7 +42,7 @@ func TestTemplateTrioV170(t *testing.T) {
 		{"automerge.yml", "# automerge v13.8: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.19.0 ", nil},
+		{"code-review.yml", "# code-review-template: v5.20.3 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.
