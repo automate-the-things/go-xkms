@@ -120,7 +120,8 @@ def jobs(*js, total=None):
     return json.dumps({"total_count": len(js) if total is None else total, "jobs": list(js)})
 
 
-def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main"):
+def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main",
+        private="true", ml="", mld="", pool="balanced"):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
@@ -139,7 +140,10 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "SERVER": server, "API": "https://api.github.com/repos/o/r/actions", "RUN_ID": "100",
             "JOB_TOKEN": TOKEN, "HS": hs, "C1": c1, "C2": c2,
             "EVENT": event, "HEAD_REPO": head, "REPO": "o/r", "REF": ref,
+            "PRIVATE": private, "WAIT_LIMIT": "600", "ML": ml, "MLD": mld,
         }
+        if pool is not None:
+            env["POOL"] = pool
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)
         outs = dict(l.split("=", 1) for l in (d / "out").read_text().splitlines() if "=" in l)
@@ -361,6 +365,24 @@ for label, ev, rf in [("a workflow_dispatch on main", "workflow_dispatch", "refs
          WIN, HOSTED, HOSTED, ["self-hosted runners refuse"], calls=0, integ=HOSTED, event=ev, ref=rf)
 case("H off github.com: Integration hosted default, no call",
      [], HOSTED, HOSTED, ["not github.com"], calls=0, integ=HOSTED, server="https://forge.example")
+
+# I. v1.64: CI_RUNNER_POOL unset is hosted (Integration on bigdisk-docker for
+# a push to main or a same-repository pull request); v1.63 main-only labels;
+# v1.62 overflow on a public repository.
+case("I POOL unset, a same-repository pull request: hosted, Integration on bigdisk-docker, no call",
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None, **PR)
+case("I POOL unset, a fork's pull request: all hosted",
+     WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
+     event="pull_request", head="fork/r")
+case("I POOL unset, a merge_group run: all hosted",
+     WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
+     event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-1-" + "0123456789" * 4)
+case("I POOL=balanced, a push to main with main-only labels: those labels, no call",
+     WIN, '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
+     ["ci-template v1.63"], calls=0, integ='["self-hosted","linux","x64","m1-docker"]', ml="m1", mld="m1-docker")
+case("I POOL=balanced, PRIVATE=false, a bigdisk-docker job queued 900 s, hosted below its share: overflow to hosted",
+     pool(h=5, extra=[jobj(101, "queued", SH, age=900)]), HOSTED, HOSTED, ["overflow:"], ["run on the Dells"],
+     integ=SELF_D, private="false")
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
