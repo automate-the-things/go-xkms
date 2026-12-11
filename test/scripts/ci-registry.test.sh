@@ -167,6 +167,12 @@ case "$1" in
   # concurrent consumer untagged it after this pull) and creates the marker;
   # "always" makes every tag find its source removed.
   tag)
+    # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
+    # refuses this tag; the name then names the same image).
+    if [ -n "${FAKE_TAG_RACE:-}" ] && [ "$3" = "$FAKE_TAG_RACE" ]; then
+      echo "Error response from daemon: failed to create an image $3: already exists" >&2
+      exit 1
+    fi
     if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
       [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
       echo "Error response from daemon: No such image: $2" >&2
@@ -1506,6 +1512,11 @@ done
 start_case "handoff publish: a push to main saves dev-<hash>-main"
 run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
+
+start_case "handoff use: a concurrent job that tagged the dev content tag first is not a failure"
+DEV_CT="go-xkms-ci-dev:0123456789abcdef"
+run_script 0 handoff use "go-xkms-dev=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_CT" FAKE_TAG_RACE="$DEV_CT"
+stderr_has "$DEV_CT was tagged by a concurrent job; it names the same image"
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then

@@ -923,6 +923,18 @@ release() {
   done
 }
 
+# tag_content tags image $1 as the content tag $2. Shards on one host tag the
+# same content tag at once, and the daemon can refuse the loser ("failed to
+# create an image"); that is success when $2 now names $1's image.
+tag_content() {
+  local want got
+  docker tag "$1" "$2" && return 0
+  want=$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1
+  got=$(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null) || return 1
+  [ -n "$want" ] && [ "$want" = "$got" ] || return 1
+  echo "==> $2 was tagged by a concurrent job; it names the same image" >&2
+}
+
 # handoff publish <image:tag>... | handoff use <image=ref>...
 #
 # #2525: the integration-images job builds the integration images once per
@@ -992,7 +1004,7 @@ handoff() {
       for image in "$@"; do
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
         if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          docker tag "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
+          tag_content "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
           # The run pulled go-xkms-dev by its content (find): the shards
           # take that same digest, which a runner host that ran an earlier
           # run of these inputs already holds.
@@ -1086,7 +1098,7 @@ handoff() {
         # The devcontainer image keeps its content tag on this host, so the
         # next run's pull of the same digest downloads nothing.
         if [ "$image" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          docker tag "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
+          tag_content "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
         fi
       done
       ;;
