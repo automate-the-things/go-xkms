@@ -3,9 +3,12 @@ import {
   checkEntitlements,
   checkQuotas,
   emptyQuotaForm,
+  entitlementFlags,
   entitlementFormFrom,
+  entitlementLists,
   quotaFields,
   quotaFormFrom,
+  type EntitlementForm,
   type QuotaForm,
 } from "../src/lib/tenantLimits.ts";
 import type { TenantQuotas } from "@go-xkms/sdk";
@@ -44,19 +47,78 @@ describe("checkQuotas", () => {
   });
 });
 
+function stated(): EntitlementForm {
+  const form = entitlementFormFrom();
+  for (const f of entitlementFlags) {
+    form.flags[f.key] = "no";
+  }
+  for (const l of entitlementLists) {
+    form.none[l.key] = true;
+  }
+  return form;
+}
+
 describe("checkEntitlements", () => {
-  it("refuses an unchanged form and a mode listed twice", () => {
-    const empty = entitlementFormFrom();
-    expect(checkEntitlements(empty, empty).reason).toMatch(/^Change an entitlement/);
-    const twice = { ...empty, allowed_barrier_modes: "tpm, ,tpm" };
-    expect(checkEntitlements(twice, empty).reason).toBe("Allowed barrier modes lists tpm twice.");
+  it("starts with nothing stated, not with every entitlement off", () => {
+    const fresh = entitlementFormFrom();
+    for (const f of entitlementFlags) {
+      expect(fresh.flags[f.key]).toBe("");
+    }
+    for (const l of entitlementLists) {
+      expect(fresh.lists[l.key]).toBe("");
+      expect(fresh.none[l.key]).toBe(false);
+    }
+    expect(checkEntitlements(fresh, null)).toEqual({
+      reason: "State every entitlement: the server has no read of the current entitlements, and Save replaces them all.",
+    });
   });
 
-  it("treats spacing in a list as no change and sends every entitlement", () => {
+  it("refuses a save that states only some entitlements", () => {
+    const one = entitlementFormFrom();
+    one.flags.allow_dedicated_wal = "yes";
+    expect(checkEntitlements(one, null).value).toBeUndefined();
+    expect(checkEntitlements(one, null).reason).toMatch(/^State every entitlement/);
+
+    const listUnstated = stated();
+    listUnstated.none.allowed_barrier_modes = false;
+    listUnstated.lists.allowed_barrier_modes = " , ";
+    expect(checkEntitlements(listUnstated, null).reason).toMatch(/^State every entitlement/);
+  });
+
+  it("refuses a mode listed twice", () => {
+    const twice = stated();
+    twice.none.allowed_barrier_modes = false;
+    twice.lists.allowed_barrier_modes = "tpm, ,tpm";
+    expect(checkEntitlements(twice, null).reason).toBe("Allowed barrier modes lists tpm twice.");
+  });
+
+  it("sends every stated entitlement, None as an empty list", () => {
+    const form = stated();
+    form.flags.allow_dedicated_raft = "yes";
+    form.none.allowed_isolation_modes = false;
+    form.lists.allowed_isolation_modes = "shared, dedicated";
+    form.lists.allowed_barrier_modes = "ignored while None is ticked";
+    expect(checkEntitlements(form, null).value).toEqual({
+      allowed_isolation_modes: ["shared", "dedicated"],
+      allow_dedicated_raft: true,
+      allow_volume_storage: false,
+      allow_system_managed_barrier: false,
+      allowed_barrier_modes: [],
+      allow_dedicated_wal: false,
+    });
+  });
+
+  it("holds the server's answer, treats spacing as no change and refuses an unchanged save", () => {
     const saved = entitlementFormFrom({ allowed_barrier_modes: ["tpm", "kms"], allow_dedicated_wal: true });
-    expect(saved.allowed_barrier_modes).toBe("tpm, kms");
-    expect(checkEntitlements({ ...saved, allowed_barrier_modes: "tpm,kms " }, saved).value).toBeUndefined();
-    expect(checkEntitlements({ ...saved, allow_dedicated_wal: false }, saved).value).toEqual({
+    expect(saved.flags.allow_dedicated_wal).toBe("yes");
+    expect(saved.flags.allow_dedicated_raft).toBe("no");
+    expect(saved.lists.allowed_barrier_modes).toBe("tpm, kms");
+    expect(saved.none.allowed_barrier_modes).toBe(false);
+    expect(saved.none.allowed_isolation_modes).toBe(true);
+    const spaced = { ...saved, lists: { ...saved.lists, allowed_barrier_modes: "tpm,kms " } };
+    expect(checkEntitlements(spaced, saved)).toEqual({ reason: "Change an entitlement to save." });
+    const off = { ...saved, flags: { ...saved.flags, allow_dedicated_wal: "no" as const } };
+    expect(checkEntitlements(off, saved).value).toEqual({
       allowed_isolation_modes: [],
       allow_dedicated_raft: false,
       allow_volume_storage: false,
