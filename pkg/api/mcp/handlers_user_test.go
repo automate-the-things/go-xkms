@@ -78,6 +78,14 @@ func (m *mcpMockUserClient) AddCertBinding(ctx context.Context, userID uint64, t
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (m *mcpMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
+func (m *mcpMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
 func (m *mcpMockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errMCPMockUnused
 }
@@ -96,16 +104,6 @@ func (m *mcpMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.Li
 
 func (m *mcpMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
-}
-
-// ActivatePending answers the stored user: the mock models no pending lifecycle.
-func (m *mcpMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
-	return m.GetUser(ctx, userID)
-}
-
-// ActivateWithCertBinding binds the thumbprint as AddCertBinding does.
-func (m *mcpMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
-	return m.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
 func (m *mcpMockUserClient) DisableUser(ctx context.Context, id uint64) error {
