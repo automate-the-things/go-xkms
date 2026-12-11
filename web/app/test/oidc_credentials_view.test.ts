@@ -31,7 +31,8 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
   resetSDKClient: () => {},
 }));
 
-vi.mock("../src/stores/toast.svelte.ts", () => ({ showToast: () => {} }));
+const toast = vi.fn();
+vi.mock("../src/stores/toast.svelte.ts", () => ({ showToast: (...args: unknown[]) => toast(...args) }));
 
 const granted = new Set<string>();
 vi.mock("../src/stores/session.svelte.ts", () => ({
@@ -162,6 +163,21 @@ describe("OidcCredentialsView secrets", () => {
     expect(window.location.href).not.toContain(TOKEN);
     expect(document.title).not.toContain(TOKEN);
     expect(consoleSpies.flatMap((s) => s.mock.calls.flat()).map(String).join(" ")).not.toContain(TOKEN);
+  });
+
+  it("confirms which credential's access token was copied, without the token", async () => {
+    render(OidcCredentialsView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Copy access token of codex" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("success", 'Access token of "codex" copied.'));
+    expect(toast.mock.calls.flat().map(String).join(" ")).not.toContain(TOKEN);
+  });
+
+  it("says why a copy failed and confirms nothing", async () => {
+    writeText.mockRejectedValue(new Error("clipboard blocked"));
+    render(OidcCredentialsView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Copy access token of codex" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("error", "clipboard blocked"));
+    expect(toast).not.toHaveBeenCalledWith("success", expect.anything());
   });
 
   it("masks token fields in the import dialog", async () => {
