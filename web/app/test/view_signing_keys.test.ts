@@ -156,14 +156,30 @@ describe("SigningKeysView", () => {
     expect(await within(dialog).findByText("key ota-ed not found")).toBeInTheDocument();
   });
 
-  it("unbinds a repository", async () => {
+  it("unbinds a repository only after its name is typed to confirm", async () => {
     await session(manage);
     del.mockResolvedValue(undefined);
     render(SigningKeysView);
     await screen.findByText("acme/app");
     await fireEvent.click(screen.getByRole("button", { name: "Unbind acme/app" }));
+    expect(del).not.toHaveBeenCalled();
+
+    const confirm = await screen.findByRole("button", { name: "Unbind signing key", hidden: true });
+    expect(confirm).toBeDisabled();
+    await fireEvent.input(screen.getByLabelText("Type acme/app to confirm"), { target: { value: "acme/app" } });
+    await fireEvent.click(confirm);
     await waitFor(() => expect(del).toHaveBeenCalledWith("acme/app"));
     expect(toasts).toContainEqual({ kind: "success", message: "acme/app now uses the tenant release key." });
+  });
+
+  it("keeps the binding when the unbind confirmation is cancelled", async () => {
+    await session(manage);
+    render(SigningKeysView);
+    await screen.findByText("acme/app");
+    await fireEvent.click(screen.getByRole("button", { name: "Unbind acme/app" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel", hidden: true }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unbind signing key", hidden: true })).toBeNull());
+    expect(del).not.toHaveBeenCalled();
   });
 
   it("resolves the key that signs a repository, bound or default", async () => {

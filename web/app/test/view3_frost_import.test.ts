@@ -126,6 +126,21 @@ describe("FrostView import", () => {
     expect(importKey).not.toHaveBeenCalled();
   });
 
+  it("drops the pasted secret share when the dialog is cancelled", async () => {
+    await withPermissions({ "keys:list": true, "keys:import": true });
+    const dialog = await openImport();
+    await fireEvent.input(within(dialog).getByLabelText("Key package (JSON)"), {
+      target: { value: JSON.stringify(pkg) },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel", hidden: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+
+    await fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    const reopened = await screen.findByRole("dialog", { hidden: true });
+    expect(within(reopened).getByLabelText("Key package (JSON)")).toHaveValue("");
+    expect(importKey).not.toHaveBeenCalled();
+  });
+
   it("keeps an import failure inside the dialog", async () => {
     await withPermissions({ "keys:list": true, "keys:import": true });
     importKey.mockRejectedValue(new Error("key frost-imp already exists"));

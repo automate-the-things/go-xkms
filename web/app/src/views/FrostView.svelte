@@ -69,9 +69,15 @@
   }
 
   function openImport(): void {
-    iPackage = "";
     iErr = null;
     showImport = true;
+  }
+
+  /** closeImport closes the dialog and drops the pasted secret share. */
+  function closeImport(): void {
+    showImport = false;
+    iPackage = "";
+    iErr = null;
   }
 
   async function importPackage(): Promise<void> {
@@ -81,8 +87,7 @@
       const pkg = parsePackage(iPackage);
       const resp = await getSDKClient().frost.importKey({ package: pkg });
       showToast("success", `FROST key "${resp.key_id}" imported as participant ${resp.participant_id}.`);
-      showImport = false;
-      iPackage = "";
+      closeImport();
       await load();
     } catch (e) {
       iErr = e instanceof Error ? e.message : String(e);
@@ -322,7 +327,7 @@
 {/if}
 
 {#if showImport}
-  <Modal open={showImport} onClose={() => (showImport = false)} labelledby="import-frost-title">
+  <Modal open={showImport} onClose={closeImport} labelledby="import-frost-title">
     <h3 id="import-frost-title" class="text-lg font-semibold mb-4">Import FROST key package</h3>
     {#if iErr}<Alert kind="error" class="mb-3"><span>{iErr}</span></Alert>{/if}
     <label class="form-control">
@@ -338,7 +343,7 @@
       The package holds this participant's secret share as the dealer handed it out.
     </p>
     <div class="modal-action">
-      <button class="btn btn-ghost" onclick={() => (showImport = false)} disabled={busy}>Cancel</button>
+      <button class="btn btn-ghost" onclick={closeImport} disabled={busy}>Cancel</button>
       <button class="btn btn-primary" onclick={importPackage} disabled={busy || iPackage.trim() === ""}>
         Import
       </button>
