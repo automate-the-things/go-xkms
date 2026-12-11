@@ -18,11 +18,16 @@ boundary.
 
 ```go
 type SignerConfig struct {
-	Signer      crypto.Signer       // a TPM, PKCS#11 or cloud KMS key
-	Certificate *x509.Certificate   // Signer's code-signing certificate
-	Chain       []*x509.Certificate // issuer chain up to and including the root
-	Registry    RegistryClient
-	Timestamper Timestamper         // optional
+	Signer          crypto.Signer       // a TPM, PKCS#11 or cloud KMS key
+	Certificate     *x509.Certificate   // Signer's code-signing certificate
+	Chain           []*x509.Certificate // issuer chain up to and including the root
+	Registry        RegistryClient
+	Timestamper     Timestamper         // optional
+	TransparencyLog TransparencyLog     // optional; nil means no append
+}
+
+type TransparencyLog interface {
+	Append(ctx context.Context, digest string, attestation *Attestation) error
 }
 
 func NewSigner(cfg *SignerConfig) (*Signer, error)
@@ -46,6 +51,23 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 `*ca.CA` (`TrustedCA`) satisfies `CertificateIssuer`; `sdk/go/image_test.go`
 proves it at compile time. `SignResult` (`:79`) carries the image digest, the
 envelope, the timestamp and the `PushResult`.
+
+`SignerConfig.Signer` must be a KMS `crypto.Signer` (TPM, PKCS#11 or cloud)
+that keeps its private key out of the process. `NewSigner` and
+`RequestCodeSigningCertificate` refuse the standard library's in-memory
+private keys (`*rsa.PrivateKey`, `*ecdsa.PrivateKey`, `ed25519.PrivateKey`),
+which is what parsing a key file yields, with `ErrSoftwareKey`, before any
+other check; `RequestCodeSigningCertificate` sends no CSR to the issuer
+(`checkKMSSigner`).
+
+`SignImage` resolves the image digest, signs the DSSE envelope, adds the RFC
+3161 timestamp when a `Timestamper` is set, and then, when
+`SignerConfig.TransparencyLog` is set, calls its `Append` once with the
+resolved digest and the finished `Attestation`, before the push. An `Append`
+error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the
+cause, and nothing is pushed. A nil `TransparencyLog` means no append. No
+appender ships in this repository yet: the log waits for SPEC row
+transparency-log (#1601).
 
 ### Verification — `pkg/image/verifier.go`
 
@@ -131,7 +153,8 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 ## Invariants
 
 - **The key never leaves the KMS.** `SignerConfig.Signer` is a
-  `crypto.Signer`; `pkg/image` takes no key material.
+  `crypto.Signer`; `pkg/image` takes no key material, and refuses an
+  in-memory software private key with `ErrSoftwareKey`.
   `RequestCodeSigningCertificate` sends only a CSR, under
   `ca.ProfileNameCodeSigning` and the caller's tenant, which `TrustedCA`
   stamps as the certificate's first OU and refuses when empty
@@ -201,6 +224,8 @@ prefix.
 |---|---|
 | `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
 | `ErrKeyMismatch` (`:51`), `ErrNotCodeSigning` (`:55`), `ErrCertificateNotValid` (`:59`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
+| `ErrSoftwareKey` | `NewSigner` or `RequestCodeSigningCertificate` is given an in-memory software private key (`*rsa.PrivateKey`, `*ecdsa.PrivateKey`, `ed25519.PrivateKey`) instead of a KMS signer |
+| `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
 | `ErrUnsupportedKey` (`:62`) | The key is not RSA, ECDSA or Ed25519 |
 | `ErrRegistryUnavailable` (`:86`) | Retries ran out on 5xx or transport errors |
