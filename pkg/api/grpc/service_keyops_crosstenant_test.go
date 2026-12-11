@@ -230,6 +230,7 @@ func TestKeyLifecycleRPCs_OwnKeyStillReachable(t *testing.T) {
 	for _, rpc := range crossTenantRPCs() {
 		t.Run(rpc.name, func(t *testing.T) {
 			s, _ := crossTenantService(t)
+			withKeyPolicyStore(t)
 			assert.NoError(t, rpc.call(s, tenantCtx(crossTenantA), crossTenantAKey))
 		})
 	}
