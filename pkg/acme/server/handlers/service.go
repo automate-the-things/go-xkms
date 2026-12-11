@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/goodkey"
@@ -359,6 +360,14 @@ type Params struct {
 	// configuration.
 	DeviceConfigurations *deviceconfig.Store
 
+	// EndorsementApprovals is the source of the admin approvals that endorse
+	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
+	// up by the account's tenant and the EK, puts its endorser extension on
+	// the EK certificate and refuses an EK with no approval. When nil,
+	// endorse-01 finalize is unchanged: the account's EAB binding is the
+	// only control.
+	EndorsementApprovals EndorsementApprovals
+
 	// AuditLogger records the security-relevant decisions this service makes:
 	// account creation, order creation, certificate issuance and revocation,
 	// account key rollover, TPM enrollment, and rejected authentication. When
@@ -492,6 +501,20 @@ type CAAValidatorInterface interface {
 // nonce store used.
 const DefaultNonceLifetime = 10 * time.Minute
 
+// EndorsementApprovals holds the admin approvals that endorse EKs. An
+// approval endorses one EK certificate: endorse-01 finalize takes it, and
+// puts it back when the CA fails to issue the certificate.
+type EndorsementApprovals interface {
+	// TakeApproval removes and returns the approval of the EK whose PKIX
+	// DER has the given SHA-256, made by an admin of tenant, or an error
+	// wrapping endorsement.ErrNoApproval when it holds none. Of concurrent
+	// callers at most one gets a given approval.
+	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// Put stores an approval; finalize uses it to return an approval it
+	// took when the EK certificate was not issued.
+	Put(ctx context.Context, a endorsement.Approval) error
+}
+
 // RestService implements the ACME REST service handlers.
 type RestService struct {
 	allowLoopbackIdentifier bool
@@ -546,6 +569,8 @@ type RestService struct {
 	preIssuanceHooks     *PreIssuanceHookRegistry
 	preSignHooks         *OrderPreSignHookRegistry
 	deviceConfigurations *deviceconfig.Store
+	// endorsementApprovals is the endorse-01 approvals source (nil: none).
+	endorsementApprovals EndorsementApprovals
 	rejectReservedIPs    bool
 	requirePublicSuffix  bool
 	storageFactory       storage.Factory
@@ -903,6 +928,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
 		deviceConfigurations:    params.DeviceConfigurations,
+		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
 		storageFactory:          params.StorageFactory,
