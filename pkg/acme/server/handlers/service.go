@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/goodkey"
@@ -162,6 +163,9 @@ type RestServicer interface {
 
 	// CertificateHandler downloads a certificate
 	CertificateHandler(w http.ResponseWriter, r *http.Request)
+
+	// RenewalInfoHandler answers a certificate's RFC 9773 suggested renewal window
+	RenewalInfoHandler(w http.ResponseWriter, r *http.Request)
 
 	// ChallengeHandler initiates or retrieves challenge status
 	ChallengeHandler(w http.ResponseWriter, r *http.Request)
@@ -345,6 +349,14 @@ type Params struct {
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
 
+	// EndorsementApprovals is the source of the admin approvals that endorse
+	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
+	// up by the account's tenant and the EK, puts its endorser extension on
+	// the EK certificate and refuses an EK with no approval. When nil,
+	// endorse-01 finalize is unchanged: the account's EAB binding is the
+	// only control.
+	EndorsementApprovals EndorsementApprovals
+
 	// AuditLogger records the security-relevant decisions this service makes:
 	// account creation, order creation, certificate issuance and revocation,
 	// account key rollover, TPM enrollment, and rejected authentication. When
@@ -478,6 +490,20 @@ type CAAValidatorInterface interface {
 // nonce store used.
 const DefaultNonceLifetime = 10 * time.Minute
 
+// EndorsementApprovals holds the admin approvals that endorse EKs. An
+// approval endorses one EK certificate: endorse-01 finalize takes it, and
+// puts it back when the CA fails to issue the certificate.
+type EndorsementApprovals interface {
+	// TakeApproval removes and returns the approval of the EK whose PKIX
+	// DER has the given SHA-256, made by an admin of tenant, or an error
+	// wrapping endorsement.ErrNoApproval when it holds none. Of concurrent
+	// callers at most one gets a given approval.
+	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// Put stores an approval; finalize uses it to return an approval it
+	// took when the EK certificate was not issued.
+	Put(ctx context.Context, a endorsement.Approval) error
+}
+
 // RestService implements the ACME REST service handlers.
 type RestService struct {
 	allowLoopbackIdentifier bool
@@ -526,15 +552,17 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks  *OrderFinalizeHookRegistry
-	orderCommitHooks    *OrderFinalizeCommitHookRegistry
-	params              *Params
-	preIssuanceHooks    *PreIssuanceHookRegistry
-	preSignHooks        *OrderPreSignHookRegistry
-	rejectReservedIPs   bool
-	requirePublicSuffix bool
-	storageFactory      storage.Factory
-	termsOfService      string
+	orderFinalizeHooks *OrderFinalizeHookRegistry
+	orderCommitHooks   *OrderFinalizeCommitHookRegistry
+	params             *Params
+	preIssuanceHooks   *PreIssuanceHookRegistry
+	preSignHooks       *OrderPreSignHookRegistry
+	// endorsementApprovals is the endorse-01 approvals source (nil: none).
+	endorsementApprovals EndorsementApprovals
+	rejectReservedIPs    bool
+	requirePublicSuffix  bool
+	storageFactory       storage.Factory
+	termsOfService       string
 
 	// Resilience: nil breakers and caches when Params.Breakers is nil, which
 	// is the default. See serveOrDegrade and serveCachedWhenOpen in
@@ -887,6 +915,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
 		storageFactory:          params.StorageFactory,

@@ -70,3 +70,20 @@ func TestAttestationAppraiser_RefusesAnUnusableConfiguration(t *testing.T) {
 		t.Fatalf("appraiser without a store = %v, want ErrAttestationAppraisalInvalidConfig", err)
 	}
 }
+
+// An evidence refusal, local or restored from a remote client, matches the
+// SDK's sentinel and keeps its cause.
+func TestAttestationEvidenceRefused_MatchesTheSDKSentinel(t *testing.T) {
+	cause := errors.New("bad chain")
+	local := error(&AttestationEvidenceRefusedError{Check: AttestationAppraisalCheckAndroidKey, Cause: cause})
+	if !errors.Is(local, ErrAttestationEvidenceRefused) || !errors.Is(local, cause) {
+		t.Fatalf("local refusal %v does not match ErrAttestationEvidenceRefused and its cause", local)
+	}
+	remote := error(&AttestationRemoteEvidenceRefusedError{Cause: cause})
+	if !errors.Is(remote, ErrAttestationEvidenceRefused) || !errors.Is(remote, cause) {
+		t.Fatalf("remote refusal %v does not match ErrAttestationEvidenceRefused and its cause", remote)
+	}
+	if AttestationEvidenceRefusedCode == "" {
+		t.Fatal("AttestationEvidenceRefusedCode is empty")
+	}
+}
