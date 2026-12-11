@@ -2093,6 +2093,7 @@ jobs:
             build-raft=Build & Test (raft tag matrix
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
+            enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -4887,6 +4888,95 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # CUSTOMIZE (go-xkms, #2775): the pkg/enclaveprovider/tpm conformance tests
+  # against swtpm (`make test-enclaveprovider-swtpm`), on the same runner and
+  # image as TPM2 Simulator Tests, on the same tier: CI Gate checks it as
+  # `full`, as it does TPM2 Simulator Tests.
+  enclaveprovider-swtpm:
+    name: Enclave Provider TPM Tests (swtpm)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',enclaveprovider-swtpm,') }}
+    needs: [preflight, ci-images]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 25
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in TPM2 Simulator Tests.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        if: runner.environment == 'github-hosted'
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Route the image build through Athens
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+
+      # The toolchain image from ci-images carries swtpm, as for TPM2 Simulator Tests.
+      - name: Take the toolchain image
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 30
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
+          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg=${CI_IMAGE_REGISTRY%/}
+          if [ -n "$reg" ]; then
+            host=${reg%%/*}
+            echo "::add-mask::$reg"
+            echo "::add-mask::$host"
+            echo "::add-mask::${host%%:*}"
+          fi
+          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      - name: pkg/enclaveprovider/tpm on swtpm (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
+
+      # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: pkg/enclaveprovider/tpm on swtpm (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-swtpm
+
+      - name: Tear down
+        if: always() && runner.environment == 'github-hosted'
+        run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}"
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -5009,7 +5099,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5144,6 +5234,7 @@ jobs:
           check build-raft         "${{ needs.build-raft.result }}" full
           check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
+          check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
           exit $BAD
