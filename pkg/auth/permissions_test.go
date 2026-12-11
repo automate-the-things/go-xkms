@@ -14,10 +14,16 @@
 package auth
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strconv"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestAudit_NoCrossTenantRead pins go-qrdb's audit contract that QueryAudit
@@ -29,4 +35,44 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 	assert.False(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.Permission(ResourceAudit+":read:cross")))
 	assert.True(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.Permission(ResourceAudit+":"+ActionRead)))
 	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, qrdbsdk.Permission(ResourceAudit+":"+ActionRead)))
+}
+
+// TestVocabulary_NoResourceGoQRDBReExports proves permissions.go declares no
+// Resource* name for a family go-qrdb's SDK re-exports whole (row #2610):
+// every users:* and roles:* gate names a qrdbsdk.PermissionUsers*/
+// PermissionRoles* constant, so a local "users" or "roles" resource could
+// only drift from go-qrdb's own vocabulary. The check reads the source, so a
+// re-added constant fails here even before any gate uses it.
+func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
+	reExported := map[string]bool{
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersList): true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionRolesList): true,
+	}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+
+	var resources int
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range spec.Names {
+			if !strings.HasPrefix(name.Name, "Resource") || i >= len(spec.Values) {
+				continue
+			}
+			lit, ok := spec.Values[i].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			value, err := strconv.Unquote(lit.Value)
+			require.NoError(t, err)
+			resources++
+			assert.False(t, reExported[value],
+				"%s = %q duplicates a go-qrdb permission family: gate on the qrdbsdk.Permission* constant instead", name.Name, value)
+		}
+		return false
+	})
+	require.NotZero(t, resources, "permissions.go must still declare the xkms-owned resources")
 }
