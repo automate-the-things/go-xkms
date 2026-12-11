@@ -2076,6 +2076,10 @@ jobs:
           # CUSTOMIZE (go-xkms): the gate's keys; image is image-build here,
           # and every job below coverage is this repository's own. ci-images
           # is not a key: the other jobs read its outputs, so it always runs.
+          # nested-module-test is not a key: a pull request run scopes it to
+          # the modules its diff reaches (scripts/nested-module-scope.sh), so
+          # its green result proves nothing for the queue, which runs it in
+          # full (internal/buildgates/mq_proof_jobs_test.go).
           MQ_PROOF_JOBS: |
             lint=Devcontainer lint [
             image-build=Devcontainer build [
@@ -2088,7 +2092,6 @@ jobs:
             static-analysis=Static Analysis
             build=Build (all backends
             nested-module-build=Nested Module Build (
-            nested-module-test=Nested Module Tests (
             build-raft=Build & Test (raft tag matrix
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
@@ -3412,11 +3415,12 @@ jobs:
           done
 
       # >>> CUSTOMIZE (go-xkms): the devcontainer image (go-xkms-dev) is built
-      # from the toolchain inputs alone, so its content tag (`make -s
-      # integration-dev-ci-image`) names it across runs. A run of inputs a
-      # reviewed run already built pulls it (make integration-images with
-      # INTEGRATION_DEV_REF) instead of building it; a miss prints nothing
-      # and the run builds it (scripts/ci-registry.sh handoff find).
+      # from the toolchain inputs and its compose service alone, so its
+      # content tag (`make -s integration-dev-ci-image`) names it across runs.
+      # A run of inputs a push to main already built pulls main's copy,
+      # dev-<hash>-main (make integration-images with INTEGRATION_DEV_REF),
+      # instead of building it; a miss prints nothing and the run builds it
+      # (scripts/ci-registry.sh handoff find).
       - name: Look up the devcontainer image by its content
         timeout-minutes: 5
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -3457,9 +3461,9 @@ jobs:
 
       # >>> CUSTOMIZE (go-xkms): the xkms-server image's Go build cache and
       # module download (the root Dockerfile's cache mounts) come from the
-      # handoff repository's gocache-<key> into this job's builder, and go
-      # back there after the build from a merge_group run or a push to main
-      # alone; a pull request run reads them only. A miss or a failed read is
+      # handoff repository's gocache-<key>-main into this job's builder, and
+      # go back there after the build from a push to main alone; pull request
+      # and merge_group runs read them only. A miss or a failed read is
       # a cold build (scripts/ci-registry.sh buildcache).
       - name: Restore the Go build cache
         timeout-minutes: 10
@@ -3532,7 +3536,7 @@ jobs:
       # CUSTOMIZE (go-xkms): see Restore the Go build cache.
       - name: Save the Go build cache
         timeout-minutes: 15
-        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && (github.event_name == 'merge_group' || github.event_name == 'push') }}
+        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && github.event_name == 'push' }}
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           CI_REGISTRY_USER: ${{ github.actor }}
@@ -4090,16 +4094,13 @@ jobs:
         env:
           STATIC_PART: ${{ matrix.part }}
         run: |
-          # shellcheck disable=SC2016 # the stage expands the script, not this shell
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "STATIC_PART=$STATIC_PART"'
-            set -e
-            case $STATIC_PART in
-              vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
-              vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
-              secure-analyzer) make secure-analyzer-selftest && make secure-analyzer ;;
-              *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
-            esac
-          '
+          case $STATIC_PART in
+            vet-1) cmd='make vet-integration VET_SHARD=1 VET_SHARDS=2' ;;
+            vet-2) cmd='make vet-integration VET_SHARD=2 VET_SHARDS=2' ;;
+            secure-analyzer) cmd='make secure-analyzer-selftest; make secure-analyzer' ;;
+            *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
+          esac
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $cmd"
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
@@ -4124,7 +4125,10 @@ jobs:
           case $STATIC_PART in
             vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
             vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
-            secure-analyzer) make secure-analyzer-selftest && make secure-analyzer ;;
+            secure-analyzer)
+              make secure-analyzer-selftest
+              make secure-analyzer
+              ;;
             *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
           esac
 

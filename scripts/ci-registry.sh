@@ -934,18 +934,19 @@ release() {
 # and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
 #
 # The devcontainer image (go-xkms-dev) is built from the toolchain inputs
-# alone, never the source tree, so it is also named by its content:
-# INTEGRATION_DEV_CONTENT_TAG, go-xkms-ci-dev:<hash> (`make -s
-# integration-dev-ci-image`, the toolchain hash). find looks that content up
-# in the handoff repository as dev-<hash> and prints its digest reference, or
-# nothing when it is not there (the integration-images job then builds it).
-# publish, on a merge_group run or a push to main (trees that passed review),
-# also pushes go-xkms-dev as dev-<hash>, so the next run of the same inputs
-# pulls it instead of building it; a pull request run only reads it. publish
-# and use tag go-xkms-dev locally as the content tag as well, so the runner
-# host keeps its layers across runs and the next pull of the same digest
-# downloads nothing; scripts/reap-stale-ci-stacks.sh removes a content tag
-# no job has tagged for REAP_IMAGE_MIN_AGE.
+# and its compose service alone, never the source tree, so it is also named
+# by its content: INTEGRATION_DEV_CONTENT_TAG, go-xkms-ci-dev:<hash> (`make -s
+# integration-dev-ci-image`). find looks that content up in the handoff
+# repository as dev-<hash>-main and prints its digest reference, or nothing
+# when it is not there (the integration-images job then builds it). publish,
+# on a push to main alone, also pushes go-xkms-dev as dev-<hash>-main, so the
+# next run of the same inputs pulls it instead of building it; any other run
+# (a pull request, a merge_group run) only reads what main published, as
+# with the toolchain's <hash>-main. publish and use tag go-xkms-dev locally
+# as the content tag as well, so the runner host keeps its layers across
+# runs and the next pull of the same digest downloads nothing;
+# scripts/reap-stale-ci-stacks.sh removes a content tag no job has tagged for
+# REAP_IMAGE_MIN_AGE.
 # handoff_push pushes image $1 to the handoff repository as $2 and prints
 # <image>=<repo>@<digest>, with handoff publish's variables (repo, dev_tag,
 # attempts, backoff) in scope. handoff publish runs one per image in the
@@ -972,21 +973,20 @@ handoff_push() {
   echo "==> handed over $image as $repo@$digest" >&2
   printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
   # A devcontainer image this run built is saved under its content for
-  # the next run of the same inputs, from a reviewed tree alone. A
+  # the next run of the same inputs, from a push to main alone. A
   # failed save costs the next run a build, never this run its images.
   if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-    case ${GITHUB_EVENT_NAME:-} in
-      merge_group | push)
-        content=$repo:dev-${dev_tag##*:}
-        if docker tag "$image" "$content" && docker push "$content" >&2; then
-          echo "==> saved $image as $content" >&2
-        else
-          warn "handoff publish: cannot push $content; the next run of these inputs builds the devcontainer image"
-        fi
-        docker rmi "$content" >/dev/null 2>&1 || true
-        ;;
-      *) echo "==> a ${GITHUB_EVENT_NAME:-local} run does not save $image under its content" >&2 ;;
-    esac
+    if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+      content=$repo:dev-${dev_tag##*:}-main
+      if docker tag "$image" "$content" && docker push "$content" >&2; then
+        echo "==> saved $image as $content" >&2
+      else
+        warn "handoff publish: cannot push $content; the next run of these inputs builds the devcontainer image"
+      fi
+      docker rmi "$content" >/dev/null 2>&1 || true
+    else
+      echo "==> only a push to main saves $image under its content; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
+    fi
   fi
 }
 
@@ -1005,7 +1005,7 @@ handoff() {
       host=$(registry_host)
       scheme=$(registry_scheme "$host")
       repo=$(main_repo handoff "$host")
-      target=$repo:dev-${1##*:}
+      target=$repo:dev-${1##*:}-main
       read_credential "$host"
       rc=0
       if [ -n "$user" ]; then
@@ -1114,11 +1114,11 @@ handoff() {
 # go-xkms-server-gocache and go-xkms-server-gomodcache. CI builds it on a
 # per-job builder, <builder>, removed with the job, so without these the
 # mounts start empty and every run compiles everything. restore, before the
-# build, fills both mounts from the handoff repository's gocache-<key>; save,
-# after it, pushes them back there as gocache-<key> (one layer each, so an
-# unchanged module download uploads nothing). Only a merge_group run or a push
-# to main saves (trees that passed review), so a pull request run reads what
-# reviewed runs compiled and never writes what the next run reads. <key>
+# build, fills both mounts from the handoff repository's gocache-<key>-main;
+# save, after it, pushes them back there as gocache-<key>-main (one layer
+# each, so an unchanged module download uploads nothing). Only a push to main
+# saves, as with the toolchain's <hash>-main: pull request and merge_group
+# runs read what main compiled and never write what the next run reads. <key>
 # hashes the Dockerfile's FROM lines: a new Go image starts a new cache.
 #
 # A cache is never a gate: a missing one is a cold build; a lookup, pull or
@@ -1144,7 +1144,7 @@ buildcache() {
       host=$(registry_host)
       scheme=$(registry_scheme "$host")
       repo=$(main_repo handoff "$host")
-      target=$repo:gocache-$key
+      target=$repo:gocache-$key-main
       read_credential "$host"
       if [ -n "$user" ]; then
         remote_digest "$target" "$scheme" "$user" "$token" || rc=$?
@@ -1172,16 +1172,13 @@ buildcache() {
       fi
       ;;
     save)
-      case ${GITHUB_EVENT_NAME:-} in
-        merge_group | push) ;;
-        *)
-          echo "==> a ${GITHUB_EVENT_NAME:-local} run does not save the Go build cache" >&2
-          return 0
-          ;;
-      esac
+      if [ "${GITHUB_EVENT_NAME:-}" != push ] || [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+        echo "==> only a push to main saves the Go build cache; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
+        return 0
+      fi
       host=$(push_host)
       repo=$(main_repo handoff "$host")
-      target=$repo:gocache-$key
+      target=$repo:gocache-$key-main
       private_config
       [ ! -d "$buildx_state" ] || ln -s "$buildx_state" "$DOCKER_CONFIG/buildx"
       # push_login dies on a refused login; here that is a warning.

@@ -1463,16 +1463,40 @@ else
   fail "printed '$(cat "$WORK_DIR/stdout")', want TOOLCHAIN_IMAGE=$IMAGE_ID"
 fi
 
+# handoff find/publish of the devcontainer image by its content: main's copy,
+# dev-<hash>-main, is read by every run and written by a push to main alone.
+DEV_TAG="go-xkms-ci-dev:0123456789abcdef"
+start_case "handoff find: reads main's dev-<hash>-main"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/dev-0123456789abcdef-main"
+stdout_lines_are 1
+
+start_case "handoff find: a miss prints nothing; the run builds"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stdout_lines_are 0
+stderr_has "no $HANDOFF_REPO:dev-0123456789abcdef-main yet"
+
+for ev in pull_request merge_group; do
+  start_case "handoff publish: a $ev run never writes dev-<hash>-main"
+  run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  not_called "docker push $HANDOFF_REPO:dev-"
+  stderr_has "only a push to main saves go-xkms-dev:ci under its content"
+done
+
+start_case "handoff publish: a push to main saves dev-<hash>-main"
+run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
+
 # --------------------------------------------------------------------------
 # buildcache: the xkms-server image's Go build cache, gocache-<key> in the
 # handoff repository, restored into the job's builder before the build and
 # saved after it by a merge_group run or a push to main alone.
 CACHE_KEY=$(cd "$REPO_ROOT" && grep -E '^FROM ' Dockerfile | sha256sum | cut -c1-16)
-CACHE_TARGET="$HANDOFF_REPO:gocache-$CACHE_KEY"
+CACHE_TARGET="$HANDOFF_REPO:gocache-$CACHE_KEY-main"
 
 start_case "buildcache restore: a hit loads the cache image into the job's builder"
 run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}"
-called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/gocache-$CACHE_KEY"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/gocache-$CACHE_KEY-main"
 called "docker buildx build --builder xkms-img-1 --output type=cacheonly"
 stderr_has "restored the Go build cache from $HANDOFF_REPO@"
 stdout_lines_are 0
@@ -1491,19 +1515,21 @@ start_case "buildcache restore: a failed load warns and builds cold"
 run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_BUILDX_RC=1
 stderr_has "cannot load $HANDOFF_REPO@"
 
-start_case "buildcache save: a pull request run never writes the cache"
-run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=pull_request
-stderr_has "a pull_request run does not save the Go build cache"
-not_called "docker buildx"
-not_called "docker login"
+for ev in pull_request merge_group; do
+  start_case "buildcache save: a $ev run never writes the cache"
+  run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  stderr_has "only a push to main saves the Go build cache"
+  not_called "docker buildx"
+  not_called "docker login"
+done
 
-start_case "buildcache save: a merge_group run pushes the cache from the job's builder"
-run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group
+start_case "buildcache save: a push to main pushes the cache from the job's builder"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 called "docker buildx build --builder xkms-img-1 --no-cache --provenance=false --output type=image,name=$CACHE_TARGET,push=true"
 stderr_has "saved the Go build cache of xkms-img-1 as $CACHE_TARGET"
 
 start_case "buildcache save: a refused push warns; the run goes on"
-run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push FAKE_BUILDX_RC=1
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main FAKE_BUILDX_RC=1
 stderr_has "cannot push $CACHE_TARGET; the next run reads the cache an earlier run saved"
 
 start_case "buildcache: refuses a builder name that is not one"
