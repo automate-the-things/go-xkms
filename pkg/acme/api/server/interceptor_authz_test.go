@@ -47,11 +47,17 @@ const unprivilegedRole = "unprivileged"
 // for qrdb's PermissionDeniedError.
 var errTestDenied = errors.New("test: permission denied")
 
-// qrdbRoleRBAC resolves authorization exactly as go-qrdb's canonical built-in
-// roles define it. Using the real role definitions means these tests fail if a
-// grant is ever dropped from qrdb's admin, operator, or auditor role.
+// qrdbRoleRBAC resolves authorization against go-qrdb's canonical built-in
+// roles. Using the real role definitions means these tests fail if a grant is
+// ever dropped from qrdb's admin, operator, or auditor role. A held role
+// matches a built-in role by its ID (qrdbsdk.SystemRoleID for the identity's
+// tenant), as go-qrdb's RBAC resolves Identity.Roles. When idsOnly is false it
+// also matches by role name, for the tests whose identities still carry names.
 type qrdbRoleRBAC struct {
 	requested []string
+	// idsOnly resolves held roles by role ID only, as go-qrdb does: a role
+	// name on the identity then confers nothing.
+	idsOnly bool
 }
 
 func (q *qrdbRoleRBAC) Authorize(_ context.Context, id *qrdbtransport.Identity, resource, action string) error {
@@ -66,7 +72,9 @@ func (q *qrdbRoleRBAC) Authorize(_ context.Context, id *qrdbtransport.Identity, 
 		held[r] = struct{}{}
 	}
 	for _, r := range qrdbsdk.BuiltInRoles(id.TenantID) {
-		if _, ok := held[r.Name]; !ok {
+		_, byID := held[r.ID]
+		_, byName := held[r.Name]
+		if !byID && (q.idsOnly || !byName) {
 			continue
 		}
 		for _, p := range r.Permissions {
