@@ -16,6 +16,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 )
@@ -67,7 +68,7 @@ Examples:
 		}
 		switch {
 		case result.DeviceConfiguration != nil && configOut != "":
-			if err := os.WriteFile(configOut, result.DeviceConfiguration, 0o600); err != nil {
+			if err := writePrivateFile(configOut, result.DeviceConfiguration); err != nil {
 				return fmt.Errorf("write the device configuration to %s: %w", configOut, err)
 			}
 			cmd.Printf("  Device configuration: written to %s (%d bytes)\n", configOut, len(result.DeviceConfiguration))
@@ -80,6 +81,34 @@ Examples:
 		}
 		return nil
 	},
+}
+
+// writePrivateFile writes data to path at mode 0600, whether or not path
+// exists: it writes a temporary file in path's directory (os.CreateTemp
+// creates it 0600) and renames it over path, so an existing file at a wider
+// mode is replaced rather than written in place.
+func writePrivateFile(path string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // deviceAttestCmd attests a TPM device for a named device spec via the
