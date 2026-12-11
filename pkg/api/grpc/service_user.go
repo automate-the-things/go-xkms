@@ -45,7 +45,7 @@ func (s *Service) CreateUser(ctx context.Context, req *pb.CreateUserRequest) (*p
 	if req == nil || req.Username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionCreate, req.Username); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersCreate, req.Username); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -93,7 +93,7 @@ func inviteInfoToProto(i *transport.InviteInfo) *pb.InviteInfo {
 
 // ListUsers lists xkms users.
 func (s *Service) ListUsers(ctx context.Context, _ *pb.ListUsersRequest) (*pb.ListUsersResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersList, ""); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -116,7 +116,7 @@ func (s *Service) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.User
 	if req == nil || req.Username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionRead, req.Username); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersRead, req.Username); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -135,7 +135,7 @@ func (s *Service) DeleteUser(ctx context.Context, req *pb.DeleteUserRequest) (*p
 	if req == nil || req.Username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionDelete, req.Username); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersDelete, req.Username); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -156,7 +156,7 @@ func (s *Service) EnableUser(ctx context.Context, req *pb.EnableUserRequest) (*p
 	if req.GetUsername() == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionEnable, req.GetUsername()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersEnable, req.GetUsername()); err != nil {
 		return nil, err
 	}
 	return s.setUserEnabled(ctx, req.GetUsername(), true)
@@ -169,7 +169,7 @@ func (s *Service) DisableUser(ctx context.Context, req *pb.DisableUserRequest) (
 	if req.GetUsername() == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionDisable, req.GetUsername()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersDisable, req.GetUsername()); err != nil {
 		return nil, err
 	}
 	return s.setUserEnabled(ctx, req.GetUsername(), false)
@@ -208,7 +208,7 @@ func (s *Service) BindUserCert(ctx context.Context, req *pb.BindUserCertRequest)
 	if req.GetThumbprint() == "" {
 		return nil, status.Error(codes.InvalidArgument, "thumbprint is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionUpdate, req.GetUsername()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersUpdate, req.GetUsername()); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -230,7 +230,7 @@ func (s *Service) ListUserCredentials(ctx context.Context, req *pb.ListUserCrede
 	if req == nil || req.Username == "" {
 		return nil, status.Error(codes.InvalidArgument, "username is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceUsers, auth.ActionRead, req.Username); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionUsersRead, req.Username); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
