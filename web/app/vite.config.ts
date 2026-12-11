@@ -69,11 +69,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     // Node 26 enables Web Storage by default; its global localStorage
-    // shadows jsdom's (#2167). Workers run without it.
-    poolOptions: {
-      forks: { execArgv: webstorageOff },
-      threads: { execArgv: webstorageOff },
-    },
+    // shadows jsdom's (#2167). Workers run without it. Vitest 4 removed
+    // test.poolOptions; execArgv is a top-level test option for every pool.
+    execArgv: webstorageOff,
     setupFiles: ["./test/setup.ts"],
     include: ["test/**/*.test.ts"],
     coverage: {
