@@ -8,7 +8,8 @@
 // same process queue without polling the lease. When the node has no lease
 // service (no go-qrdb coordinator, or one that refuses the lease family), the
 // process mutex is the whole lock: such a node shares no storage that another
-// node could write.
+// node could write. The fallback is logged once per Locker. A clustered node
+// wraps its lease service with Require, so its locks fail closed instead.
 package leaselock
 
 import (
@@ -17,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,7 +118,10 @@ func (l *Locker) acquire(ctx context.Context, key string) (qrdbsdk.Lease, error)
 			return lease, nil
 		}
 		if Refused(err) {
-			l.standalone.Store(true)
+			if !l.standalone.Swap(true) {
+				slog.Warn("leaselock: the node offers no lease service; locks are process-local from now on",
+					"prefix", l.prefix, "error", err)
+			}
 			return nil, nil
 		}
 		var held *qrdbsdk.LeaseHeldError
@@ -173,6 +178,34 @@ func Refused(err error) bool {
 	}
 	var missing *qrdbembedded.NilServiceError
 	return errors.As(err, &missing) && missing.Service == "LeaseServicer"
+}
+
+// ErrNoLeaseService reports a lease service that a Require'd Leases needs
+// and the node does not offer: the lock fails closed rather than falling back
+// to a process mutex.
+var ErrNoLeaseService = errors.New("leaselock: the node offers no lease service, and a cluster lock needs one")
+
+// Require returns leases with a refused lease service (see Refused) turned
+// into ErrNoLeaseService, so a Locker over it fails closed instead of
+// degrading to a process mutex. A clustered node wraps its lease service so:
+// a process mutex there would let a peer hold the same lock at once. A nil
+// leases is returned as nil; the caller decides what a node without one does.
+func Require(leases Leases) Leases {
+	if leases == nil {
+		return nil
+	}
+	return requiredLeases{leases: leases}
+}
+
+type requiredLeases struct{ leases Leases }
+
+func (r requiredLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	lease, err := r.leases.AcquireLease(ctx, key, ttl)
+	if err != nil && Refused(err) {
+		// %v, not %w: the refusal must no longer read as Refused.
+		return nil, fmt.Errorf("%w: %v", ErrNoLeaseService, err)
+	}
+	return lease, err
 }
 
 // CallContext derives the context a lease call runs on, such as an embedded
