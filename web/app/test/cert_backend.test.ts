@@ -31,9 +31,16 @@ function rejectNoBackend(backend: string | undefined): void {
 
 const meMock = vi.fn();
 const backendsList = vi.fn<() => Promise<ListBackendsResponse>>();
+// sharedId puts a second cert-1 (CN=p) on pkcs8, so the id is on two backends.
+let sharedId = false;
 const list = vi.fn(async (backend?: string): Promise<ListCertsResponse> => {
   rejectNoBackend(backend);
-  const certificates = backend === "tpm2" ? [{ key_id: "cert-1", subject: "CN=a", not_after: "2099-01-01T00:00:00Z" }] : [];
+  const certificates =
+    backend === "tpm2"
+      ? [{ key_id: "cert-1", subject: "CN=a", not_after: "2099-01-01T00:00:00Z" }]
+      : sharedId
+        ? [{ key_id: "cert-1", subject: "CN=p", not_after: "2098-01-01T00:00:00Z" }]
+        : [];
   return { certificates, pagination };
 });
 const get = vi.fn(async (id: string, backend: string): Promise<GetCertResponse> => {
@@ -86,6 +93,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearSession();
   toasts.length = 0;
+  sharedId = false;
   window.location.hash = "";
   backendsList.mockResolvedValue({
     backends: [
@@ -134,6 +142,47 @@ describe("certificate backend", () => {
     render(CertDetailView, { props: { id: "missing", tab: "overview" } });
 
     expect(await screen.findByText(/Could not load certificate missing/)).toBeInTheDocument();
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe("certificate id on two backends", () => {
+  it("opens the clicked row's backend, not the first that holds the id", async () => {
+    sharedId = true;
+    await signIn(reader);
+    render(CertificatesView);
+
+    await fireEvent.click(await screen.findByText("tpm2"));
+    await waitFor(() => expect(window.location.hash).toBe("#/certs/cert-1?backend=tpm2"));
+    await fireEvent.click(screen.getByText("pkcs8"));
+    await waitFor(() => expect(window.location.hash).toBe("#/certs/cert-1?backend=pkcs8"));
+  });
+
+  it("reads, deletes and links tabs on the backend the route names", async () => {
+    sharedId = true;
+    await signIn({ ...reader, "certs:revoke": true });
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview", backendId: "tpm2" } });
+
+    await screen.findByText("CN=a");
+    expect(screen.queryByText("CN=p")).toBeNull();
+    await waitFor(() => expect(get).toHaveBeenCalledWith("cert-1", "tpm2"));
+    expect(get).not.toHaveBeenCalledWith("cert-1", "pkcs8");
+    expect(getChain).toHaveBeenCalledWith("cert-1", "tpm2");
+    expect(list).not.toHaveBeenCalledWith("pkcs8", expect.anything());
+    expect(screen.getByRole("tab", { name: "Chain" })).toHaveAttribute("href", "#/certs/cert-1/chain?backend=tpm2");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    await fireEvent.input(within(dialog).getByLabelText(/Type cert-1 to confirm/), { target: { value: "cert-1" } });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("cert-1", "tpm2"));
+  });
+
+  it("says the named backend does not hold the certificate", async () => {
+    await signIn(reader);
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview", backendId: "pkcs8" } });
+
+    expect(await screen.findByText(/backend pkcs8 does not hold it/)).toBeInTheDocument();
     expect(get).not.toHaveBeenCalled();
   });
 });

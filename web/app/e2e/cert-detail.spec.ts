@@ -67,12 +67,12 @@ test.describe('Certificate detail', () => {
 
     await page.goto('/#/certs');
     await page.getByRole('cell', { name: 'web-1' }).click();
-    await expect(page).toHaveURL(/#\/certs\/web-1$/);
+    await expect(page).toHaveURL(/#\/certs\/web-1\?backend=[^&]+$/);
     await expect(page.getByRole('heading', { name: 'web-1' })).toBeVisible();
     await expect(page.getByText('CN=web.example.com')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Chain' }).click();
-    await expect(page).toHaveURL(/#\/certs\/web-1\/chain$/);
+    await expect(page).toHaveURL(/#\/certs\/web-1\/chain\?backend=[^&]+$/);
     const items = page.getByRole('tabpanel').getByRole('listitem');
     await expect(items).toHaveCount(2);
     await expect(items.nth(1)).toContainText('CN=Issuing CA');
@@ -81,7 +81,7 @@ test.describe('Certificate detail', () => {
     await expect(page.getByRole('tab', { name: 'Chain' })).toHaveAttribute('aria-selected', 'true');
 
     await page.getByRole('tab', { name: 'Chain' }).press('ArrowRight');
-    await expect(page).toHaveURL(/#\/certs\/web-1\/export$/);
+    await expect(page).toHaveURL(/#\/certs\/web-1\/export\?backend=[^&]+$/);
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download PEM' }).click();
     expect((await download).suggestedFilename()).toBe('web-1.pem');

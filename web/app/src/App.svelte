@@ -53,7 +53,7 @@
       <KeysView id={routerStore.params.id} />
     {:else if routerStore.name === "certificates"}
       {#if routerStore.params.id}
-        <CertDetailView id={routerStore.params.id} tab={routerStore.params.tab ?? "overview"} />
+        <CertDetailView id={routerStore.params.id} tab={routerStore.params.tab ?? "overview"} backendId={routerStore.params.backend ?? ""} />
       {:else}
         <CertificatesView />
       {/if}

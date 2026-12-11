@@ -304,7 +304,7 @@
           <div class="mt-4">
             <div class="text-xs uppercase text-base-content/60 mb-1">Certificate</div>
             <a
-              href={`#/certs/${encodeURIComponent(certId)}`}
+              href={`#/certs/${encodeURIComponent(certId)}?backend=${encodeURIComponent(keyInfo.backend)}`}
               aria-label={`Open certificate ${certId}`}
               class="font-id break-all underline">{certId}</a
             >

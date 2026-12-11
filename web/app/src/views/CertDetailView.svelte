@@ -15,8 +15,10 @@
   interface Props {
     id: string;
     tab?: string;
+    /** Backend that holds the certificate (from ?backend=); else the first that does. */
+    backendId?: string;
   }
-  let { id, tab = "overview" }: Props = $props();
+  let { id, tab = "overview", backendId = "" }: Props = $props();
 
   const active = $derived<CertTab>(certTabs.some((t) => t.id === tab) ? (tab as CertTab) : "overview");
 
@@ -39,12 +41,13 @@
   const entries = $derived(chainEntries(chain, listed));
   const expiry = $derived(certExpiry(info?.not_after));
 
-  // findBackend returns the backend holding the certificate with that backend's certificates.
-  function findBackend(certId: string): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
-    return findCertBackend(getSDKClient(), certId);
+  // findBackend returns the backend holding the certificate with that backend's
+  // certificates: the named backend when the route gives one.
+  function findBackend(certId: string, named: string): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
+    return findCertBackend(getSDKClient(), certId, named || undefined);
   }
 
-  async function load(certId: string): Promise<void> {
+  async function load(certId: string, named: string): Promise<void> {
     loading = true;
     error = null;
     info = null;
@@ -54,17 +57,19 @@
     backend = "";
     let found: Awaited<ReturnType<typeof findBackend>>;
     try {
-      found = await findBackend(certId);
+      found = await findBackend(certId, named);
     } catch (e) {
-      if (certId !== id) return;
+      if (certId !== id || named !== backendId) return;
       const msg = e instanceof Error ? e.message : String(e);
       error = `Could not load certificate ${certId}: ${msg}. Check the id and try again.`;
       loading = false;
       return;
     }
-    if (certId !== id) return;
+    if (certId !== id || named !== backendId) return;
     if (found === null) {
-      error = `Could not load certificate ${certId}: no backend holds it. Check the id and try again.`;
+      error = named
+        ? `Could not load certificate ${certId}: backend ${named} does not hold it. Check the id and try again.`
+        : `Could not load certificate ${certId}: no backend holds it. Check the id and try again.`;
       loading = false;
       return;
     }
@@ -76,7 +81,7 @@
       client.certs.get(certId, found.backend),
       client.certs.getChain(certId, found.backend),
     ]);
-    if (certId !== id) return;
+    if (certId !== id || named !== backendId) return;
     if (got.status === "fulfilled") {
       certPem = got.value.certificate_pem;
     } else {
@@ -89,7 +94,7 @@
   }
 
   $effect(() => {
-    void load(id);
+    void load(id, backendId);
   });
 
   function onTabKey(e: KeyboardEvent): void {
@@ -102,7 +107,7 @@
     if (next < 0) return;
     e.preventDefault();
     const target = certTabs[next]!;
-    navigateTo(certTabPath(id, target.id));
+    navigateTo(certTabPath(id, target.id, backendId || backend));
     tabEls[next]?.focus();
   }
 
@@ -193,7 +198,7 @@
       bind:this={tabEls[i]}
       role="tab"
       id={`cert-tab-${t.id}`}
-      href={`#${certTabPath(id, t.id)}`}
+      href={`#${certTabPath(id, t.id, backendId || backend)}`}
       aria-selected={active === t.id}
       aria-controls="cert-tabpanel"
       tabindex={active === t.id ? 0 : -1}

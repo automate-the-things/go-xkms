@@ -22,9 +22,12 @@ export const certTabs: ReadonlyArray<{ id: CertTab; label: string }> = [
 ];
 
 // certTabPath is the hash path of a certificate tab; Overview is the bare id.
-export function certTabPath(id: string, tab: CertTab): string {
+// backend, when given, names the backend that holds the certificate, since the
+// same id may exist on more than one backend.
+export function certTabPath(id: string, tab: CertTab, backend?: string): string {
   const base = `/certs/${encodeURIComponent(id)}`;
-  return tab === "overview" ? base : `${base}/${tab}`;
+  const path = tab === "overview" ? base : `${base}/${tab}`;
+  return backend ? `${path}?backend=${encodeURIComponent(backend)}` : path;
 }
 
 export interface ChainEntry {
