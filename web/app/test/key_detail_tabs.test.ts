@@ -28,7 +28,15 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
 }));
 
 import KeyDetail from "../src/components/KeyDetail.svelte";
-import { KEY_TABS, visibleKeyTabs, visibleOperations } from "../src/lib/keyDetailTabs.ts";
+import {
+  KEY_TABS,
+  enabledOperations,
+  keyDetailPath,
+  operationDisabledReason,
+  parseKeyDetailPath,
+  visibleKeyTabs,
+} from "../src/lib/keyDetailTabs.ts";
+import { parseHash } from "../src/stores/router.svelte.ts";
 import { loadSession, clearSession } from "../src/stores/session.svelte.ts";
 
 const ecKey: KeyInfo = {
@@ -74,27 +82,29 @@ describe("key detail tabs", () => {
     });
   });
 
-  it("names five sections in order", () => {
-    expect(KEY_TABS.map((t) => t.label)).toEqual(["Overview", "Versions", "Operations", "Public key", "Lifecycle"]);
+  it("names seven sections in order", () => {
+    expect(KEY_TABS.map((t) => t.label)).toEqual([
+      "Overview", "Versions", "Policy", "Operations", "Public key", "Activity", "Lifecycle",
+    ]);
   });
 
   it("shows every section for an asymmetric key and a full role", async () => {
     await session(all);
     open(ecKey);
-    expect(tabNames()).toEqual(["Overview", "Versions", "Operations", "Public key", "Lifecycle"]);
+    expect(tabNames()).toEqual(["Overview", "Versions", "Policy", "Operations", "Public key", "Activity", "Lifecycle"]);
   });
 
   it("has no public key section for a symmetric key", async () => {
     await session(all);
     open(aesKey);
-    expect(tabNames()).toEqual(["Overview", "Versions", "Operations", "Lifecycle"]);
+    expect(tabNames()).toEqual(["Overview", "Versions", "Policy", "Operations", "Activity", "Lifecycle"]);
   });
 
   it("keeps only the sections the role can read", async () => {
     await session({ "keys:sign": true });
     open(ecKey);
-    expect(tabNames()).toEqual(["Overview", "Operations"]);
-    expect(visibleKeyTabs(ecKey, (_r, a) => a === "rotate")).toEqual(["overview", "operations", "lifecycle"]);
+    expect(tabNames()).toEqual(["Overview", "Policy", "Operations"]);
+    expect(visibleKeyTabs(ecKey, (_r, a) => a === "delete")).toEqual(["overview", "policy", "operations", "lifecycle"]);
   });
 
   it("shows state and created from the key's versions, with algorithm and the glyph, on the overview", async () => {
@@ -145,15 +155,18 @@ describe("key detail tabs", () => {
     expect(ops.map((t) => t.textContent?.trim())).toEqual([
       "Sign", "Verify", "Encrypt", "Decrypt", "Wrap", "Derive", "Transfer", "Attestation",
     ]);
-    expect(visibleOperations(ecKey, () => true)).not.toContain("decrypt");
+    expect(enabledOperations(ecKey, "enabled", () => true)).not.toContain("decrypt");
   });
 
-  it("moves rotate and delete to the lifecycle section", async () => {
+  it("puts rotate on the policy section and delete on the lifecycle section", async () => {
     await session(all);
     open(ecKey);
     expect(screen.queryByRole("button", { name: "Rotate" })).not.toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
     expect(screen.getByRole("button", { name: "Rotate" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+    expect(screen.queryByRole("button", { name: "Rotate" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
   });
 
@@ -187,5 +200,171 @@ describe("key detail tabs", () => {
     expect(tab).toHaveAttribute("aria-controls", panel.id);
     expect(tab).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("tabindex", "-1");
+  });
+});
+
+const rsaKey: KeyInfo = { key_id: "vault-rsa", key_type: "rsa", algorithm: "rsa-2048", backend: "software" };
+const edKey: KeyInfo = { key_id: "vault-ed", key_type: "ed25519", algorithm: "ed25519", backend: "software" };
+
+function withCurrentState(state: "enabled" | "disabled" | "retired"): void {
+  versionsList.mockResolvedValue({
+    key_id: "vault-ec",
+    backend: "pkcs11",
+    current_version: 1,
+    versions: [{ version: 1, state, current: true, created_at: "2026-10-01T00:00:00Z" }],
+  });
+}
+
+describe("key operations per key type and state", () => {
+  const every = () => true;
+
+  it("offers the operations each key type supports", () => {
+    expect(enabledOperations(ecKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "derive", "transfer", "attestation"]);
+    expect(enabledOperations(rsaKey, "enabled", every)).toEqual(["sign", "verify", "encrypt", "wrap", "transfer", "attestation"]);
+    expect(enabledOperations(edKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "transfer", "attestation"]);
+    expect(enabledOperations(aesKey, "enabled", every)).toEqual(["encrypt", "decrypt", "wrap", "transfer", "attestation"]);
+  });
+
+  it("offers only verify on a disabled key and nothing on a retired one", () => {
+    expect(enabledOperations(ecKey, "disabled", every)).toEqual(["verify"]);
+    expect(enabledOperations(ecKey, "retired", every)).toEqual([]);
+    // An unknown state leaves the gate to the server.
+    expect(enabledOperations(ecKey, undefined, every)).toEqual(enabledOperations(ecKey, "enabled", every));
+  });
+
+  it("says why an operation is disabled: role, then algorithm, then state", () => {
+    expect(operationDisabledReason("sign", ecKey, "enabled", () => false)).toBe(
+      "Your role does not hold the keys sign permission.",
+    );
+    expect(operationDisabledReason("sign", aesKey, "enabled", every)).toBe(
+      "Sign needs an asymmetric key; this key is symmetric (aes-256-gcm).",
+    );
+    expect(operationDisabledReason("derive", rsaKey, "enabled", every)).toBe(
+      "Derive needs an ECDSA key; this key is rsa (rsa-2048).",
+    );
+    expect(operationDisabledReason("encrypt", edKey, "retired", every)).toBe(
+      "Encrypt needs a symmetric or RSA key; this key is ed25519 (ed25519).",
+    );
+    expect(operationDisabledReason("sign", ecKey, "disabled", every)).toBe(
+      "The key's current version is disabled: enable it to run this operation.",
+    );
+    expect(operationDisabledReason("verify", ecKey, "retired", every)).toBe(
+      "The key's current version is retired: rotate the key to run operations.",
+    );
+    expect(operationDisabledReason("verify", ecKey, "disabled", every)).toBeNull();
+  });
+
+  it("gives a disabled operation its reason as title and screen-reader text, and skips it", async () => {
+    await session(all);
+    withCurrentState("disabled");
+    open(ecKey);
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    const sign = screen.getByRole("tab", { name: "Sign" });
+    await waitFor(() => expect(sign).toHaveAttribute("aria-disabled", "true"));
+    const why = "The key's current version is disabled: enable it to run this operation.";
+    expect(sign).toHaveAttribute("title", why);
+    expect(sign).toHaveAccessibleDescription(why);
+    expect(document.getElementById("kd-op-sign-why")).toHaveClass("sr-only");
+    // The first allowed operation opens, and a click on a disabled one does nothing.
+    const verify = screen.getByRole("tab", { name: "Verify" });
+    expect(verify).toHaveAttribute("aria-selected", "true");
+    await fireEvent.click(sign);
+    expect(verify).toHaveAttribute("aria-selected", "true");
+    expect(sign).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("says no operation can run on a retired key", async () => {
+    await session(all);
+    withCurrentState("retired");
+    open(ecKey);
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    expect(await screen.findByText(/No operation can run on this key/)).toBeInTheDocument();
+  });
+});
+
+describe("key detail policy and activity", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearSession();
+    versionsList.mockResolvedValue({
+      key_id: "vault-ec",
+      backend: "pkcs11",
+      current_version: 2,
+      versions: [
+        { version: 1, state: "disabled", created_at: "2026-10-01T00:00:00Z" },
+        { version: 2, state: "enabled", current: true, created_at: "2026-11-01T00:00:00Z" },
+      ],
+    });
+  });
+
+  it("lists the role's key access and why it cannot rotate", async () => {
+    await session({ "keys:sign": true });
+    open(ecKey);
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
+    const panel = screen.getByRole("tabpanel", { name: "Policy" });
+    expect(within(panel).getByText("keys:sign").nextElementSibling).toHaveTextContent("allowed");
+    expect(within(panel).getByText("keys:rotate").nextElementSibling).toHaveTextContent("not allowed");
+    expect(within(panel).getByText("Your role does not hold the keys rotate permission.")).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: "TPM Policies" })).toHaveAttribute("href", "#/tpm/policies");
+  });
+
+  it("lists the key's versions as activity, newest first", async () => {
+    await session(all);
+    open(ecKey);
+    await fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
+    const panel = screen.getByRole("tabpanel", { name: "Activity" });
+    await waitFor(() => expect(within(panel).getAllByRole("listitem")).toHaveLength(2));
+    const items = within(panel).getAllByRole("listitem").map((li) => li.textContent);
+    expect(items[0]).toContain("Version 2 created (current); now enabled.");
+    expect(items[1]).toContain("2026-10-01T00:00:00Z");
+  });
+
+  it("opens on the section and operation it is given", async () => {
+    await session(all);
+    render(KeyDetail, {
+      props: { keyInfo: ecKey, allKeys: [ecKey], onClose: () => {}, onChanged: () => {}, initialTab: "operations", initialOp: "verify" },
+    });
+    expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Verify" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("key detail routes", () => {
+  it("builds and reads the canonical key paths", () => {
+    expect(keyDetailPath("k1")).toBe("/keys/k1");
+    expect(keyDetailPath("a/b", "versions")).toBe("/keys/a%2Fb/versions");
+    expect(keyDetailPath("k1", "operations", "sign")).toBe("/keys/k1/operations/sign");
+    expect(parseKeyDetailPath("/keys/k1")).toEqual({ key: "k1", tab: "overview" });
+    expect(parseKeyDetailPath("/keys/a%2Fb/versions")).toEqual({ key: "a/b", tab: "versions" });
+    expect(parseKeyDetailPath("/keys/k1/operations/derive")).toEqual({ key: "k1", tab: "operations", op: "derive" });
+  });
+
+  it("redirects the old per-key operation routes to the matching tab", () => {
+    for (const op of ["sign", "verify", "encrypt", "decrypt", "wrap", "derive", "transfer", "attestation"]) {
+      expect(parseKeyDetailPath(`/keys/k1/${op}`)).toEqual({
+        key: "k1",
+        tab: "operations",
+        op,
+        redirect: `/keys/k1/operations/${op}`,
+      });
+    }
+    expect(parseKeyDetailPath("/keys/k1/rotate")).toEqual({ key: "k1", tab: "policy", redirect: "/keys/k1/policy" });
+    expect(parseKeyDetailPath("/keys/k1/delete")).toEqual({ key: "k1", tab: "lifecycle", redirect: "/keys/k1/lifecycle" });
+  });
+
+  it("routes a key path to the Keys place and an old one with its canonical hash", () => {
+    expect(parseHash("#/keys/k1/policy")).toEqual({ name: "keys", params: { key: "k1", tab: "policy" }, hash: "#/keys/k1/policy" });
+    expect(parseHash("#/keys/k1/encrypt")).toEqual({
+      name: "keys",
+      params: { key: "k1", tab: "operations", op: "encrypt" },
+      hash: "#/keys/k1/operations/encrypt",
+      redirect: "/keys/k1/operations/encrypt",
+    });
+  });
+
+  it("leaves unknown key paths not found", () => {
+    for (const p of ["#/keys/k1/bogus", "#/keys/k1/operations/bogus", "#/keys/k1/versions/sign", "#/keys/%E0%A4%A", "#/keys/k1/a/b/c"]) {
+      expect(parseHash(p).name).toBe("not-found");
+    }
   });
 });
