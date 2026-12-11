@@ -1,4 +1,38 @@
-# ci-template: v1.83.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.84.0 — canonical CI for all first-party Go repos.
+# v1.84.0 (2026-12-09, Tenant Agent order, ruling 1894: pull request runs
+# held most hosted slots while merge queue runs waited). Two path scopes, on
+# a pull request under the merge queue (CI_MERGE_QUEUE `true`) only; the
+# merge_group run, a push to main and a schedule run are unchanged and run
+# every job. (1) The new CUSTOMIZE value CODE_PATTERN and preflight output
+# `code_paths`: a pull request whose readable diff has no file matching it
+# skips the `code` jobs (image, template-harness, the build-tag assertion,
+# Integration, and a repository's own jobs that read code_paths) and runs
+# the releasability test in the lint job, as a docs-only PR does; CI Gate
+# reads those skips as passed. The default `.` matches every file, so a
+# repository changes nothing until it narrows the value (go-quicbaas: eight
+# of thirty pull request runs sampled were JavaScript lock-file bumps that
+# ran the whole Go tier, about 275 job-minutes each). A grep error or an
+# unreadable diff runs the jobs. (2) ci:full no longer turns the docs-only,
+# lint-gates and code scopes off under the queue: the label selects the full
+# tier for what the diff touches (go-xkms #2709, one docs plan file under
+# ci:full, ran 472 job-minutes). Without the queue a ci:full PR keeps every
+# scope off, as in v1.41, because its run is the last before main. A docs-only
+# PR or one that misses CODE_PATTERN sets integration_paths false, so a
+# ci:full PR's skipped Integration passes CI Gate as `full`.
+# testdata/ci-v184-tests.py holds the cases.
+# v1.83.1 (2026-12-09, Tenant Agent order 11:01Z: go-xkms merged nothing
+# for nine hours because the reaper step hit its 15-minute timeout and
+# failed CI Gate). Ships reap-stale-ci-stacks.sh v6: every docker call
+# runs under REAP_CMD_TIMEOUT seconds (default 30) and the reaper starts
+# nothing new, and stops waiting for the image lock, once REAP_BUDGET
+# seconds (default 300) have passed. A container it cannot inspect in time
+# is kept; it always exits 0. No workflow change: copy the reaper.
+# go-xkms (v1.84.0 port): CODE_PATTERN is narrowed (see its CUSTOMIZE
+# note); INTEGRATION_PATTERN stays `.` (internal/buildgates pins it); the
+# integration job reads the code scope through integration_paths, which the
+# diff step sets false on a PR that misses CODE_PATTERN, so its pinned `if:`
+# is unchanged, and CI Gate's INTEGRATION_PATTERN skip line keeps its
+# pinned text.
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
 # nothing until a new head arrives). `Hold a pull request run` also reads
@@ -1126,6 +1160,22 @@ env:
   # default matches every file, so every ci:full PR runs Integration. The
   # merge_group run and main never read it: they are always the full tier.
   INTEGRATION_PATTERN: '.'
+  # v1.84.0 (Tenant Agent order, ruling 1894: pull requests held hosted slots
+  # for diffs no code job reads): under the merge queue (CI_MERGE_QUEUE
+  # `true`) a pull request runs the `code` jobs (image-build, coverage,
+  # coverage-total, the build-tag assertion, and Integration through
+  # integration_paths) only when a changed file matches this extended regex;
+  # the merge_group run, a push to main and a schedule run never read it, so
+  # every job still runs before main. CUSTOMIZE (go-xkms): every tracked top
+  # level path but .changelog/ (release-note fragments, folded into
+  # CHANGELOG.md only at release), .serena/ (an editor tool's project file),
+  # CHANGELOG.md, ROADMAP.md and LICENSE-COMMERCIAL.md; README.md and docs/
+  # stay in (internal/buildgates reads them), as do the web, SDK and xkey
+  # trees (image-build's make build builds the frontends from their lock
+  # files). Any Go, proto, C or make file and any Makefile or Dockerfile
+  # matches wherever it is. A new top-level path is added here, or no PR
+  # touching only it runs the code jobs.
+  CODE_PATTERN: '^(\.(dockerignore|github/|gitignore|golangci\.yml|gosec\.json)|Dockerfile|LICENSE$|Makefile$|NOTICE$|README\.md$|VERSION$|api/|assets/|build/|cmd/|configs/|deploy/|docker-compose|docs/|examples/|go\.(mod|sum)$|internal/|pkg/|scripts/|sdk/|test/|web/|xkey/)|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1 (Company Agent m1128 (9)): the repository's releasability test, which
   # a docs-only PR still runs because make coverage skips on it. CUSTOMIZE: the
   # `go test` arguments, package and -run pattern (for example
@@ -1258,6 +1308,7 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1904,6 +1955,10 @@ jobs:
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/hold-tests.py
+      # The CODE_PATTERN scope, ci:full under the queue and CI Gate's code skips, run under bash (ci-template v1.84.0).
+      - name: Code path scope tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-v184-tests.py
       # The CI Gate name and the trigger list (ci-template v1.81.1).
       - name: CI trigger and gate name tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1926,6 +1981,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
+          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
           # v1.30: lint_gates is false only on a PR whose changed files all
           # miss LINT_GATES_PATTERN; any doubt runs the job.
@@ -1933,23 +1989,41 @@ jobs:
           # is the ci:full label on a PR) whose changed files all miss
           # INTEGRATION_PATTERN; any doubt (the diff unread or empty) runs
           # Integration.
+          # v1.84.0: under the merge queue (MERGE_QUEUE true) the docs-only,
+          # lint-gates and code scopes hold on a ci:full PR as well: the
+          # label selects the full tier for what the diff touches, and the
+          # merge_group run is the full tier on every file. Without the queue
+          # a ci:full PR keeps every scope off, as in v1.41. code_paths is
+          # false only on a PR under the queue whose readable diff has no
+          # file matching CODE_PATTERN (grep's no-match, never its error); a
+          # PR with no code change, or a docs-only one, runs no Integration.
           docs_only=false lint_gates=true integration_paths=true
+          code_paths=true
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
               printf '%s\n' "$files"
             fi
           fi
-          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
+          if [ "$EVENT" = pull_request ] && { [ "$CI_FULL_TIER" != true ] || [ "$MERGE_QUEUE" = true ]; }; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
                 docs_only=true
               fi
               printf '%s\n' "$files" | grep -qE "$LINT_GATES_PATTERN" || lint_gates=false
-              printf '%s\n' "$files"
+              if [ "$MERGE_QUEUE" = true ]; then
+                rc=0
+                printf '%s\n' "$files" | grep -qE -- "${CODE_PATTERN:-.}" || rc=$?
+                [ "$rc" != 1 ] || code_paths=false
+              fi
+              [ "$CI_FULL_TIER" = true ] || printf '%s\n' "$files"
             fi
           fi
-          echo "docs only: $docs_only; lint-gates: $lint_gates"
+          if [ "$docs_only" = true ] || [ "$code_paths" = false ]; then
+            integration_paths=false
+          fi
+          echo "docs only: $docs_only; lint-gates: $lint_gates; code paths: $code_paths"
+          echo "code_paths=$code_paths" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
           # ci:full or not, and on a PR whose diff cannot be read.
@@ -2018,6 +2092,7 @@ jobs:
             build-raft=Build & Test (raft tag matrix
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
+            enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -2491,6 +2566,7 @@ jobs:
             .github/scripts/require-tool-test.sh
             .github/scripts/make-gates-test.sh
             .github/scripts/apt-deps-test.sh
+            .github/scripts/devcontainer-build-test.sh
             make -C xkey check-skill-reference
           '
       # <<< CUSTOMIZE
@@ -2503,9 +2579,9 @@ jobs:
 
       # v1.26.1 (Company Agent m1128 (9)): a docs-only PR skips make coverage, so
       # it runs the releasability test alone; any other run gets it from make
-      # coverage.
+      # coverage. v1.84.0: so does a PR whose diff misses CODE_PATTERN.
       - name: Releasability test (docs-only PR)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && needs.preflight.outputs.docs_only == 'true' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags '$GO_BUILD_TAGS' $RELEASABILITY_TEST"
 
       - name: Tear down
@@ -2520,7 +2596,7 @@ jobs:
     needs: [preflight, ci-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images
     # The guard's `run`, and not on a docs-only PR (a `code` job in CI Gate).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',image-build,') }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image-build,') }}
     timeout-minutes: 90       # CUSTOMIZE (go-xkms, #2261): below coverage's bound
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
@@ -2630,7 +2706,7 @@ jobs:
       # (tests included), it is misspelled or dead. Compares files, not
       # packages, and a tag may swap files (a `!foo` stub for a `foo` body).
       - name: Assert every build tag selects code
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.GO_BUILD_TAGS != '' && needs.preflight.outputs.docs_only != 'true' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.GO_BUILD_TAGS != '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}   # v1.84.0
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "GO_BUILD_TAGS='$GO_BUILD_TAGS' sh scripts/assert-build-tags.sh"
 
       # CUSTOMIZE: nested modules (sdk/go, xkey) and variants (FIPS) are built
@@ -2706,7 +2782,7 @@ jobs:
     # so a failed, cancelled or skipped build skips coverage.
     needs: [preflight, ci-images, image-build] # CUSTOMIZE (go-xkms, ruling 169): ci-images
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
     timeout-minutes: 150      # CUSTOMIZE (go-xkms): the old image job's bound
     strategy:                 # CUSTOMIZE (go-xkms coverage split)
       fail-fast: false
@@ -2878,7 +2954,7 @@ jobs:
     name: Devcontainer coverage total [merge, threshold]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, ci-images, image-build, coverage]
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -3560,7 +3636,8 @@ jobs:
       # builder. A docker-container builder cannot see the daemon's local
       # images, so only builds whose FROM images all come from a registry move
       # (DS-11374). Every integration-images service qualifies:
-      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   devcontainer compose: devcontainer (golang, since #2690), softhsm,
+      #     swtpm (alpine), xkms-server (golang)
       #   suite compose: suite, suite-softhsm (golang)
       #   challenges: acme-server, test (golang)
       #   bootstrap: xkms-server, zone-generator (golang)
@@ -3600,6 +3677,10 @@ jobs:
         timeout-minutes: 150
         # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
         # integration-images job handed over; with no refs it builds them.
+        # #2690: the handover carries the devcontainer image (go-xkms-dev),
+        # which each shard's first `up -d devcontainer` used to build; with
+        # refs but no go-xkms-dev, integration-images-pull builds that image
+        # alone (integration-dev-image) and prints a ::notice.
         env:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
@@ -4811,6 +4892,95 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # CUSTOMIZE (go-xkms, #2775): the pkg/enclaveprovider/tpm conformance tests
+  # against swtpm (`make test-enclaveprovider-swtpm`), on the same runner and
+  # image as TPM2 Simulator Tests, on the same tier: CI Gate checks it as
+  # `full`, as it does TPM2 Simulator Tests.
+  enclaveprovider-swtpm:
+    name: Enclave Provider TPM Tests (swtpm)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',enclaveprovider-swtpm,') }}
+    needs: [preflight, ci-images]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 25
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in TPM2 Simulator Tests.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        if: runner.environment == 'github-hosted'
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Route the image build through Athens
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+
+      # The toolchain image from ci-images carries swtpm, as for TPM2 Simulator Tests.
+      - name: Take the toolchain image
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 30
+        env:
+          CI_IMAGE_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
+          TOOLCHAIN_REF: ${{ needs.ci-images.outputs.toolchain_ref }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg=${CI_IMAGE_REGISTRY%/}
+          if [ -n "$reg" ]; then
+            host=${reg%%/*}
+            echo "::add-mask::$reg"
+            echo "::add-mask::$host"
+            echo "::add-mask::${host%%:*}"
+          fi
+          scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"
+
+      - name: pkg/enclaveprovider/tpm on swtpm (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
+
+      # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: pkg/enclaveprovider/tpm on swtpm (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-swtpm
+
+      - name: Tear down
+        if: always() && runner.environment == 'github-hosted'
+        run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}"
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -4933,7 +5103,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4981,6 +5151,9 @@ jobs:
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           PULL: ${{ github.event_name == 'pull_request' }}   # v1.76
+          # v1.84.0: false only on a PR under the merge queue whose diff
+          # misses CODE_PATTERN (a `code` job skips on it).
+          CODE_SEL: ${{ needs.preflight.outputs.code_paths != 'false' }}
           # v1.80: gitleaks runs on pull_request and merge_group (a `diff` job).
           DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
           # v1.80: on a merge_group run, the jobs a green pull_request run of
@@ -5017,6 +5190,8 @@ jobs:
                   echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
+                elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${CODE_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file matches CODE_PATTERN; the merge queue runs it)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
@@ -5063,6 +5238,7 @@ jobs:
           check build-raft         "${{ needs.build-raft.result }}" full
           check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
+          check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
           exit $BAD
