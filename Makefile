@@ -4663,9 +4663,28 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
+# parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
+# root module under its own and its backend tags, 2 is sdk/go, xkey,
+# web/desktop and the root module under its raft tags. Empty, the default,
+# runs all of them; the two parts together run each pass once.
+LINT_PART ?=
+ifeq ($(LINT_PART),)
+LINT_PART_MODULES := $(LINT_MODULES)
+LINT_PART_ROOT_SETS := backends raft
+else ifeq ($(LINT_PART),1)
+LINT_PART_MODULES := .
+LINT_PART_ROOT_SETS := backends
+else ifeq ($(LINT_PART),2)
+LINT_PART_MODULES := $(filter-out .,$(LINT_MODULES))
+LINT_PART_ROOT_SETS := raft
+else
+$(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
+endif
+
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
-lint: actionlint
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half)
+lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
@@ -4685,7 +4704,7 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
-	for m in $(LINT_MODULES); do \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
@@ -4699,7 +4718,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
 	done; \
-	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
 		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
@@ -4708,7 +4727,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "(.) [tags: $$tags]"; \
 	done; \
-	echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"
+	echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"
 
 # --------------------------------------------------------------------------
 # pkg/secure/analyzer sweep (go-xkms#549)
