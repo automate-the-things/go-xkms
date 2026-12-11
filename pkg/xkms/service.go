@@ -128,7 +128,11 @@ type XKMSService struct {
 	localService bool
 	// beforeKeyGate, when set, runs between a key's resolution and its
 	// admission decision; tests use it to interleave a rotation there.
-	beforeKeyGate   func(k *versionedKey)
+	beforeKeyGate func(k *versionedKey)
+	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
+	purgeListedHook func(keyID string)
+	// purgeDueHook, when set by a test, runs once the purge has found a record due.
+	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]

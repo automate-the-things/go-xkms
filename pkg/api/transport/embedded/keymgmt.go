@@ -55,6 +55,25 @@ func (t *Transport) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKe
 	return s.UpdateKeyStatus(localCaller(ctx), req)
 }
 
+// ScheduleKeyDeletion puts a key in pending deletion until its deletion date.
+func (t *Transport) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	s, err := t.keyManagement()
+	if err != nil {
+		return nil, err
+	}
+	return s.ScheduleKeyDeletion(ctx, req)
+}
+
+// CancelKeyDeletion takes a key out of pending deletion; it returns to the
+// state it had before the deletion was scheduled.
+func (t *Transport) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	s, err := t.keyManagement()
+	if err != nil {
+		return nil, err
+	}
+	return s.CancelKeyDeletion(ctx, req)
+}
+
 // GetKeyMetadata returns a key's metadata.
 func (t *Transport) GetKeyMetadata(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	s, err := t.keyManagement()
