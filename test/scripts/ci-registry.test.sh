@@ -167,6 +167,8 @@ case "$1" in
     fi
     ;;
   create) exit "${FAKE_CREATE_RC:-0}" ;;
+  # FAKE_BUILDX_RC: the exit code of every `docker buildx` call.
+  buildx) exit "${FAKE_BUILDX_RC:-0}" ;;
 esac
 exit 0
 FAKE
@@ -1460,6 +1462,63 @@ if grep -qx "TOOLCHAIN_IMAGE=$IMAGE_ID" "$WORK_DIR/stdout"; then
 else
   fail "printed '$(cat "$WORK_DIR/stdout")', want TOOLCHAIN_IMAGE=$IMAGE_ID"
 fi
+
+# --------------------------------------------------------------------------
+# buildcache: the xkms-server image's Go build cache, gocache-<key> in the
+# handoff repository, restored into the job's builder before the build and
+# saved after it by a merge_group run or a push to main alone.
+CACHE_KEY=$(cd "$REPO_ROOT" && grep -E '^FROM ' Dockerfile | sha256sum | cut -c1-16)
+CACHE_TARGET="$HANDOFF_REPO:gocache-$CACHE_KEY"
+
+start_case "buildcache restore: a hit loads the cache image into the job's builder"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/gocache-$CACHE_KEY"
+called "docker buildx build --builder xkms-img-1 --output type=cacheonly"
+stderr_has "restored the Go build cache from $HANDOFF_REPO@"
+stdout_lines_are 0
+
+start_case "buildcache restore: a miss is a cold build, nothing loaded"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stderr_has "no $CACHE_TARGET yet; the xkms-server image compiles cold"
+not_called "docker buildx"
+
+start_case "buildcache restore: an unreadable registry warns and builds cold"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=error
+stderr_has "::warning::ci-registry: buildcache restore:"
+not_called "docker buildx"
+
+start_case "buildcache restore: a failed load warns and builds cold"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_BUILDX_RC=1
+stderr_has "cannot load $HANDOFF_REPO@"
+
+start_case "buildcache save: a pull request run never writes the cache"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=pull_request
+stderr_has "a pull_request run does not save the Go build cache"
+not_called "docker buildx"
+not_called "docker login"
+
+start_case "buildcache save: a merge_group run pushes the cache from the job's builder"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group
+called "docker buildx build --builder xkms-img-1 --no-cache --provenance=false --output type=image,name=$CACHE_TARGET,push=true"
+stderr_has "saved the Go build cache of xkms-img-1 as $CACHE_TARGET"
+
+start_case "buildcache save: a refused push warns; the run goes on"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push FAKE_BUILDX_RC=1
+stderr_has "cannot push $CACHE_TARGET; the next run reads the cache an earlier run saved"
+
+start_case "buildcache: refuses a builder name that is not one"
+run_script 1 buildcache restore 'x;y' -- "${RUN_TOKEN[@]}"
+stderr_has "is not a buildx builder name"
+
+start_case "handoff publish: CI_REGISTRY_PUSH_JOBS=1 pushes one at a time, same refs in order"
+run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" CI_REGISTRY_PUSH_JOBS=1
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
+
+start_case "handoff publish: refuses a CI_REGISTRY_PUSH_JOBS that is not a positive number"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 CI_REGISTRY_PUSH_JOBS=0
+stderr_has "CI_REGISTRY_PUSH_JOBS is not a positive number"
+not_called "docker push"
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
