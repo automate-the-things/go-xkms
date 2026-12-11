@@ -3139,13 +3139,18 @@ endif
 INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
 # The devcontainer target of build/docker/devcontainer/Dockerfile reads only
-# TOOLCHAIN_INPUTS (no source tree), so the toolchain hash names its content
-# too. CI keeps it in the handoff repository as dev-<hash> and on each runner
-# host as this tag (scripts/ci-registry.sh handoff); INTEGRATION_DEV_REF, the
-# digest reference `ci-registry.sh handoff find` printed for it, makes
-# integration-images pull it instead of building it. Empty (a miss, or any
-# local run) builds it, as before.
-INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(TOOLCHAIN_TAG)
+# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
+# definitions in compose.yaml and compose.ci.yaml (context, target and the one
+# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
+# its content. CI keeps it in the handoff repository as dev-<hash>-main,
+# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
+# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
+# `ci-registry.sh handoff find` printed for it, makes integration-images pull
+# it instead of building it. Empty (a miss, or any local run) builds it, as
+# before.
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
 INTEGRATION_DEV_REF ?=
 
 .PHONY: integration-dev-ci-image
