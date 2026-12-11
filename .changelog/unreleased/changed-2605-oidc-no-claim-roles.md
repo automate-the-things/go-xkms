@@ -1,0 +1,1 @@
+- **OIDC claims grant no roles.** `pkg/auth.OIDCAuthenticator` authenticates an ID token's or userinfo response's subject only: its `roles`, `groups` and Keycloak `realm_access`/`resource_access` role claims no longer become `Identity.Roles`. Roles come from the go-qrdb user a token binds to (#2605).
