@@ -21,8 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/softhsmtest"
 )
 
 // pkcs11PIVConfig returns a PIV configuration bound to a fresh SoftHSM
