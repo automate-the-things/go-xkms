@@ -22,6 +22,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/index.ts
 var index_exports = {};
 __export(index_exports, {
+  AttestationAppraisalClient: () => AttestationAppraisalClient,
   AuthClient: () => AuthClient,
   BackendsClient: () => BackendsClient,
   CaClient: () => CaClient,
@@ -284,6 +285,48 @@ function isWailsRuntime() {
   const w = globalThis;
   return w["go"] !== void 0 || w["runtime"] !== void 0;
 }
+
+// src/clients/attestationAppraisal.ts
+var ENDORSEMENTS = "/api/v1/attestation/endorsements";
+var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var APPRAISE = "/api/v1/attestation/appraise";
+var AttestationAppraisalClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+  putEndorsement(req) {
+    return this.http.request("PUT", ENDORSEMENTS, { body: req });
+  }
+  /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+  listEndorsements(kind) {
+    return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
+  }
+  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  async deleteEndorsement(name) {
+    await this.http.request("DELETE", `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+  }
+  /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+  putReferenceValues(req) {
+    return this.http.request("PUT", REFERENCE_VALUES, { body: req });
+  }
+  /** GET /api/v1/attestation/reference-values/{name}. */
+  getReferenceValues(name) {
+    return this.http.request("GET", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+  listReferenceValues() {
+    return this.http.request("GET", REFERENCE_VALUES);
+  }
+  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  async deleteReferenceValues(name) {
+    await this.http.request("DELETE", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  appraiseQuote(req) {
+    return this.http.request("POST", APPRAISE, { body: req });
+  }
+};
 
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
@@ -1547,6 +1590,7 @@ var XkmsClient = class {
     __publicField(this, "passwords");
     __publicField(this, "oidcCredentials");
     __publicField(this, "signingKeys");
+    __publicField(this, "attestation");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1570,6 +1614,7 @@ var XkmsClient = class {
     this.passwords = new PasswordsClient(this.http);
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
+    this.attestation = new AttestationAppraisalClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1901,6 +1946,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  AttestationAppraisalClient,
   AuthClient,
   BackendsClient,
   CaClient,
