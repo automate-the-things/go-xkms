@@ -6,10 +6,14 @@ package loginca
 import "strings"
 
 // IsKeyName reports whether name is the login CA key name or carries its "-"
-// prefix. Such names are reserved in every process, whether or not a tenant
-// login CA factory runs in it.
+// prefix, in any letter case. Such names are reserved in every process,
+// whether or not a tenant login CA factory runs in it. The comparison ignores
+// case because some backends (Azure Key Vault) name keys case-insensitively:
+// a caller's "QRDB-LOGIN-CA-<tenant>" is the key the node provisions there.
 func IsKeyName(name string) bool {
-	return name == KeyCN || strings.HasPrefix(name, KeyCN+"-")
+	prefix := KeyCN + "-"
+	return strings.EqualFold(name, KeyCN) ||
+		(len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix))
 }
 
 // KeyCN names a tenant's login CA key: the key go-qrdb signs the tenant's
