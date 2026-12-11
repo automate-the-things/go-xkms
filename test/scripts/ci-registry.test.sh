@@ -1461,6 +1461,30 @@ else
   fail "printed '$(cat "$WORK_DIR/stdout")', want TOOLCHAIN_IMAGE=$IMAGE_ID"
 fi
 
+# handoff find/publish of the devcontainer image by its content: main's copy,
+# dev-<hash>-main, is read by every run and written by a push to main alone.
+DEV_TAG="go-xkms-ci-dev:0123456789abcdef"
+start_case "handoff find: reads main's dev-<hash>-main"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/dev-0123456789abcdef-main"
+stdout_lines_are 1
+
+start_case "handoff find: a miss prints nothing; the run builds"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stdout_lines_are 0
+stderr_has "no $HANDOFF_REPO:dev-0123456789abcdef-main yet"
+
+for ev in pull_request merge_group; do
+  start_case "handoff publish: a $ev run never writes dev-<hash>-main"
+  run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  not_called "docker push $HANDOFF_REPO:dev-"
+  stderr_has "only a push to main saves go-xkms-dev:ci under its content"
+done
+
+start_case "handoff publish: a push to main saves dev-<hash>-main"
+run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
+
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
   echo "PASS: ci-registry.sh hands the CI images over by digest"
