@@ -77,9 +77,9 @@ func TestCreateTenantRootCA_ConstrainsURIsToTenantTrustDomain(t *testing.T) {
 	svc := tenantCAService(t)
 	cert := createTenantRoot(t, svc, "tenant-a")
 
-	assert.True(t, cert.PermittedDNSDomainsCritical, "name constraints extension must be critical (RFC 5280 §4.2.1.10)")
 	assert.Equal(t, []string{"tenant-a"}, cert.PermittedURIDomains)
 	assert.Equal(t, []string{".tenant-a"}, cert.ExcludedURIDomains)
+	assert.True(t, cert.PermittedDNSDomainsCritical, "RFC 5280 4.2.1.10: name constraints must be critical")
 	assert.Empty(t, cert.PermittedDNSDomains)
 	assert.Empty(t, cert.PermittedIPRanges)
 	assert.Empty(t, cert.PermittedEmailAddresses)
@@ -107,9 +107,9 @@ func TestCreateTenantIntermediateCA_ConstrainsURIsToTenantTrustDomain(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			svc := tc.svc(t)
 			cert, _ := createTenantIntermediate(t, svc, "tenant-a", tc.parentType)
-			assert.True(t, cert.PermittedDNSDomainsCritical, "name constraints extension must be critical (RFC 5280 §4.2.1.10)")
 			assert.Equal(t, []string{"tenant-a"}, cert.PermittedURIDomains)
 			assert.Equal(t, []string{".tenant-a"}, cert.ExcludedURIDomains)
+			assert.True(t, cert.PermittedDNSDomainsCritical, "RFC 5280 4.2.1.10: name constraints must be critical")
 			assert.Empty(t, cert.PermittedDNSDomains)
 			assert.Empty(t, cert.PermittedIPRanges)
 			assert.Empty(t, cert.PermittedEmailAddresses)
