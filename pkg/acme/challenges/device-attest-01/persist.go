@@ -13,7 +13,10 @@
 
 package deviceattest01
 
-import "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+import (
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+)
 
 // Record and FromRecord carry a VerifiedAttestation across the ACME server's
 // own storage boundary (go-xkms#789, go-xkms#828). The challenge and the
@@ -32,7 +35,7 @@ import "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 // made against, and a record should say what happened, not what a future
 // re-derivation happens to produce from the same bytes.
 func (v *VerifiedAttestation) Record(deviceIdentityType, deviceIdentityValue string) *entities.DeviceAttestation {
-	return &entities.DeviceAttestation{
+	rec := &entities.DeviceAttestation{
 		Format:              string(v.Format),
 		DeviceIdentityType:  deviceIdentityType,
 		DeviceIdentityValue: deviceIdentityValue,
@@ -45,6 +48,11 @@ func (v *VerifiedAttestation) Record(deviceIdentityType, deviceIdentityValue str
 		AttestedSPKI:        v.AttestedSPKI,
 		RootType:            v.RootType,
 	}
+	if v.ClaimsV2 != nil {
+		rec.ClaimsProfile = v.ClaimsV2.Profile
+		rec.SecurityEventDigest = v.ClaimsV2.SecurityEventDigest
+	}
+	return rec
 }
 
 // FromRecord reconstructs the VerifiedAttestation a persisted record carries,
@@ -54,7 +62,7 @@ func FromRecord(rec *entities.DeviceAttestation) (*VerifiedAttestation, error) {
 	if rec == nil {
 		return nil, ErrNoVerifiedAttestation
 	}
-	return &VerifiedAttestation{
+	verified := &VerifiedAttestation{
 		Format:           AttestationFormat(rec.Format),
 		KeyAuthorization: rec.KeyAuthorization,
 		LeafDER:          rec.LeafDER,
@@ -64,5 +72,9 @@ func FromRecord(rec *entities.DeviceAttestation) (*VerifiedAttestation, error) {
 		PubArea:          rec.PubArea,
 		AttestedSPKI:     rec.AttestedSPKI,
 		RootType:         rec.RootType,
-	}, nil
+	}
+	if rec.ClaimsProfile != "" || rec.SecurityEventDigest != nil {
+		verified.ClaimsV2 = &dice.ClaimsSetV2{Profile: rec.ClaimsProfile, SecurityEventDigest: rec.SecurityEventDigest}
+	}
+	return verified, nil
 }
