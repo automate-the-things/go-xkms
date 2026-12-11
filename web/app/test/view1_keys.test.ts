@@ -271,12 +271,50 @@ describe("KeysView", () => {
     await fireEvent.click(screen.getByText("ec-1"));
     await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+    await fireEvent.click(screen.getByRole("tab", { name: "Policy" }));
     await fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
 
     await waitFor(() => expect(rotate).toHaveBeenCalledWith("ec-1", "tpm2"));
     // onChanged clears `selected` (drawer closes) and reloads the key list.
     await waitFor(() => expect(screen.queryByText("ecdsa · ecdsa-p256 · tpm2")).toBeNull());
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  describe("key links", () => {
+    async function at(hash: string): Promise<void> {
+      const changed = new Promise<void>((r) => window.addEventListener("hashchange", () => r(), { once: true }));
+      window.location.hash = hash;
+      await changed;
+    }
+
+    beforeEach(async () => {
+      list.mockResolvedValue({ keys: [ecKey, rsaKey], pagination: { page: 1, page_size: 50, total: 2, has_more: false } });
+    });
+
+    it("opens #/keys/<id>/<tab> on that key's section", async () => {
+      await at("#/keys/rsa-1/policy");
+      render(KeysView);
+      await screen.findByText("rsa · rsa-2048 · software");
+      expect(screen.getByRole("tab", { name: "Policy" })).toHaveAttribute("aria-selected", "true");
+      await at("#/keys");
+    });
+
+    it("redirects an old per-key operation route to its Operations tab", async () => {
+      await at("#/keys/ec-1/sign");
+      expect(window.location.hash).toBe("#/keys/ec-1/operations/sign");
+      render(KeysView);
+      await screen.findByText("ecdsa · ecdsa-p256 · tpm2");
+      expect(screen.getByRole("tab", { name: "Operations" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "Sign" })).toHaveAttribute("aria-selected", "true");
+      await fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+      await waitFor(() => expect(window.location.hash).toBe("#/keys"));
+    });
+
+    it("says so when a key link names no listed key", async () => {
+      await at("#/keys/gone-1");
+      render(KeysView);
+      await waitFor(() => expect(toasts.some((t) => t.kind === "error" && t.message.includes("gone-1"))).toBe(true));
+      await at("#/keys");
+    });
   });
 });
