@@ -3955,7 +3955,17 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   static-analysis:
-    name: Static Analysis
+    name: Static Analysis (${{ matrix.part }})   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Static Analysis" prefix
+    # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
+    # in series for 29 min (merge_group run 48770753644): vet-integration's
+    # 35 build-tag combinations (23 min) in two halves (scripts/vet-integration.sh
+    # VET_SHARD of VET_SHARDS), and the secure-analyzer self-test and run (7).
+    # Together the parts run every command the one job ran, once.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [vet-1, vet-2, secure-analyzer]
+    # <<< CUSTOMIZE
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
@@ -4028,12 +4038,18 @@ jobs:
 
       - name: Static analysis (toolchain image)
         if: ${{ runner.environment == 'github-hosted' && needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          STATIC_PART: ${{ matrix.part }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
+          # shellcheck disable=SC2016 # the stage expands the script, not this shell
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "STATIC_PART=$STATIC_PART"'
             set -e
-            make vet-integration
-            make secure-analyzer-selftest
-            make secure-analyzer
+            case $STATIC_PART in
+              vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
+              vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
+              secure-analyzer) make secure-analyzer-selftest && make secure-analyzer ;;
+              *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
+            esac
           '
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
@@ -4052,12 +4068,16 @@ jobs:
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          STATIC_PART: ${{ matrix.part }}
         run: |
           scripts/ci-go-integrity.sh
           set -e
-          make vet-integration
-          make secure-analyzer-selftest
-          make secure-analyzer
+          case $STATIC_PART in
+            vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
+            vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
+            secure-analyzer) make secure-analyzer-selftest && make secure-analyzer ;;
+            *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
+          esac
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
