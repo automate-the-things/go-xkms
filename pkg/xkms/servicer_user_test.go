@@ -94,6 +94,14 @@ func (m *mockUserClient) AddCertBinding(ctx context.Context, userID uint64, thum
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (m *mockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (m *mockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
 func (m *mockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errors.New("not used")
 }
@@ -179,6 +187,11 @@ func (m *mockRoleClient) ListPermissions(ctx context.Context) (*qrdbtransport.Li
 // exactly as its other unexercised methods do. The convergence itself is
 // go-qrdb's, served by its transports.
 func (m *mockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
+	return nil, errors.New("not used")
+}
+
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
+func (m *mockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
 	return nil, errors.New("not used")
 }
 

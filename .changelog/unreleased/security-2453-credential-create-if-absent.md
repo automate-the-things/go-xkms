@@ -1,0 +1,1 @@
+- **WebAuthn credential stores must save a credential only if its ID is absent, in one atomic step.** `CredentialStore.Save` refuses an existing credential ID with `ErrCredentialAlreadyExists`, so service instances sharing one store cannot both register the same credential ID; every accepted registration still passes through `Save` (go-xkms#2453).

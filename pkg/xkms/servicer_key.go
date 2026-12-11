@@ -71,7 +71,7 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, ErrMissingAlgorithm
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -80,10 +80,15 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, req.TenantID, backendName, req.KeyID); err != nil {
+	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
 		return nil, err
 	}
 
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	privKey, err := generateKeyWithAttributes(ctx, b, backendName, attrs)
 	if err != nil {
 		return nil, err
@@ -375,7 +380,7 @@ func (s *XKMSService) GetKey(ctx context.Context, backendName, keyID string) (re
 		return nil, ErrInvalidKeyID
 	}
 
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +415,7 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 		return ErrInvalidKeyID
 	}
 
-	k, err := s.resolveKeyIn(ctx, backendName, scopedTenantIDFromContext(ctx), keyID)
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
 		return err
 	}
@@ -448,7 +453,7 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +467,7 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, req.TenantID, backendName, req.KeyID); err != nil {
+	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
 		return nil, err
 	}
 
@@ -473,6 +478,11 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 		Metadata:    req.Metadata,
 	}
 
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 	}
@@ -521,7 +531,7 @@ func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyReq
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +599,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 		return nil, ErrInvalidKeyID
 	}
 
-	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, req.TenantID)
+	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -643,7 +653,7 @@ func (s *XKMSService) GetImportParameters(ctx context.Context, req *transport.Ge
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -727,11 +737,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// the metrics label -- s.metricsBackendName applies the same
 	// empty-string-to-default resolution used here.
 
-	srcB, err := s.resolveTenantBackend(sourceBackend, req.TenantID)
+	srcB, err := s.resolveTenantBackend(sourceBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source", Err: err}
 	}
-	dstB, err := s.resolveTenantBackend(destBackend, req.TenantID)
+	dstB, err := s.resolveTenantBackend(destBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "destination", Err: err}
 	}
@@ -760,7 +770,7 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := keyversion.CheckKeyID(req.DestKeyID); err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, req.TenantID, destBackend, req.DestKeyID); err != nil {
+	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), destBackend, req.DestKeyID); err != nil {
 		return nil, err
 	}
 
@@ -817,6 +827,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := s.admitKey(ctx, srcKey, keypolicy.OpExportKey); err != nil {
 		return nil, err
 	}
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
 	if err != nil {
 		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
@@ -865,7 +880,7 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 		return nil, requiredField("backend")
 	}
 
-	b, err := s.resolveTenantBackend(req.Backend, req.TenantID)
+	b, err := s.resolveTenantBackend(req.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("backend", req.Backend, err)
 	}
@@ -948,7 +963,7 @@ func (s *XKMSService) WrapKey(ctx context.Context, req *transport.WrapKeyRequest
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1009,7 +1024,7 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 		backendName = s.defaultBackendName()
 	}
 
-	b, err := s.resolveTenantBackend(backendName, req.TenantID)
+	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1102,7 +1117,6 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	if req.Algorithm == "" {
 		return nil, requiredField("algorithm")
 	}
-
 	keyMaterial, err := s.wrapTargetKeyMaterial(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1112,7 +1126,7 @@ func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByI
 	// what covers the failure paths too.
 	defer secure.Wipe(keyMaterial)
 
-	wrappingBackend, err := s.resolveTenantBackend(req.WrappingKeyBackend, req.TenantID)
+	wrappingBackend, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("wrapping key backend", req.WrappingKeyBackend, err)
 	}
@@ -1188,7 +1202,7 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 		return nil, requiredField("target_key_backend")
 	}
 
-	targetBackend, err := s.resolveTenantBackend(req.TargetKeyBackend, req.TenantID)
+	targetBackend, err := s.resolveTenantBackend(req.TargetKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("target key backend", req.TargetKeyBackend, err)
 	}
@@ -1283,7 +1297,7 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 		return nil, requiredField("target_key_backend")
 	}
 
-	unwrappingBackend, err := s.resolveTenantBackend(req.UnwrappingKeyBackend, req.TenantID)
+	unwrappingBackend, err := s.resolveTenantBackend(req.UnwrappingKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("unwrapping key backend", req.UnwrappingKeyBackend, err)
 	}
@@ -1295,7 +1309,7 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	// decryption happened to fail first. The unwrapping backend is still
 	// resolved first, above: it is the subject of the operation, so its
 	// errors take precedence.
-	targetBackend, err := s.resolveTenantBackend(req.TargetKeyBackend, req.TenantID)
+	targetBackend, err := s.resolveTenantBackend(req.TargetKeyBackend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, roleLookupError("target key backend", req.TargetKeyBackend, err)
 	}
@@ -1357,6 +1371,11 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	// obstacle to route around: for a TPM, an HSM or a cloud KMS the ceremony
 	// is the whole reason plaintext key material never crosses the boundary.
 	// Re-wrapping keeps C_UnwrapKey working the same way on all of them.
+	done, err := s.reserveKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if err := importKeyMaterial(ctx, targetImporter, targetAttrs, keyMaterial); err != nil {
 		return nil, &ErrKeyOperation{Operation: "import unwrapped key", KeyID: req.TargetKeyID, Err: err}
 	}

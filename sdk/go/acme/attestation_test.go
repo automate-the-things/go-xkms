@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
@@ -127,6 +128,24 @@ func TestACMEDeviceIdentityFromCertificate_DICEAndRefusal(t *testing.T) {
 	_, err = ACMEDeviceIdentityFromCertificate(ACMEDeviceAttestFormatDICE, selfSignedLeaf(t))
 	if !errors.Is(err, ACMEErrDeviceIdentityUnavailable) {
 		t.Fatalf("got %v, want ACMEErrDeviceIdentityUnavailable", err)
+	}
+}
+
+// TestACMEDeviceRegistryErrorsAreTheCanonicalSentinels pins the device
+// registry's refusals as the device-attest-01 sentinels, so errors.Is on an
+// SDK name matches what the challenge returns.
+func TestACMEDeviceRegistryErrorsAreTheCanonicalSentinels(t *testing.T) {
+	if ACMEErrProvisioningRecordInvalid != deviceattest01.ErrProvisioningRecordInvalid {
+		t.Fatal("ACMEErrProvisioningRecordInvalid is not deviceattest01.ErrProvisioningRecordInvalid")
+	}
+	if ACMEErrDeviceNotAuthorized != deviceattest01.ErrDeviceNotAuthorized {
+		t.Fatal("ACMEErrDeviceNotAuthorized is not deviceattest01.ErrDeviceNotAuthorized")
+	}
+	if ACMEErrDeviceNotProvisioned != deviceattest01.ErrDeviceNotProvisioned {
+		t.Fatal("ACMEErrDeviceNotProvisioned is not deviceattest01.ErrDeviceNotProvisioned")
+	}
+	if ACMEErrNoDeviceResolver != deviceattest01.ErrNoDeviceResolver {
+		t.Fatal("ACMEErrNoDeviceResolver is not deviceattest01.ErrNoDeviceResolver")
 	}
 }
 

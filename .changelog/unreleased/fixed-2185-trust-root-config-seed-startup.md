@@ -1,0 +1,1 @@
+- **Startup no longer hangs adopting a trust root stored before config roots were tracked.** The config import now matches such a record, and a swap that keeps losing ends with an error instead of retrying forever.

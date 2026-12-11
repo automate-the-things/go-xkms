@@ -496,7 +496,7 @@ func (s *mockKeystoreServer) RetireKeyVersion(_ context.Context, req *pb.RetireK
 // RotateScopeKeys echoes the requested tenant with one rotated key.
 func (s *mockKeystoreServer) RotateScopeKeys(_ context.Context, req *pb.RotateScopeKeysRequest) (*pb.RotateScopeKeysResponse, error) {
 	return &pb.RotateScopeKeysResponse{
-		TenantId: req.GetTenantId(), Rotated: 1,
+		TenantId: "acme", Rotated: 1,
 		Results: []*pb.KeyRotationResult{{Backend: "software", KeyId: "signer", KeyVersion: 3}},
 	}, nil
 }

@@ -78,6 +78,14 @@ func (m *mcpMockUserClient) AddCertBinding(ctx context.Context, userID uint64, t
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (m *mcpMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
+func (m *mcpMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
 func (m *mcpMockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errMCPMockUnused
 }
@@ -150,6 +158,11 @@ func (m *mcpMockRoleClient) ListPermissions(ctx context.Context) (*qrdbtransport
 }
 func (m *mcpMockRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
 	return nil, errMCPMockUnused
+}
+
+// ReconcileBuiltInRolesAllTenants is not exercised by these tests.
+func (m *mcpMockRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
+	return nil, errors.New("not used")
 }
 
 // newUserTestServer builds a real *Server (createTestServer) and, when users

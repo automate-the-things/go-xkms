@@ -48,7 +48,7 @@ func newTPMPolicyServer(t *testing.T) *xkms.XKMSService {
 	cfg := createMinimalConfig(t)
 	cfg.Backends.TPM2 = &config.TPM2Config{Enabled: true, UseSimulator: true}
 	cfg.CA = testFirstBootCAConfig()
-	server, err := New(cfg)
+	server, err := newServerWithCleanup(t, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, server.Shutdown()) })
 
@@ -73,7 +73,6 @@ func generateTPMKey(t *testing.T, svc *xkms.XKMSService, tenant, keyID, policy s
 		Algorithm: "ecdsa",
 		Curve:     "P-256",
 		TPMPolicy: policy,
-		TenantID:  tenantOf(tenant),
 	})
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
@@ -85,21 +84,12 @@ func generateTPMKey(t *testing.T, svc *xkms.XKMSService, tenant, keyID, policy s
 	return ecPub
 }
 
-// tenantOf is the request TenantID a transport fills for a caller of tenant:
-// empty for the system tenant.
-func tenantOf(tenant string) string {
-	if tenant == qrdbsdk.SystemTenantID {
-		return ""
-	}
-	return tenant
-}
-
 // signWith signs a message with keyID as a caller of tenant and verifies the
 // signature against pub, so a pass proves the TPM used that very key.
 func signWith(t *testing.T, svc *xkms.XKMSService, tenant, keyID string, pub *ecdsa.PublicKey) {
 	t.Helper()
 	msg := []byte("tpm policy end to end")
-	resp, err := svc.Sign(identityCtx(tenant), &transport.SignRequest{Backend: "tpm2", KeyID: keyID, Data: msg, TenantID: tenantOf(tenant)})
+	resp, err := svc.Sign(identityCtx(tenant), &transport.SignRequest{Backend: "tpm2", KeyID: keyID, Data: msg})
 	require.NoError(t, err)
 	digest := sha256.Sum256(msg)
 	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], resp.Signature), "signature by %s verifies", keyID)
@@ -209,7 +199,7 @@ func TestTPMPolicy_TenantsAreIsolated(t *testing.T) {
 	require.ErrorIs(t, err, qrdbsdk.ErrTenantMissing, "globex cannot address acme's scope")
 	_, err = svc.TPMObjectPolicy(globex, &transport.TPMObjectPolicyRequest{KeyID: "acme-only"})
 	require.ErrorIs(t, err, tpmpolicy.ErrNotAssigned, "acme's key ID means nothing to globex")
-	_, err = svc.Sign(globex, &transport.SignRequest{Backend: "tpm2", KeyID: "acme-only", Data: []byte("x"), TenantID: "globex"})
+	_, err = svc.Sign(globex, &transport.SignRequest{Backend: "tpm2", KeyID: "acme-only", Data: []byte("x")})
 	require.ErrorIs(t, err, xkms.ErrKeyNotFound, "globex cannot sign with acme's key")
 
 	obj, err := svc.TPMObjectPolicy(acme, &transport.TPMObjectPolicyRequest{KeyID: "signer"})
@@ -237,7 +227,7 @@ func TestTPMPolicy_ModeNoneRefusesTenantKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.GenerateKey(identityCtx("initech"), &transport.GenerateKeyRequest{
-		KeyID: "signer", Backend: "tpm2", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256", TenantID: "initech",
+		KeyID: "signer", Backend: "tpm2", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
 	require.ErrorIs(t, err, tpmpolicy.ErrTPMModeNone)
 }
