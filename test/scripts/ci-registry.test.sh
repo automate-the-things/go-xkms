@@ -148,6 +148,12 @@ case "$1" in
     [ -z "${FAKE_PUSH_SLEEP:-}" ] || exec sleep "$FAKE_PUSH_SLEEP"
     # FAKE_PUSH_FAIL: the refs whose push the registry refuses.
     case " ${FAKE_PUSH_FAIL:-} " in *" $2 "*) echo "denied: push of $2" >&2; exit 1 ;; esac
+    # FAKE_PUSH_FLAKY: a marker file; the first push is refused and creates it.
+    if [ -n "${FAKE_PUSH_FLAKY:-}" ] && [ ! -e "$FAKE_PUSH_FLAKY" ]; then
+      : >"$FAKE_PUSH_FLAKY"
+      echo "denied: push of $2" >&2
+      exit 1
+    fi
     exit "${FAKE_PUSH_RC:-0}"
     ;;
   # FAKE_TAG_GONE: a marker file; the first tag finds its source removed (a
@@ -1125,7 +1131,20 @@ start_case "handoff publish: a refused later push fails after the first image on
 run_script 1 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_PUSH_FAIL="$HANDOFF_T2"
 stdout_lines_are 1
 stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1"
-stderr_has "refused the push of $HANDOFF_T2"
+stderr_has "refused the push of $HANDOFF_T2 after 3 attempts"
+if [ "$(grep -c "^docker push $HANDOFF_T2\$" "$CALL_LOG")" -eq 3 ]; then
+  pass "the refused push was tried 3 times"
+else
+  fail "the refused push was not tried 3 times"
+fi
+
+start_case "handoff publish: a push refused once is retried and goes through"
+rm -f "$WORK_DIR/push-flaky"
+run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_PUSH_FLAKY="$WORK_DIR/push-flaky"
+stdout_lines_are 2
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
+stderr_has "push of $HANDOFF_T1 failed (attempt 1 of 3); retrying"
 
 start_case "handoff publish: no RepoDigests entry in the handoff repository"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
@@ -1441,6 +1460,30 @@ if grep -qx "TOOLCHAIN_IMAGE=$IMAGE_ID" "$WORK_DIR/stdout"; then
 else
   fail "printed '$(cat "$WORK_DIR/stdout")', want TOOLCHAIN_IMAGE=$IMAGE_ID"
 fi
+
+# handoff find/publish of the devcontainer image by its content: main's copy,
+# dev-<hash>-main, is read by every run and written by a push to main alone.
+DEV_TAG="go-xkms-ci-dev:0123456789abcdef"
+start_case "handoff find: reads main's dev-<hash>-main"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/dev-0123456789abcdef-main"
+stdout_lines_are 1
+
+start_case "handoff find: a miss prints nothing; the run builds"
+run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stdout_lines_are 0
+stderr_has "no $HANDOFF_REPO:dev-0123456789abcdef-main yet"
+
+for ev in pull_request merge_group; do
+  start_case "handoff publish: a $ev run never writes dev-<hash>-main"
+  run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  not_called "docker push $HANDOFF_REPO:dev-"
+  stderr_has "only a push to main saves go-xkms-dev:ci under its content"
+done
+
+start_case "handoff publish: a push to main saves dev-<hash>-main"
+run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
