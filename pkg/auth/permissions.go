@@ -39,16 +39,14 @@ package auth
 //
 // Where go-qrdb's SDK re-exports a permission, the gate names the
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
-// is go-qrdb's own: the REST, gRPC and MCP users:* gates do so far.
-// ResourceUsers and ResourceRoles stay until the ACME admin gates move to
-// the SDK constants as well.
+// is go-qrdb's own. Every users:* and roles:* gate (REST, gRPC, MCP and the
+// ACME admin tenant routes) names qrdbsdk.PermissionUsers*/PermissionRoles*,
+// so this file declares no users or roles resource.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
 	ResourceCerts    = "certs"
 	ResourceBackends = "backends"
-	ResourceUsers    = "users"
-	ResourceRoles    = "roles"
 	ResourceTenants  = "tenants"
 	ResourceAudit    = "audit"
 	ResourceAdmin    = "admin"
