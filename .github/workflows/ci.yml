@@ -3673,7 +3673,8 @@ jobs:
       # builder. A docker-container builder cannot see the daemon's local
       # images, so only builds whose FROM images all come from a registry move
       # (DS-11374). Every integration-images service qualifies:
-      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   devcontainer compose: devcontainer (golang, since #2690), softhsm,
+      #     swtpm (alpine), xkms-server (golang)
       #   suite compose: suite, suite-softhsm (golang)
       #   challenges: acme-server, test (golang)
       #   bootstrap: xkms-server, zone-generator (golang)
@@ -3724,6 +3725,10 @@ jobs:
         timeout-minutes: 150
         # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
         # integration-images job handed over; with no refs it builds them.
+        # #2690: the handover carries the devcontainer image (go-xkms-dev),
+        # which each shard's first `up -d devcontainer` used to build; with
+        # refs but no go-xkms-dev, integration-images-pull builds that image
+        # alone (integration-dev-image) and prints a ::notice.
         env:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
