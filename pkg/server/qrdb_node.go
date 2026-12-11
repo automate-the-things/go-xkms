@@ -311,9 +311,6 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		if svcNode := node.Services(); svcNode != nil {
 			s.tenantService = svcNode.Tenant
 			s.tenantStores = svcNode.StoreResolver
-			if svcNode.Credential != nil {
-				s.nodeCredentials = svcNode.Credential
-			}
 		}
 		s.logger.Info("adopted the qrdb node barrier (single barrier; data plane encrypted at rest)")
 	}

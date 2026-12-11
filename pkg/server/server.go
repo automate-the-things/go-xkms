@@ -278,9 +278,6 @@ type Server struct {
 	// a node seal.
 	barrierRegistry *seal.BarrierRegistry
 
-	// nodeCredentials is the embedded qrdb node's credential service.
-	nodeCredentials credentialspkg.NodeCredentials
-
 	// tenantStores resolves each tenant's system-database store, behind that
 	// tenant's barrier; nil without a node seal.
 	tenantStores qrdbsdk.TenantStoreResolver
