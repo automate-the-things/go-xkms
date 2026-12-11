@@ -1,0 +1,1 @@
+- **go-xkms KEK for go-qrdb (#2622)** — `xkms.KeyWrapProvider` is a go-qrdb `keywrap.Provider` (ID `xkms`) that wraps a DEK with the key service under the go-xkms key its key reference names, within the caller's tenant. xkmsd registers it on its embedded qrdb node, so a backup can name `key_provider_id: xkms`.
