@@ -3472,13 +3472,11 @@ jobs:
         run: |
           set -euo pipefail
           make integration-images-pull INTEGRATION_IMAGE_REFS="$REFS" IT_PROJECT="$IT_PROJECT"
-          images=()
-          # shellcheck disable=SC2086 # one <image>=<digest ref> per word
-          for pair in $REFS; do images+=("${pair#*=}"); done
-          # As make check-run-images: the integration image too, when the
-          # daemon holds it.
-          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then images=("$IT_IMAGE" "${images[@]}"); fi
-          scripts/ci-image-history.sh "${images[@]}"
+          # handoff use tags each pulled digest <image>:<run tag> and untags
+          # the digest reference, so the check reads the run's tags under
+          # the same IT_PROJECT (and the integration image, when the daemon
+          # holds it), not the digest refs.
+          make check-run-images IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE"
 
       - name: Tear down
         timeout-minutes: 15
