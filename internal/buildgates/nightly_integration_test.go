@@ -91,9 +91,11 @@ func nightlyIntegrationProblems(ci, nightly []byte) []string {
 }
 
 // nightlyIntegrationRunnerProblems: on GitHub the nightly integration job
-// takes bigdisk-docker, as ci.yml's runner_integration does (Tenant order
-// 2026-11-27 17:18Z, #2434): a hosted runner's disk is too small for the
-// integration image build.
+// takes bigdisk-docker (ruling 999): a hosted runner's disk is too small for
+// the integration image build. ci.yml's Integration no longer has its own
+// runner output: it follows the balanced split through runner_docker (the
+// pin was lifted by Tenant 2026-12-11 13:34Z); TestCIIntegrationFollowsBalancedSplit
+// holds that.
 func nightlyIntegrationRunnerProblems(nightly []byte) []string {
 	var wf struct {
 		Jobs map[string]struct {
