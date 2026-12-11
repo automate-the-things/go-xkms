@@ -45,7 +45,6 @@ var everyStoreType = []StoreType{
 	StoreQuantum,
 	StoreFrost,
 	StorePhone,
-	StoreAVR,
 }
 
 func TestEveryStoreTypeIsValid(t *testing.T) {
@@ -68,7 +67,6 @@ func TestEveryStoreTypeRoundTripsFromUntidyInput(t *testing.T) {
 	for _, st := range everyStoreType {
 		assert.Equal(t, st, ParseStoreType("  "+string(st)+"  "), "%s with surrounding space", st)
 	}
-	assert.Equal(t, StoreAVR, ParseStoreType("AVR"))
 	assert.Equal(t, StorePhone, ParseStoreType("Phone"))
 }
 
@@ -80,12 +78,4 @@ func TestParseStoreTypeStillRefusesWhatItDoesNotKnow(t *testing.T) {
 		assert.Equal(t, StoreUnknown, ParseStoreType(s), "%q", s)
 	}
 	assert.False(t, StoreUnknown.IsValid())
-}
-
-// StoreAVR is the store a key in an AVR device's secure element is recorded
-// under. Its spelling is the same as the backend type's, because
-// backendTypeToStoreType derives one from the other.
-func TestStoreAVRSpelling(t *testing.T) {
-	assert.Equal(t, "avr", StoreAVR.String())
-	assert.Equal(t, string(BackendTypeAVR), StoreAVR.String())
 }

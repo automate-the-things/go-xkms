@@ -1,0 +1,1 @@
+- **Embedded console bundles carry the new sign-in screens (#2506)** — the committed daemon and desktop console bundles are rebuilt from the updated SPA, so a build without a frontend step serves the new sign-in and registration screens.

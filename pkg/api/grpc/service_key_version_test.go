@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -193,13 +194,34 @@ func TestKeyVersionRPCs_TenantBinding(t *testing.T) {
 	service, _ := keyVersionServer(t)
 	acme := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "u", TenantID: "acme"})
 
-	_, err := service.RotateScopeKeys(acme, &pb.RotateScopeKeysRequest{TenantId: "globex"})
-	assert.Equal(t, codes.NotFound, status.Code(err))
-
 	resp, err := service.RotateScopeKeys(acme, &pb.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", resp.GetTenantId())
 	assert.Empty(t, resp.GetResults())
+}
+
+// TestKeyVersionRPCs_RotateScopeKeysRefusesLegacyTenant: an older client still
+// sends the former tenant_id (field 1, now reserved). A foreign value is
+// refused as not found before any rotation starts; the caller's own tenant
+// proceeds.
+func TestKeyVersionRPCs_RotateScopeKeysRefusesLegacyTenant(t *testing.T) {
+	service, _ := keyVersionServer(t)
+	acme := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "u", TenantID: "acme"})
+	legacy := func(tenant string) *pb.RotateScopeKeysRequest {
+		req := &pb.RotateScopeKeysRequest{}
+		raw := protowire.AppendTag(nil, 1, protowire.BytesType)
+		req.ProtoReflect().SetUnknown(protowire.AppendString(raw, tenant))
+		return req
+	}
+
+	resp, err := service.RotateScopeKeys(acme, legacy("globex"))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.NotFound, status.Code(err), "a foreign legacy tenant is refused as not found: %v", err)
+
+	resp, err = service.RotateScopeKeys(acme, legacy("acme"))
+	require.NoError(t, err, "the caller's own tenant proceeds")
+	assert.Equal(t, "acme", resp.GetTenantId())
 }
 
 // TestKeyVersionRPCs_NilService proves every key-version RPC answers

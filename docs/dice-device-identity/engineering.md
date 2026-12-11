@@ -118,12 +118,8 @@ leaf's 273 after the nonce check (`verify.go:250`, `VerifyApplicationReference`
 `:285`) and compare its 32 bytes in constant time. A differing or missing claim
 is `ErrApplicationEvidenceMismatch`, a claim not of the shape
 `ErrMeasurementsShape`, and a reference that is not 32 bytes
-`ErrInvalidApplicationReference`. Nil checks nothing. The AVR backend sets it
-from the operator's `attestation.application_reference`
-(`AttestationConfig.ApplicationReference`, `pkg/backend/avr/attestation.go:61`):
-`initAttestation` refuses one that is neither empty nor 32 bytes with
-`ErrInvalidApplicationReference` (`pkg/backend/avr/backend.go:196`), and
-`checkAliasCertificate` passes it to `dice.Verify` (`attestation.go:223`).
+`ErrInvalidApplicationReference`. Nil checks nothing. A device backend sets it from its operator's
+configuration and passes it to `dice.Verify`.
 
 device-attest-01 reads the reference from the device's registry record,
 `ProvisionedDevice.ApplicationReference`
@@ -154,7 +150,7 @@ attestation statement (`aliasClaims`, `:1024`) and
 | `RequireUeid` | false | Demand a device identifier without matching it — the `tcg-dice-Ueid` extension **or** UCCS claim 256, as `DeviceUeid` reads them (`verify.go:47-50`, `verifyUeid` at `:473`). Without `RequireUeid` or `ExpectedUeid`, a leaf with neither yields `Evidence.Ueid == nil`; a malformed or conflicting identifier is an error either way. |
 | `RequireMeasurement` | false | Demand at least one FWID. |
 | `RequireTcbInfo` | false | Demand the extension. §6.1.4 permits a UCCS-only certificate, so this is not the default; set it where policy reads the operational flags, which live in `DiceTcbInfo` and are therefore **absent**, not clear, without it. |
-| `RequireDeviceSignedLeaf` | false | State that the leaf's **issuer** is device-resident, so the leaf must carry ECDSA-SHA256. Needed because the issuer is usually not in the chain — a device has nowhere to keep its DeviceID certificate — and the signature algorithm is otherwise checked only on certificates a device-resident key signed. A device backend whose element signs the leaf sets it (`pkg/backend/avr/attestation.go:207`). |
+| `RequireDeviceSignedLeaf` | false | State that the leaf's **issuer** is device-resident, so the leaf must carry ECDSA-SHA256. Needed because the issuer is usually not in the chain — a device has nowhere to keep its DeviceID certificate — and the signature algorithm is otherwise checked only on certificates a device-resident key signed. A device backend whose element signs the leaf sets it. |
 | `PermittedFlags` | zero | The zero value permits **none**. Each of the four states says the TCB is not in its trustworthy operating state. |
 | `CurrentTime` | zero | Verifier's clock, certificate expiry only. |
 
@@ -187,7 +183,7 @@ attestation statement (`aliasClaims`, `:1024`) and
    certificate.
 8. **The root type is one value, derived once.** `dice.RootType` is the only
    definition; `attestation.Result`, device-attest-01's `VerifiedAttestation`
-   and its persisted record, the AVR backend's `Attestation` and `sdk/go`
+   and its persisted record, a device backend's attestation and `sdk/go`
    (`DICERootType`) carry that type, and every reader derives it through
    `RootTypeFromPaths`, only from the certificates on paths verified to a
    trusted root (CA m452). A software root on any layer of those paths makes
@@ -288,42 +284,9 @@ go test -tags "codec_cbor codec_json codec_msgpack tpm_simulator frost" \
     -run Possession ./pkg/acme/challenges/device-attest-01/
 ```
 
-### End to end against the real firmware
+### End to end against a device
 
-`pkg/acme/client/device_attest_dice_e2e_test.go` enrolls trusted-firmware's
-element-tier simulator (`tfwsim.StartElement`: the real firmware compiled for the
-host, with a model of the ATECC608A that does real P-256) through
-`Client.DeviceAttest`, the real ACME handlers and the production
-`deviceattest01.TrustAnchorVerifier`. Its device registry is an in-memory
-`DeviceResolver` holding the simulator's UEID and DeviceID public key: the
-raw-key path, as a provisioning record would state it. The alias certificate is
-signed by that key.
-
-```
-make agsim                                 # build the simulators into $TFWSIM_DIR
-go test -tags "codec_json" -run TestDeviceAttestDICE ./pkg/acme/client/
-```
-
-`make agsim` builds `tfwsim` from the trusted-firmware repository at the version `go.mod`
-pins for `trusted-firmware/sdk/go` (`scripts/build-agsim.sh`). The source is fetched
-with git at the commit `scripts/agsim.sum` pins, and its commit and tree are
-checked against that pin before the build: the repository root has no `go.mod`,
-so proxy.golang.org serves no version of it and `go.sum` cannot cover it. Bumping
-the dependency adds a pin line there; the devcontainer image pre-fetches the
-pinned commit into `/opt/agsim-src`, so its test stage needs no network; `make test`, `make race` and
-`make coverage-full` run it first. A missing binary fails the test and prints the
-command; it never skips.
-
-| Case | Outcome |
-|---|---|
-| order for the device's ueid, evidence over `DICENonce(keyAuthorization)`, possession request signed by the alias key | certificate issued, `permanentIdentifier` = hex ueid |
-| order for another ueid | `unauthorized` |
-| evidence over another challenge's nonce | `incorrectResponse` (`dice.ErrNonceMismatch`) |
-| a provisioning record that names another DeviceID key | `unauthorized` (`ErrAttestedKeyMismatch`) |
-| possession request for a key other than the alias key | `badCSR` |
-
-The simulator's firmware has no command that signs the possession template, and
-the alias key is the DeviceID key, so the test signs the possession request with
-the simulator's published test private key.
-The simulator identity is a test identity: its private key is the SHA-256 of a
-published string, and no deployment may anchor on it.
+go-xkms holds no device backend, so no test here runs device firmware. A
+device's backend registers through the backend registry hook
+(`../crypto-backends/engineering.md`, "Registering a backend from another
+module"); the AVR device backend lives in trusted-firmware, package `xkms/avr` (tag `xkms/v0.2.0-alpha`).

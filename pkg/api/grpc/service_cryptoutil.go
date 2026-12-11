@@ -38,7 +38,6 @@ func (s *Service) Rewrap(ctx context.Context, req *pb.RewrapRequest) (*pb.Rewrap
 	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDecrypt, in.Source.KeyID); err != nil {
 		return nil, err
 	}
-	in.Source.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RewrapResponse, error) {
 		resp, err := x.Rewrap(ctx, in)
 		if err != nil {
@@ -54,7 +53,6 @@ func (s *Service) EncryptBatch(ctx context.Context, req *pb.EncryptBatchRequest)
 		return nil, err
 	}
 	in := pbconv.EncryptBatchRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.EncryptBatchResponse, error) {
 		resp, err := x.EncryptBatch(ctx, in)
 		if err != nil {
@@ -70,7 +68,6 @@ func (s *Service) DecryptBatch(ctx context.Context, req *pb.DecryptBatchRequest)
 		return nil, err
 	}
 	in := pbconv.DecryptBatchRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.DecryptBatchResponse, error) {
 		resp, err := x.DecryptBatch(ctx, in)
 		if err != nil {
@@ -86,7 +83,6 @@ func (s *Service) GenerateDataKey(ctx context.Context, req *pb.GenerateDataKeyRe
 		return nil, err
 	}
 	in := pbconv.GenerateDataKeyRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.GenerateDataKeyResponse, error) {
 		resp, err := x.GenerateDataKey(ctx, in)
 		if err != nil {
@@ -102,7 +98,6 @@ func (s *Service) GenerateWrappedDataKey(ctx context.Context, req *pb.GenerateDa
 		return nil, err
 	}
 	in := pbconv.GenerateDataKeyRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.GenerateWrappedDataKeyResponse, error) {
 		resp, err := x.GenerateWrappedDataKey(ctx, in)
 		if err != nil {
@@ -118,7 +113,6 @@ func (s *Service) GenerateHMAC(ctx context.Context, req *pb.GenerateHMACRequest)
 		return nil, err
 	}
 	in := pbconv.GenerateHMACRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.GenerateHMACResponse, error) {
 		resp, err := x.GenerateHMAC(ctx, in)
 		if err != nil {
@@ -134,7 +128,6 @@ func (s *Service) VerifyHMAC(ctx context.Context, req *pb.VerifyHMACRequest) (*p
 		return nil, err
 	}
 	in := pbconv.VerifyHMACRequestFromProto(req)
-	in.TenantID = callerTenantID(ctx)
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.VerifyHMACResponse, error) {
 		resp, err := x.VerifyHMAC(ctx, in)
 		if err != nil {

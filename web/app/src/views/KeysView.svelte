@@ -46,12 +46,22 @@
     { key: "backend", label: "Backend" },
   ];
 
+  // Key lists and generation are per backend: the REST handlers answer 400
+  // to either without one, so the view lists every backend's keys and the
+  // generate dialog names the backend that holds the new key.
+  let backendIds = $state<string[]>([]);
+  let gBackend = $state("");
+
   async function load(): Promise<void> {
     loading = true;
     error = null;
     try {
-      const resp = await getSDKClient().keys.list();
-      keys = resp.keys;
+      const client = getSDKClient();
+      const { backends } = await client.backends.list();
+      backendIds = backends.map((b) => b.id);
+      if (!backendIds.includes(gBackend)) gBackend = backendIds[0] ?? "";
+      const lists = await Promise.all(backendIds.map((id) => client.keys.list(id)));
+      keys = lists.flatMap((resp) => resp.keys);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -65,11 +75,14 @@
     try {
       const req = {
         key_id: gKeyId,
+        backend: gBackend,
         key_type: gKeyType,
+        // The server requires an algorithm: the AES mode for a symmetric
+        // key, the key type itself for an asymmetric one.
+        algorithm: gKeyType === "symmetric" ? gAlgorithm : gKeyType,
         exportable: gExportable,
         ...(gKeyType === "rsa" ? { key_size: gKeySize } : {}),
         ...(gKeyType === "ecdsa" ? { curve: gCurve } : {}),
-        ...(gKeyType === "symmetric" ? { algorithm: gAlgorithm } : {}),
         // "platform" is the built-in default the server assumes for an
         // absent tpm_policy, so it is only sent when the operator picked
         // something else.
@@ -195,6 +208,12 @@
           <input class="input input-bordered" bind:value={gKeyId} placeholder="my-key" />
         </label>
         <label class="form-control">
+          <span class="label-text">Backend</span>
+          <select class="select select-bordered" bind:value={gBackend}>
+            {#each backendIds as id (id)}<option value={id}>{id}</option>{/each}
+          </select>
+        </label>
+        <label class="form-control">
           <span class="label-text">Key type</span>
           <select class="select select-bordered" bind:value={gKeyType}>
             <option value="ecdsa">ecdsa</option>
@@ -241,7 +260,7 @@
       </div>
       <div class="modal-action">
         <button class="btn btn-ghost" onclick={() => (showGenerate = false)} disabled={gBusy}>Cancel</button>
-        <button class="btn btn-primary" onclick={generate} disabled={gBusy || gKeyId === ""}>
+        <button class="btn btn-primary" onclick={generate} disabled={gBusy || gKeyId === "" || gBackend === ""}>
           {#if gBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
           Generate
         </button>
