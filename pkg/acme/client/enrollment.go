@@ -147,8 +147,8 @@ func (ec *EnrollmentConfig) Validate() error {
 	}
 
 	if ec.MAC != "" {
-		if _, err := net.ParseMAC(ec.MAC); err != nil {
-			return caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", ec.MAC, err)
+		if _, err := parseDeviceMAC(ec.MAC); err != nil {
+			return err
 		}
 	}
 
@@ -162,6 +162,24 @@ func (ec *EnrollmentConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// deviceMACLength is the length of an EUI-48 hardware address, the only
+// form a device configuration names its device by.
+const deviceMACLength = 6
+
+// parseDeviceMAC parses the device's MAC address and refuses any address
+// that is not EUI-48 (net.ParseMAC also accepts EUI-64 and 20-byte
+// InfiniBand addresses) with a malformed ErrInvalidMACAddress.
+func parseDeviceMAC(s string) (net.HardwareAddr, error) {
+	mac, err := net.ParseMAC(s)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", s, err)
+	}
+	if len(mac) != deviceMACLength {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %d bytes, want an EUI-48 address", s, len(mac))
+	}
+	return mac, nil
 }
 
 // expandEnvVars expands environment variables in the format ${VAR_NAME}
@@ -421,9 +439,9 @@ func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *Enro
 		return nil, nil
 	}
 	// Validate already refused a MAC that does not parse.
-	mac, err := net.ParseMAC(config.MAC)
+	mac, err := parseDeviceMAC(config.MAC)
 	if err != nil {
-		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", config.MAC, err)
+		return nil, err
 	}
 	deviceConfig, err := c.DeviceConfiguration(ctx, orderURL, mac)
 	if errors.Is(err, ErrNoDeviceConfiguration) {
