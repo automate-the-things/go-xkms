@@ -8,6 +8,7 @@
 #   ci-registry.sh use toolchain|it <ref>  prints <FAMILY>_IMAGE= and <FAMILY>_HOLD= for $GITHUB_ENV
 #   ci-registry.sh release <hold>...       removes the holds
 #   ci-registry.sh retain toolchain|it     push to main: removes all but the newest two local generations
+#   ci-registry.sh handoff publish|use|find  the integration-images job's per-run handoff (below)
 #
 # Each image is named by its content: the Makefile's tag (`make -s
 # toolchain-image`, `make -s it-image`) carries a hash of its inputs, and the
@@ -930,12 +931,53 @@ release() {
 # go-xkms-ci-handoff:run-<run id>-<attempt>-<n> and prints <image>=<digest
 # ref>, one per line (the image without its tag). use pulls each ref by digest
 # and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
+#
+# The devcontainer image (go-xkms-dev) is built from the toolchain inputs
+# alone, never the source tree, so it is also named by its content:
+# INTEGRATION_DEV_CONTENT_TAG, go-xkms-ci-dev:<hash> (`make -s
+# integration-dev-ci-image`, the toolchain hash). find looks that content up
+# in the handoff repository as dev-<hash> and prints its digest reference, or
+# nothing when it is not there (the integration-images job then builds it).
+# publish, on a merge_group run or a push to main (trees that passed review),
+# also pushes go-xkms-dev as dev-<hash>, so the next run of the same inputs
+# pulls it instead of building it; a pull request run only reads it. publish
+# and use tag go-xkms-dev locally as the content tag as well, so the runner
+# host keeps its layers across runs and the next pull of the same digest
+# downloads nothing; scripts/reap-stale-ci-stacks.sh removes a content tag
+# no job has tagged for REAP_IMAGE_MIN_AGE.
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>..."
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-dev:hash>"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
+  local dev_tag=${INTEGRATION_DEV_CONTENT_TAG:-} dev_re='^go-xkms-ci-dev:[0-9a-f]{16}$' scheme reply rc user token content
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+  [ -z "$dev_tag" ] || [[ $dev_tag =~ $dev_re ]] || die "INTEGRATION_DEV_CONTENT_TAG '$dev_tag' is not go-xkms-ci-dev:<16 hex>"
   case $cmd in
+    find)
+      [ $# -eq 1 ] && [[ $1 =~ $dev_re ]] || die "usage: handoff find go-xkms-ci-dev:<16 hex>"
+      host=$(registry_host)
+      scheme=$(registry_scheme "$host")
+      repo=$(main_repo handoff "$host")
+      target=$repo:dev-${1##*:}
+      read_credential "$host"
+      rc=0
+      if [ -n "$user" ]; then
+        remote_digest "$target" "$scheme" "$user" "$token" || rc=$?
+      else
+        remote_digest "$target" "$scheme" || rc=$?
+      fi
+      if [ "$rc" -eq "${lookup_rc[missing]}" ]; then
+        echo "==> no $target yet; this run builds the devcontainer image" >&2
+        return 0
+      fi
+      if [ "$rc" -ne 0 ]; then
+        warn "handoff find: $(lookup_failure "$rc" "$target" "$host" "the run's token" "$reply"); this run builds the devcontainer image"
+        return 0
+      fi
+      check_ref "$repo@$digest"
+      echo "==> $target is $digest; this run pulls it instead of building it" >&2
+      printf '%s@%s\n' "$repo" "$digest"
+      ;;
     publish)
       run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
       [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
@@ -946,6 +988,19 @@ handoff() {
       push_login "$host"
       for image in "$@"; do
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
+        if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
+          docker tag "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
+          # The run pulled go-xkms-dev by its content (find): the shards
+          # take that same digest, which a runner host that ran an earlier
+          # run of these inputs already holds.
+          if [ -n "${INTEGRATION_DEV_REF:-}" ]; then
+            check_ref "$INTEGRATION_DEV_REF"
+            [ "${INTEGRATION_DEV_REF%%@*}" = "$repo" ] || die "INTEGRATION_DEV_REF '$INTEGRATION_DEV_REF' is not in $repo"
+            echo "==> handed over $image as $INTEGRATION_DEV_REF (its content, $dev_tag)" >&2
+            printf '%s=%s\n' "${image%:*}" "$INTEGRATION_DEV_REF"
+            continue
+          fi
+        fi
         n=$((n + 1))
         target=$repo:run-$run-$attempt-$n
         docker tag "$image" "$target" || die "cannot tag $image as $target"
@@ -968,6 +1023,23 @@ handoff() {
         check_ref "$repo@$digest"
         echo "==> handed over $image as $repo@$digest" >&2
         printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
+        # A devcontainer image this run built is saved under its content for
+        # the next run of the same inputs, from a reviewed tree alone. A
+        # failed save costs the next run a build, never this run its images.
+        if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
+          case ${GITHUB_EVENT_NAME:-} in
+            merge_group | push)
+              content=$repo:dev-${dev_tag##*:}
+              if docker tag "$image" "$content" && docker push "$content" >&2; then
+                echo "==> saved $image as $content" >&2
+              else
+                warn "handoff publish: cannot push $content; the next run of these inputs builds the devcontainer image"
+              fi
+              docker rmi "$content" >/dev/null 2>&1 || true
+              ;;
+            *) echo "==> a ${GITHUB_EVENT_NAME:-local} run does not save $image under its content" >&2 ;;
+          esac
+        fi
       done
       ;;
     use)
@@ -994,9 +1066,14 @@ handoff() {
         # concurrent consumer may have untagged it already.
         docker rmi "$ref" >/dev/null 2>&1 || true
         echo "==> $image:$tag is $ref" >&2
+        # The devcontainer image keeps its content tag on this host, so the
+        # next run's pull of the same digest downloads nothing.
+        if [ "$image" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
+          docker tag "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
+        fi
       done
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>..." ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-dev:hash>" ;;
   esac
 }
 
