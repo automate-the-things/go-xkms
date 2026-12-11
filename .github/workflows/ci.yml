@@ -2469,7 +2469,17 @@ jobs:
   # the v1.48 runner_docker routing and needs image-build, so a failed build
   # skips it (#2240). Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
-    name: Devcontainer lint [lint, checks]
+    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Devcontainer lint [" prefix
+    # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
+    # in series for 23 to 32 min, the pull request run's longest path
+    # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
+    # passes in two halves (LINT_PART, Makefile) and the go-xkms checks.
+    # Together the parts run every command the one job ran, once.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint-1, lint-2, checks]
+    # <<< CUSTOMIZE
     # Hosted on github.com: lint needs no 24 GB container, so it never
     # takes a self-hosted runner, a fork's pull request included.
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
@@ -2582,8 +2592,10 @@ jobs:
       # `make lint-gates` runs in the lint-gates job beside this one, never
       # here and never as a prerequisite of lint.
       - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
+        env:
+          PART: ${{ matrix.part }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
       # >>> CUSTOMIZE (go-xkms)
       # The checks go-xkms's Lint job ran beside make lint.
       # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434);
@@ -2596,7 +2608,7 @@ jobs:
       # ran twice per change. make vet stays: `make lint` runs golangci-lint,
       # not make vet's per-module tag rungs.
       - name: go-xkms checks (vet, script tests, skill reference)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' }}
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
@@ -2620,7 +2632,7 @@ jobs:
       # it runs the releasability test alone; any other run gets it from make
       # coverage. v1.84.0: so does a PR whose diff misses CODE_PATTERN.
       - name: Releasability test (docs-only PR)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') && matrix.part == 'checks' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags '$GO_BUILD_TAGS' $RELEASABILITY_TEST"
 
       - name: Tear down
@@ -3386,8 +3398,17 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
     steps:
+      # CUSTOMIZE (go-xkms): the depth-1 fetch is the whole tree, and docs/
+      # (dockerignored, read by no step here) is a third of its bytes: a
+      # sparse checkout without it, whose blob:none fetch takes only the
+      # checked-out files' blobs.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/
 
       - name: Mask the forge credentials
         timeout-minutes: 2
@@ -3474,6 +3495,22 @@ jobs:
           cleanup: false
       # <<< CUSTOMIZE
 
+      # >>> CUSTOMIZE (go-xkms): the xkms-server image's Go build cache and
+      # module download (the root Dockerfile's cache mounts) come from the
+      # handoff repository's gocache-<key>-main into this job's builder, and
+      # go back there after the build from a push to main alone; pull request
+      # and merge_group runs read them only. A miss or a failed read is
+      # a cold build (scripts/ci-registry.sh buildcache).
+      - name: Restore the Go build cache
+        timeout-minutes: 10
+        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh buildcache restore "$IT_BUILDER"
+      # <<< CUSTOMIZE
+
       - name: make integration-images
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
@@ -3531,6 +3568,16 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # CUSTOMIZE (go-xkms): see Restore the Go build cache.
+      - name: Save the Go build cache
+        timeout-minutes: 15
+        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && github.event_name == 'push' }}
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh buildcache save "$IT_BUILDER"
 
       - name: Tear down
         timeout-minutes: 15
