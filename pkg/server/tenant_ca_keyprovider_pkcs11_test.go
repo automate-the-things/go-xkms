@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	pkcs11backend "github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -56,11 +57,12 @@ func TestTenantCAKeyFactory_PKCS11ConcurrentPassesMakeOneKey(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, base.Close()) })
 
 	const passes = 8
-	claims := storage.New() // the shared storage every node's factory claims in
+	claims := storage.New()       // the shared storage every node's factory writes
+	leases := leaselocktest.New() // the cluster lease service every node locks through
 	factories := make([]*tenantCAKeyFactory, passes)
 	for i := range factories {
 		factories[i] = newTenantCAKeyFactory()
-		require.NoError(t, factories[i].Bind(base, claims, nil))
+		require.NoError(t, factories[i].Bind(base, claims, leases))
 	}
 
 	var (
