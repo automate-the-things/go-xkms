@@ -211,7 +211,7 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tenants["acme"].pem, resp.PublicKeyPEM)
 
-	vers, err := svc.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
+	vers, err := svc.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
 	require.Len(t, vers.Versions, 1)
 	assert.Equal(t, tenants["acme"].pem, vers.Versions[0].PublicKeyPEM)
@@ -234,29 +234,6 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 	assert.NoError(t, err, "the platform key still exists")
 }
 
-func TestKeyLookup_TenantExact_NamedTenant(t *testing.T) {
-	svc, tenants := setupSameCNKeys(t)
-	acme := identityCtx("acme")
-
-	_, err := svc.Sign(acme, &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "aaa"})
-	var refused *TenantBindingError
-	assert.True(t, errors.As(err, &refused), "acme naming aaa on Sign is refused: %v", err)
-
-	_, err = svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k", TenantID: "aaa"})
-	refused = nil
-	assert.True(t, errors.As(err, &refused), "acme naming aaa on GetPublicKey is refused: %v", err)
-
-	_, err = svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
-	require.NoError(t, err, "acme naming its own tenant resolves its key")
-
-	for name, ctx := range systemCtxs() {
-		_, err = svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "acme"})
-		refused = nil
-		assert.True(t, errors.As(err, &refused), "%s caller naming acme on Sign is refused: %v", name, err)
-	}
-	assertTenantKeysUnchanged(t, svc, tenants)
-}
-
 // TestKeyLookup_TenantExact_OmittedTenantIsCaller pins that a request with
 // no TenantID resolves in the caller's own tenant: an acme caller reaches
 // acme's key, never the system tenant's same-named key, and a no-identity
@@ -266,7 +243,7 @@ func TestKeyLookup_TenantExact_OmittedTenantIsCaller(t *testing.T) {
 	genKey(t, svc, "", "sysonly", "ecdsa", 0)
 	acme := identityCtx("acme")
 
-	own, err := svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
+	own, err := svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
 	omitted, err := svc.GetPublicKey(acme, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k"})
 	require.NoError(t, err)
@@ -292,97 +269,74 @@ func TestKeyLookup_TenantExact_OmittedTenantIsCaller(t *testing.T) {
 	assertTenantKeysUnchanged(t, svc, tenants)
 }
 
-// TestKeyLookup_TenantExact_SystemCallerNamesTenant pins that a system-tenant
-// caller naming a dedicated tenant is refused on every key path and the
-// tenant's key is left untouched.
-func TestKeyLookup_TenantExact_SystemCallerNamesTenant(t *testing.T) {
+// TestKeyLookup_TenantExact_SealRefusesForeignRequestTenant: SealService is
+// outside the kms-caller-identity row, so SealRequest and UnsealRequest still
+// carry TenantID. On the embedded path a context naming one tenant and a
+// request naming another is refused as a tenant-binding error before any key
+// is resolved.
+func TestKeyLookup_TenantExact_SealRefusesForeignRequestTenant(t *testing.T) {
 	svc, tenants := setupSameCNKeys(t)
-	ctx := identityCtx(qrdbsdk.SystemTenantID)
+	acme := identityCtx("acme")
 
-	calls := map[string]func() error{
-		"sign": func() error {
-			_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "acme"})
-			return err
-		},
-		"get": func() error {
-			_, err := svc.GetPublicKey(ctx, &transport.GetPublicKeyRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
-			return err
-		},
-		"versions": func() error {
-			_, err := svc.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
-			return err
-		},
-		"rotate": func() error {
-			_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
-			return err
-		},
-		"delete": func() error {
-			_, err := svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "k", TenantID: "acme"})
-			return err
-		},
-	}
-	for op, call := range calls {
-		err := call()
-		var refused *TenantBindingError
-		assert.True(t, errors.As(err, &refused), "system caller naming acme on %s is refused: %v", op, err)
-	}
+	_, err := svc.Seal(acme, &transport.SealRequest{Backend: "software", KeyID: "k", Data: []byte("d"), TenantID: "globex"})
+	var refusal *TenantBindingError
+	require.ErrorAs(t, err, &refusal, "acme cannot seal under globex's key")
+	assert.Equal(t, "globex", refusal.TargetTenantID)
+
+	_, err = svc.Unseal(acme, &transport.UnsealRequest{Backend: "software", KeyID: "k", Ciphertext: []byte("ct"), TenantID: "globex"})
+	refusal = nil
+	require.ErrorAs(t, err, &refusal, "acme cannot unseal under globex's key")
+	assert.Equal(t, "globex", refusal.TargetTenantID)
+
 	assertTenantKeysUnchanged(t, svc, tenants)
 }
 
-// TestKeyLookup_TenantExact_ExportBindsCaller covers the request paths that
-// built their backend view from the raw request tenant: an acme caller that
-// names another tenant is refused before any key is resolved.
+// TestKeyLookup_TenantExact_ExportBindsCaller covers the export and key
+// version paths: an acme caller resolves acme's key, never the system key.
 func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 	svc, tenants := setupSameCNKeys(t)
 	genKey(t, svc, "", "sysonly", "ecdsa", 0)
 	acme := identityCtx("acme")
 
 	// Same-CN exportable secrets in acme and the system tenant.
-	for _, gen := range []struct {
-		ctx    context.Context
-		tenant string
-	}{{acme, "acme"}, {context.Background(), ""}} {
-		_, err := svc.GenerateKey(gen.ctx, &transport.GenerateKeyRequest{
-			KeyID: "ek", Backend: "software", TenantID: gen.tenant,
+	for _, ctx := range []context.Context{acme, context.Background()} {
+		_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+			KeyID: "ek", Backend: "software",
 			KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
 		})
 		require.NoError(t, err)
 	}
-	material := func(ctx context.Context, tenant string) ([]byte, error) {
-		resp, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "ek", TenantID: tenant})
+	material := func(ctx context.Context) ([]byte, error) {
+		resp, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "ek"})
 		if err != nil {
 			return nil, err
 		}
 		return resp.KeyMaterial, nil
 	}
-	own, err := material(acme, "acme")
+	own, err := material(acme)
 	require.NoError(t, err)
-	sys, err := material(context.Background(), "")
+	sys, err := material(context.Background())
 	require.NoError(t, err)
 	require.NotEqual(t, own, sys)
-	omitted, err := material(acme, "")
+	omitted, err := material(acme)
 	require.NoError(t, err)
 	assert.Equal(t, own, omitted, "acme with no TenantID exports acme's key material")
 	assert.NotEqual(t, sys, omitted, "acme with no TenantID never exports the system key's plaintext")
 
 	const wrapAlg = string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256)
-	wrapped := func(tenant string) error {
-		_, err := svc.ExportKey(acme, &transport.ExportKeyRequest{Backend: "software", KeyID: "ek", Algorithm: wrapAlg, TenantID: tenant})
-		return err
-	}
 	// The omitted tenant exports acme's key: the wrapped blob, imported back
 	// into acme and exported as material, is acme's secret, not the system's.
 	exp, err := svc.ExportKey(acme, &transport.ExportKeyRequest{Backend: "software", KeyID: "ek", Algorithm: wrapAlg})
 	require.NoError(t, err, "ExportKey with no TenantID exports acme's key")
 	exportable := true
 	_, err = svc.ImportKey(acme, &transport.ImportKeyRequest{
-		Backend: "software", KeyID: "ek-rt", TenantID: "acme",
+		Backend: "software", KeyID: "ek-rt",
 		KeyType: "symmetric", KeySize: 256, Exportable: &exportable,
 		WrappedKeyMaterial: exp.WrappedKeyMaterial, Algorithm: exp.Algorithm,
 		ImportToken: exp.ImportToken, Metadata: exp.Metadata,
 	})
 	require.NoError(t, err)
-	rt, err := svc.ExportKeyMaterial(acme, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "ek-rt", TenantID: "acme"})
+	rt, err := svc.ExportKeyMaterial(acme, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "ek-rt"})
 	require.NoError(t, err)
 	assert.Equal(t, own, rt.KeyMaterial, "ExportKey with no TenantID wraps acme's key material")
 	assert.NotEqual(t, sys, rt.KeyMaterial, "ExportKey with no TenantID never wraps the system key")
@@ -414,64 +368,5 @@ func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 		}
 	}
 
-	cases := []struct {
-		name string
-		call func(tenant string) error
-	}{
-		{"ExportKeyMaterial", func(tenant string) error {
-			_, err := material(acme, tenant)
-			return err
-		}},
-		{"ExportKey", wrapped},
-		{"DisableKeyVersion", func(tenant string) error {
-			_, err := svc.DisableKeyVersion(acme, &transport.KeyVersionRequest{Backend: "software", KeyID: "k", Version: 1, TenantID: tenant})
-			return err
-		}},
-		{"RetireKeyVersion", func(tenant string) error {
-			_, err := svc.RetireKeyVersion(acme, &transport.KeyVersionRequest{Backend: "software", KeyID: "k", Version: 1, TenantID: tenant})
-			return err
-		}},
-		{"CopyKey", func(tenant string) error {
-			_, err := svc.CopyKey(acme, &transport.CopyKeyRequest{SourceBackend: "software", DestBackend: "software", SourceKeyID: "ek", DestKeyID: "ek-copy", TenantID: tenant})
-			return err
-		}},
-		{"WrapKeyByID", func(tenant string) error {
-			_, err := svc.WrapKeyByID(acme, &transport.WrapKeyByIDRequest{WrappingKeyBackend: "software", WrappingKeyID: "ek", Algorithm: "AES-KWP", TargetKeyID: "ek", TenantID: tenant})
-			return err
-		}},
-		{"UnwrapKeyByID", func(tenant string) error {
-			_, err := svc.UnwrapKeyByID(acme, &transport.UnwrapKeyByIDRequest{WrappedKey: []byte("w"), UnwrappingKeyBackend: "software", UnwrappingKeyID: "ek", Algorithm: "AES-KWP", TargetKeyID: "t", TargetKeyBackend: "software", TenantID: tenant})
-			return err
-		}},
-		{"DeriveKeyECDH", func(tenant string) error {
-			_, err := svc.DeriveKeyECDH(acme, &transport.DeriveKeyECDHRequest{Backend: "software", KeyID: "k", PeerPublicKey: []byte("p"), TenantID: tenant})
-			return err
-		}},
-		{"AttestKey", func(tenant string) error {
-			_, err := svc.AttestKey(acme, &transport.AttestKeyRequest{Backend: "software", KeyID: "k", TenantID: tenant})
-			return err
-		}},
-		{"DeriveKey", func(tenant string) error {
-			_, err := svc.DeriveKey(acme, &transport.DeriveKeyRequest{Backend: "software", KeyID: "ek", Algorithm: "HKDF", Salt: []byte("s"), Info: []byte("i"), KeyLength: 32, Hash: "SHA-256", TenantID: tenant})
-			return err
-		}},
-		{"Seal", func(tenant string) error {
-			_, err := svc.Seal(acme, &transport.SealRequest{Backend: "software", KeyID: "ek", Data: []byte("d"), TenantID: tenant})
-			return err
-		}},
-		{"Unseal", func(tenant string) error {
-			_, err := svc.Unseal(acme, &transport.UnsealRequest{Backend: "software", KeyID: "ek", Ciphertext: []byte("c"), TenantID: tenant})
-			return err
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, other := range []string{"aaa", "platform"} {
-				err := tc.call(other)
-				var tbe *TenantBindingError
-				assert.True(t, errors.As(err, &tbe), "acme naming tenant %q is refused with a TenantBindingError, got %v", other, err)
-			}
-		})
-	}
 	assertTenantKeysUnchanged(t, svc, tenants)
 }

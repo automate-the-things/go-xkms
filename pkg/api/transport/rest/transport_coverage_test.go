@@ -44,7 +44,7 @@ func newFullMockServer(t *testing.T) *httptest.Server {
 			var req transport.RotateScopeKeysRequest
 			json.NewDecoder(r.Body).Decode(&req)
 			json.NewEncoder(w).Encode(transport.RotateScopeKeysResponse{
-				TenantID: req.TenantID, Rotated: 1,
+				TenantID: "acme", Rotated: 1,
 				Results: []transport.KeyRotationResult{{Backend: "software", KeyID: "signer", KeyVersion: 3}},
 			})
 		case path == "/health":

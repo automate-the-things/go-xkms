@@ -16,6 +16,9 @@ package server
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
@@ -188,6 +191,27 @@ func TestRegisterPhoneBackend_RegistryRefusesDevice(t *testing.T) {
 		{"revoked", func(t *testing.T, reg *devicereg.Registry, cfg *config.PhoneConfig) {
 			pairTestPhone(t, reg, cfg.Tenant, cfg.DeviceID, cfg.PhoneStaticKey)
 			require.NoError(t, reg.Revoke(context.Background(), cfg.Tenant, cfg.DeviceID, time.Now()))
+		}},
+		{"empty tenant", func(t *testing.T, reg *devicereg.Registry, cfg *config.PhoneConfig) {
+			pairTestPhone(t, reg, cfg.Tenant, cfg.DeviceID, cfg.PhoneStaticKey)
+			cfg.Tenant = ""
+		}},
+		{"empty device id", func(t *testing.T, reg *devicereg.Registry, cfg *config.PhoneConfig) {
+			pairTestPhone(t, reg, cfg.Tenant, cfg.DeviceID, cfg.PhoneStaticKey)
+			cfg.DeviceID = ""
+		}},
+		{"identity key not X25519", func(t *testing.T, reg *devicereg.Registry, cfg *config.PhoneConfig) {
+			priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+			require.NoError(t, err)
+			require.NoError(t, reg.Pair(context.Background(), cfg.Tenant, &devicereg.Device{
+				ID:          cfg.DeviceID,
+				Name:        "test phone",
+				IdentityKey: spki,
+				PairedAt:    time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC),
+				PairedBy:    "admin",
+			}))
 		}},
 	}
 	for _, tc := range cases {

@@ -219,6 +219,26 @@ func testPublicKeyLine(t *testing.T) (string, gossh.PublicKey) {
 	return string(gossh.MarshalAuthorizedKey(sshPub)), sshPub
 }
 
+// testSignedKeyLine returns an ed25519 public key line, the key, and its
+// signature over data: a remote signer verifies the server's signature
+// against the key it exported, so a fixture returns a real one.
+func testSignedKeyLine(t *testing.T, data []byte) (string, gossh.PublicKey, *gossh.Signature) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519: %v", err)
+	}
+	signer, err := gossh.NewSignerFromSigner(priv)
+	if err != nil {
+		t.Fatalf("NewSignerFromSigner: %v", err)
+	}
+	sig, err := signer.Sign(rand.Reader, data)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	return string(gossh.MarshalAuthorizedKey(signer.PublicKey())), signer.PublicKey(), sig
+}
+
 // ----------------------------------------------------------------------------
 // Constructor.
 // ----------------------------------------------------------------------------
@@ -574,10 +594,10 @@ func TestGRPCKeys_ExportPublicError(t *testing.T) {
 // ----------------------------------------------------------------------------
 
 func TestGRPCKeys_SignerForwardsDigestAndReturnsSignature(t *testing.T) {
-	line, sshPub := testPublicKeyLine(t)
+	line, sshPub, want := testSignedKeyLine(t, []byte("data-to-sign"))
 	fake := &fakeKeystore{
 		pubResp:  &pb.SSHPublicKeyResponse{Algorithm: "ed25519", Line: line},
-		signResp: &pb.SSHSignResponse{Format: "ssh-ed25519", Blob: []byte("sig-blob")},
+		signResp: &pb.SSHSignResponse{Format: want.Format, Blob: want.Blob},
 	}
 	client := newGRPCFixture(t, fake)
 
@@ -599,7 +619,7 @@ func TestGRPCKeys_SignerForwardsDigestAndReturnsSignature(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	if sig.Format != "ssh-ed25519" || string(sig.Blob) != "sig-blob" {
+	if sig.Format != "ssh-ed25519" || string(sig.Blob) != string(want.Blob) {
 		t.Errorf("signature = %+v", sig)
 	}
 	// The digest must reach the server unmodified, addressed to the right key.

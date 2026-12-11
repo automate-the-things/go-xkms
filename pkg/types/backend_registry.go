@@ -70,7 +70,6 @@ var builtinBackendTypes = map[BackendType]struct{}{
 	BackendTypeSmartCardHSM: {},
 	BackendTypeYubiKey:      {},
 	BackendTypeSoftHSM:      {},
-	BackendTypeAVR:          {},
 }
 
 // registeredBackendTypes maps each backend type registered from outside

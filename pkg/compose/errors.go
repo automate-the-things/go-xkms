@@ -76,6 +76,10 @@ const (
 	// FeatureTrustRoots is the platform trust-root store
 	// (pkg/attestation/truststore).
 	FeatureTrustRoots Feature = "trust-roots"
+
+	// FeatureAttestationAppraisal is the attestation Verifier's appraiser
+	// (pkg/attestation/appraisal).
+	FeatureAttestationAppraisal Feature = "attestation-appraisal"
 )
 
 // FeatureDisabledError reports a feature left off because a dependency it

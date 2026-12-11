@@ -25,6 +25,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -63,6 +64,13 @@ var (
 	initMu   sync.RWMutex
 )
 
+// DEKStatusSource reports the versions of the caller's data-encryption key
+// keyring, kept per tenant by go-qrdb. A go-qrdb transport.DEKClient is one.
+// It never returns key material.
+type DEKStatusSource interface {
+	TenantDEKStatus(ctx context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error)
+}
+
 // XKMSService provides a simplified API for xkms operations
 // across multiple backends. Applications and services use this instead of managing
 // Backend instances directly, preventing leaky abstractions.
@@ -75,6 +83,9 @@ type XKMSService struct {
 	keyProviders   map[string]Backend // partial key provider name -> Backend
 	defaultBackend string             // default backend to use
 	mu             sync.RWMutex
+
+	// keyQuota tracks key creations in flight against tenant MaxKeys.
+	keyQuota keyQuota
 
 	// tenantService is go-qrdb's canonical TenantService, composed over the
 	// barrier registry with xkms hardware seal strategies injected. It owns
@@ -113,6 +124,7 @@ type XKMSService struct {
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
 	appraiser       subsystem[*appraisal.Appraiser]
+	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	webauthnService *webauthn.Service
 
 	// tokenIssuer mints and revokes the browser/desktop session token
@@ -144,7 +156,7 @@ type XKMSService struct {
 	// tenantTarget decides a request that names a tenant other than the
 	// caller's (SetTenantTargetAuthorizer). Nil confines decisions to the
 	// caller's own tenant.
-	tenantTarget qrdbsdk.TenantTargetAuthorizer
+	tenantTarget qrdbserver.TenantTargetAuthorizer
 
 	// escrow holds the configured external key-escrow agents (pkg/escrow).
 	// Nil when escrow is not configured, in which case every EscrowServicer
@@ -251,6 +263,11 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports gate on. NewService wires it as
+	// SetAuthorizer does; nil leaves RBAC off, as SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -304,6 +321,10 @@ func (s *XKMSService) SetTokenIssuer(issuer *token.Issuer) { s.tokenIssuer = iss
 // SetPlatformStore sets the sealed platform credential store subsystem.
 func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.store(p) }
 
+// SetDEKStatusSource wires the tenant DEK keyring status source SafetyReport
+// counts; nil wires none.
+func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
+
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
@@ -327,6 +348,17 @@ func (s *XKMSService) SetInviteConfig(cfg InviteConfig) { s.inviteConfig = cfg }
 // Pass the same Authorizer the transports use; nil means RBAC is disabled.
 func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
+}
+
+// EnabledAuthorizer returns the service's qrdb-backed Authorizer for
+// embedders, or the nil interface when none is wired or RBAC is disabled. A
+// disabled *auth.Authorizer allows every request, so it is never returned: a
+// caller that refuses when the result is nil keeps refusing.
+func (s *XKMSService) EnabledAuthorizer() qrdbsdk.Authorizer {
+	if s == nil || !s.authorizer.Enabled() {
+		return nil
+	}
+	return s.authorizer
 }
 
 // Authorizer returns the authorizer SetAuthorizer set, nil when none was.
@@ -360,7 +392,7 @@ func (s *XKMSService) AuditLogger() qrdbsdk.NodeAuditLogger {
 // AuthMiddleware its transports gate on), which decides a request naming a
 // tenant other than the caller's under go-qrdb's scope rules. Nil confines
 // every decision to the caller's own tenant.
-func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbsdk.TenantTargetAuthorizer) {
+func (s *XKMSService) SetTenantTargetAuthorizer(a qrdbserver.TenantTargetAuthorizer) {
 	s.tenantTarget = a
 }
 
@@ -693,11 +725,26 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	svc.SetAuthorizer(config.Authorizer)
+	return svc, nil
+}
+
+// Release clears the process-wide service when it is svc, so the next
+// Initialize builds a fresh one. Unlike Reset it closes nothing: the caller
+// that built svc's backends closes them. A different or nil svc is a no-op.
+func Release(svc *XKMSService) {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != svc {
+		return
+	}
+	service = nil
+	initOnce = sync.Once{}
 }
 
 // Reset clears the service (useful for testing)

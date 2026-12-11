@@ -12,8 +12,8 @@ import (
 // repository variable) and code-review.yml v5.14.8 (the config-only review
 // class of v5.14.7 and the review tier of v5.14.6), and preflight runs every
 // testdata file they ship with that runs inside this repository. The trio
-// now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.16.1
-// (handbook #219), whose v5.15.2 and v5.16.0 suites preflight runs;
+// now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.18.0
+// (handbook #236), whose v5.15.2 and v5.16.0 suites preflight runs;
 // automerge.yml stays v13.7.
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
@@ -30,7 +30,7 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.81.1 ", []string{
+		{"ci.yml", "# ci-template: v1.84.0 ", []string{
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
@@ -39,10 +39,10 @@ func TestTemplateTrioV170(t *testing.T) {
 			"run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
-		{"automerge.yml", "# automerge v13.7: ", []string{
+		{"automerge.yml", "# automerge v13.8: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.16.1 ", nil},
+		{"code-review.yml", "# code-review-template: v5.19.0 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.

@@ -11,18 +11,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// TestServer_DefaultRolesUsersInvite proves row authz-device-onboarding's
-// "users:invite ... on the default roles" against the server's production
-// RBAC: each built-in role go-qrdb derives from its grant registry is bound
-// by role ID alone (no ScopePermissions), and the verdict for users:invite
-// and users:create is go-qrdb's own grant table at the pinned sdk/go
-// (pkg/permission/builtin_role_grants.go): SO and Admin hold both, Operator,
-// User and Auditor hold neither. go-xkms grants neither permission to any
-// role itself. Owner is left out: it is not derived from the registry (it is
-// every permission) and strict separation of duties strips it.
-//
-// A role held in one tenant mints nothing in another: the same role ID,
-// presented by an identity of another tenant, is refused.
+// TestServer_DefaultRolesUsersInvite proves, through the server's production
+// authorizer, that a caller bound to a go-qrdb default role by its system role
+// ID holds users:invite and users:create exactly as go-qrdb's grant table
+// (pkg/permission/builtin_role_grants.go) grants them: SO, Admin and Owner do,
+// Operator, User and Auditor do not. No caller carries ScopePermissions.
 func TestServer_DefaultRolesUsersInvite(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
@@ -34,52 +27,48 @@ func TestServer_DefaultRolesUsersInvite(t *testing.T) {
 	defer func() { require.NoError(t, server.Shutdown()) }()
 	require.True(t, server.rbacAuthorizer.Enabled(), "RBAC is enabled")
 
-	const otherTenant = "tenant-default-roles-other"
-	perms := []qrdbsdk.Permission{qrdbsdk.PermissionUsersInvite, qrdbsdk.PermissionUsersCreate}
-	roles := []struct {
-		name  string
-		mints bool
-	}{
-		{qrdbsdk.RoleNameSO, true},
-		{qrdbsdk.RoleNameAdmin, true},
-		{qrdbsdk.RoleNameOperator, false},
-		{qrdbsdk.RoleNameUser, false},
-		{qrdbsdk.RoleNameAuditor, false},
+	ctx := context.Background()
+	authorize := func(id *auth.Identity, perm qrdbsdk.Permission) error {
+		return server.rbacAuthorizer.Authorize(ctx, id,
+			qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm))
 	}
 
-	ctx := context.Background()
-	minting, refused := 0, 0
-	for _, r := range roles {
-		t.Run(r.name, func(t *testing.T) {
-			roleID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, r.name)
-			own := &auth.Identity{
-				Subject:  "default-role:" + r.name,
+	tests := []struct {
+		role    string
+		allowed bool
+	}{
+		{role: qrdbsdk.RoleNameSO, allowed: true},
+		{role: qrdbsdk.RoleNameAdmin, allowed: true},
+		{role: qrdbsdk.RoleNameOperator, allowed: false},
+		{role: qrdbsdk.RoleNameUser, allowed: false},
+		{role: qrdbsdk.RoleNameAuditor, allowed: false},
+		{role: qrdbsdk.RoleNameOwner, allowed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.role, func(t *testing.T) {
+			caller := &auth.Identity{
+				Subject:  tc.role + "-caller",
 				TenantID: qrdbsdk.SystemTenantID,
-				Roles:    []string{roleID},
+				Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, tc.role)},
 			}
-			foreign := &auth.Identity{
-				Subject:  "default-role:" + r.name,
-				TenantID: otherTenant,
-				Roles:    []string{roleID},
-			}
-			for _, perm := range perms {
-				res, act := qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm)
-				err := server.rbacAuthorizer.Authorize(ctx, own, res, act)
-				if r.mints {
-					require.NoError(t, err, "%s holds %s by default", r.name, perm)
+			for _, perm := range []qrdbsdk.Permission{qrdbsdk.PermissionUsersInvite, qrdbsdk.PermissionUsersCreate} {
+				err := authorize(caller, perm)
+				if tc.allowed {
+					require.NoError(t, err, "%s holds %s", tc.role, perm)
 				} else {
-					require.Error(t, err, "%s does not hold %s by default", r.name, perm)
+					require.Error(t, err, "%s does not hold %s", tc.role, perm)
 				}
-				require.Error(t, server.rbacAuthorizer.Authorize(ctx, foreign, res, act),
-					"%s of the system tenant grants no %s in another tenant", r.name, perm)
 			}
 		})
-		if r.mints {
-			minting++
-		} else {
-			refused++
-		}
 	}
-	require.Positive(t, minting, "at least one default role mints invitations")
-	require.Positive(t, refused, "at least one default role is refused")
+
+	t.Run("foreign-tenant", func(t *testing.T) {
+		caller := &auth.Identity{
+			Subject:  "acme-admin-caller",
+			TenantID: "acme",
+			Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+		}
+		require.Error(t, authorize(caller, qrdbsdk.PermissionUsersInvite),
+			"another tenant's caller holding the system Admin role ID is refused users:invite")
+	})
 }

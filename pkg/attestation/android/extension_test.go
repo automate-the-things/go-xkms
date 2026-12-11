@@ -35,6 +35,18 @@ func makeTestAttestationCert(
 	challenge []byte,
 ) *x509.Certificate {
 	t.Helper()
+	return makeTestAttestationCertLevels(t, securityLevel, SecurityLevelTrustedEnvironment, challenge)
+}
+
+// makeTestAttestationCertLevels is makeTestAttestationCert with an explicit
+// keymaster security level.
+func makeTestAttestationCertLevels(
+	t *testing.T,
+	securityLevel SecurityLevel,
+	keymasterLevel SecurityLevel,
+	challenge []byte,
+) *x509.Certificate {
+	t.Helper()
 
 	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -44,8 +56,8 @@ func makeTestAttestationCert(
 	extBytes, err := BuildMinimalAttestationExtension(
 		3, // attestation version
 		securityLevel,
-		4,                               // keymaster version
-		SecurityLevelTrustedEnvironment, // keymaster security level
+		4,              // keymaster version
+		keymasterLevel, // keymaster security level
 		challenge,
 		nil, // no unique ID
 	)
@@ -635,6 +647,28 @@ func TestVerifyKeyAttestation_InsufficientSecurityLevel_StrongBox(t *testing.T) 
 	}
 	if !errors.Is(err, ErrInsufficientSecurityLevel) {
 		t.Errorf("expected ErrInsufficientSecurityLevel, got: %v", err)
+	}
+}
+
+// TestVerifyKeyAttestation_UnknownSecurityLevel checks that a security level
+// outside the defined enumeration is refused in either field, even when its
+// numeric value is above the minimum.
+func TestVerifyKeyAttestation_UnknownSecurityLevel(t *testing.T) {
+	nonce := []byte("unknown-level")
+	cases := map[string][2]SecurityLevel{
+		"attestation": {SecurityLevel(7), SecurityLevelTrustedEnvironment},
+		"keymaster":   {SecurityLevelTrustedEnvironment, SecurityLevel(7)},
+	}
+	for name, levels := range cases {
+		cert := makeTestAttestationCertLevels(t, levels[0], levels[1], nonce)
+		opts := &VerifyOptions{ExpectedNonce: nonce, MinSecurityLevel: SecurityLevelTrustedEnvironment}
+		desc, err := VerifyKeyAttestation([]*x509.Certificate{cert}, opts)
+		if desc != nil {
+			t.Errorf("%s: expected nil KeyDescription, got %+v", name, desc)
+		}
+		if !errors.Is(err, ErrInvalidSecurityLevel) {
+			t.Errorf("%s: expected ErrInvalidSecurityLevel, got: %v", name, err)
+		}
 	}
 }
 

@@ -30,6 +30,8 @@ import (
 	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 )
 
 // Request-validation sentinels for the SSH handlers. Each is wrapped in
@@ -237,7 +239,7 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closer()
 
-	sig, err := signer.Sign(rand.Reader, req.Digest)
+	sig, err := sdkssh.SignWithAlgorithm(signer, rand.Reader, req.Digest, req.Algorithm)
 	if err != nil {
 		writeSSHError(w, err)
 		return
@@ -494,6 +496,8 @@ func (p *buffersProvider) Passphrase(_ context.Context, _ string) (*secure.Buffe
 // POST /keys/.../sign. Digest is the raw bytes to sign.
 type restSignRequestDTO struct {
 	Digest []byte `json:"digest"`
+	// Algorithm is the optional SSH signature algorithm; empty selects the key's default.
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // restSignResponseDTO mirrors *ssh.Signature.
@@ -548,6 +552,12 @@ type sshErrorEnvelope struct {
 	Host     string `json:"host,omitempty"`
 	Expected string `json:"expected,omitempty"`
 	Received string `json:"received,omitempty"`
+	// Code, Algorithm and KeyType carry a signature-algorithm refusal
+	// (sshwire.UnsupportedSignatureAlgorithmCode) so the client can rebuild
+	// *sdkssh.UnsupportedSignatureAlgorithmError.
+	Code      string `json:"code,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+	KeyType   string `json:"key_type,omitempty"`
 }
 
 // SSHBadBodyError is returned when a request body cannot be decoded.
@@ -582,6 +592,12 @@ func writeSSHError(w http.ResponseWriter, err error) {
 		env.Host = mm.Host
 		env.Expected = mm.Expected
 		env.Received = mm.Received
+	}
+	var refusal *sdkssh.UnsupportedSignatureAlgorithmError
+	if errors.As(err, &refusal) {
+		env.Code = sshwire.UnsupportedSignatureAlgorithmCode
+		env.Algorithm = refusal.Algorithm
+		env.KeyType = refusal.KeyType
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

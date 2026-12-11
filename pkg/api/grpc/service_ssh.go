@@ -16,12 +16,14 @@ package grpc
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -179,7 +181,7 @@ func (s *Service) SSHSign(ctx context.Context, req *pb.SSHSignRequest) (*pb.SSHS
 	if err != nil {
 		return nil, sshStatus(err)
 	}
-	sig, err := signer.Sign(rand.Reader, req.GetDigest())
+	sig, err := sdkssh.SignWithAlgorithm(signer, rand.Reader, req.GetDigest(), req.GetAlgorithm())
 	if err != nil {
 		return nil, sshStatus(err)
 	}
@@ -363,5 +365,15 @@ func sshStatus(err error) error {
 	if code == codes.Internal {
 		return status.Error(code, "ssh: internal error")
 	}
-	return status.Error(code, err.Error())
+	st := status.New(code, err.Error())
+	// A refused signature algorithm carries its algorithm and the type of
+	// the key the server holds, so the client rebuilds the typed refusal
+	// even when the key under the name is not the one it last saw.
+	var refusal *sdkssh.UnsupportedSignatureAlgorithmError
+	if errors.As(err, &refusal) {
+		if withDetail, derr := st.WithDetails(sshwire.RefusalErrorInfo(refusal.Algorithm, refusal.KeyType)); derr == nil {
+			st = withDetail
+		}
+	}
+	return st.Err()
 }

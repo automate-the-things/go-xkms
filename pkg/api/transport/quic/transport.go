@@ -36,6 +36,7 @@ import (
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -455,14 +456,20 @@ func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 		var errResp struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
+			Reason  string `json:"reason"`
 		}
+		var cause error
 		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
-			return nil, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+			cause = &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+		} else if err == nil && errResp.Message != "" {
+			cause = &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
+		} else {
+			return nil, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
 		}
-		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
-			return nil, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
+		if errResp.Reason == appraisal.EvidenceRefusedCode {
+			return nil, &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return nil, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
+		return nil, cause
 	}
 
 	return respBody, nil

@@ -24,12 +24,15 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/auth"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -99,13 +102,35 @@ func newTestAuthMiddleware(role string) *AuthMiddleware {
 	for _, label := range []string{role, "viewer", "super-admin", "endorser", "admin", "operator", "auditor", "so"} {
 		client.AddToken("test-"+strings.ToLower(strings.ReplaceAll(label, "_", "-"))+"-key", claims)
 	}
-	return NewAuthMiddleware(client)
+	users, _ := qrdbUserResolver(&qrdbtransport.CreateUserRequest{
+		TenantID: claims.TenantID,
+		Username: claims.Username,
+		RoleIDs:  []string{role},
+	})
+	return NewAuthMiddleware(client, users)
 }
 
 // newTestAuthMiddlewareInvalid creates an AuthMiddleware with no valid tokens for testing
 func newTestAuthMiddlewareInvalid() *AuthMiddleware {
 	client := auth.NewMemoryClient()
-	return NewAuthMiddleware(client)
+	return NewAuthMiddleware(client, nil)
+}
+
+// qrdbUserResolver is the go-qrdb user binding the JWT admin middleware
+// takes a token's roles from (issue #2605): the production
+// QRDBUserResolver over a fake go-qrdb user store holding one active user
+// per request. The store is returned too, for tests that change a user.
+func qrdbUserResolver(users ...*qrdbtransport.CreateUserRequest) (*xkmsauth.QRDBUserResolver, *testutil.QRDBFakeTransport) {
+	store := testutil.NewQRDBFakeTransport()
+	for _, u := range users {
+		if u.Email == "" {
+			u.WithoutEmailLoginKey = true
+		}
+		if _, err := store.CreateUser(context.Background(), u); err != nil {
+			panic(err)
+		}
+	}
+	return xkmsauth.NewQRDBUserResolver(store), store
 }
 
 // createTestInfrastructure creates a test CA and storage factory for testing
@@ -198,7 +223,7 @@ func createTestInfrastructure(t *testing.T) (ca.TCGCA, acmestorage.Factory, func
 		BackendForStore: singleBackendFactory(keyStore),
 		RevocationStore: xkmsstorage.NewMemory(),
 		CertStore:       certStore,
-		ObjectStore:     qrdbsdk.NewMemoryStorage(),
+		ObjectStore:     qrdbstorage.NewMemoryStorage(),
 	})
 	require.NoError(t, err)
 	testCA, ok := intermediate.(ca.TCGCA)
@@ -288,6 +313,24 @@ func createRootOnlyTestCA(t *testing.T) ca.TCGCA {
 // single tenant identity authority, so every test that exercises
 // CreateTenant/GetTenant/UpdateTenant/DeleteTenant/ListTenants needs one
 // wired; the tenantDAO remains available for the CA/EAB/status linkage row.
+// newFirstBootTenantAwareTestService runs over a qrdb node seeded by the production first-boot path.
+func newFirstBootTenantAwareTestService(t *testing.T) (*TenantAwareAdminService, *testutil.FirstBootNode) {
+	t.Helper()
+
+	kv, err := kvadapter.New(xkmsstorage.NewMemory())
+	require.NoError(t, err)
+
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	require.NoError(t, err)
+
+	node, err := testutil.NewFirstBootNode(t)
+	require.NoError(t, err)
+
+	svc := mustTenantAwareAdminService(t, nil, factory, node.Client(), slog.Default(), "1.0.0")
+	svc.SetTenantService(newFakeTenantServicer())
+	return svc, node
+}
+
 func newTenantAwareTestService(t *testing.T) *TenantAwareAdminService {
 	t.Helper()
 
