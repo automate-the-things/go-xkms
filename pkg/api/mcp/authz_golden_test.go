@@ -87,6 +87,29 @@ func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the user.* methods must name a qrdbsdk.PermissionUsers* constant")
 }
 
+// TestMethodPermissions_PasswordMethodsNameQRDBPermissions requires every
+// password.* method to register through handlePermission with a go-qrdb
+// qrdbsdk.PermissionPasswords* constant, its wire pair unchanged.
+func TestMethodPermissions_PasswordMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the password methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Key, "password.") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(method, "password.") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the password.* methods must name a qrdbsdk.PermissionPasswords* constant")
+}
+
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
 // rpcMethods spells its resource or action as a string literal. authzscan.ScanMap
 // returns a *authzscan.RawLiteralError the moment it sees one, so a

@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -348,24 +349,50 @@ func TestRPCPermissions_NoRawLiterals(t *testing.T) {
 // authorizePermission, not a local pkg/auth resource:action pair, with the
 // wire pairs of the contract unchanged.
 func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
+	assertRPCsNameQRDBPermissions(t, "users", []string{
+		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
+		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
+	})
+}
+
+// TestRPCPermissions_PasswordGatesNameQRDBPermissions requires every
+// password and password-vault RPC to gate through authorizePermission on a
+// go-qrdb qrdbsdk.PermissionPasswords* constant, with its wire pair
+// unchanged.
+func TestRPCPermissions_PasswordGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "passwords:") {
+			rpcs = append(rpcs, rpc)
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	assertRPCsNameQRDBPermissions(t, "passwords", rpcs)
+}
+
+// assertRPCsNameQRDBPermissions scans the package for the authorizePermission
+// seam, whose argument must be a qrdbsdk permission constant, and requires
+// it to gate each named RPC on its wire-contract pair. Any other RPC whose
+// pair is in the family must not escape the seam either.
+func assertRPCsNameQRDBPermissions(t *testing.T, family string, rpcs []string) {
+	t.Helper()
 	seams := []authzscan.Seam{
 		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 	}
 	sites, err := authzscan.Scan(".", seams)
-	require.NoError(t, err, "scanning the user RPCs for go-qrdb permission constants must succeed")
+	require.NoError(t, err, "scanning the %s RPCs for go-qrdb permission constants must succeed", family)
 
 	got := make(map[string]string, len(sites))
 	for _, site := range sites {
-		got[site.Key] = site.Pair()
+		if strings.HasPrefix(site.Pair(), family+":") {
+			got[site.Key] = site.Pair()
+		}
 	}
-	want := make(map[string]string)
-	for _, rpc := range []string{
-		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
-		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
-	} {
+	want := make(map[string]string, len(rpcs))
+	for _, rpc := range rpcs {
 		pair, ok := goldenRPCPermissions[rpc]
 		require.True(t, ok, "wire contract has no entry for %s", rpc)
 		want[rpc] = pair
 	}
-	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
+	assert.Equal(t, want, got, "the %s RPCs must name a qrdbsdk permission constant", family)
 }

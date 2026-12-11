@@ -358,3 +358,29 @@ func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }
+
+// TestRESTPermissions_PasswordRoutesNameQRDBPermissions scans routes.go for
+// the password permission seam, whose argument must be a go-qrdb
+// qrdbsdk.PermissionPasswords* constant (authzscan resolves nothing else),
+// and requires it to find exactly the /passwords and /password-vault
+// entries of the wire contract.
+func TestRESTPermissions_PasswordRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "password", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the password routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.Contains(route, " /api/v1/password") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the password routes must name a qrdbsdk.PermissionPasswords* constant")
+}
