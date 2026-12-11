@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Sun, Moon, LogOut, Menu } from "lucide-svelte";
+  import { Sun, Moon, LogOut, Menu, Search } from "lucide-svelte";
   import Sidebar from "./Sidebar.svelte";
+  import CommandSearch from "./CommandSearch.svelte";
   import { themeStore, toggleTheme } from "$stores/theme.svelte.ts";
   import { sessionStore, clearSession } from "$stores/session.svelte.ts";
   import { getSDKClient } from "$stores/sdkClient.ts";
@@ -20,6 +21,15 @@
   // The narrow-screen navigation drawer.
   let navOpen = $state(false);
 
+  let searchOpen = $state(false);
+
+  function onWindowKeydown(e: KeyboardEvent): void {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      searchOpen = true;
+    }
+  }
+
   async function logout(): Promise<void> {
     try {
       await getSDKClient().auth.logout(readRefreshToken() ?? undefined);
@@ -36,6 +46,12 @@
   }
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
+{#if searchOpen}
+  <CommandSearch onclose={() => (searchOpen = false)} />
+{/if}
+
 <div class="flex h-screen w-screen overflow-hidden">
   <Sidebar open={navOpen} onnavigate={() => (navOpen = false)} />
   <div class="flex-1 flex flex-col overflow-hidden">
@@ -48,6 +64,18 @@
         onclick={() => (navOpen = !navOpen)}
       >
         <Menu size={18} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm mr-auto"
+        aria-label="Search"
+        aria-keyshortcuts="Control+K Meta+K"
+        title="Search (Ctrl K)"
+        onclick={() => (searchOpen = true)}
+      >
+        <Search size={16} aria-hidden="true" />
+        <span class="hidden sm:inline text-base-content/70">Search</span>
+        <kbd class="kbd kbd-sm hidden sm:inline-flex">Ctrl K</kbd>
       </button>
       <span class="text-sm text-base-content/70">{sessionStore.displayName}</span>
       <button
