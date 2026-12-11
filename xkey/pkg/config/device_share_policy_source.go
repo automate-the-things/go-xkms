@@ -14,6 +14,7 @@
 package config
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
@@ -66,4 +67,38 @@ func ResolveBackendDeviceSharePolicy(p *PolicySection, configDir string) (*Devic
 		return nil, errors.Join(ErrDeviceSharePolicyUnavailable, err)
 	}
 	return &stmt.Policy, nil
+}
+
+// DeviceSharePolicySource is a connected go-xkms backend in remote mode: it
+// serves its tenant's device-share policy as the statement it signed, the
+// JSON of a DeviceSharePolicyStatement and its Ed25519 signature. The
+// bytes are transport-neutral so a backend client implements it without
+// importing this package.
+type DeviceSharePolicySource interface {
+	FetchDeviceSharePolicy(ctx context.Context) (payload, signature []byte, err error)
+}
+
+// RefreshDeviceSharePolicyCache fetches the backend's signed statement from
+// src into the offline cache in configDir, for the backend the policy
+// section anchors. Without an anchor it fetches nothing and returns nil.
+// The statement is saved through SaveDeviceSharePolicyCache, so only one
+// that verifies under the anchor's key, for its tenant, and is no older
+// than the cached one replaces the cache; anything else is returned and the
+// cache is left as it was. An unreachable backend (or a nil src) is
+// ErrDeviceSharePolicyUnavailable, and the last verified statement stays in
+// force for offline use.
+func RefreshDeviceSharePolicyCache(ctx context.Context, p *PolicySection, configDir string, src DeviceSharePolicySource) error {
+	key, tenant, ok, err := p.DeviceSharePolicyAnchor()
+	if err != nil || !ok {
+		return err
+	}
+	if src == nil {
+		return fmt.Errorf("%w: no connected backend", ErrDeviceSharePolicyUnavailable)
+	}
+	payload, signature, err := src.FetchDeviceSharePolicy(ctx)
+	if err != nil {
+		return errors.Join(ErrDeviceSharePolicyUnavailable, err)
+	}
+	return SaveDeviceSharePolicyCache(DeviceSharePolicyCachePath(configDir),
+		SignedDeviceSharePolicy{Payload: payload, Signature: signature}, key, tenant)
 }

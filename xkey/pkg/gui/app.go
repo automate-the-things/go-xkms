@@ -2665,6 +2665,7 @@ func (a *App) applyConnectionEvent(eventType events.EventType, client xkmssdk.Cl
 		a.oidcServerService.SetClient(client)
 		a.bindAgentClient(client)
 		a.useServerSSH()
+		a.refreshDeviceSharePolicyOnConnect(client)
 	case events.EventServerDisconnected, events.EventServerError:
 		a.pivService.SetClient(nil)
 		a.certificateService.SetClient(nil)
