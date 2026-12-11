@@ -63,7 +63,10 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 | `GET` | `/keys/{scope}/{owner}/{name}` | `Keys().Get` | `ssh:read` |
 | `DELETE` | `/keys/{scope}/{owner}/{name}` | `Keys().Delete` | `ssh:delete` |
 | `GET` | `/keys/{scope}/{owner}/{name}/public` | `Keys().ExportPublic` | `ssh:read` |
-| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:use` |
+| `POST` | `/keys/{scope}/{owner}/{name}/sign` | `Keys().Signer` (one signature) | `ssh:write` |
+| `GET` | `/caller/keys/{scope}/{name}` | `Keys().Get` with no owner | `ssh:read` |
+| `GET` | `/caller/keys/{scope}/{name}/public` | `Keys().ExportPublic` with no owner | `ssh:read` |
+| `POST` | `/caller/keys/{scope}/{name}/sign` | `Keys().Signer` with no owner (one signature) | `ssh:write` |
 | `POST` | `/known-hosts` | `KnownHosts().Add` | `ssh:write` |
 | `GET` | `/known-hosts` | `KnownHosts().List` | `ssh:read` |
 | `DELETE` | `/known-hosts/{host}` | `KnownHosts().Remove` | `ssh:delete` |
@@ -77,7 +80,15 @@ generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
 
 The table is pinned by `pkg/api/rest/server_ssh_authz_test.go`: every route
 is refused without its grant, admitted with it alone, and refused to a caller
-holding every other `ssh:*` action.
+holding every other `ssh:*` action. `pkg/api/rest/ssh_api_doc_test.go` fails
+when a registered SSH route is missing from it.
+
+The `/caller/keys/...` routes are the owner-omitted form of the three key
+lookups (#2284): they carry no owner segment, so the server resolves a
+user-scope owner to the authenticated caller, as it does for an empty owner on
+gRPC and MCP (`keyLookupOwner`, `pkg/api/rest/handlers_ssh.go`). Every owner
+segment on `/keys/{scope}/{owner}/{name}`, `~` included, is an explicit owner.
+The Go and TypeScript SDKs call them when `GetKeyRequest.Owner` is empty.
 
 ### `Key` (response shape for generate/import/get/list)
 
@@ -93,16 +104,75 @@ backend-backed one (`sdk/go/client/ssh/types.go:52-62`).
 
 ### Sign request body
 
-Both the REST sign route and the MCP `ssh.keys.sign` method take a single
-`digest` field (`{"digest": "<base64 bytes>"}`, `[]byte` over JSON): the raw
-bytes handed to the resolved `ssh.Signer`'s `Sign` call
-(`pkg/api/rest/handlers_ssh.go:483`: "Digest is the raw bytes to sign"; the
-MCP handler additionally documents it as "a pre-hashed value; no additional
-hashing is performed server-side" — `pkg/api/mcp/handlers_ssh.go:152-154`).
-Neither endpoint hashes the input itself; a caller signing a message rather
-than a pre-computed digest must hash (or not, matching what `xkmsctl ssh
-keys sign --data` does — it passes the raw string through unhashed) before
-calling.
+Both the REST sign route and the MCP `ssh.keys.sign` method take a `digest`
+field and an optional `algorithm` field
+(`{"digest": "<base64 bytes>", "algorithm": "rsa-sha2-256"}`; `digest` is
+`[]byte` over JSON): despite its name, `digest` holds the exact message
+bytes the peer will pass to `ssh.PublicKey.Verify`
+(`pkg/api/rest/handlers_ssh.go:496`: "Digest is the raw bytes to sign";
+`pkg/api/mcp/handlers_ssh.go:195-199`). Both endpoints hand those bytes to
+`sdkssh.SignWithAlgorithm` (`sdk/go/client/ssh`), and the SSH signer hashes them itself — SHA-256 for
+`rsa-sha2-256`, SHA-512 for `rsa-sha2-512`, the curve's hash for ECDSA — so a
+caller must **not** prehash them: a prehashed SSH authentication payload is
+signed as a double hash the peer cannot verify. `xkmsctl ssh keys sign
+--data` passes the raw string through unhashed in the same way.
+
+`algorithm` is the SSH signature algorithm to sign with
+(`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
+When it is omitted or empty, the key signs with its type's default
+algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:82-84`).
+When it is set, the key must be able to sign with it: an RSA key accepts
+`rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
+own type, for example `ssh-ed25519` (`signatureAlgorithms`,
+`sdk/go/client/ssh/algorithm.go:46-54`). `ssh-rsa` signs over SHA-1, so it is
+refused when the FIPS 140-3 module is enabled and, outside FIPS mode, unless
+`crypto.allow_weak_hashes` is true (`CheckSignatureAlgorithm`,
+`sdk/go/client/ssh/algorithm.go:59-75`). A set algorithm is never replaced
+by the default: a request the key or its backend cannot honour fails instead
+(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-109`).
+
+#### Recognising an algorithm refusal
+
+In Go, a refused algorithm is the typed
+`*ssh.UnsupportedSignatureAlgorithmError` (`sdk/go/client/ssh/errors.go:50-69`),
+on every transport; test for it with `errors.As`. Its `Algorithm` and
+`KeyType` fields name the request and the key; a remote caller (REST, gRPC,
+MCP) reads those two fields and nothing more. `Unwrap` returns the backend's
+own refusal (for example `backend.ErrInvalidAlgorithm`) only in process, with
+the embedded or local client: the backend cause does not cross the wire, so
+a remote caller cannot match it with `errors.Is`. Its message is
+`sdk/ssh: signature algorithm <algorithm> is not usable with a <key type> key`.
+
+On the wire:
+
+- **REST**: HTTP `400` with the SSH error envelope carrying
+  `"code": "unsupported_signature_algorithm"` and the `algorithm` and
+  `key_type` fields (`pkg/api/rest/handlers_ssh.go:547-561` and `596-601`;
+  the code is `sshwire.UnsupportedSignatureAlgorithmCode`,
+  `internal/sshwire/sshwire.go:23`):
+
+  ```jsonc
+  {"error": "sdk/ssh: signature algorithm rsa-sha2-256 is not usable with a ssh-ed25519 key",
+   "code": "unsupported_signature_algorithm",
+   "algorithm": "rsa-sha2-256", "key_type": "ssh-ed25519"}
+  ```
+
+  The SDK REST client rebuilds the typed error from `code` alone
+  (`sdk/go/client/ssh/rest.go:196-198`).
+- **gRPC**: an invalid-argument status with the refusal text above and a
+  `google.rpc.ErrorInfo` detail: reason `unsupported_signature_algorithm`,
+  domain `xkms.ssh`, metadata `algorithm` and `key_type`
+  (`sshStatus`, `pkg/api/grpc/service_ssh.go:360-379`;
+  `internal/sshwire/sshwire.go`). The SDK rebuilds the typed error from that
+  detail when its algorithm is the one it asked for, with the key type the
+  server reports (`grpcSignRefusal`, `sdk/go/client/ssh/algorithm_wire.go:18-28`).
+- **MCP**: the error envelope carries only a code and a message, so the
+  refusal is an invalid-argument error whose whole message is the refusal
+  text above. The SDK reads the key type from that message when the
+  algorithm is the one it asked for (`mcpSignRefusal`,
+  `sdk/go/client/ssh/algorithm_wire.go:36-52`).
+
+  Any other invalid-argument reply stays an `*ssh.InvalidRequestError`.
 
 ### `Pin` (known-hosts)
 
@@ -138,6 +208,15 @@ locally — see [`architecture.md`](architecture.md) §"Backend-selection
 surface gap". A caller talking gRPC directly (not through `sdk/go/client/ssh`)
 must implement the same List-and-compare pattern itself; there is no
 server-side verify/emit call to make.
+
+There is no authorized-key Get RPC either: the gRPC SDK client lists and
+matches the name itself. A by-name authorized-key request needs an explicit
+owner, because an owner-less list spans every owner the caller may see: the
+client refuses an owner-less `AuthorizedKeys().Get` with
+`*InvalidRequestError` before any RPC (`sdk/go/client/ssh/grpc.go`), and the
+server refuses an owner-less `SSHRemoveAuthorizedKey` with
+`InvalidArgument` (`pkg/api/grpc/service_ssh.go`). An owner-less
+`SSHListAuthorizedKeys` stays valid.
 
 ## MCP (`pkg/api/mcp/handlers_ssh.go`, dispatch table in `server.go:415-435`)
 
@@ -178,3 +257,29 @@ binding. A multi-tenant server wraps the DAO factory and backends in
 `tenancy.New(tenancy.Options{DAOs, Resolver, Permissions})`
 (`pkg/ssh/tenancy/client.go:81-139`), exactly as `ensureSSHClient` does
 inside the daemon (see architecture.md).
+
+Two functions in `sdk/go/client/ssh` serve a client that talks to a server:
+
+- `NewClientForServerContext(ctx, server, opts)` is `NewClientForServerWith`
+  with the network setup it performs (the MCP session initialisation and
+  health probe) bound by `ctx` (`sdk/go/client/ssh/dial.go`).
+- `ResolveHostKeyOwner(keyScope, keyOwner, hostScope, hostOwner)` returns the
+  pin store (scope, owner) a session dial reads host keys from: an omitted
+  host scope is the key's, an explicit host-key owner wins, otherwise the key
+  owner is reused; with both owners omitted, user-scope pins resolve to the
+  caller and any other pin scope is refused
+  (`sdk/go/client/ssh/session_dial.go`).
+
+### Migrating the pre-DAO stores
+
+`sdkssh.MigrateLegacyStores(ctx, legacy, daos) (MigrateReport, error)`
+(`sdk/go/client/ssh/stores.go:82`) moves the records the pre-DAO stores kept
+in a sealed-KV `storage.Backend` into the DAO catalogs, for keys,
+known_hosts and authorized_keys here and for sessions and profiles (see
+`../ssh-sessions/api.md`). The consumer calls it at store open, with the
+backend the old stores used and before `NewStores` serves requests.
+`MigrateReport` counts `Migrated`, `Skipped` and `Failed` records. The call
+is idempotent: once everything has moved, a second call reports zero. A
+record that fails stays in the old backend and comes back as a
+`*MigrateRecordError` (`Path`, `Op`, `Err`) inside a
+`*MigrateRecordsFailedError`, beside the counts; the next call retries it.

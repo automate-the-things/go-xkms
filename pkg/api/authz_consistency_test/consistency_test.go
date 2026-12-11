@@ -54,6 +54,7 @@ const (
 // package's own TestRPCPermissions_MatchWireContract fails first.
 var grpcSeams = []authzscan.Seam{
 	{Method: "authorize", Args: 4, ResourceArg: 1, ActionArg: 2},
+	{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 }
 
 // restSeams mirrors pkg/api/rest/authz_golden_test.go's authzSeams exactly.
@@ -61,7 +62,8 @@ var restSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -326,7 +328,7 @@ func scan(t *testing.T) (grpcPerm, restPerm, mcpPerm map[string]string) {
 		restPerm[s.Key] = s.Pair()
 	}
 
-	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle")
+	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle", "handlePermission")
 	require.NoError(t, err, "scanning pkg/api/mcp's rpcMethods table must succeed")
 	mcpPerm = make(map[string]string, len(mcpSites))
 	for _, s := range mcpSites {

@@ -30,7 +30,7 @@
 //	})
 //
 //	// For gorilla/mux:
-//	webauthnhttp.MountMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), handler)
+//	webauthnhttp.MountGorillaMux(r.PathPrefix("/api/v1/webauthn").Subrouter(), handler)
 //
 //	// For stdlib http.ServeMux (Go 1.22+):
 //	webauthnhttp.MountStdlib(mux, "/api/v1/webauthn", handler)

@@ -18,13 +18,13 @@ import (
 	"strings"
 	"testing"
 
-	qrdbgrpcv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -82,8 +82,13 @@ func grpcAndMCPPermissionPairs(t *testing.T) map[string]struct{} {
 	// (pkg/server/qrdb_control_plane.go), and the ACME admin routes gate on
 	// its admin:status pair. qrdb declares its admin:* pairs on
 	// qrdb.v1.QRDBService, which also carries the KV surface xkms does not
-	// expose, so only its admin:* pairs are added.
-	qrdbService := qrdbgrpcv1.File_pkg_api_grpc_proto_qrdbv1_qrdb_proto.Services().ByName("QRDBService")
+	// expose, so only its admin:* pairs are added. The descriptor is read
+	// from the global registry, where linking qrdbsdk registers it, so the
+	// test stays on the sdk/go boundary (docs/18 V40).
+	qrdbDesc, err := protoregistry.GlobalFiles.FindDescriptorByName("qrdb.v1.QRDBService")
+	require.NoError(t, err, "qrdb.v1.QRDBService not registered")
+	qrdbService, ok := qrdbDesc.(protoreflect.ServiceDescriptor)
+	require.True(t, ok, "qrdb.v1.QRDBService is a %T, not a service", qrdbDesc)
 	require.NotNil(t, qrdbService, "qrdb.v1.QRDBService descriptor not found")
 	qrdbPairs := map[string]struct{}{}
 	addMethodPermissions(t, qrdbPairs, qrdbService.Methods())
@@ -179,8 +184,8 @@ func TestNewModule_AdminAndOwnerHoldEveryRESTPermission(t *testing.T) {
 
 // TestNewModule_UserRoleStoresPasswords proves the built-in User role can
 // store entries in the password vault -- the store is for users -- while
-// changing another user's shared entry stays with its owner or an
-// administrator (XKMSService.checkSharedPasswordOwnership).
+// changing another user's shared entry stays with its owner or a holder of
+// passwords:administer_shared (XKMSService.checkSharedPasswordOwnership).
 func TestNewModule_UserRoleStoresPasswords(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
@@ -246,19 +251,20 @@ func TestNewModule_OperatorGrants(t *testing.T) {
 }
 
 // TestNewModule_DeclaresGovernanceDutyForOwnedPermissions checks that every
-// governance declaration names a permission xkms owns -- qrdb declares the
-// duty of its own, and a conflicting declaration panics at startup -- and
-// that the declarations are in force once the module is built.
+// governance declaration names a module permission whose duty go-qrdb leaves
+// undeclared -- qrdb declares the duty of its own, and a conflicting
+// declaration panics at startup; the device:* family is qrdb-scoped but
+// xkms-dutied -- and that the declarations are in force once the module is
+// built.
 func TestNewModule_DeclaresGovernanceDutyForOwnedPermissions(t *testing.T) {
+	require.NoError(t, upstreamSnapshotErr, "upstream snapshot")
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	owned := map[qrdbsdk.Permission]bool{}
-	for _, p := range ownedScopedPermissions() {
-		owned[p] = true
-	}
 	for _, p := range governancePermissions() {
-		assert.True(t, owned[p], "%s is not an xkms-owned permission; go-qrdb declares its duty", p)
+		upstream, ok := upstreamDuty[p]
+		require.True(t, ok, "%s is not a module permission", p)
+		assert.Equal(t, qrdbsdk.PermissionDutyUndeclared, upstream, "go-qrdb declares the duty of %s; xkms must not", p)
 		assert.Equal(t, qrdbsdk.PermissionDutyGovernance, qrdbsdk.LookupPermissionDuty(p), "duty of %s", p)
 	}
 }

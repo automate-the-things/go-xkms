@@ -1,0 +1,1 @@
+- **The integration compose CPU gate reads deploy limits and GOMAXPROCS.** The gate now checks `deploy.resources.limits.cpus` and a `${GOMAXPROCS:-N}` default against the 4-CPU cap and walks `compose*.yml` as well as `docker-compose*.yml`; the acme-tpm and challenges stacks default `GOMAXPROCS` to 4 (go-xkms#2565).
