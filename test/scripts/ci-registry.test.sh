@@ -1159,7 +1159,12 @@ run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]
 stdout_lines_are 2
 stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
 go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
-stderr_has "push of $HANDOFF_T1 failed (attempt 1 of 3); retrying"
+# The pushes run in parallel, so either one may be the one refused once.
+if grep -qE "push of $HANDOFF_REPO:run-42-3-[12] failed \(attempt 1 of 3\); retrying" "$WORK_DIR/stderr"; then
+  pass "one push was refused once and retried"
+else
+  fail "no push was retried"
+fi
 
 start_case "handoff publish: no RepoDigests entry in the handoff repository"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
