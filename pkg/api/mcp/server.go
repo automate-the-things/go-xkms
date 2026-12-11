@@ -565,25 +565,25 @@ var rpcMethods = map[string]rpcMethod{
 
 	// SSH keys, known hosts and authorized keys -- pkg/api/grpc/
 	// service_ssh.go and pkg/api/rest/routes.go's /xkms/v1/ssh decorators.
-	"ssh.keys.generate": handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysGenerate),
-	"ssh.keys.import":   handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysImport),
-	"ssh.keys.list":     handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysList),
-	"ssh.keys.get":      handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysGet),
-	"ssh.keys.delete":   handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHKeysDelete),
-	"ssh.keys.export":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysExport),
-	"ssh.keys.sign":     handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysSign),
+	"ssh.keys.generate": handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysGenerate),
+	"ssh.keys.import":   handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysImport),
+	"ssh.keys.list":     handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysList),
+	"ssh.keys.get":      handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysGet),
+	"ssh.keys.delete":   handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHKeysDelete),
+	"ssh.keys.export":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysExport),
+	"ssh.keys.sign":     handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysSign),
 
-	"ssh.knownHosts.add":    handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKnownHostsAdd),
-	"ssh.knownHosts.list":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKnownHostsList),
-	"ssh.knownHosts.remove": handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHKnownHostsRemove),
-	"ssh.knownHosts.verify": handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKnownHostsVerify),
+	"ssh.knownHosts.add":    handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKnownHostsAdd),
+	"ssh.knownHosts.list":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKnownHostsList),
+	"ssh.knownHosts.remove": handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHKnownHostsRemove),
+	"ssh.knownHosts.verify": handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKnownHostsVerify),
 
-	"ssh.authorizedKeys.add":    handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHAuthorizedKeysAdd),
-	"ssh.authorizedKeys.get":    handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysGet),
-	"ssh.authorizedKeys.list":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysList),
-	"ssh.authorizedKeys.remove": handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHAuthorizedKeysRemove),
-	"ssh.authorizedKeys.emit":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysEmit),
-	"ssh.authorizedKeys.verify": handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysVerify),
+	"ssh.authorizedKeys.add":    handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHAuthorizedKeysAdd),
+	"ssh.authorizedKeys.get":    handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysGet),
+	"ssh.authorizedKeys.list":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysList),
+	"ssh.authorizedKeys.remove": handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHAuthorizedKeysRemove),
+	"ssh.authorizedKeys.emit":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysEmit),
+	"ssh.authorizedKeys.verify": handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysVerify),
 
 	// FROST threshold signatures -- pkg/api/grpc/service_frost.go gates the
 	// FROST surface with the ordinary keys:* actions. The handlers live

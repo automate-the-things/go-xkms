@@ -615,26 +615,26 @@ func Routes() []RouteSpec {
 	// the scope and owner the request names to the caller (go-xkms#1230).
 	// No interactive SSH console is served, by design. ---
 	hasSSH := func(s *Server) bool { return s.sshHandlers != nil }
-	ssh := func(method, pattern, action string, h func(s *Server) http.HandlerFunc) {
-		specs = append(specs, RouteSpec{Method: method, Pattern: "/xkms/v1/ssh" + pattern, Group: GroupSSH, Auth: RouteAuthPermission, Resource: auth.ResourceSSH, Action: action, Enabled: hasSSH, Handler: h})
+	ssh := func(method, pattern string, p qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/xkms/v1/ssh" + pattern, Group: GroupSSH, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), Enabled: hasSSH, Handler: h})
 	}
-	ssh("POST", "/keys", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGenerate })
-	ssh("POST", "/keys/import", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleImport })
-	ssh("GET", "/keys", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKeys })
-	ssh("GET", "/keys/{scope}/{owner}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
-	ssh("DELETE", "/keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleDeleteKey })
-	ssh("GET", "/keys/{scope}/{owner}/{name}/public", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
-	ssh("POST", "/keys/{scope}/{owner}/{name}/sign", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
-	ssh("POST", "/known-hosts", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddKnownHost })
-	ssh("GET", "/known-hosts", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKnownHosts })
-	ssh("DELETE", "/known-hosts/{host}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveKnownHost })
-	ssh("POST", "/known-hosts/{host}/verify", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyKnownHost })
-	ssh("POST", "/authorized-keys", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddAuthorized })
-	ssh("GET", "/authorized-keys", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListAuthorized })
-	ssh("GET", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
-	ssh("DELETE", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveAuthorized })
-	ssh("POST", "/authorized-keys/emit", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleEmit })
-	ssh("POST", "/authorized-keys/verify", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyAuthorized })
+	ssh("POST", "/keys", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGenerate })
+	ssh("POST", "/keys/import", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleImport })
+	ssh("GET", "/keys", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKeys })
+	ssh("GET", "/keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
+	ssh("DELETE", "/keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleDeleteKey })
+	ssh("GET", "/keys/{scope}/{owner}/{name}/public", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
+	ssh("POST", "/keys/{scope}/{owner}/{name}/sign", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
+	ssh("POST", "/known-hosts", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddKnownHost })
+	ssh("GET", "/known-hosts", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKnownHosts })
+	ssh("DELETE", "/known-hosts/{host}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveKnownHost })
+	ssh("POST", "/known-hosts/{host}/verify", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyKnownHost })
+	ssh("POST", "/authorized-keys", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddAuthorized })
+	ssh("GET", "/authorized-keys", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListAuthorized })
+	ssh("GET", "/authorized-keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
+	ssh("DELETE", "/authorized-keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveAuthorized })
+	ssh("POST", "/authorized-keys/emit", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleEmit })
+	ssh("POST", "/authorized-keys/verify", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyAuthorized })
 
 	return specs
 }

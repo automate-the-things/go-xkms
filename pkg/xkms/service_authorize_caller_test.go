@@ -68,11 +68,11 @@ func TestAuthorizeCaller_AsksTheAuthorizerForTheCaller(t *testing.T) {
 	svc := serviceWithRBAC(t, rbac)
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 
-	require.NoError(t, svc.AuthorizeCaller(ctx, auth.ResourceSSH, auth.ActionService))
+	require.NoError(t, svc.AuthorizeCaller(ctx, "ssh", "service"))
 	assert.Equal(t, "alice", rbac.identity.Subject)
 	assert.Equal(t, "acme", rbac.identity.TenantID)
-	assert.Equal(t, auth.ResourceSSH, rbac.resource)
-	assert.Equal(t, auth.ActionService, rbac.action)
+	assert.Equal(t, "ssh", rbac.resource)
+	assert.Equal(t, "service", rbac.action)
 
-	require.ErrorIs(t, svc.AuthorizeCaller(ctx, auth.ResourceSSH, auth.ActionDelete), errGrantMissing)
+	require.ErrorIs(t, svc.AuthorizeCaller(ctx, "ssh", auth.ActionDelete), errGrantMissing)
 }

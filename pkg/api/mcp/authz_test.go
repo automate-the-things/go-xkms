@@ -864,7 +864,7 @@ func registeredPermissions() map[string]string {
 func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 	resources := map[string]struct{}{
 		auth.ResourceKeys: {}, auth.ResourceCerts: {}, auth.ResourceBackends: {},
-		"piv": {}, auth.ResourceSSH: {}, auth.ResourceSeal: {},
+		"piv": {}, "ssh": {}, auth.ResourceSeal: {},
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
 		auth.ResourceCredentials: {}, auth.ResourcePasswords: {},
 		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
