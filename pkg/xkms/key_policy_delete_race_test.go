@@ -44,7 +44,7 @@ func TestKeyUse_DoesNotRecreateADeletedKeysRecord(t *testing.T) {
 	// Another instance deletes the key between this use's resolution and
 	// its charge.
 	kv.hook = func() {
-		require.NoError(t, svc.deleteAllVersions(ctx, k))
+		require.NoError(t, svc.deleteVersionsLocked(ctx, k))
 		require.NoError(t, storeB.Delete(ctx, "", "software", "kdf-base"))
 	}
 	kv.armed.Store(true)

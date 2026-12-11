@@ -567,6 +567,10 @@ var KeyPolicyTypedClasses = []TypedClass{
 var KeyPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrKeyPoliciesNotConfigured, ClassUnavailable},
 	{xkms.ErrKeyDeletionInProgress, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionWindowTooShort, ClassInvalidArgument},
+	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
+	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
+	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed
