@@ -32,7 +32,6 @@ import (
 	"net"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -183,8 +182,9 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 }
 
 // desktopOwnerIdentity is the go-qrdb user the per-launch token binds to:
-// desktop-owner in the system tenant. It carries no roles: the token's
-// roles are that go-qrdb user's role IDs (row authz-claim-roles, #2605).
+// the platform administrator first boot creates in the system tenant. It
+// carries no roles: the token's roles are that go-qrdb user's role IDs (row
+// authz-claim-roles, #2605).
 func desktopOwnerIdentity() auth.Identity {
 	return auth.Identity{
 		Subject:  desktopOwnerUsername,
@@ -192,49 +192,22 @@ func desktopOwnerIdentity() auth.Identity {
 	}
 }
 
-// desktopOwnerUsername is the go-qrdb user the per-launch token binds to.
-const desktopOwnerUsername = "desktop-owner"
+// desktopOwnerUsername is the go-qrdb user the per-launch token binds to:
+// go-qrdb's user.BootstrapAdminUsername, the admin first boot creates with
+// the system Admin role. The launcher creates no user of its own, because
+// go-qrdb refuses role assignment to the xkms service principal.
+const desktopOwnerUsername = "admin"
 
-// desktopOwnerResolver ensures the go-qrdb user the per-launch token binds
-// to exists (created once in the system tenant with the system Admin role
-// ID) and returns the resolver the token authenticator reads that user's
-// current roles through (row authz-claim-roles, #2605). With no go-qrdb
-// user client it returns nil, and the token authenticates nobody.
-func desktopOwnerResolver(ctx context.Context, users server.DecoratorUsers, logger *slog.Logger) auth.StaticTokenUserResolver {
+// desktopOwnerResolver returns the resolver the token authenticator reads
+// the bound go-qrdb user's current roles through (row authz-claim-roles,
+// #2605). With no go-qrdb user client it returns nil, and the token
+// authenticates nobody.
+func desktopOwnerResolver(_ context.Context, users server.DecoratorUsers, logger *slog.Logger) auth.StaticTokenUserResolver {
 	if users.Users == nil {
 		logger.Warn("loopback token: no go-qrdb user client; the token authenticates nobody")
 		return nil
 	}
-	if err := ensureDesktopOwner(ctx, users); err != nil {
-		logger.Warn("loopback token: desktop owner user not ensured", "error", err)
-	}
 	return &callContextResolver{inner: auth.NewQRDBUserResolver(users.Users), bind: users.CallContext}
-}
-
-// ensureDesktopOwner creates the desktop owner go-qrdb user when it does not
-// exist yet; an existing user, and its roles, are left as they are.
-func ensureDesktopOwner(ctx context.Context, users server.DecoratorUsers) error {
-	callCtx := ctx
-	if users.CallContext != nil {
-		c, err := users.CallContext(ctx)
-		if err != nil {
-			return err
-		}
-		callCtx = c
-	}
-	_, err := users.Users.GetUserByUsername(callCtx, qrdbsdk.SystemTenantID, desktopOwnerUsername)
-	var notFound *qrdbsdk.UserNotFoundError
-	if !errors.As(err, &notFound) {
-		return err
-	}
-	_, err = users.Users.CreateUser(callCtx, &qrdbtransport.CreateUserRequest{
-		Username:             desktopOwnerUsername,
-		Name:                 "Desktop owner",
-		WithoutEmailLoginKey: true,
-		TenantID:             qrdbsdk.SystemTenantID,
-		RoleIDs:              []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-	})
-	return err
 }
 
 // callContextResolver runs every lookup of inner on the context bind derives.
