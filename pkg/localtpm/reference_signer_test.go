@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -35,6 +36,16 @@ import (
 func writeSignerFile(t *testing.T, dir string, data []byte) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, localtpm.ReferenceSignerFile), data, 0o600))
+}
+
+// signerPublicKeyPEM is a valid reference signer file: one PEM PUBLIC KEY.
+func signerPublicKeyPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 }
 
 // TestLoadReferenceSigner_None proves a data directory without the trusted
@@ -103,4 +114,41 @@ func TestLoadReferenceSigner_Invalid(t *testing.T) {
 			assert.ErrorIs(t, err, localtpm.ErrReferenceSignerInvalid)
 		})
 	}
+}
+
+// TestLoadReferenceSigner_RefusesAnUnsafeFile proves a signer file that its
+// group or others may write, or that is not a regular file, is refused with
+// ErrReferenceSignerUnsafe before it is parsed: whoever could write it could
+// install a signer whose CoRIMs approve PCR values.
+func TestLoadReferenceSigner_RefusesAnUnsafeFile(t *testing.T) {
+	signerPEM := signerPublicKeyPEM(t)
+	if runtime.GOOS != "windows" {
+		for name, mode := range map[string]os.FileMode{
+			"group writable": 0o620,
+			"world writable": 0o602,
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				writeSignerFile(t, dir, signerPEM)
+				require.NoError(t, os.Chmod(filepath.Join(dir, localtpm.ReferenceSignerFile), mode))
+				signer, err := localtpm.LoadReferenceSigner(dir)
+				assert.ErrorIs(t, err, localtpm.ErrReferenceSignerUnsafe)
+				assert.Nil(t, signer)
+			})
+		}
+		t.Run("owner read-only is accepted", func(t *testing.T) {
+			dir := t.TempDir()
+			writeSignerFile(t, dir, signerPEM)
+			require.NoError(t, os.Chmod(filepath.Join(dir, localtpm.ReferenceSignerFile), 0o444))
+			signer, err := localtpm.LoadReferenceSigner(dir)
+			require.NoError(t, err)
+			assert.NotNil(t, signer.PublicKey)
+		})
+	}
+	t.Run("not a regular file", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, localtpm.ReferenceSignerFile), 0o700))
+		_, err := localtpm.LoadReferenceSigner(dir)
+		assert.ErrorIs(t, err, localtpm.ErrReferenceSignerUnsafe)
+	})
 }

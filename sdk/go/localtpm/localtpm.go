@@ -61,4 +61,8 @@ var (
 	// ErrReferenceSignerInvalid refuses a reference signer file with no
 	// usable key or certificate.
 	ErrReferenceSignerInvalid = pkg.ErrReferenceSignerInvalid
+	// ErrReferenceSignerUnsafe refuses a reference signer file that is not
+	// a regular file, or on Unix is writable by group or others or owned by
+	// another user.
+	ErrReferenceSignerUnsafe = pkg.ErrReferenceSignerUnsafe
 )
