@@ -3402,7 +3402,9 @@ jobs:
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
+          set -euo pipefail
           dev=$(make -s integration-dev-ci-image)
           echo "INTEGRATION_DEV_CONTENT_TAG=$dev" >> "$GITHUB_ENV"
           ref=$(scripts/ci-registry.sh handoff find "$dev")
