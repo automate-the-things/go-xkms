@@ -4525,7 +4525,10 @@ LINT_TAGS_root_raft := $(LINT_TAGS_root),raft
 # it, while root -> sdk/go (same tags, sdk/go replaces root with ../..) does.
 # GOCACHE is NOT cleaned: golangci-lint loads every dependency from the
 # export data `make vet` already compiled under the same tags, so cleaning it
-# would recompile the whole graph once more.
+# would recompile the whole graph once more. That is the LINT_JOBS=1 order;
+# with LINT_JOBS above 1 the passes share golangci-lint's cache at once, so
+# nothing is cleaned between them and disk-usage.sh reports once, after the
+# last pass.
 LINT_CI ?=
 
 vet_empty :=
@@ -4538,23 +4541,49 @@ vet_comma := ,
 # to $(GOVET) used to silently drop BUILD_TAGS (#1348).
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
+# LINT_JOBS and VET_JOBS: how many of the six golangci-lint passes of `make
+# lint`, and of the six go vet passes of `make vet`, run at once
+# (scripts/run-passes.sh). The passes, their order, their tags and the
+# config are the same at every value; 1 runs them one after another as the
+# targets always did. At more than 1 each pass writes its own log, the logs
+# print in pass order once all have finished, and every failed pass is named.
+# Concurrent runs are safe on both caches: `go help cache` says "The cache is
+# safe for concurrent invocations of the go command", and golangci-lint's
+# analysis cache is its copy of that same cmd/go cache (keyed by package,
+# tags and linter config). What serialises golangci-lint is only its instance
+# lock, which `golangci-lint run --help` documents as "--allow-parallel-runners
+# Allow multiple parallel golangci-lint instances running. If false (default)
+# - golangci-lint acquires file lock on start.", so the passes take that flag
+# whenever LINT_JOBS is above 1. The default 3 is measured, peak RSS against
+# the CI job's 24g, in the cv186c lane notes (owner ruling 1931).
+LINT_JOBS ?= 3
+VET_JOBS ?= 3
+
+lint_parallel_flag = $(if $(filter-out 1,$(LINT_JOBS)), --allow-parallel-runners)
+
+# Each pass is three words for scripts/run-passes.sh: its label, its tag set
+# and its command. lint_module_tags/vet_module_tags give a LINT_MODULES
+# module's tag set, exactly as the per-module case of the targets always did.
+lint_module_tags = $(call go_tags,$(if $(filter xkey,$(1)),$(LINT_TAGS_xkey),$(if $(filter web/desktop,$(1)),,$(LINT_TAGS_root))))
+vet_module_tags = $(call go_tags,$(if $(filter xkey,$(1)),$(LINT_TAGS_xkey),$(if $(filter web/desktop,$(1)),$(VET_BUILD_TAGS),$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))))
+lint_module_pass = 'golangci-lint ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))'
+lint_root_pass = 'golangci-lint (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag) --build-tags $(1)'
+vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...'
+vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 $(GO) vet -tags $(1) ./...'
+
+# The six passes of each target, in order: every LINT_MODULES module, then
+# the root module under its backend and its raft tag set.
+LINT_PASSES = $(foreach m,$(LINT_MODULES),$(call lint_module_pass,$(m),$(call lint_module_tags,$(m)))) $(foreach t,$(call go_tags,$(LINT_TAGS_root_backends)) $(call go_tags,$(LINT_TAGS_root_raft)),$(call lint_root_pass,$(t)))
+VET_PASSES = $(foreach m,$(LINT_MODULES),$(call vet_module_pass,$(m),$(call vet_module_tags,$(m)))) $(foreach t,$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS)) $(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS)),$(call vet_root_pass,$(t)))
+
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets, VET_JOBS at a time
 vet:
-	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_MODULES); do \
-		case "$$m" in \
-			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
-			web/desktop) tags="$(call go_tags,$(VET_BUILD_TAGS))" ;; \
-			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
-		esac; \
-		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
-	done
-	@for tags in "$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))" "$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"; do \
-		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
-		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
-	done
+	@echo "$(CYAN)$(BOLD)→ Running go vet (VET_JOBS=$(VET_JOBS))...$(RESET)"
+	@if ! scripts/run-passes.sh $(VET_JOBS) $(VET_PASSES); then \
+		echo "$(RED)$(BOLD)✗ go vet failed$(RESET)"; \
+		exit 1; \
+	fi
 	@echo "$(GREEN)✓ Vet checks passed$(RESET)"
 
 .PHONY: vet-integration
@@ -4643,50 +4672,25 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets, LINT_JOBS at a time
 lint: actionlint
-	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Running linters (LINT_JOBS=$(LINT_JOBS))...$(RESET)"
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
 		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
 		echo "$(YELLOW)  Install with: make install-tools$(RESET)"; \
 		exit 1; \
 	fi; \
-	lint_ci_prev=""; \
-	lint_ci_before() { \
-		[ -n "$(LINT_CI)" ] || return 0; \
-		if [ -n "$$lint_ci_prev" ] && [ "$$lint_ci_prev" != "x$$1" ]; then \
-			echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; \
-			$$GOLANGCI_LINT_BIN cache clean || exit 1; \
-		fi; \
-		lint_ci_prev="x$$1"; \
-	}; \
-	lint_ci_after() { \
-		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
-	}; \
-	for m in $(LINT_MODULES); do \
-		case "$$m" in \
-			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
-			web/desktop) tags="$(call go_tags,)" ;; \
-			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
-		esac; \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
-			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
-			exit 1; \
-		fi; \
-		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
-	done; \
-	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
-			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
-			exit 1; \
-		fi; \
-		lint_ci_after "(.) [tags: $$tags]"; \
-	done; \
+	export GOLANGCI_LINT_BIN; \
+	if [ -n "$(LINT_CI)" ]; then \
+		RUN_PASSES_BEFORE='echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; "$$GOLANGCI_LINT_BIN" cache clean'; \
+		RUN_PASSES_AFTER='.github/scripts/disk-usage.sh "after golangci-lint $$1"'; \
+		export RUN_PASSES_BEFORE RUN_PASSES_AFTER; \
+	fi; \
+	if ! scripts/run-passes.sh $(LINT_JOBS) $(LINT_PASSES); then \
+		echo "$(RED)$(BOLD)✗ Linting failed$(RESET)"; \
+		exit 1; \
+	fi; \
 	echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"
 
 # --------------------------------------------------------------------------
