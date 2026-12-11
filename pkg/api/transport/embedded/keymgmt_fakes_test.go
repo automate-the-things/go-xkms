@@ -100,3 +100,11 @@ func (m *mockService) SafetyCheck(context.Context, *transport.SafetyCheckRequest
 func (m *mockService) SafetyReport(context.Context, *transport.SafetyReportRequest) (*transport.SafetyReportResponse, error) {
 	return nil, m.failure()
 }
+
+func (m *mockService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}

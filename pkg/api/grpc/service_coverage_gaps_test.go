@@ -1061,6 +1061,7 @@ func TestDeleteKey_SuccessPath(t *testing.T) {
 		Curve: "P256",
 	})
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	resp, err := svc.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
 		KeyId:   "delete-key-test",
