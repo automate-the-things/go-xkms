@@ -228,6 +228,8 @@ func Routes() []RouteSpec {
 	perm("GET", "/keys/{id}/public-key", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetPublicKeyHandler })
 	perm("POST", "/keys/{id}/revoke", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.RevokeKeyHandler })
 	perm("POST", "/keys/{id}/status", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyStatusHandler })
+	perm("POST", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.ScheduleKeyDeletionHandler })
+	perm("DELETE", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.CancelKeyDeletionHandler })
 	perm("GET", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyMetadataHandler })
 	perm("PUT", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyMetadataHandler })
 	perm("PUT", "/keys/{id}/policy", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyPolicyHandler })
@@ -584,18 +586,20 @@ func Routes() []RouteSpec {
 	invite("POST", "/{tenant_id}/{token}/piv/activate", func(s *Server) http.HandlerFunc { return s.handleInviteActivatePIV })
 
 	// --- Users. xkms presents its own user API backed by the embedded
-	// qrdb node; authentication only, no tenant middleware. ---
-	user := func(method, pattern, resource, action string, h func(s *Server) http.HandlerFunc) {
-		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1/users" + pattern, Group: GroupUsers, Auth: RouteAuthPermission, Resource: resource, Action: action, Handler: h})
+	// qrdb node; authentication only, no tenant middleware. The user
+	// gates name go-qrdb's users permissions (qrdbsdk.PermissionUsers*),
+	// so the name is go-qrdb's and no local pair can drift from it. ---
+	user := func(method, pattern string, perm qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1/users" + pattern, Group: GroupUsers, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(perm), Action: qrdbsdk.PermissionAction(perm), Handler: h})
 	}
-	user("POST", "/", auth.ResourceUsers, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handleCreateUser })
-	user("GET", "/", auth.ResourceUsers, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handleListUsers })
-	user("GET", "/{username}", auth.ResourceUsers, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handleGetUser })
-	user("GET", "/{username}/credentials", auth.ResourceUsers, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handleListUserCredentials })
-	user("POST", "/{username}/enable", auth.ResourceUsers, auth.ActionEnable, func(s *Server) http.HandlerFunc { return s.handleEnableUser })
-	user("POST", "/{username}/disable", auth.ResourceUsers, auth.ActionDisable, func(s *Server) http.HandlerFunc { return s.handleDisableUser })
-	user("POST", "/{username}/cert-bindings", auth.ResourceUsers, auth.ActionUpdate, func(s *Server) http.HandlerFunc { return s.handleBindUserCert })
-	user("DELETE", "/{username}", auth.ResourceUsers, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handleDeleteUser })
+	user("POST", "/", qrdbsdk.PermissionUsersCreate, func(s *Server) http.HandlerFunc { return s.handleCreateUser })
+	user("GET", "/", qrdbsdk.PermissionUsersList, func(s *Server) http.HandlerFunc { return s.handleListUsers })
+	user("GET", "/{username}", qrdbsdk.PermissionUsersRead, func(s *Server) http.HandlerFunc { return s.handleGetUser })
+	user("GET", "/{username}/credentials", qrdbsdk.PermissionUsersRead, func(s *Server) http.HandlerFunc { return s.handleListUserCredentials })
+	user("POST", "/{username}/enable", qrdbsdk.PermissionUsersEnable, func(s *Server) http.HandlerFunc { return s.handleEnableUser })
+	user("POST", "/{username}/disable", qrdbsdk.PermissionUsersDisable, func(s *Server) http.HandlerFunc { return s.handleDisableUser })
+	user("POST", "/{username}/cert-bindings", qrdbsdk.PermissionUsersUpdate, func(s *Server) http.HandlerFunc { return s.handleBindUserCert })
+	user("DELETE", "/{username}", qrdbsdk.PermissionUsersDelete, func(s *Server) http.HandlerFunc { return s.handleDeleteUser })
 
 	// --- SSH. Each route gates on the permission its MCP method and gRPC
 	// RPC carry (pkg/api/mcp/authz.go, the qrdb.v1.permission options):
