@@ -128,6 +128,23 @@ type UpdateKeyStatusResponse struct {
 	Timestamp int64     `json:"timestamp"`
 }
 
+// ScheduleKeyDeletionRequest schedules a key for deletion after
+// WindowSeconds; 0 takes the default window.
+type ScheduleKeyDeletionRequest struct {
+	Backend       string `json:"backend"`
+	KeyID         string `json:"key_id"`
+	WindowSeconds int64  `json:"window_seconds,omitempty"`
+}
+
+// KeyDeletionResponse reports a key's status and its deletion date (Unix
+// seconds, 0 when none is set) after a schedule or cancel.
+type KeyDeletionResponse struct {
+	KeyID        string    `json:"key_id"`
+	Status       KeyStatus `json:"status"`
+	DeletionDate int64     `json:"deletion_date,omitempty"`
+	Timestamp    int64     `json:"timestamp"`
+}
+
 // KeyMetadata is the non-secret description of a key.
 type KeyMetadata struct {
 	KeyID              string            `json:"key_id"`
@@ -142,6 +159,7 @@ type KeyMetadata struct {
 	CreatedAt          int64             `json:"created_at,omitempty"`
 	UpdatedAt          int64             `json:"updated_at,omitempty"`
 	LastUsedAt         int64             `json:"last_used_at,omitempty"`
+	DeletionDate       int64             `json:"deletion_date,omitempty"`
 	RotationPolicy     *RotationPolicy   `json:"rotation_policy,omitempty"`
 	Tags               map[string]string `json:"tags,omitempty"`
 	Owner              string            `json:"owner,omitempty"`
@@ -301,8 +319,9 @@ type SafetyReportRequest struct {
 }
 
 // SafetyReportResponse is the usage of every key with usage limits.
-// TotalDEKs and the DEK counts are zero: data encryption keys are go-qrdb's
-// (DEKClient), which reports their usage itself.
+// TotalDEKs counts the caller's live data-encryption key versions when the
+// server has a DEK status source, else zero; the DEK warning and critical
+// counts are zero.
 type SafetyReportResponse struct {
 	AllItems       []SafetyWarning `json:"all_items"`
 	TotalKeys      int32           `json:"total_keys"`
