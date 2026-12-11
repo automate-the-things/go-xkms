@@ -86,3 +86,38 @@ var (
 	ErrUserPresenceDenied           = authenticator.ErrUserPresenceDenied
 	ErrUserPresenceTimeout          = authenticator.ErrUserPresenceTimeout
 )
+
+// Further CTAP constants and vendor subcommands xkey uses.
+const (
+	COSEAlgES384       = authenticator.COSEAlgES384
+	ClientDataHashSize = authenticator.ClientDataHashSize
+	CmdGetAssertion    = authenticator.CmdGetAssertion
+	CmdMakeCredential  = authenticator.CmdMakeCredential
+	VendorCmdSetSOPIN  = authenticator.VendorCmdSetSOPIN
+)
+
+type (
+	AuditLogger        = authenticator.AuditLogger
+	AuthenticatorState = authenticator.AuthenticatorState
+	AutoGrantHandler   = authenticator.AutoGrantHandler
+	InteractiveHandler = authenticator.InteractiveHandler
+	MemoryStorage      = authenticator.MemoryStorage
+)
+
+var (
+	DefaultConfig         = authenticator.DefaultConfig
+	NewAuthenticatorState = authenticator.NewAuthenticatorState
+
+	ErrAttestationCertNotIssuedForKey = authenticator.ErrAttestationCertNotIssuedForKey
+	ErrConfigInvalidVendorCmd         = authenticator.ErrConfigInvalidVendorCmd
+	ErrInvalidParameter               = authenticator.ErrInvalidParameter
+	ErrKeyManagerLocked               = authenticator.ErrKeyManagerLocked
+	ErrKeyManagerNoAttestKey          = authenticator.ErrKeyManagerNoAttestKey
+	ErrNilStorage                     = authenticator.ErrNilStorage
+	ErrPINPolicyViolation             = authenticator.ErrPINPolicyViolation
+	ErrRPPolicyInvalidRPID            = authenticator.ErrRPPolicyInvalidRPID
+	ErrRPPolicyNotFound               = authenticator.ErrRPPolicyNotFound
+	ErrSOPINInvalid                   = authenticator.ErrSOPINInvalid
+	ErrSOPINPolicyViolation           = authenticator.ErrSOPINPolicyViolation
+	ErrUserVerificationDenied         = authenticator.ErrUserVerificationDenied
+)
