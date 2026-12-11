@@ -950,7 +950,15 @@ handoff() {
         n=$((n + 1))
         target=$repo:run-$run-$attempt-$n
         docker tag "$image" "$target" || die "cannot tag $image as $target"
-        docker push "$target" >&2 || die "$(registry_name "$host") refused the push of $target"
+        # #2773: GHCR refused the seventh of a run's pushes once, after six
+        # had gone through with the same login: a transient refusal is
+        # retried with the use side's backoff before the run fails.
+        for ((try = 1; ; try++)); do
+          docker push "$target" >&2 && break
+          [ "$try" -lt "$attempts" ] || die "$(registry_name "$host") refused the push of $target after $attempts attempts"
+          echo "==> push of $target failed (attempt $try of $attempts); retrying" >&2
+          sleep $((try * backoff))
+        done
         digest=""
         while IFS= read -r d; do
           case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac

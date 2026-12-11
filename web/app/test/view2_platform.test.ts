@@ -32,6 +32,12 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+  hasCapability: () => true,
+  sessionStore: { roles: [] },
+}));
+
 import PlatformView from "../src/views/PlatformView.svelte";
 
 beforeEach(() => {
@@ -56,7 +62,7 @@ describe("PlatformView", () => {
 
     render(PlatformView);
 
-    expect(await screen.findByText("No secrets stored.")).toBeInTheDocument();
+    expect(await screen.findByText("No secrets yet")).toBeInTheDocument();
   });
 
   it("surfaces a status error instead of a blank page", async () => {
@@ -64,7 +70,7 @@ describe("PlatformView", () => {
 
     render(PlatformView);
 
-    expect(await screen.findByText("seal store sealed")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load platform secrets: seal store sealed")).toBeInTheDocument();
   });
 
   it("stores a secret with both name and a base64-encoded secret", async () => {
@@ -72,12 +78,12 @@ describe("PlatformView", () => {
     putSecret.mockResolvedValue({ name: "api-key", message: "" });
 
     render(PlatformView);
-    await screen.findByText("No secrets stored.");
+    await screen.findByText("No secrets yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Store" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Store secret" }));
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "api-key" } });
     await fireEvent.input(screen.getByPlaceholderText("Secret value"), { target: { value: "hunter2" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Store", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Store secret", hidden: true }).at(-1)!);
 
     await waitFor(() => expect(putSecret).toHaveBeenCalledOnce());
     const [key, req] = putSecret.mock.calls[0]!;
@@ -91,12 +97,12 @@ describe("PlatformView", () => {
     putSecret.mockRejectedValue(new Error("platform store is sealed"));
 
     render(PlatformView);
-    await screen.findByText("No secrets stored.");
+    await screen.findByText("No secrets yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Store" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Store secret" }));
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "api-key" } });
     await fireEvent.input(screen.getByPlaceholderText("Secret value"), { target: { value: "hunter2" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Store", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Store secret", hidden: true }).at(-1)!);
 
     expect(await screen.findByText("platform store is sealed")).toBeInTheDocument();
   });
@@ -108,7 +114,7 @@ describe("PlatformView", () => {
     render(PlatformView);
     await screen.findByText("db-cred");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Reseal" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Reseal db-cred" }));
 
     await waitFor(() => expect(resealSecret).toHaveBeenCalledWith("db-cred"));
     expect(toasts).toContainEqual({ kind: "success", message: 'Secret "db-cred" resealed.' });
@@ -122,9 +128,11 @@ describe("PlatformView", () => {
     render(PlatformView);
     await screen.findByText("db-cred");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete db-cred" }));
+    await fireEvent.input(screen.getByLabelText("Type db-cred to confirm"), { target: { value: "db-cred" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete secret", hidden: true }));
 
     await waitFor(() => expect(deleteSecret).toHaveBeenCalledWith("db-cred"));
-    expect(await screen.findByText("No secrets stored.")).toBeInTheDocument();
+    expect(await screen.findByText("No secrets yet")).toBeInTheDocument();
   });
 });
