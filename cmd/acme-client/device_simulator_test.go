@@ -165,6 +165,30 @@ func TestDeviceEnrollCmd_Success(t *testing.T) {
 }
 
 func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+	enrollWritingTheDeviceConfiguration(t, outPath)
+}
+
+// TestDeviceEnrollCmd_ConfigOutTightensAnExistingFile proves --config-out
+// leaves the configuration at mode 0600 when the file already exists at a
+// wider mode: a template may carry secrets, and os.WriteFile applies its mode
+// only when it creates the file.
+func TestDeviceEnrollCmd_ConfigOutTightensAnExistingFile(t *testing.T) {
+	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
+	if err := os.WriteFile(outPath, []byte("an older, longer configuration\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enrollWritingTheDeviceConfiguration(t, outPath)
+}
+
+// enrollWritingTheDeviceConfiguration enrolls a device whose server holds a
+// configuration, with --config-out set to outPath, and checks the file holds
+// exactly the template at mode 0600.
+func enrollWritingTheDeviceConfiguration(t *testing.T, outPath string) {
+	t.Helper()
 	template := []byte("hostname: edge01\n")
 	idevid := selfSignedDeviceCLICert(t, "cli-test-idevid")
 	server := testutil.NewFakeACMEDirectory(t,
@@ -194,7 +218,6 @@ func TestDeviceEnrollCmd_WritesTheDeviceConfiguration(t *testing.T) {
 		},
 	})
 
-	outPath := filepath.Join(t.TempDir(), "device-config.yaml")
 	cmd := deviceEnrollCmd
 	if err := cmd.Flags().Set("config-out", outPath); err != nil {
 		t.Fatalf("set --config-out: %v", err)
