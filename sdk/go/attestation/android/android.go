@@ -25,6 +25,7 @@ const (
 
 type (
 	SecurityLevel = android.SecurityLevel
+	StatusList    = android.StatusList
 )
 
 var (
