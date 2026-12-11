@@ -924,14 +924,27 @@ release() {
   done
 }
 
+# tag_content tags image $1 as the content tag $2. Shards on one host tag the
+# same content tag at once, and the daemon can refuse the loser ("failed to
+# create an image"); that is success when $2 now names $1's image.
+tag_content() {
+  local want got
+  docker tag "$1" "$2" && return 0
+  want=$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1
+  got=$(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null) || return 1
+  [ -n "$want" ] && [ "$want" = "$got" ] || return 1
+  echo "==> $2 was tagged by a concurrent job; it names the same image" >&2
+}
+
 # handoff publish <image:tag>... | handoff use <image=ref>...
 #
 # #2525: the integration-images job builds the integration images once per
 # run and hands them to the integration shards, which run on other pool
 # hosts, through the registry. publish pushes each image under
 # go-xkms-ci-handoff:run-<run id>-<attempt>-<n> and prints <image>=<digest
-# ref>, one per line (the image without its tag). use pulls each ref by digest
-# and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
+# ref>, one per line (the image without its tag). use pulls each ref by digest,
+# unless this host holds that digest already, and tags it
+# <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
 #
 # The devcontainer image (go-xkms-dev) is built from the toolchain inputs
 # and its compose service alone, never the source tree, so it is also named
@@ -993,6 +1006,7 @@ handoff_push() {
 handoff() {
   [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-dev:hash>"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
+  local keep how start
   local dev_tag=${INTEGRATION_DEV_CONTENT_TAG:-} dev_re='^go-xkms-ci-dev:[0-9a-f]{16}$' scheme reply rc user token
   local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k
   local -a pids=()
@@ -1044,7 +1058,7 @@ handoff() {
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
         i=$((i + 1))
         if [ "${image%:*}" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          docker tag "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
+          tag_content "$image" "$dev_tag" || die "cannot tag $image as $dev_tag"
           # The run pulled go-xkms-dev by its content (find): the shards
           # take that same digest, which a runner host that ran an earlier
           # run of these inputs already holds.
@@ -1083,23 +1097,38 @@ handoff() {
         [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
         check_ref "$ref"
         [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
-        # Pull and tag as one step: another consumer on this daemon can untag
-        # the shared digest reference between this pull and this tag, so a
-        # failed tag pulls again.
+        # A digest this host already holds is not pulled again: the image
+        # is looked up by its digest reference, never by a tag, so only the
+        # exact content counts. A miss pulls. The image keeps a host tag,
+        # <prefix>handoff:<digest hex>, so it outlives this job's tag (which
+        # the shard's teardown removes) and the next shard of any run on this
+        # host that is handed the same digest finds it;
+        # scripts/reap-stale-ci-stacks.sh removes it once no job has tagged
+        # it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags are one step:
+        # the reaper can remove the image between them, so a failed tag tries
+        # again. Every job tags its own <image>:<job tag>, so concurrent runs
+        # never share a name the suites start.
+        keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
         for ((try = 1; ; try++)); do
-          docker pull --quiet "$ref" >/dev/null && docker tag "$ref" "$image:$tag" && break
+          start=$SECONDS
+          if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then
+            how="on this host"
+          elif docker pull --quiet "$ref" >/dev/null; then
+            how="pulled"
+          else
+            how=""
+          fi
+          [ -n "$how" ] && docker tag "$ref" "$image:$tag" && docker tag "$ref" "$keep" && break
           [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
           echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
           sleep $((try * backoff))
         done
-        # Untag the digest reference, or pruning cannot reclaim the image. A
-        # concurrent consumer may have untagged it already.
-        docker rmi "$ref" >/dev/null 2>&1 || true
+        echo "==> $image: $how in $((SECONDS - start)) s" >&2
         echo "==> $image:$tag is $ref" >&2
         # The devcontainer image keeps its content tag on this host, so the
         # next run's pull of the same digest downloads nothing.
         if [ "$image" = go-xkms-dev ] && [ -n "$dev_tag" ]; then
-          docker tag "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
+          tag_content "$image:$tag" "$dev_tag" || die "cannot tag $image:$tag as $dev_tag"
         fi
       done
       ;;

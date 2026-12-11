@@ -89,6 +89,13 @@ case "$1" in
     esac
     ;;
   image)
+    # handoff use's look-up by digest (--format): FAKE_PRESENT lists the
+    # digest references this host holds; any other is absent.
+    if [ "$3" = --format ] && [ "$4" = '{{.Id}}' ]; then
+      case " ${FAKE_PRESENT:-} " in *" $5 "*) echo "$FAKE_IMAGE_ID"; exit 0 ;; esac
+      echo "Error: No such image: $5" >&2
+      exit 1
+    fi
     case "$4" in
       *RepoDigests*)
         case "${FAKE_REPO_DIGEST:-pushed}" in
@@ -160,6 +167,12 @@ case "$1" in
   # concurrent consumer untagged it after this pull) and creates the marker;
   # "always" makes every tag find its source removed.
   tag)
+    # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
+    # refuses this tag; the name then names the same image).
+    if [ -n "${FAKE_TAG_RACE:-}" ] && [ "$3" = "$FAKE_TAG_RACE" ]; then
+      echo "Error response from daemon: failed to create an image $3: already exists" >&2
+      exit 1
+    fi
     if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
       [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
       echo "Error response from daemon: No such image: $2" >&2
@@ -1159,11 +1172,26 @@ stdout_lines_are 0
 stderr_has "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
 not_called "docker push"
 
-start_case "handoff use: tags the pulled image and untags the digest reference"
+HANDOFF_KEEP="go-xkms-ci-handoff:${DIGEST#sha256:}"
+start_case "handoff use: a missing digest is pulled, tagged for the job and kept on the host"
 run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+called "docker image inspect --format {{.Id}} $HANDOFF_REF"
 called "docker pull --quiet $HANDOFF_REF"
 called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
-called "docker rmi $HANDOFF_REF"
+called "docker tag $HANDOFF_REF $HANDOFF_KEEP"
+not_called "docker rmi"
+stderr_has "go-xkms-ci-it: pulled in"
+
+start_case "handoff use: a digest this host holds is not pulled again"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="$HANDOFF_REF"
+not_called "docker pull"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker tag $HANDOFF_REF $HANDOFF_KEEP"
+stderr_has "go-xkms-ci-it: on this host in"
+
+start_case "handoff use: a tag naming the image is not proof; only the digest reference is looked up"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="go-xkms-ci-it:ci $HANDOFF_KEEP"
+called "docker pull --quiet $HANDOFF_REF"
 
 start_case "handoff use: a concurrent consumer untags the reference between pull and tag"
 rm -f "$WORK_DIR/tag-gone"
@@ -1486,6 +1514,11 @@ done
 start_case "handoff publish: a push to main saves dev-<hash>-main"
 run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
+
+start_case "handoff use: a concurrent job that tagged the dev content tag first is not a failure"
+DEV_CT="go-xkms-ci-dev:0123456789abcdef"
+run_script 0 handoff use "go-xkms-dev=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_CT" FAKE_TAG_RACE="$DEV_CT"
+stderr_has "$DEV_CT was tagged by a concurrent job; it names the same image"
 
 # --------------------------------------------------------------------------
 # buildcache: the xkms-server image's Go build cache, gocache-<key> in the
