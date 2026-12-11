@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -189,8 +190,8 @@ func TestPrincipalOf_NoIdentity(t *testing.T) {
 }
 
 func TestAuthorize(t *testing.T) {
-	alice := scope.Principal{TenantID: "a", Subject: "alice", Authenticated: true}
-	root := scope.PrincipalOf(&auth.Identity{Subject: "root", TenantID: scope.SystemTenant})
+	alice := scope.Principal{TenantID: "a", Subject: "7", UserID: 7, Authenticated: true}
+	root := scope.PrincipalOf(boundIdentity(scope.SystemTenant, 1, "root"))
 
 	allowed := []struct {
 		name string
@@ -198,10 +199,10 @@ func TestAuthorize(t *testing.T) {
 		t    scope.Target
 	}{
 		{"tenant user sees shared", alice, scope.Target{TenantID: "a", Scope: scope.Tenant}},
-		{"user sees own personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "alice"}},
+		{"user sees own personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}},
 		{"system sees own shared", root, scope.Target{TenantID: "", Scope: scope.Tenant}},
 		{"system sees own shared by name", root, scope.Target{TenantID: scope.SystemTenant, Scope: scope.Tenant}},
-		{"system sees own personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "root"}},
+		{"system sees own personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "1"}},
 		{"service permission", withService(alice), scope.Target{TenantID: "a", Scope: scope.Service, Owner: "ci"}},
 	}
 	for _, tc := range allowed {
@@ -216,12 +217,12 @@ func TestAuthorize(t *testing.T) {
 	}{
 		{"other tenant shared", alice, scope.Target{TenantID: "b", Scope: scope.Tenant}, &scope.CrossTenantError{}},
 		{"tenant to system", alice, scope.Target{TenantID: "", Scope: scope.Tenant}, &scope.CrossTenantError{}},
-		{"other user personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "bob"}, &scope.CrossUserError{}},
-		{"same subject other tenant", alice, scope.Target{TenantID: "b", Scope: scope.User, Owner: "alice"}, &scope.CrossTenantError{}},
+		{"other user personal", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "8"}, &scope.CrossUserError{}},
+		{"same subject other tenant", alice, scope.Target{TenantID: "b", Scope: scope.User, Owner: "7"}, &scope.CrossTenantError{}},
 		{"system to tenant shared", root, scope.Target{TenantID: "a", Scope: scope.Tenant}, &scope.CrossTenantError{}},
 		{"system to tenant service", withService(root), scope.Target{TenantID: "a", Scope: scope.Service, Owner: "ci"}, &scope.CrossTenantError{}},
-		{"system to user personal", root, scope.Target{TenantID: "a", Scope: scope.User, Owner: "root"}, &scope.CrossTenantError{}},
-		{"system to other personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "admin2"}, &scope.CrossUserError{}},
+		{"system to user personal", root, scope.Target{TenantID: "a", Scope: scope.User, Owner: "1"}, &scope.CrossTenantError{}},
+		{"system to other personal", root, scope.Target{TenantID: "", Scope: scope.User, Owner: "2"}, &scope.CrossUserError{}},
 		{"service without permission", alice, scope.Target{TenantID: "a", Scope: scope.Service, Owner: "alice"}, &scope.ServiceScopeError{}},
 		{"unauthenticated", scope.Principal{TenantID: "a", Subject: "alice"}, scope.Target{TenantID: "a", Scope: scope.Tenant}, &scope.UnauthenticatedError{}},
 	}
@@ -237,6 +238,111 @@ func TestAuthorize(t *testing.T) {
 	err := alice.Authorize(scope.Target{TenantID: "a", Scope: "bogus"})
 	require.ErrorAs(t, err, &invalid)
 	assert.False(t, errors.Is(err, scope.ErrRefused))
+}
+
+// boundIdentity returns an identity of tenantID bound to account userID, as
+// go-qrdb binds a resolved account: Subject becomes UserSubject(userID).
+func boundIdentity(tenantID string, userID uint64, username string) *auth.Identity {
+	id := &auth.Identity{TenantID: tenantID}
+	id.BindUser(userID, username)
+	return id
+}
+
+// TestAuthorize_OwnerIsTheBoundAccount: a personal object is reached only by
+// the bound account that owns it (go-qrdb's OwnObject rule), never by a
+// presented name, and the refusal carries go-qrdb's ObjectOwnerDeniedError.
+func TestAuthorize_OwnerIsTheBoundAccount(t *testing.T) {
+	alice := scope.PrincipalOf(boundIdentity("a", 7, "alice"))
+	require.Equal(t, "7", alice.Subject)
+
+	assert.NoError(t, alice.Authorize(scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}))
+
+	// A holder with no bound account whose presented name reads "7".
+	holder := scope.PrincipalOf(&auth.Identity{Subject: "7", TenantID: "a"})
+
+	refused := []struct {
+		name string
+		p    scope.Principal
+		t    scope.Target
+	}{
+		{"other account", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: "8"}},
+		{"no recorded owner", alice, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}},
+		{"unbound holder named as the owner", holder, scope.Target{TenantID: "a", Scope: scope.User, Owner: "7"}},
+	}
+	for _, tc := range refused {
+		err := tc.p.Authorize(tc.t)
+		require.Error(t, err, tc.name)
+		assert.IsType(t, &scope.CrossUserError{}, err, tc.name)
+		assert.ErrorIs(t, err, scope.ErrRefused, tc.name)
+		var denied *qrdbsdk.ObjectOwnerDeniedError
+		require.ErrorAs(t, err, &denied, tc.name)
+		assert.Equal(t, tc.t.Owner, denied.Owner, tc.name)
+		assert.Equal(t, "scope.authorize", denied.Op, tc.name)
+	}
+}
+
+// TestAuthorize_UnboundOwnerReachesOwnPersonal: a caller with no bound
+// account (UserID 0) whose personal objects are recorded under its Subject,
+// as the SSH and credential stores record them, reaches its own objects;
+// another name, an empty owner and an account-id owner stay refused.
+func TestAuthorize_UnboundOwnerReachesOwnPersonal(t *testing.T) {
+	bob := scope.PrincipalOf(&auth.Identity{Subject: "bob", TenantID: "a"})
+	require.Zero(t, bob.UserID)
+
+	assert.NoError(t, bob.Authorize(scope.Target{TenantID: "a", Scope: scope.User, Owner: "bob"}))
+
+	for _, tc := range []struct {
+		name string
+		p    scope.Principal
+		t    scope.Target
+		want error
+	}{
+		{"other name", bob, scope.Target{TenantID: "a", Scope: scope.User, Owner: "alice"}, &scope.CrossUserError{}},
+		{"no recorded owner", bob, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}, &scope.CrossUserError{}},
+		{"empty subject", scope.Principal{TenantID: "a", Authenticated: true}, scope.Target{TenantID: "a", Scope: scope.User, Owner: ""}, &scope.CrossUserError{}},
+		{"same name other tenant", bob, scope.Target{TenantID: "b", Scope: scope.User, Owner: "bob"}, &scope.CrossTenantError{}},
+	} {
+		err := tc.p.Authorize(tc.t)
+		require.Error(t, err, tc.name)
+		assert.IsType(t, tc.want, err, tc.name)
+		assert.ErrorIs(t, err, scope.ErrRefused, tc.name)
+	}
+}
+
+func TestPrincipalOf_CarriesUserID(t *testing.T) {
+	assert.Equal(t, uint64(7), scope.PrincipalOf(boundIdentity("a", 7, "alice")).UserID)
+	assert.Zero(t, scope.PrincipalOf(&auth.Identity{Subject: "alice", TenantID: "a"}).UserID)
+}
+
+// TestOwnerContext: a User-scope target's owner is put on the context for
+// go-qrdb's ABAC resource.owner; other scopes carry none.
+func TestOwnerContext(t *testing.T) {
+	id := boundIdentity("acme", 7, "alice")
+	ctx := qrdbsdk.WithIdentity(context.Background(), id)
+
+	tests := []struct {
+		name      string
+		target    scope.Target
+		wantOwner string
+		wantOK    bool
+	}{
+		{"user scope with owner", scope.Target{TenantID: "acme", Scope: scope.User, Owner: "7"}, "7", true},
+		{"tenant scope", scope.Target{TenantID: "acme", Scope: scope.Tenant, Owner: "7"}, "", false},
+		{"service scope", scope.Target{TenantID: "acme", Scope: scope.Service, Owner: "ci"}, "", false},
+		{"user scope without owner", scope.Target{TenantID: "acme", Scope: scope.User}, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scope.OwnerContext(ctx, tc.target)
+			owner, ok := qrdbsdk.ResourceOwnerFromContext(got)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.wantOwner, owner)
+			assert.Same(t, id, qrdbsdk.IdentityFromContext(got))
+			p := scope.PrincipalFromContext(got)
+			assert.Equal(t, "acme", p.TenantID)
+			assert.Equal(t, uint64(7), p.UserID)
+		})
+	}
 }
 
 func withService(p scope.Principal) scope.Principal {
