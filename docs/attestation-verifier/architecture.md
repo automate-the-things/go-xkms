@@ -445,6 +445,44 @@ certificate chains to.
   verbs are served on REST, gRPC, Unix, QUIC, MCP and embedded; see
   [`api.md`](api.md#repository-signing-keys).
 
+## Signed per-layer attestation results
+
+`pkg/attestation/results` turns an appraisal into signed attestation
+results (RFC 9334 section 8.4), one per attester layer the appraisal
+covered:
+
+| Layer | Checks it rests on | Trust-vector claims |
+|-------|--------------------|---------------------|
+| `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
+| `boot` | `quote`, `event-log`, `baseline` | `instance-identity` (quote), `executables` (event log, baseline), `configuration` (baseline) |
+
+Each result carries:
+
+- **a trust vector** of claims valued by tier: 0 makes no claim, 2
+  affirms (the check passed), 32 warns (the evidence was absent, so the
+  check could not judge), 96 contraindicates (the evidence was present and
+  wrong). A skipped check makes no claim. The result's `status` is the
+  worst tier of its claims;
+- **a class**, the attester class of the evidence format (`tpm2` or
+  `android-key-attestation`);
+- **a basis**: the layer's checks with their outcomes and the
+  endorsements and reference values they used (trust anchor, boot state;
+  reference values name, manifest ID, signer, baseline source).
+
+`results.Issuer` signs each result as a compact JWS of type `ar+jwt`
+with the Verifier's key; the algorithm is a `pkg/cryptoagility` signature
+name mapped to its JOSE `alg` (ES256/384/512, EdDSA, PS/RS256-512; ML-DSA
+is refused until the JWS signer implements it). A result is valid for
+five minutes by default (`WithLifetime`). `results.Verify` checks the
+signature under the expected algorithm, the type, the validity window and
+that `status` matches the vector.
+
+An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
+each `AppraiseQuote` and returns them in `AttestationResult.Results`,
+hardware first. A result it cannot sign fails the appraisal call rather
+than returning an unsigned verdict. Without an issuer no results are
+issued.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
