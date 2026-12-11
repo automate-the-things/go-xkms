@@ -277,14 +277,40 @@ describe("TenantDetailView", () => {
     const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     expect(save.title).toBe("Your role lacks tenants:set_entitlements.");
-    for (const box of screen.getAllByRole("checkbox") as HTMLInputElement[]) {
-      expect(box.disabled).toBe(true);
+    const inputs = [
+      ...screen.getAllByRole("checkbox"),
+      ...screen.getAllByRole("combobox"),
+      ...screen.getAllByRole("textbox"),
+    ] as Array<HTMLInputElement | HTMLSelectElement>;
+    expect(inputs).toHaveLength(6 + 2);
+    for (const input of inputs) {
+      expect(input.disabled).toBe(true);
     }
     await fireEvent.click(save);
     expect(tenantsUpdateEntitlements).not.toHaveBeenCalled();
   });
 
-  it("enables Save entitlements after a valid change and calls the update", async () => {
+  it("shows no entitlement as off before it is stated, and keeps the replace-all warning", async () => {
+    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
+    const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
+    const warning = screen.getByTestId("entitlements-replace-warning");
+    expect(warning).toHaveTextContent(/Save replaces them all/);
+    const raft = screen.getByLabelText("Allow dedicated Raft groups") as HTMLSelectElement;
+    expect(raft.value).toBe("");
+    expect(raft.selectedOptions[0]?.textContent).toBe("Not stated");
+    expect((screen.getByLabelText("Allowed isolation modes: none") as HTMLInputElement).checked).toBe(false);
+
+    // Stating one entitlement must not save the rest as off.
+    await fireEvent.change(raft, { target: { value: "yes" } });
+    expect(save.disabled).toBe(true);
+    expect(save.title).toMatch(/^State every entitlement/);
+    expect(screen.getByTestId("entitlements-replace-warning")).toBeInTheDocument();
+    await fireEvent.click(save);
+    expect(tenantsUpdateEntitlements).not.toHaveBeenCalled();
+  });
+
+  it("enables Save entitlements once every entitlement is stated and calls the update", async () => {
     tenantsUpdateEntitlements.mockResolvedValue({
       tenant: {
         id: "t-1",
@@ -298,9 +324,14 @@ describe("TenantDetailView", () => {
     render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
     const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    expect(save.title).toMatch(/Change an entitlement/);
+    expect(save.title).toMatch(/^State every entitlement/);
 
-    await fireEvent.click(screen.getByLabelText("Allow dedicated Raft groups"));
+    await fireEvent.change(screen.getByLabelText("Allow dedicated Raft groups"), { target: { value: "yes" } });
+    for (const label of ["Allow volume storage", "Allow system-managed barrier", "Allow dedicated WAL"]) {
+      await fireEvent.change(screen.getByLabelText(label), { target: { value: "no" } });
+    }
+    await fireEvent.click(screen.getByLabelText("Allowed barrier modes: none"));
+    expect((screen.getByLabelText("Allowed barrier modes") as HTMLInputElement).disabled).toBe(true);
     await fireEvent.input(screen.getByLabelText("Allowed isolation modes"), {
       target: { value: "shared, shared" },
     });
@@ -312,6 +343,7 @@ describe("TenantDetailView", () => {
     });
     expect(save.disabled).toBe(false);
     expect(save.title).toBe("");
+    expect(screen.getByTestId("entitlements-replace-warning")).toHaveTextContent(/Save replaces them all/);
     await fireEvent.click(save);
     expect(tenantsUpdateEntitlements).toHaveBeenCalledWith("t-1", {
       tenant_id: "t-1",
@@ -326,7 +358,9 @@ describe("TenantDetailView", () => {
     });
     expect(await screen.findByText("Entitlements saved.")).toBeInTheDocument();
     expect(save.disabled).toBe(true);
-    expect(save.title).toMatch(/Change an entitlement/);
+    expect(save.title).toBe("Change an entitlement to save.");
+    expect((screen.getByLabelText("Allow volume storage") as HTMLSelectElement).value).toBe("no");
+    expect(screen.getByTestId("entitlements-replace-warning")).toBeInTheDocument();
   });
 
   it("changes the TPM mode with tenants:set_tpm_mode", async () => {
