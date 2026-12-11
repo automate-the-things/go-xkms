@@ -261,23 +261,35 @@ jobs:
       matrix:
         include:
           - shard: 1
-            suites: integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-tpm2
+            suites: integration-test-bootstrap integration-test-software
           - shard: 2
-            suites: integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen
+            suites: integration-test-pkcs8 integration-test-pkcs11
           - shard: 3
-            suites: integration-test-pkcs11-compat-all integration-test-pkcs11-openssl-all
+            suites: integration-test-pkcs11-barrier integration-test-tpm2 integration-test-pkcs11-module integration-test-pkcs11-module-external
           - shard: 4
-            suites: integration-test-challenges
+            suites: integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-pkcs11-tool integration-test-pkcs11-openssl integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login
           - shard: 5
-            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
+            suites: integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider
           - shard: 6
-            suites: integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+            suites: integration-test-challenges
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
+            suites: integration-test-awskms integration-test-gcpkms integration-test-azurekv
           - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+            suites: integration-test-vault integration-test-storage integration-test-utils
           - shard: 9
-            suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+            suites: integration-test-quantum integration-test-frost
+          - shard: 10
+            suites: integration-test-webauthn integration-test-fido2 integration-test-cli
+          - shard: 11
+            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest
+          - shard: 12
+            suites: integration-test-api-kill integration-test-api-grpc
+          - shard: 13
+            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
+          - shard: 14
+            suites: integration-test-sdk-go
+          - shard: 15
+            suites: integration-test-sshagent integration-test-initceremony
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
