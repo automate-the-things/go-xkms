@@ -113,11 +113,36 @@ func NewIssuer(name string, key crypto.Signer, sig cryptoagility.Name, opts ...I
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
 	}
+	if err := probe(signer, key.Public(), alg); err != nil {
+		return nil, err
+	}
 	i := &Issuer{name: name, signer: signer, lifetime: DefaultLifetime, now: time.Now}
 	for _, opt := range opts {
 		opt(i)
 	}
 	return i, nil
+}
+
+// probe signs one payload and verifies it with pub, so a key that does not
+// fit the algorithm (an Ed25519 key under ES256, a P-384 key under ES256)
+// is refused when the issuer is built rather than on every appraisal.
+func probe(signer jose.Signer, pub crypto.PublicKey, alg jose.SignatureAlgorithm) error {
+	obj, err := signer.Sign([]byte("attestation-results probe"))
+	if err != nil {
+		return fmt.Errorf("%w: key does not sign under %s: %v", ErrInvalidIssuer, alg, err)
+	}
+	token, err := obj.CompactSerialize()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
+	}
+	parsed, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{alg})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
+	}
+	if _, err := parsed.Verify(pub); err != nil {
+		return fmt.Errorf("%w: key does not fit %s: %v", ErrInvalidIssuer, alg, err)
+	}
+	return nil
 }
 
 // Results returns the unsigned result of each layer ar covers, hardware

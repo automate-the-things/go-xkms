@@ -32,7 +32,18 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	// svc, initialized with the key store before this call, holds each
 	// tenant's repository signing keys: the composition makes it the
 	// appraiser's signing-key source.
-	appraiser, err := compose.BuildAttestationAppraiser(daos, svc)
+	// attestation.results, when set, names the key the Verifier signs its
+	// per-layer attestation results with; a bad key stops startup rather
+	// than failing every appraisal.
+	var issuer appraisal.ResultIssuer
+	resultIssuer, err := s.config.Attestation.ResultIssuer()
+	if err != nil {
+		return nil, &ErrServiceInit{Service: "attestation result issuer", Err: err}
+	}
+	if resultIssuer != nil {
+		issuer = resultIssuer
+	}
+	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}
 	}

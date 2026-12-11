@@ -483,6 +483,26 @@ hardware first. A result it cannot sign fails the appraisal call rather
 than returning an unsigned verdict. Without an issuer no results are
 issued.
 
+xkmsd builds the issuer from the `attestation.results` section of its
+configuration and hands it to the composed appraiser
+(`compose.Deps.ResultIssuer`):
+
+```yaml
+attestation:
+  results:
+    issuer: xkms-verifier            # the "iss" of every result
+    key_file: /etc/xkms/results.key  # PEM private key: PKCS#8, SEC 1 or PKCS#1
+    signature_algorithm: ECDSA-SHA256
+    lifetime: 5m                     # optional; 5m by default
+```
+
+`issuer`, `key_file` and `signature_algorithm` are all required once the
+section is present. A key that cannot be read, or that does not fit the
+algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key under
+`ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
+payload before it returns. Without the section the Verifier appraises as
+before and issues no results.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
