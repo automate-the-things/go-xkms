@@ -4270,6 +4270,7 @@ jobs:
       # step waits for it. Nothing happens on a pool runner or when
       # CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
       - name: Free the hosted runner's disk in the background (v1.86.0)
+        timeout-minutes: 5
         env:
           CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
         run: scripts/ci-free-disk.sh start
@@ -4315,6 +4316,7 @@ jobs:
           done
 
       - name: Wait for the freed disk (v1.86.0)
+        timeout-minutes: 10
         run: scripts/ci-free-disk.sh wait
 
       # >>> CUSTOMIZE (go-xkms)
@@ -4517,6 +4519,7 @@ jobs:
       # step waits for it. Nothing happens on a pool runner or when
       # CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
       - name: Free the hosted runner's disk in the background (v1.86.0)
+        timeout-minutes: 5
         env:
           CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
         run: scripts/ci-free-disk.sh start
@@ -4590,6 +4593,7 @@ jobs:
           done
 
       - name: Wait for the freed disk (v1.86.0)
+        timeout-minutes: 10
         run: scripts/ci-free-disk.sh wait
 
       # >>> CUSTOMIZE (go-xkms)
