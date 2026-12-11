@@ -2129,6 +2129,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey   interface{}
 		issuer   string
 		audience []string
+		external bool
 	)
 
 	switch {
@@ -2147,6 +2148,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey = parsed
 		issuer = s.config.Auth.JWT.Issuer
 		audience = s.config.Auth.JWT.Audience
+		external = true
 
 	case s.tokenIssuer != nil:
 		pubKey = s.tokenIssuer.PublicKey()
@@ -2158,10 +2160,11 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	}
 
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
-		PublicKey:  pubKey,
-		Issuer:     issuer,
-		Audience:   audience,
-		HeaderName: "Authorization",
+		PublicKey:      pubKey,
+		Issuer:         issuer,
+		Audience:       audience,
+		HeaderName:     "Authorization",
+		ExternalIssuer: external,
 	})
 }
 
@@ -2752,6 +2755,9 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -2792,6 +2798,24 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	go func() {
 		defer s.wg.Done()
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// until Shutdown; each node purges and a purge is idempotent.
+func (s *Server) startKeyPurge() {
+	if s.xkmsService == nil {
+		return
+	}
+	ticker := time.NewTicker(keyPurgeInterval)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
 	}()
 }
 
