@@ -16,11 +16,15 @@ package loopback
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 func TestLaunch_RequiresConfig(t *testing.T) {
@@ -89,12 +93,33 @@ func TestItoa(t *testing.T) {
 // name there would resolve to no role at all.
 func TestDesktopOwnerIdentity_HoldsSystemAdminRoleID(t *testing.T) {
 	id := desktopOwnerIdentity()
-
 	if id.TenantID != qrdbsdk.SystemTenantID {
 		t.Errorf("TenantID = %q, want %q", id.TenantID, qrdbsdk.SystemTenantID)
 	}
+	if len(id.Roles) != 0 {
+		t.Fatalf("the binding must carry no roles, got %v", id.Roles)
+	}
+
+	// The roles come from the go-qrdb user the token binds to, which the
+	// resolver ensures exists with the system Admin role ID.
+	fake := testutil.NewQRDBFakeTransport()
+	resolver := desktopOwnerResolver(context.Background(), server.DecoratorUsers{Users: fake}, slog.Default())
+	if resolver == nil {
+		t.Fatal("resolver is nil with a go-qrdb user client")
+	}
+	binding := desktopOwnerIdentity()
+	binding.Metadata = map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername}
+	got, err := resolver.ResolveUser(context.Background(), &binding)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
-	if len(id.Roles) != 1 || id.Roles[0] != want {
-		t.Fatalf("Roles = %v, want [%s]", id.Roles, want)
+	if len(got.Roles) != 1 || got.Roles[0] != want {
+		t.Fatalf("Roles = %v, want [%s]", got.Roles, want)
+	}
+
+	// No go-qrdb user client: no resolver, the token authenticates nobody.
+	if r := desktopOwnerResolver(context.Background(), server.DecoratorUsers{}, slog.Default()); r != nil {
+		t.Fatal("resolver must be nil without a go-qrdb user client")
 	}
 }

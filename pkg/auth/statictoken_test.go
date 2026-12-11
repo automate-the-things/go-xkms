@@ -36,9 +36,10 @@ func newStaticAuth(t *testing.T) *StaticTokenAuthenticator {
 	t.Helper()
 	fake := testutil.NewQRDBFakeTransport()
 	_, err := fake.CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
-		Username: "desktop-owner",
-		TenantID: "system",
-		RoleIDs:  []string{staticTokenAdminRoleID},
+		Username:             "desktop-owner",
+		WithoutEmailLoginKey: true,
+		TenantID:             "system",
+		RoleIDs:              []string{staticTokenAdminRoleID},
 	})
 	require.NoError(t, err)
 	return NewStaticTokenAuthenticator("secret-token", Identity{
@@ -64,8 +65,8 @@ func TestStaticToken_AcceptsLoopbackWithToken(t *testing.T) {
 	if id.Metadata["auth_method"] != "loopback-token" {
 		t.Errorf("expected loopback-token auth_method, got %q", id.Metadata["auth_method"])
 	}
-	if len(id.Roles) != 1 || id.Roles[0] != "admin" {
-		t.Errorf("expected admin role, got %v", id.Roles)
+	if len(id.Roles) != 1 || id.Roles[0] != staticTokenAdminRoleID {
+		t.Errorf("expected the bound user's role ID, got %v", id.Roles)
 	}
 }
 

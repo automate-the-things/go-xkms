@@ -32,6 +32,7 @@ import (
 	"net"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -126,8 +127,8 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	// Compose the configured authenticator with a loopback per-launch token
 	// authenticator: the desktop owner authenticates by holding the token,
 	// while the normal login flows remain available for remote-style use.
-	decorator := func(base auth.Authenticator) auth.Authenticator {
-		staticAuth := auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity())
+	decorator := func(base auth.Authenticator, users server.DecoratorUsers) auth.Authenticator {
+		staticAuth := auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity(), desktopOwnerResolver(ctx, users, logger))
 		composite, cErr := auth.NewCompositeAuthenticator(staticAuth, base)
 		if cErr != nil {
 			// Fall back to the token authenticator alone; a desktop engine
@@ -181,15 +182,77 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	return inst, nil
 }
 
-// desktopOwnerIdentity is the identity the per-launch token authenticates as:
-// the system tenant's Admin. Identity.Roles carries role IDs, so the role is
-// addressed by go-qrdb's deterministic system role ID, never by its name.
+// desktopOwnerIdentity is the go-qrdb user the per-launch token binds to:
+// desktop-owner in the system tenant. It carries no roles: the token's
+// roles are that go-qrdb user's role IDs (row authz-claim-roles, #2605).
 func desktopOwnerIdentity() auth.Identity {
 	return auth.Identity{
-		Subject:  "desktop-owner",
+		Subject:  desktopOwnerUsername,
 		TenantID: qrdbsdk.SystemTenantID,
-		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 	}
+}
+
+// desktopOwnerUsername is the go-qrdb user the per-launch token binds to.
+const desktopOwnerUsername = "desktop-owner"
+
+// desktopOwnerResolver ensures the go-qrdb user the per-launch token binds
+// to exists (created once in the system tenant with the system Admin role
+// ID) and returns the resolver the token authenticator reads that user's
+// current roles through (row authz-claim-roles, #2605). With no go-qrdb
+// user client it returns nil, and the token authenticates nobody.
+func desktopOwnerResolver(ctx context.Context, users server.DecoratorUsers, logger *slog.Logger) auth.StaticTokenUserResolver {
+	if users.Users == nil {
+		logger.Warn("loopback token: no go-qrdb user client; the token authenticates nobody")
+		return nil
+	}
+	if err := ensureDesktopOwner(ctx, users); err != nil {
+		logger.Warn("loopback token: desktop owner user not ensured", "error", err)
+	}
+	return &callContextResolver{inner: auth.NewQRDBUserResolver(users.Users), bind: users.CallContext}
+}
+
+// ensureDesktopOwner creates the desktop owner go-qrdb user when it does not
+// exist yet; an existing user, and its roles, are left as they are.
+func ensureDesktopOwner(ctx context.Context, users server.DecoratorUsers) error {
+	callCtx := ctx
+	if users.CallContext != nil {
+		c, err := users.CallContext(ctx)
+		if err != nil {
+			return err
+		}
+		callCtx = c
+	}
+	_, err := users.Users.GetUserByUsername(callCtx, qrdbsdk.SystemTenantID, desktopOwnerUsername)
+	var notFound *qrdbsdk.UserNotFoundError
+	if !errors.As(err, &notFound) {
+		return err
+	}
+	_, err = users.Users.CreateUser(callCtx, &qrdbtransport.CreateUserRequest{
+		Username:             desktopOwnerUsername,
+		Name:                 "Desktop owner",
+		WithoutEmailLoginKey: true,
+		TenantID:             qrdbsdk.SystemTenantID,
+		RoleIDs:              []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+	})
+	return err
+}
+
+// callContextResolver runs every lookup of inner on the context bind derives.
+type callContextResolver struct {
+	inner auth.StaticTokenUserResolver
+	bind  func(context.Context) (context.Context, error)
+}
+
+// ResolveUser resolves id through inner on the bound context.
+func (r *callContextResolver) ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error) {
+	if r.bind != nil {
+		c, err := r.bind(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ctx = c
+	}
+	return r.inner.ResolveUser(ctx, id)
 }
 
 // Close stops the engine and releases its resources.
