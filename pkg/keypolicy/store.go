@@ -48,6 +48,7 @@ const (
 // key.
 type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
+	claims  qrdbsdk.GenericDAO[*claimEntity]
 
 	// locks holds one *sync.Mutex per record name.
 	locks sync.Map
@@ -62,7 +63,11 @@ func NewStore(daos *qrdbsdk.DAOFactory) (*Store, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
 	}
-	return &Store{records: records}, nil
+	claims, err := newClaimDAO(daos)
+	if err != nil {
+		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
+	}
+	return &Store{records: records, claims: claims}, nil
 }
 
 // newRecordDAO builds the record DAO: entity IDs derive from Name.
@@ -179,6 +184,34 @@ func (s *Store) List(ctx context.Context, tenant string) ([]*Record, error) {
 		return records[i].KeyID < records[j].KeyID
 	})
 	return records, nil
+}
+
+// Tenants returns, sorted, each tenant holding at least one record; the
+// system tenant is reported as "".
+func (s *Store) Tenants(ctx context.Context) ([]string, error) {
+	seen := map[string]struct{}{}
+	err := s.records.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: listPageSize}, func(page qrdbsdk.PageResult[*Entity]) error {
+		for _, e := range page.Entities {
+			segment, _, ok := strings.Cut(e.Name, "/")
+			if !ok {
+				continue
+			}
+			if segment == SystemTenant {
+				segment = ""
+			}
+			seen[segment] = struct{}{}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "tenants", Err: err}
+	}
+	tenants := make([]string, 0, len(seen))
+	for tenant := range seen {
+		tenants = append(tenants, tenant)
+	}
+	sort.Strings(tenants)
+	return tenants, nil
 }
 
 // Lock acquires the lock serializing changes to the record of keyID in
