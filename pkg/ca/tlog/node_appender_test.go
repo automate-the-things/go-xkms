@@ -6,7 +6,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
+	"fmt"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -114,3 +116,39 @@ func TestNodeAppender_ContextErrorFails(t *testing.T) {
 	require.ErrorIs(t, a.Append(context.Background(), LogIssuance, []byte("e")), cause)
 	require.Empty(t, fv.appended)
 }
+
+// A CA key no log checkpoint can be signed with turns the CA's log off: the
+// append returns nil and neither creates nor appends, so issuance goes on
+// (go-qrdb's verifiable log signs heads with Ed25519 and ECDSA P-256 only).
+func TestNodeAppender_UnsupportedKeyAppendsNothing(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	for name, key := range map[string]crypto.Signer{"RSA": rsaKey, "ECDSA P-384": p384} {
+		t.Run(name, func(t *testing.T) {
+			p := NewHeadSignerProvider()
+			require.NoError(t, p.Bind(signerCA{s: key}))
+			_, kerr := p.KeyType(context.Background())
+			require.True(t, IsUnsupportedKey(kerr), "the provider reports the key unsupported: %v", kerr)
+
+			fv := &fakeVlog{exists: map[string]bool{}}
+			a := NewNodeAppender(fakeClient{v: fv}, NodeAppenderConfig{Tenant: "system", Keys: p})
+			require.NoError(t, a.Append(context.Background(), LogIssuance, []byte("e")))
+			require.Empty(t, fv.created)
+			require.Empty(t, fv.appended)
+			require.Empty(t, fv.ctxVals, "the node is not called")
+		})
+	}
+}
+
+func TestIsUnsupportedKey(t *testing.T) {
+	require.True(t, IsUnsupportedKey(&UnsupportedKeyError{Key: "RSA"}))
+	require.True(t, IsUnsupportedKey(fmt.Errorf("wrapped: %w", &UnsupportedKeyError{Key: "RSA"})))
+	require.False(t, IsUnsupportedKey(ErrCANotBound))
+	require.False(t, IsUnsupportedKey(nil))
+}
+
+type signerCA struct{ s crypto.Signer }
+
+func (c signerCA) Signer(context.Context) (crypto.Signer, error) { return c.s, nil }

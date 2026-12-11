@@ -7,6 +7,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -15,7 +16,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +113,44 @@ func TestBindCAProviders_HeadSignerUsesClusterCAIdentity(t *testing.T) {
 	require.True(t, trusted.clusterKey.PublicKey.Equal(clusterSigner.Public()))
 	require.True(t, trusted.clusterKey.PublicKey.Equal(hs.Public()),
 		"checkpoints must be signed with the cluster CA identity, not the selected CA")
+}
+
+// TestBindCAProviders_UnsupportedCAKeyWarnsLogOff checks that binding a CA
+// whose key no log checkpoint can be signed with succeeds and logs, once,
+// that the transparency log is off; a P-256 CA logs no such warning.
+func TestBindCAProviders_UnsupportedCAKeyWarnsLogOff(t *testing.T) {
+	for name, curve := range map[string]elliptic.Curve{"P-384": elliptic.P384(), "P-256": elliptic.P256()} {
+		t.Run(name, func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(curve, rand.Reader)
+			require.NoError(t, err)
+			tmpl := &x509.Certificate{
+				SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"},
+				NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+				IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+			require.NoError(t, err)
+			cert, err := x509.ParseCertificate(der)
+			require.NoError(t, err)
+
+			var buf bytes.Buffer
+			s := &Server{
+				config: &config.Config{CA: ca.DefaultMultiIdentityCAConfigWithIntermediate()},
+				logger: slog.New(slog.NewTextHandler(&buf, nil)),
+			}
+			require.Len(t, s.headSignerProviderOptions(), 1)
+			require.NoError(t, s.bindCAProviders(&twoIdentityCA{selectedKey: key, selectedCert: cert}))
+
+			_, kerr := s.headSignerProvider.KeyType(context.Background())
+			if curve == elliptic.P256() {
+				require.NoError(t, kerr)
+				require.NotContains(t, buf.String(), "Transparency log off")
+				return
+			}
+			require.True(t, tlog.IsUnsupportedKey(kerr))
+			require.Equal(t, 1, strings.Count(buf.String(), "Transparency log off"))
+		})
+	}
 }
 
 // TestEmbeddedNode_LogCheckpointSignedWithCAKey starts the embedded node
