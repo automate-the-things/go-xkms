@@ -249,7 +249,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	// The caller's own anchor, a key it holds for the leaf's issuer.
 	signerVerified := false
 	if opts.LeafSignerKey != nil {
-		if err := verifyLeafSigner(leaf, opts.LeafSignerKey); err != nil {
+		if err := VerifyLeafSignature(leaf, opts.LeafSignerKey); err != nil {
 			return nil, err
 		}
 		signerVerified = true
@@ -427,9 +427,19 @@ func verifyDeviceSignature(cert *x509.Certificate) error {
 	return nil
 }
 
-// verifyLeafSigner checks that leaf is signed by key with ECDSA and SHA-256,
-// the one algorithm a device-resident issuer performs.
-func verifyLeafSigner(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
+// VerifyLeafSignature checks that leaf is signed by key with ECDSA and
+// SHA-256, the one algorithm a device-resident issuer performs. It is the
+// check Verify runs for VerifyOptions.LeafSignerKey, exported so a caller
+// that holds the issuer's key (the device-attest-01 raw-key path) refuses
+// with its own error from the same implementation. A refusal wraps
+// ErrChainVerificationFailed.
+func VerifyLeafSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
+	if leaf == nil {
+		return ErrNilCertificate
+	}
+	if key == nil {
+		return &errs.Detail{Err: ErrChainVerificationFailed, Detail: "no signer key to verify " + describeSubject(leaf) + " against"}
+	}
 	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
 		return &errs.Detail{
 			Err:    ErrChainVerificationFailed,
@@ -440,7 +450,7 @@ func verifyLeafSigner(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
 	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
 		return &errs.Detail{
 			Err:    ErrChainVerificationFailed,
-			Detail: "certificate " + describeSubject(leaf) + " is not signed by LeafSignerKey",
+			Detail: "certificate " + describeSubject(leaf) + " is not signed by the signer key",
 		}
 	}
 	return nil

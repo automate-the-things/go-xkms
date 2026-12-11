@@ -87,8 +87,9 @@ const ClaimSubmods = 266
 // claims set: the nonce, ueid, eat_profile, submods and measurements.
 //
 // The value is set by the device's firmware project, which writes it as a
-// CBOR text string today. It is a placeholder until that project confirms
-// it, and this is the one place it is named.
+// CBOR text string. trusted-firmware confirms it: sdk/go/appevidence.go
+// uses the same value (trusted-firmware #283). This is the one place it is
+// named.
 const ProfileAliasClaimsSetV2 = "https://github.com/jeremyhahn/trusted-firmware/uccs/2"
 
 // SubmodSecurityEvent is the submodule name under which a version-2 alias

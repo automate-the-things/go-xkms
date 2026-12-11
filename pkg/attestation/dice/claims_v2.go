@@ -68,8 +68,10 @@ func IsClaimsSetV2(claims *ClaimsSet) bool {
 // VerifyDetached. A submodule failure is ErrSubmoduleInvalid joined with the
 // securityevent error.
 //
-// It does not authenticate the set. The caller reads the set only from a
-// leaf verified to a configured trusted root, as Verify does.
+// It does not authenticate the set. The caller reads the set only from an
+// anchored leaf, as Verify does: one verified to a configured trusted root
+// (VerifyOptions.TrustedRoots) or one signed by the key the caller holds for
+// its issuer (VerifyOptions.LeafSignerKey).
 func VerifyClaimsSetV2(claims *ClaimsSet, securityEventRecord []byte) (*ClaimsSetV2, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet

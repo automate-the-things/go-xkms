@@ -18,7 +18,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 
@@ -269,9 +268,10 @@ func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record 
 	if err := verifyAliasSignature(leaf, key); err != nil {
 		return nil, notAuthorized(err)
 	}
-	// No roots: the signature check above is the anchor, and dice.Verify
-	// holds the leaf to the same key (LeafSignerKey), which is what lets it
-	// read a version-2 claims set here. It is not a trusted root, so the
+	// No roots: the signature check above is the anchor. dice.Verify runs
+	// the same check (LeafSignerKey) so that it reads a version-2 claims
+	// set here; the check above comes first so that a foreign signer is
+	// refused as ErrAliasSignatureInvalid, not as a DICE policy failure. It is not a trusted root, so the
 	// root type reads unreported (CA m452); only the endorsed DeviceID path
 	// below reports one.
 	rootType, claimsV2, err := v.verifyDICEClaims([]*x509.Certificate{leaf}, nil, key, keyAuthorization, record.ApplicationReference)
@@ -372,14 +372,12 @@ func provisionedKey(spki []byte) (*ecdsa.PublicKey, error) {
 
 // verifyAliasSignature verifies the alias certificate's signature over its
 // TBSCertificate with the provisioned key, under the ECDSA with SHA-256
-// algorithm the device signs with.
+// algorithm the device signs with. The check is dice.VerifyLeafSignature,
+// the one dice.Verify runs for LeafSignerKey; a refusal leads with
+// ErrAliasSignatureInvalid.
 func verifyAliasSignature(leaf *x509.Certificate, key *ecdsa.PublicKey) error {
-	if leaf.SignatureAlgorithm != x509.ECDSAWithSHA256 {
-		return &errs.Detail{Err: ErrAliasSignatureInvalid, Detail: "the alias certificate is signed with " + leaf.SignatureAlgorithm.String() + ", not ECDSA with SHA-256"}
-	}
-	digest := sha256.Sum256(leaf.RawTBSCertificate)
-	if !ecdsa.VerifyASN1(key, digest[:], leaf.Signature) {
-		return ErrAliasSignatureInvalid
+	if err := dice.VerifyLeafSignature(leaf, key); err != nil {
+		return &errs.Joined{Lead: ErrAliasSignatureInvalid, Cause: err}
 	}
 	return nil
 }
