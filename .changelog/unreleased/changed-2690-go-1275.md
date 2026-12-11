@@ -1,0 +1,1 @@
+- **Go toolchain 1.27.5 for GO-2026-7037 and GO-2026-7049 (net/http).** Every Go version pin (the four go.mod `go` lines, workflow `GO_VERSION`, the golang builder and test images, the digest-pinned `GO_IMAGE`) moves from 1.27.4 to 1.27.5 (#2690).

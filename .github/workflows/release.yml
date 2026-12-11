@@ -55,15 +55,15 @@ env:
   # drift apart: there is one pin, and unpinning is one edit.
   #
   # The image tag must therefore stay a real published tag. go.mod declares
-  # `go 1.27.4`, which this image satisfies, so the GOTOOLCHAIN=auto in the
+  # `go 1.27.5`, which this image satisfies, so the GOTOOLCHAIN=auto in the
   # generated Dockerfile does not fetch anything -- the pin holds.
   #
   # Bump together with ci.yml's pin as 1.27.x patch releases ship.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # BUILD AND SCAN IMAGES BY DIGEST (go-xkms#1332). The runners share one
   # Docker daemon with pull_request jobs, and `docker create`/`docker run`
   # use whatever image that daemon has cached under a tag -- a PR's test code
-  # can re-tag a malicious image as golang:1.27.4-bookworm or
+  # can re-tag a malicious image as golang:1.27.5-bookworm or
   # aquasec/trivy:0.75.0 and the next release would compile in it, or pass a
   # fake gate. A digest names content, not a mutable tag: every use below
   # pulls by digest first and runs by digest, so a re-tagged local image is
@@ -79,7 +79,7 @@ env:
   # (go-xkms#135), so a pinned base is reproducible and still patched.
   # Dockerfile.cli receives GO_IMAGE/RUNTIME_IMAGE as build args from these
   # values; its ARG defaults mirror them for ci.yml, so bump both together.
-  GO_IMAGE_DIGEST: 'sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea' # golang:1.27.4-bookworm
+  GO_IMAGE_DIGEST: 'sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f' # golang:1.27.5-bookworm
   DEBIAN_SLIM_DIGEST: 'sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587' # debian:bookworm-slim
   TRIVY_DIGEST: 'sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa' # aquasec/trivy:0.75.0
   REGISTRY: ghcr.io
