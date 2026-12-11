@@ -366,7 +366,20 @@ func runRunnerSelectEvent(t *testing.T, script, fork, event, ref string, listed,
 
 // runRunnerSelectJobs runs the selector with run 7's jobs listed as given;
 // env entries override the defaults (the balanced pool on a private repository).
+// The selector must exit 0.
 func runRunnerSelectJobs(t *testing.T, script, fork, event, ref string, jobs []string, total int, env ...string) (output, calls, log string) {
+	t.Helper()
+	output, calls, log, rc := runRunnerSelectRC(t, script, fork, event, ref, jobs, total, env...)
+	if rc != 0 {
+		t.Fatalf("selector (fork=%s): exit %d\n%s", fork, rc, log)
+	}
+	return output, calls, log
+}
+
+// runRunnerSelectRC is runRunnerSelectJobs that returns the selector's exit
+// status instead of failing on it (ci-template v1.86.1: an invalid
+// CI_RUNNER_POOL, or an unset cap under balanced, exits 1).
+func runRunnerSelectRC(t *testing.T, script, fork, event, ref string, jobs []string, total int, env ...string) (output, calls, log string, rc int) {
 	t.Helper()
 	listed := len(jobs)
 	dir := t.TempDir()
@@ -417,13 +430,15 @@ func runRunnerSelectJobs(t *testing.T, script, fork, event, ref string, jobs []s
 		"STUB_LOG="+callLog,
 		"POOL=balanced",
 		"PRIVATE=true",
-		"WAIT_LIMIT=600",
+		"RUN_D=1",
 		"ML=",
 		"MLD=",
 	)
 	cmd.Env = append(cmd.Env, env...)
 	b, err := cmd.CombinedOutput()
-	if err != nil {
+	if ee, ok := err.(*exec.ExitError); ok {
+		rc = ee.ExitCode()
+	} else if err != nil {
 		t.Fatalf("selector (fork=%s): %v\n%s", fork, err, b)
 	}
 	o, err := os.ReadFile(out)
@@ -434,7 +449,7 @@ func runRunnerSelectJobs(t *testing.T, script, fork, event, ref string, jobs []s
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(o), string(c), string(b)
+	return string(o), string(c), string(b), rc
 }
 
 func TestCIRunnerSelectionKeepsForkPullRequestsHosted(t *testing.T) {
@@ -535,9 +550,11 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 	}
 }
 
-// TestCIRunnerSelectionV164Pool pins the v1.64 hosted default (CI_RUNNER_POOL
-// not balanced), the v1.63 main-only labels, the v1.62 overflow, the v1.79
-// two-way overflow and the v1.82 queue label.
+// TestCIRunnerSelectionV164Pool pins ci-template v1.86.1's CI_RUNNER_POOL
+// (hosted, self-hosted or balanced; any other value fails; v1.64 made it
+// hosted), the v1.63 main-only labels, the two-way overflow (v1.79, v1.86.1)
+// and the v1.82 queue label. Integration keeps bigdisk-docker under every
+// value (Tenant order 2026-11-27 17:18Z).
 func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -572,10 +589,19 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	old := time.Now().Add(-900 * time.Second).UTC().Format("2006-01-02T15:04:05Z")
 	queuedSelfHosted := `{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker"],"run_id":7,"created_at":"` + old + `"}`
 	waiting := []string{hostedJob, hostedJob, hostedJob, hostedJob, hostedJob, queuedSelfHosted}
-	// bothWaiting adds a hosted job queued as long: neither pool alone is
-	// backlogged, so the v1.79 two-way overflow passes and v1.62 decides.
-	bothWaiting := []string{hostedJob, hostedJob, hostedJob, hostedJob,
-		`{"status":"queued","labels":["ubuntu-latest"],"run_id":7,"created_at":"` + old + `"}`, queuedSelfHosted}
+	queuedHosted := `{"status":"queued","labels":["ubuntu-latest"],"run_id":7,"created_at":"` + old + `"}`
+	// hostedBacklog is the hosted share used (12 of 12) and a hosted job
+	// queued 900 s: a hosted backlog (v1.86.1).
+	hostedBacklog := append(slices.Clone(twelve), queuedHosted)
+	// bothWaiting adds a self-hosted job queued as long: neither pool alone
+	// is backlogged, so both are full and the shorter queue (a tie) wins.
+	bothWaiting := append(slices.Clone(hostedBacklog), queuedSelfHosted)
+	const (
+		overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+		allQ     = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
+		hostNote = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
+		selfNote = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+	)
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
 		name, fork, event, ref string
@@ -584,34 +610,49 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		want, note             string
 		apiCall                bool
 	}{
-		{"pool unset, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", twelve,
-			[]string{"POOL="}, integSH, "ci-template v1.64", false},
-		{"pool unset, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
-			[]string{"POOL="}, hosted, "", false},
-		// v1.66 (DS-11028): a queue run is no longer a refused event, so with
-		// the pool unset its Integration keeps bigdisk-docker like a
-		// same-repository pull request's (a hosted disk is too small for the
-		// integration image).
-		{"pool unset, merge_group", "false", "merge_group", queue, twelve,
-			[]string{"POOL="}, integSH, "ci-template v1.64", false},
-		{"pool unset, merge_group off a queue ref", "false", "merge_group", "refs/heads/main", twelve,
-			[]string{"POOL="}, hosted, "not a push to main, a pull request or a merge queue run", false},
+		// v1.86.1: hosted keeps Integration on bigdisk-docker for a push to
+		// main, a same-repository pull request and (v1.66, DS-11028) a queue
+		// run, since a hosted disk is too small for the integration image.
+		{"hosted, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL=hosted"}, integSH, hostNote, false},
+		{"hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL=hosted"}, hosted, "a fork", false},
+		{"hosted, merge_group", "false", "merge_group", queue, twelve,
+			[]string{"POOL=hosted"}, integSH, hostNote, false},
+		{"hosted, the caps and share unset", "false", "push", "refs/heads/main", twelve,
+			[]string{"POOL=hosted", "HS=", "C1=", "C2="}, integSH, hostNote, false},
+		// v1.86.1: self-hosted puts every job on the pools, with no count.
+		{"self-hosted, push to main", "false", "push", "refs/heads/main", nil,
+			[]string{"POOL=self-hosted", "HS=", "C1=", "C2="}, overflow, selfNote, false},
+		{"self-hosted, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", nil,
+			[]string{"POOL=self-hosted"}, overflow, selfNote, false},
+		{"self-hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", nil,
+			[]string{"POOL=self-hosted"}, hosted, "a fork", false},
+		{"self-hosted, merge_group, queue label", "false", "merge_group", queue, nil,
+			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, selfNote, false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
-		{"pool unset, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=", "QL=merge-queue"}, integQ, "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)", false},
-		{"pool unset, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
-			[]string{"POOL=", "QL=merge-queue"}, integSH, "ci-template v1.64", false},
-		{"pool unset, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=", "QL=Bad_Label"}, integSH, "is not a runner label", false},
+		{"hosted, merge_group, queue label", "false", "merge_group", queue, twelve,
+			[]string{"POOL=hosted", "QL=merge-queue"}, integQ, "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)", false},
+		{"hosted, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
+			[]string{"POOL=hosted", "QL=merge-queue"}, integSH, hostNote, false},
+		{"hosted, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
+			[]string{"POOL=hosted", "QL=Bad_Label"}, integSH, "is not a runner label", false},
 		// v1.79: a self-hosted job queued past OW (90 s) with no hosted
 		// backlog goes hosted on the two-way overflow, ahead of v1.62.
 		{"balanced, public, bigdisk-docker queued 900 s", "false", "push", "refs/heads/main", waiting,
 			[]string{"PRIVATE=false"}, integSH, "::notice::runner selection: two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past 90s", true},
+		// v1.86.1 (owner order 12-11): a hosted backlog at the share, with the
+		// pools under their caps, goes self-hosted; both backlogged, both
+		// pools are full and the shorter queue (a tie: self-hosted) wins.
+		{"balanced, public, hosted at its share and queued 900 s", "false", "push", "refs/heads/main", hostedBacklog,
+			[]string{"PRIVATE=false"}, overflow, "::notice::runner selection: hosted backlogged (v1.86.1): the oldest queued hosted job waited", true},
 		{"balanced, public, both pools queued 900 s", "false", "push", "refs/heads/main", bothWaiting,
-			[]string{"PRIVATE=false"}, integSH, "::notice::runner selection: overflow: the oldest queued self-hosted job waited past 600s", true},
+			[]string{"PRIVATE=false"}, overflow, "::notice::runner selection: both pools full: hosted 1 queued, self-hosted 1 queued", true},
+		{"balanced, below its share: hosted first", "false", "push", "refs/heads/main", []string{hostedJob},
+			nil, integSH, "::notice::runner selection: hosted first (ruling 1914): hosted 1/12, bigdisk 0/10, bigdisk-docker 0/10", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectJobs(t, script, tc.fork, tc.event, tc.ref, tc.jobs, len(tc.jobs), tc.env...)
@@ -623,6 +664,60 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			}
 			if !strings.Contains(log, tc.note) {
 				t.Errorf("log lacks %q:\n%s", tc.note, log)
+			}
+		})
+	}
+}
+
+// TestCIRunnerSelectionPoolValues pins ci-template v1.86.1 (owner order
+// 12-11, ruling 1959): CI_RUNNER_POOL is hosted, self-hosted or balanced;
+// any other value, unset or empty included, and under balanced a cap or
+// share that is unset, 0 or not a whole number, fails the selector with an
+// ::error:: naming it, before any Actions API call and with no output, so
+// no job (Integration included) picks a pool by default.
+func TestCIRunnerSelectionPoolValues(t *testing.T) {
+	wf := readDigestWorkflow(t)
+	var script string
+	for _, s := range wf.Jobs[preflightJob].Steps {
+		if s.ID == runnerSelectStep {
+			script = s.Run
+		}
+	}
+	if script == "" {
+		t.Fatalf("%s has no step with id: %s", preflightJob, runnerSelectStep)
+	}
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: the selector script needs it", tool)
+		}
+	}
+	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
+	for _, tc := range []struct {
+		name, fork, event, ref string
+		env                    []string
+		errText                string
+	}{
+		{"pool empty, push to main", "false", "push", "refs/heads/main", []string{"POOL="}, "CI_RUNNER_POOL='' is not hosted, self-hosted or balanced"},
+		{"pool Balanced, pull request", "false", "pull_request", "refs/pull/1/merge", []string{"POOL=Balanced"}, "CI_RUNNER_POOL='Balanced' is not hosted, self-hosted or balanced"},
+		{"pool selfhosted, merge_group", "false", "merge_group", queue, []string{"POOL=selfhosted"}, "CI_RUNNER_POOL='selfhosted' is not hosted, self-hosted or balanced"},
+		{"pool with a space, fork pull request", "true", "pull_request", "refs/pull/1/merge", []string{"POOL=hosted x"}, "CI_RUNNER_POOL='hosted?x' is not hosted, self-hosted or balanced"},
+		{"balanced, CI_SELF_HOSTED_BIGDISK unset", "false", "push", "refs/heads/main", []string{"C1="}, "CI_RUNNER_POOL=balanced needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is ''"},
+		{"balanced, CI_SELF_HOSTED_BIGDISK_DOCKER 0", "false", "pull_request", "refs/pull/1/merge", []string{"C2=0"}, "CI_RUNNER_POOL=balanced needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0; it is '0'"},
+		{"balanced, CI_HOSTED_SHARE unset (no default of 12)", "false", "push", "refs/heads/main", []string{"HS="}, "CI_RUNNER_POOL=balanced needs CI_HOSTED_SHARE, a whole number above 0; it is ''"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, calls, log, rc := runRunnerSelectRC(t, script, tc.fork, tc.event, tc.ref, nil, 0, tc.env...)
+			if rc != 1 {
+				t.Errorf("exit %d, want 1\n%s", rc, log)
+			}
+			if out != "" {
+				t.Errorf("output %q, want none\n%s", out, log)
+			}
+			if calls != "" {
+				t.Errorf("the selector called the Actions API:\n%s", calls)
+			}
+			if !strings.Contains(log, "::error::runner selection: "+tc.errText) {
+				t.Errorf("log lacks the ::error:: %q:\n%s", tc.errText, log)
 			}
 		})
 	}
@@ -649,6 +744,7 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		}
 	}
 	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	const integSH = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 	for _, tc := range []struct {
 		name   string
 		listed int
@@ -658,9 +754,10 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		// 12 of 20 listed: the listed jobs alone fill the hosted pool
 		// (CI_HOSTED_SHARE 12), so the run goes self-hosted.
 		{"short list that fills the hosted pool", 12, overflow, "::notice::runner selection: the hosted pool is full (12 of 12)"},
-		// 5 of 20 listed: hosted use 5/12 against no self-hosted use, so
-		// the run goes self-hosted on the balanced rule.
-		{"short list below every limit", 5, overflow, "::notice::runner selection: use hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
+		// 5 of 20 listed: hosted 5 of 12, below its share, so the run goes
+		// hosted first (v1.85.2, ruling 1914; the v1.54 use ratio picked
+		// self-hosted), Integration on bigdisk-docker.
+		{"short list below every limit", 5, integSH, "::notice::runner selection: hosted first (ruling 1914): hosted 5/12, bigdisk 0/10, bigdisk-docker 0/10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, calls, log := runRunnerSelectListing(t, script, "false", tc.listed, 20)
