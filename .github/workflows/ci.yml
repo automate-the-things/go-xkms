@@ -2132,6 +2132,7 @@ jobs:
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
             enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
+            hsm-device=HSM device node (
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -4799,6 +4800,54 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # hsm-device: SPEC row hsm-device-protocol (#1573). The HSM device node is
+  # the headless xkmsd for linux/arm64 (NXP FRDM-IMX95-PRO). The job
+  # cross-compiles it with `make build-hsm-device`, which has no `|| echo`
+  # fallback, so a failed cross-compile fails the job. It then runs the
+  # pkg/server TestHSMDeviceNode tests as arm64 binaries under qemu user-mode
+  # emulation. Full tier, as build-raft. Routing as lint: ubuntu-latest on
+  # GitHub, where the job installs the cross compiler and qemu with apt; a
+  # bigdisk runner must already carry them.
+  hsm-device:
+    name: HSM device node (linux/arm64)
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',hsm-device,') }}
+    timeout-minutes: 30
+    needs: [preflight]
+    permissions:
+      contents: read
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install the arm64 cross compiler and qemu
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+
+      - name: Build the HSM device node (make build-hsm-device)
+        run: make build-hsm-device
+
+      - name: Test the HSM device node under arm64 emulation
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: '1'
+          CC: aarch64-linux-gnu-gcc
+        run: go test -exec 'qemu-aarch64 -L /usr/aarch64-linux-gnu' -timeout 20m -count=1 -run 'TestHSMDeviceNode' ./pkg/server/
+
   # race: the race detector over every backend, FROST included, on SoftHSM
   # with a token at slot 0. -p 2 because under -race the
   # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
@@ -5278,7 +5327,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, hsm-device, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5414,6 +5463,7 @@ jobs:
           check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
           check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
+          check hsm-device         "${{ needs.hsm-device.result }}" full
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
           exit $BAD
@@ -5428,7 +5478,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, gitleaks, ci-gate]
+    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, hsm-device, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
