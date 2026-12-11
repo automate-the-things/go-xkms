@@ -530,6 +530,23 @@ var testHookAdmitSwapLost func() bool
 // falls back to the implicit record. A record created here is owned by the
 // caller.
 func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, change func(rec *keypolicy.Record, now time.Time) error) (*keypolicy.Record, error) {
+	return s.updatePolicyRecordWith(ctx, k, policyUpdate{}, change)
+}
+
+// policyUpdate tunes updatePolicyRecordWith for a caller that knows more
+// about the key than a generic update does.
+type policyUpdate struct {
+	// resolved: k was listed by this request just before the update, so a
+	// missing record does not list the key's versions again.
+	resolved bool
+	// keepClaim: the change deletes no key material (it schedules a
+	// deletion), so a live deletion claim neither refuses it nor is
+	// cleared by it; the claim's owner settles it as before.
+	keepClaim bool
+}
+
+// updatePolicyRecordWith is updatePolicyRecord with the options of opts.
+func (s *XKMSService) updatePolicyRecordWith(ctx context.Context, k *versionedKey, opts policyUpdate, change func(rec *keypolicy.Record, now time.Time) error) (*keypolicy.Record, error) {
 	store, err := s.requirePolicyStore()
 	if err != nil {
 		return nil, err
@@ -567,15 +584,18 @@ func (s *XKMSService) updatePolicyRecord(ctx context.Context, k *versionedKey, c
 			continue
 		}
 		now := time.Now()
-		if rec.DeletionClaimLive(now, deletionClaimTTL) {
+		claimLive := rec.DeletionClaimLive(now, deletionClaimTTL)
+		if claimLive && !opts.keepClaim {
 			return nil, ErrKeyDeletionInProgress
 		}
 		// A claim past its lifetime is a deletion that died: the update
 		// recovers the key from it, so an operator can secure a surviving
 		// key without deleting it. A claim settled later by its owner finds
 		// the record no longer its own and leaves it alone.
-		rec.ClearDeletionClaim()
-		if !found && k.backend != nil {
+		if !claimLive {
+			rec.ClearDeletionClaim()
+		}
+		if !found && k.backend != nil && !opts.resolved {
 			// No record: the key is new, or a deletion removed it (with its
 			// material) after k was resolved. The key is resolved again so
 			// an update never creates a record for a deleted key, which a
