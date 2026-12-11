@@ -91,6 +91,7 @@ services:
       # §6), as xkms-server does; the Makefile stages it before every `up`.
       secrets:
         - gomodauth
+        - goproxy
         - apt_proxy
     image: go-xkms-dev:${XKMS_IMAGE_TAG:-latest}
     # Privileged mode required for QEMU with KVM acceleration
@@ -463,3 +464,9 @@ secrets:
     environment: DEVCACHE_APK_MIRROR
   apt_proxy:
     environment: DEVCACHE_APT_PROXY
+  # The module cache for the tools and modules stages' fetches, as a BuildKit
+  # secret: no layer or history entry keeps it, where a build argument would
+  # be recorded in history (handbook devcontainer.md §4). Unset, the file is
+  # /dev/null and the Dockerfile fetches from https://proxy.golang.org.
+  goproxy:
+    file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}
