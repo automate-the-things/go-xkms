@@ -38,6 +38,12 @@ vi.mock("../src/stores/toast.svelte.ts", () => ({
   },
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+  hasCapability: () => true,
+  sessionStore: { roles: [] },
+}));
+
 import SshView from "../src/views/SshView.svelte";
 
 function key(over: Partial<SSHKey> = {}): SSHKey {
@@ -85,7 +91,7 @@ describe("SshView", () => {
 
     render(SshView);
 
-    expect(await screen.findByText("No SSH keys.")).toBeInTheDocument();
+    expect(await screen.findByText("No SSH keys yet")).toBeInTheDocument();
   });
 
   it("surfaces a load error instead of a blank page", async () => {
@@ -93,7 +99,7 @@ describe("SshView", () => {
 
     render(SshView);
 
-    expect(await screen.findByText("ssh backend unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load SSH keys: ssh backend unavailable")).toBeInTheDocument();
   });
 
   it("generates a key with the form fields and the ed25519 default", async () => {
@@ -101,12 +107,12 @@ describe("SshView", () => {
     generateKey.mockResolvedValue(key({ name: "new-key" }));
 
     render(SshView);
-    await screen.findByText("No SSH keys.");
+    await screen.findByText("No SSH keys yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Generate" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Generate key" }));
     await fireEvent.input(screen.getByPlaceholderText("Owner"), { target: { value: "bob" } });
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "new-key" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Generate key", hidden: true }).at(-1)!);
 
     await waitFor(() => expect(generateKey).toHaveBeenCalledOnce());
     expect(generateKey.mock.calls[0]![0]).toEqual({
@@ -122,12 +128,12 @@ describe("SshView", () => {
     generateKey.mockRejectedValue(new Error("key name already exists"));
 
     render(SshView);
-    await screen.findByText("No SSH keys.");
+    await screen.findByText("No SSH keys yet");
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Generate" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Generate key" }));
     await fireEvent.input(screen.getByPlaceholderText("Owner"), { target: { value: "bob" } });
     await fireEvent.input(screen.getByPlaceholderText("Name"), { target: { value: "dup" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Generate", hidden: true }));
+    await fireEvent.click(screen.getAllByRole("button", { name: "Generate key", hidden: true }).at(-1)!);
 
     expect(await screen.findByText("key name already exists")).toBeInTheDocument();
   });
@@ -140,9 +146,11 @@ describe("SshView", () => {
     render(SshView);
     await screen.findByText("laptop");
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete laptop" }));
+    await fireEvent.input(screen.getByLabelText("Type laptop to confirm"), { target: { value: "laptop" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete SSH key", hidden: true }));
 
     await waitFor(() => expect(deleteKey).toHaveBeenCalledWith("user", "alice", "laptop"));
-    expect(await screen.findByText("No SSH keys.")).toBeInTheDocument();
+    expect(await screen.findByText("No SSH keys yet")).toBeInTheDocument();
   });
 });

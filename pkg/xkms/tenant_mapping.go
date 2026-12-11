@@ -24,7 +24,8 @@ import (
 // transport DTO is itself an alias of go-qrdb's transport.TenantInfo, so this
 // bridges the service-layer quota/entitlement types onto their wire forms while
 // surfacing the effective isolation mode (legacy/empty records resolve to
-// prefix isolation).
+// prefix isolation) and go-qrdb's operational tenant status (active,
+// suspended or disabled; empty for a record written before go-qrdb carried it).
 func tenantInfoToTransport(info *qrdbsdk.ServiceTenantInfo) transport.TenantInfo {
 	if info == nil {
 		return transport.TenantInfo{}
@@ -32,6 +33,7 @@ func tenantInfoToTransport(info *qrdbsdk.ServiceTenantInfo) transport.TenantInfo
 	ti := transport.TenantInfo{
 		ID:            info.ID,
 		Name:          info.Name,
+		Status:        transport.TenantStatus(info.Status),
 		IsolationType: transport.TenantIsolationType(info.EffectiveIsolationType()),
 		CreatedAt:     info.CreatedAt,
 		UpdatedAt:     info.UpdatedAt,

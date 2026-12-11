@@ -1,0 +1,1 @@
+- **MCP user methods name go-qrdb permissions (#2610)** — the MCP `user.*` methods gate on go-qrdb's own `users:*` permission constants, as the REST and gRPC user gates do; the permissions they require are unchanged.
