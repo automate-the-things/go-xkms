@@ -87,6 +87,33 @@ func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the user.* methods must name a qrdbsdk.PermissionUsers* constant")
 }
 
+// TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions pins the pin:*
+// and piv:* methods to go-qrdb's own permissions (row #2610): scanning only
+// the handlePermission registrations must find every pin:* and piv:* method
+// with its wire-contract pair.
+func TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for go-qrdb permission constants must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if pinOrPIV(pair) {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* methods must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
+
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
 // rpcMethods spells its resource or action as a string literal. authzscan.ScanMap
 // returns a *authzscan.RawLiteralError the moment it sees one, so a
