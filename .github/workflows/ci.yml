@@ -2076,8 +2076,9 @@ jobs:
           # CUSTOMIZE (go-xkms): the gate's keys; image is image-build here,
           # and every job below coverage is this repository's own. ci-images
           # is not a key: the other jobs read its outputs, so it always runs.
+          # lint is not a key either (#2801): a pull_request lint covers only
+          # the touched packages, so it cannot prove the whole-module lint.
           MQ_PROOF_JOBS: |
-            lint=Devcontainer lint [
             image-build=Devcontainer build [
             coverage=Devcontainer coverage [
             coverage-total=Devcontainer coverage total [
@@ -2438,8 +2439,9 @@ jobs:
     # v1.29.3: on a schedule run, only on the schedule guard's `run`.
     # v1.30: only on the guard's `run` (not `refused`, not `proven`). It is
     # Lint, so unlike the template's image job it runs on a docs-only PR (header).
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
+    # CUSTOMIZE (go-xkms, #2801): no v1.80 merge_group skip: a pull_request run
+    # lints only the touched packages, so it never proves the whole-module lint.
+    if: ${{ needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 90       # CUSTOMIZE (go-xkms): the old Lint job's bound
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
