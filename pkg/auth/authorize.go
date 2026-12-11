@@ -81,6 +81,11 @@ func (a *Authorizer) Authorize(ctx context.Context, identity *Identity, resource
 // when it has none) goes on ctx, and go-qrdb resolves the roles of that
 // identity in that tenant. Nothing filters the listing above go-qrdb.
 //
+// Only an RBAC client that lists the identity on ctx is asked
+// (IsCallerScoped): a go-qrdb network transport answers for its connection's
+// principal, so it is refused with a *PermissionListError wrapping
+// *NotCallerScopedError, never shown to the caller as the caller's own.
+//
 // When authorization is not enforced every registered permission is
 // returned, because Authorize then admits every request.
 func (a *Authorizer) ListPermissions(ctx context.Context, identity *Identity) ([]string, error) {
@@ -94,6 +99,12 @@ func (a *Authorizer) ListPermissions(ctx context.Context, identity *Identity) ([
 	}
 	if identity == nil {
 		return nil, ErrUnauthenticated
+	}
+
+	// Only a client that answers for the identity on ctx may list it; a
+	// network transport would answer for its own principal.
+	if !IsCallerScoped(a.rbac) {
+		return nil, &PermissionListError{Err: &NotCallerScopedError{Client: rbacClientType(a.rbac)}}
 	}
 
 	// bindIdentity puts a copy of identity with the bound tenant on ctx; the
