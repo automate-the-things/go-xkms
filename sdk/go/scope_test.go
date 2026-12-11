@@ -46,6 +46,27 @@ func TestScopeSurface(t *testing.T) {
 	}
 }
 
+// TestScopeSurface_OwnerContext: ScopeOwnerContext puts a personal object's
+// owner on the context, and a bound account reaching another account's
+// personal object is refused with go-qrdb's ObjectOwnerDeniedError.
+func TestScopeSurface_OwnerContext(t *testing.T) {
+	ctx := ScopeOwnerContext(context.Background(), ScopeTarget{Scope: ObjectScopeUser, Owner: "7"})
+	if owner, ok := qrdbsdk.ResourceOwnerFromContext(ctx); !ok || owner != "7" {
+		t.Fatalf("ResourceOwnerFromContext = (%q, %v), want (\"7\", true)", owner, ok)
+	}
+
+	bound := ScopePrincipalOf(&qrdbsdk.Identity{Subject: "x", TenantID: "acme", UserID: 7})
+	err := bound.Authorize(ScopeTarget{Scope: ObjectScopeUser, TenantID: "acme", Owner: "8"})
+	var denied *qrdbsdk.ObjectOwnerDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("bound account to another's personal object err = %v, want *qrdbsdk.ObjectOwnerDeniedError", err)
+	}
+	var cross *ScopeCrossUserError
+	if !errors.As(err, &cross) || !errors.Is(err, ErrScopeRefused) {
+		t.Fatalf("err = %v, want *ScopeCrossUserError and ErrScopeRefused", err)
+	}
+}
+
 func TestScopeSurface_KeyspaceAndParse(t *testing.T) {
 	if sc, err := ParseObjectScope(" User "); err != nil || sc != ObjectScopeUser {
 		t.Fatalf("ParseObjectScope = %q, %v", sc, err)
