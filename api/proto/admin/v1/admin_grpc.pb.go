@@ -58,6 +58,8 @@ const (
 	AdminService_ListAccounts_FullMethodName      = "/trustedca.admin.v1.AdminService/ListAccounts"
 	AdminService_GetAccount_FullMethodName        = "/trustedca.admin.v1.AdminService/GetAccount"
 	AdminService_DisableAccount_FullMethodName    = "/trustedca.admin.v1.AdminService/DisableAccount"
+	AdminService_ListOrders_FullMethodName        = "/trustedca.admin.v1.AdminService/ListOrders"
+	AdminService_GetOrder_FullMethodName          = "/trustedca.admin.v1.AdminService/GetOrder"
 	AdminService_GetStatus_FullMethodName         = "/trustedca.admin.v1.AdminService/GetStatus"
 	AdminService_GetStats_FullMethodName          = "/trustedca.admin.v1.AdminService/GetStats"
 )
@@ -103,6 +105,9 @@ type AdminServiceClient interface {
 	ListAccounts(ctx context.Context, in *ListAccountsRequest, opts ...grpc.CallOption) (*ListAccountsResponse, error)
 	GetAccount(ctx context.Context, in *GetAccountRequest, opts ...grpc.CallOption) (*AccountInfo, error)
 	DisableAccount(ctx context.Context, in *DisableAccountRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// Order operations
+	ListOrders(ctx context.Context, in *ListOrdersRequest, opts ...grpc.CallOption) (*ListOrdersResponse, error)
+	GetOrder(ctx context.Context, in *GetOrderRequest, opts ...grpc.CallOption) (*OrderInfo, error)
 	// Status operations
 	GetStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStatus, error)
 	GetStats(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStats, error)
@@ -366,6 +371,26 @@ func (c *adminServiceClient) DisableAccount(ctx context.Context, in *DisableAcco
 	return out, nil
 }
 
+func (c *adminServiceClient) ListOrders(ctx context.Context, in *ListOrdersRequest, opts ...grpc.CallOption) (*ListOrdersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOrdersResponse)
+	err := c.cc.Invoke(ctx, AdminService_ListOrders_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) GetOrder(ctx context.Context, in *GetOrderRequest, opts ...grpc.CallOption) (*OrderInfo, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OrderInfo)
+	err := c.cc.Invoke(ctx, AdminService_GetOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *adminServiceClient) GetStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CAStatus, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CAStatus)
@@ -427,6 +452,9 @@ type AdminServiceServer interface {
 	ListAccounts(context.Context, *ListAccountsRequest) (*ListAccountsResponse, error)
 	GetAccount(context.Context, *GetAccountRequest) (*AccountInfo, error)
 	DisableAccount(context.Context, *DisableAccountRequest) (*emptypb.Empty, error)
+	// Order operations
+	ListOrders(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error)
+	GetOrder(context.Context, *GetOrderRequest) (*OrderInfo, error)
 	// Status operations
 	GetStatus(context.Context, *emptypb.Empty) (*CAStatus, error)
 	GetStats(context.Context, *emptypb.Empty) (*CAStats, error)
@@ -514,6 +542,12 @@ func (UnimplementedAdminServiceServer) GetAccount(context.Context, *GetAccountRe
 }
 func (UnimplementedAdminServiceServer) DisableAccount(context.Context, *DisableAccountRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DisableAccount not implemented")
+}
+func (UnimplementedAdminServiceServer) ListOrders(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListOrders not implemented")
+}
+func (UnimplementedAdminServiceServer) GetOrder(context.Context, *GetOrderRequest) (*OrderInfo, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetOrder not implemented")
 }
 func (UnimplementedAdminServiceServer) GetStatus(context.Context, *emptypb.Empty) (*CAStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStatus not implemented")
@@ -992,6 +1026,42 @@ func _AdminService_DisableAccount_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AdminService_ListOrders_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOrdersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).ListOrders(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_ListOrders_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).ListOrders(ctx, req.(*ListOrdersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_GetOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).GetOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_GetOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).GetOrder(ctx, req.(*GetOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AdminService_GetStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
@@ -1134,6 +1204,14 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DisableAccount",
 			Handler:    _AdminService_DisableAccount_Handler,
+		},
+		{
+			MethodName: "ListOrders",
+			Handler:    _AdminService_ListOrders_Handler,
+		},
+		{
+			MethodName: "GetOrder",
+			Handler:    _AdminService_GetOrder_Handler,
 		},
 		{
 			MethodName: "GetStatus",
