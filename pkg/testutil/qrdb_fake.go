@@ -357,13 +357,6 @@ func (f *QRDBFakeTransport) AddCertBinding(ctx context.Context, userID uint64, t
 	return u, nil
 }
 
-// ActivateWithCertBinding implements transport.UserClient. It binds the
-// thumbprint as AddCertBinding does: the fake models no pending-account
-// lifecycle.
-func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
-	return f.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
-}
-
 // RemoveCertBinding implements transport.UserClient. It withdraws the
 // thumbprint so GetUserByCertThumbprint stops resolving it.
 //
@@ -462,6 +455,47 @@ func (f *QRDBFakeTransport) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }
 
+// ActivatePending implements transport.UserClient: a pending account moves
+// to active, any other lifecycle is refused with *AccountNotPendingError.
+func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle}
+	}
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
+}
+
+// ActivateWithCertBinding implements transport.UserClient: a pending account
+// with no binding gets the thumbprint and moves to active; any other account
+// is refused with *AccountNotPendingError and nothing is written.
+func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	hasBinding := false
+	for _, id := range f.usersByCert {
+		if id == userID {
+			hasBinding = true
+			break
+		}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) || hasBinding {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle, HasCredential: hasBinding}
+	}
+	f.usersByCert[thumbprint] = userID
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
+}
+
 // DisableUser implements transport.UserClient.
 func (f *QRDBFakeTransport) DisableUser(ctx context.Context, id uint64) error {
 	f.mu.Lock()
@@ -486,18 +520,6 @@ func (f *QRDBFakeTransport) SuspendUser(ctx context.Context, id uint64) error {
 // *qrdbsdk.LifecycleTransitionError.
 func (f *QRDBFakeTransport) UnsuspendUser(ctx context.Context, id uint64) error {
 	return f.transitionUser(id, qrdbsdk.LifecycleSuspended, qrdbsdk.LifecycleActive)
-}
-
-// ActivatePending implements transport.UserClient. It answers the stored
-// user as it is: the fake models no pending-account lifecycle.
-func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	u, ok := f.users[userID]
-	if !ok {
-		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
-	}
-	return u, nil
 }
 
 // transitionUser moves user id from the from state to the to state. A user

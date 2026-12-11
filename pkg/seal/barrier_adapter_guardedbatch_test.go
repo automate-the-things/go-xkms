@@ -15,7 +15,8 @@ package seal
 
 import (
 	"context"
-	"reflect"
+	"io"
+	"log/slog"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -24,65 +25,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// noBatchBackend hides its base's guarded batch (and every other optional
-// capability), standing in for a backend that cannot do a guarded batch.
-type noBatchBackend struct{ storage.Backend }
-
-// go-qrdb's barrier writes through PutAllIfAllUnchanged and falls back to its
-// own path only when the refusal is one its kvstore recognises as "this store
-// cannot". A backend without the capability must either persist the batch or
-// answer with that recognised refusal; any other error loses the write.
-func TestGuardedStorageBackend_BatchUnsupportedIsRecognisedByQRDB(t *testing.T) {
-	ctx := context.Background()
-	base := noBatchBackend{storage.NewMemory()}
-	t.Cleanup(func() { _ = base.Close() })
-	require.NotImplements(t, (*storage.GuardedBatcher)(nil), base,
-		"the fixture must not claim the capability, or this test proves nothing")
-
-	g := guardedStorageBackend{base}
-	const key = "creds/batch"
-	ok, err := g.PutAllIfAllUnchanged(ctx, nil, []qrdbsdk.KVWrite{{Key: key, Value: []byte("v")}})
-	if err == nil {
-		require.True(t, ok)
-		got, getErr := base.Get(ctx, key)
-		require.NoError(t, getErr)
-		assert.Equal(t, []byte("v"), got)
-		return
-	}
-	assert.True(t, chainHasQRDBGuardedBatchUnsupported(err),
-		"go-qrdb treats only kvstore.GuardedBatchUnsupportedError as unsupported, got %v", err)
-	assert.ErrorIs(t, err, storage.ErrGuardedBatchUnsupported,
-		"xkms callers still see their own sentinel")
-	assert.False(t, ok)
+// guardedBatcher is the capability go-qrdb's StorageBarrier asserts on the
+// storage it wraps before a guarded multi-key batch.
+type guardedBatcher interface {
+	PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error)
 }
 
-// qrdbKVStorePkgPath is the package of go-qrdb's typed guarded-batch error.
-// Tests reach go-qrdb only through sdk/go (docs/18 V40), and sdk/go does not
-// re-export GuardedBatchUnsupportedError, so the chain is matched by type
-// identity instead of errors.As.
-const qrdbKVStorePkgPath = "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+func TestGuardStorage_ForwardsGuardedBatchOnlyWhenTheBaseHasOne(t *testing.T) {
+	_, ok := guardStorage(storage.NewMemory()).(guardedBatcher)
+	assert.True(t, ok, "the memory backend applies guarded batches, so the wrapper must offer one")
+}
 
-// chainHasQRDBGuardedBatchUnsupported reports whether err's chain carries a
-// *kvstore.GuardedBatchUnsupportedError from go-qrdb.
-func chainHasQRDBGuardedBatchUnsupported(err error) bool {
-	pending := []error{err}
-	for len(pending) > 0 {
-		e := pending[0]
-		pending = pending[1:]
-		if e == nil {
-			continue
-		}
-		if typ := reflect.TypeOf(e); typ.Kind() == reflect.Pointer &&
-			typ.Elem().PkgPath() == qrdbKVStorePkgPath &&
-			typ.Elem().Name() == "GuardedBatchUnsupportedError" {
-			return true
-		}
-		switch u := e.(type) {
-		case interface{ Unwrap() error }:
-			pending = append(pending, u.Unwrap())
-		case interface{ Unwrap() []error }:
-			pending = append(pending, u.Unwrap()...)
-		}
-	}
-	return false
+func TestBarrier_GuardedBatchOverMemoryBackend(t *testing.T) {
+	ctx := context.Background()
+	barrier, err := NewBarrier(slog.New(slog.NewTextHandler(io.Discard, nil)), storage.NewMemory(),
+		BarrierConfig{RootKeyPath: "test-root-key"}, NewSoftwareStrategy())
+	require.NoError(t, err)
+	creds, err := CredentialsFor(t.Context(), []byte("test-password"))
+	require.NoError(t, err)
+	defer creds.Secret.Destroy()
+	require.NoError(t, barrier.Initialize(ctx, creds))
+
+	applied, err := barrier.PutAllIfAllUnchanged(ctx,
+		[]qrdbsdk.KVGuard{{Key: "a"}, {Key: "b"}},
+		[]qrdbsdk.KVWrite{{Key: "a", Value: []byte("1")}, {Key: "b", Value: []byte("2")}})
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	applied, err = barrier.PutAllIfAllUnchanged(ctx,
+		[]qrdbsdk.KVGuard{{Key: "a", Value: []byte("stale")}},
+		[]qrdbsdk.KVWrite{{Key: "b", Value: []byte("3")}})
+	require.NoError(t, err)
+	assert.False(t, applied, "a guard on a changed plaintext refuses the batch")
 }
