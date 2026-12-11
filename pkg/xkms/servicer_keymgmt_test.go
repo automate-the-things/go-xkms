@@ -14,15 +14,19 @@
 package xkms
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/fips140"
 	"crypto/x509"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -327,6 +331,42 @@ func TestKeySafety_SetReportAndClear(t *testing.T) {
 	assert.Empty(t, report.AllItems)
 }
 
+// TestKeySafety_ReportsOnlyTheCallersTenant: SafetyCheck and SafetyReport
+// take the policy-store partition from the caller's identity. Each tenant has
+// its own warning record; each caller sees only its own, never the system's
+// key names or usage counters.
+func TestKeySafety_ReportsOnlyTheCallersTenant(t *testing.T) {
+	svc := keyManagementService(t)
+	store := svc.keyPolicies.load()
+	require.NotNil(t, store)
+	seed := map[string]string{"": "sys-key", "acme": "acme-key", "globex": "globex-key"}
+	for tenant, keyID := range seed {
+		require.NoError(t, store.Put(t.Context(), recordTenant(tenant), &keypolicy.Record{
+			KeyID:   keyID,
+			Backend: "software",
+			Safety:  &keypolicy.Safety{MaxOperations: 100, WarningPercent: 80},
+			Usage:   keypolicy.Usage{Operations: 90},
+		}))
+	}
+
+	for tenant, keyID := range seed {
+		ctx := ctxFor(tenant)
+		want := "software/" + keyID
+
+		report, err := svc.SafetyReport(ctx, &transport.SafetyReportRequest{Format: "json"})
+		require.NoError(t, err, tenant)
+		require.Len(t, report.AllItems, 1, "tenant %q sees only its own records: %+v", tenant, report.AllItems)
+		assert.Equal(t, want, report.AllItems[0].Path, tenant)
+		assert.Equal(t, uint64(90), report.AllItems[0].OperationsUsed, tenant)
+		assert.Equal(t, int32(1), report.KeysAtWarning, tenant)
+
+		check, err := svc.SafetyCheck(ctx, &transport.SafetyCheckRequest{})
+		require.NoError(t, err, tenant)
+		require.Len(t, check.Warnings, 1, "tenant %q is warned only about its own keys: %+v", tenant, check.Warnings)
+		assert.Equal(t, want, check.Warnings[0].Path, tenant)
+	}
+}
+
 // TestKeySafety_RotationKeepsThePerVersionLimit rotates a usage-limited key
 // while encryptions run against it. Every encryption is charged to the
 // version it encrypts under, so no version's material is used past the limit
@@ -403,6 +443,70 @@ func TestSafetyReport_RejectsUnknownFormat(t *testing.T) {
 	var validation *ErrValidation
 	_, err = svc.SafetyCheck(ctxFor(""), nil)
 	require.ErrorAs(t, err, &validation)
+}
+
+// go-qrdb's DEK client satisfies the seam with no adapter.
+var _ DEKStatusSource = (qrdbtransport.DEKClient)(nil)
+
+// fakeDEKStatus records each TenantDEKStatus request and returns a canned
+// response or error.
+type fakeDEKStatus struct {
+	mu       sync.Mutex
+	requests []*qrdbtransport.TenantDEKRequest
+	resp     *qrdbtransport.TenantDEKStatusResponse
+	err      error
+}
+
+func (f *fakeDEKStatus) TenantDEKStatus(_ context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, req)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.resp, nil
+}
+
+func TestSafetyReport_CountsTheCallersLiveDEKVersions(t *testing.T) {
+	svc := keyManagementService(t)
+	retired := time.Now()
+	fake := &fakeDEKStatus{resp: &qrdbtransport.TenantDEKStatusResponse{
+		Algorithm:      "AES-256-GCM",
+		CurrentVersion: 3,
+		Versions: []qrdbtransport.TenantDEKVersion{
+			{Version: 1, CreatedAt: retired.Add(-2 * time.Hour), RetiredAt: &retired},
+			{Version: 2, CreatedAt: retired.Add(-time.Hour)},
+			{Version: 3, CreatedAt: retired},
+		},
+	}}
+	svc.SetDEKStatusSource(fake)
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), resp.TotalDEKs)
+	assert.Zero(t, resp.DEKsAtWarning)
+	assert.Zero(t, resp.DEKsAtCritical)
+
+	require.Len(t, fake.requests, 1)
+	require.NotNil(t, fake.requests[0])
+	assert.Empty(t, fake.requests[0].TenantID, "go-qrdb answers only for the caller's own tenant")
+}
+
+func TestSafetyReport_DEKStatusErrorFailsTheReport(t *testing.T) {
+	svc := keyManagementService(t)
+	sentinel := errors.New("dek status unavailable")
+	svc.SetDEKStatusSource(&fakeDEKStatus{err: sentinel})
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.ErrorIs(t, err, sentinel)
+	assert.Nil(t, resp)
+}
+
+func TestSafetyReport_WithoutDEKSourceReportsNoDEKs(t *testing.T) {
+	svc := keyManagementService(t)
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	assert.Zero(t, resp.TotalDEKs)
 }
 
 func TestGetSupportedAlgorithms_FollowsFIPSMode(t *testing.T) {

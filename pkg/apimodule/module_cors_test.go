@@ -14,6 +14,7 @@
 package apimodule
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -38,7 +40,7 @@ func newGatedSurface(t *testing.T, opts ...Option) *httptest.Server {
 	gate := func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	}
-	r := qrdbsdk.NewModuleHTTPRegistrar(mux,
+	r := qrdbserver.NewModuleHTTPRegistrar(mux,
 		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
 			mux.MethodFunc(method, pattern, gate)
 		},
@@ -180,5 +182,41 @@ func TestRegisterHTTP_CORSDisabled(t *testing.T) {
 		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
 			t.Fatalf("Allow-Origin = %q with CORS disabled, want none", got)
 		}
+	}
+}
+
+// TestNewModule_RefusesInvalidCORSOrigins pins #2331: NewModule refuses the
+// wildcard and a malformed origin, naming the entry.
+func TestNewModule_RefusesInvalidCORSOrigins(t *testing.T) {
+	for _, origin := range []string{"*", "https://ui.example/path"} {
+		t.Run(origin, func(t *testing.T) {
+			_, err := NewModule(func() *xkms.XKMSService { return nil },
+				WithCORS(&rest.CORSOptions{AllowedOrigins: []string{origin}}))
+			if err == nil {
+				t.Fatalf("NewModule accepted CORS origin %q", origin)
+			}
+			if !errors.Is(err, rest.ErrInvalidCORSOrigin) {
+				t.Fatalf("NewModule error = %v, want ErrInvalidCORSOrigin", err)
+			}
+			if !strings.Contains(err.Error(), `"`+origin+`"`) {
+				t.Fatalf("NewModule error = %v, want it to name %q", err, origin)
+			}
+		})
+	}
+}
+
+// A mixed-case configured origin is valid: NewModule starts and the browser's
+// lowercase Origin is allowed (Codex P1 on #2353).
+func TestNewModule_AcceptsMixedCaseCORSOrigin(t *testing.T) {
+	srv := newGatedSurface(t, WithCORS(&rest.CORSOptions{
+		AllowedOrigins:   []string{strings.ToUpper(corsTestOrigin)},
+		AllowCredentials: true,
+	}))
+	resp := preflight(t, srv, corsWebAuthnPath(t), corsTestOrigin)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		t.Fatalf("preflight status = %d, want 2xx", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); !strings.EqualFold(got, corsTestOrigin) {
+		t.Fatalf("Allow-Origin = %q, want %q", got, corsTestOrigin)
 	}
 }

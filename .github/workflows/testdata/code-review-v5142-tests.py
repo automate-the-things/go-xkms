@@ -1,5 +1,5 @@
 """code-review-v5142-tests.py -- the regression tests for code-review.yml
-v5.14.2 (handbook issue 161): every reader of review attempts knows the
+v5.14.2: every reader of review attempts knows the
 folded job, and the merge queue job reads re-reviews and carried approvals as
 the gates do.
 
@@ -44,6 +44,26 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 SRC = WORKFLOW.read_text()
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(SRC)
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 TOKEN = "<fake-token-0123456789>"
 REVIEWER = "codex-bot"
 FOLDED = "Code Review (codex)"
@@ -161,7 +181,7 @@ def section_j():
         ("J8 a skipped guard (no review asked): none", body(folded("skipped")), "", "none"),
         ("J9 a review step that failed: failed", body(folded("failed")), "", "failed"),
         ("J10 a review step that was cancelled: failed", body(folded("cancelled")), "", "failed"),
-        # v5.14.3 (issue 172): a requested review cancelled before its guard
+        # v5.14.3: a requested review cancelled before its guard
         # started is a failed attempt (fail closed), dated by the job.
         ("J11 a job cancelled before it started (no guard): failed", body(folded("cancelled-queued")), "", "failed"),
         ("J11b ... cancelled after an approval posted before it: failed",
@@ -190,7 +210,7 @@ def section_j():
 
 # --- A --------------------------------------------------------------------
 
-READERS = re.compile(r"\n( *)# v5\.14\.2 \(issue 161, P1-a and P1-b\): THE ATTEMPT AND LINEAGE READERS,.*?\n\1lineage\(\) \{.*?\n\1\}\n", re.S)
+READERS = re.compile(r"\n( *)# v5\.14\.2 \(P1-a and P1-b\): THE ATTEMPT AND LINEAGE READERS,.*?\n\1lineage\(\) \{.*?\n\1\}\n", re.S)
 
 
 def readers(text):
@@ -204,7 +224,7 @@ def section_a():
     queue = JOBS.get("queue", "")
     hosted = step_script(gate, GATE)
     fold = step_script(codex, GATE)
-    q = step_script(queue, "Require a Codex approval of the queued PR's head")
+    q = step_script(queue, "Require an allowlisted approval of the queued PR's head")
     r = [readers(t) for t in (hosted, fold, q)]
     check(all(r) and r[0] == r[1] == r[2],
           "A1 the attempt and lineage readers are the same in the hosted gate, the folded gate step and the queue job",
@@ -212,7 +232,7 @@ def section_a():
     arm = 'lineage "$PR_NUM" "$BASE_REF" "$reviews" "$EVENT_SHA" "$latest"'
     for name, t in (("hosted gate", hosted), ("folded gate step", fold)):
         t = t or ""
-        a = re.search(r'\n *APPROVED\)\n(.*?)echo "\$REVIEWER approved \$EVENT_SHA\." ;;\n', t, re.S)
+        a = re.search(r'\n *APPROVED\)\n(.*?)echo "\$(?:REVIEWER|who) approved \$EVENT_SHA\." ;;\n', t, re.S)
         ok = a is not None and 'attempts "$PR_NUM" "$BASE_REF" "$EVENT_SHA"' in a.group(1) and arm in a.group(1)
         check(ok, f"A2 the {name} reads the attempts and the lineage on an approval")
     hand = "Re-run a newer twin's failed gate on this head"
@@ -263,9 +283,12 @@ def title(sha, pr=7, base="main"):
 
 def q_table(reviews, runs=None):
     """runs: {sha: [(run id, title, jobs body)]}."""
+    # v5.16.0: the queue job reads the PR's author (approval_of), so the PR names one.
     t = {"/pulls/7": [200, {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H},
-                            "labels": [{"name": "task:ready"}]}],
-         "/actions/runs/99": [200, {"workflow_id": 5}]}
+                            "labels": [{"name": "task:ready"}], "user": {"login": "lane-author"}, "changed_files": 1}],
+         "/actions/runs/99": [200, {"workflow_id": 5}],
+         # v5.19.0 (B1): the changed files, no sensitive path.
+         "/pulls/7/files?per_page=100&page=1": [200, [{"filename": "cmd/app/main.go"}]]}
     pages = [reviews[i:i + 100] for i in range(0, len(reviews), 100)] + [[]]
     for i, page in enumerate(pages, 1):
         t[f"/pulls/7/reviews?per_page=100&page={i}"] = [200, page]
@@ -281,7 +304,7 @@ def q_table(reviews, runs=None):
 
 def q_run(table):
     queue = JOBS.get("queue", "")
-    script = step_script(queue, "Require a Codex approval of the queued PR's head")
+    script = step_script(queue, "Require an allowlisted approval of the queued PR's head")
     if script is None:
         return 99, "no queue step"
     with tempfile.TemporaryDirectory() as d:
@@ -296,7 +319,7 @@ def q_run(table):
                "LOG": str(d / "log"), "GH_API_TOKEN": TOKEN, "REVIEWER": REVIEWER,
                "REPO_API": "https://api.github.com/repos/o/r",
                "QUEUE_REF": f"refs/heads/gh-readonly-queue/main/pr-7-{QS}", "QUEUE_BASE": "refs/heads/main",
-               "QUEUE_SHA": QS, "FAKE_TOKEN": TOKEN, "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ}
+               "QUEUE_SHA": QS, "FAKE_TOKEN": TOKEN, "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, **HEAD_ENV}
         p = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(d / "step.sh")], cwd=d, env=env,
                            capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout + p.stderr
@@ -436,7 +459,12 @@ def section_v():
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 2), "V1 line 1 is v5.14.2 or later")
     head = SRC.split("\njobs:\n", 1)[0]
-    check("\n# v5.14.2 (" in head, "V2 the header has the v5.14.2 changelog entry")
+    # v5.19.0 moved the v5.14.2 entry to README.md's code-review.yml changelog.
+    _readme = HERE.parent / "README.md"
+    head += _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
+    # LOCAL (go-xkms): no README.md beside these suites; the entry is in the handbook's.
+    if _readme.is_file():
+        check("\n# v5.14.2 (" in head, "V2 the header has the v5.14.2 changelog entry")
     ev = (HERE / "code-review-v51213-tests.py").read_text()
     check('if n == "failure":' in ev, "E1 the evaluator knows failure()")
     check("S1 the evaluator knows every status function the template uses" in ev,

@@ -13,7 +13,8 @@ ENV GOTOOLCHAIN=auto
 # Install build essentials and required packages for PKCS#11 and TPM testing
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     build-essential \
     pkg-config \
     opensc \
@@ -68,7 +69,8 @@ ENV GOTOOLCHAIN=auto
 # module builds/tests below run.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    timeout 300 apt-get $p update && timeout 300 apt-get $p install -y --no-install-recommends \
+    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     opensc \
     swtpm \
     swtpm-tools \

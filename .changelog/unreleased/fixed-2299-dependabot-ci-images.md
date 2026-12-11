@@ -1,0 +1,1 @@
+- **Dependabot pull requests keep the secret-free CI image path.** A Dependabot run reads no repository secret, so `ci-images` no longer takes the self-hosted pool path (`CI_POOL`) for it: it keeps the resolve and local-build fallback instead of failing on the missing image registry secret. A buildgates test covers a same-repository Dependabot pull request.

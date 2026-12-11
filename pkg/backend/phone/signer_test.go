@@ -23,6 +23,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 )
 
@@ -103,6 +104,66 @@ func TestPhoneSigner_Sign_RPCError(t *testing.T) {
 	_, err = signer.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
 	if err != ErrSigningFailed {
 		t.Errorf("expected ErrSigningFailed, got %v", err)
+	}
+}
+
+// TestPhoneSigner_Sign_AlgorithmMismatch checks that a phone answering an
+// RS512 request with an RS256 signature is refused as an algorithm refusal,
+// rather than returned for the caller to label with the algorithm it asked
+// for.
+func TestPhoneSigner_Sign_AlgorithmMismatch(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	for _, answered := range []string{"RS256", ""} {
+		sender := &mockSender{
+			sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+				return mockSuccessResponse(pairingproto.LocalSignResult{
+					Signature: []byte("rs256-signature"),
+					Algorithm: answered,
+				}), nil
+			},
+		}
+
+		b := newTestBackend(t, sender)
+		signer := newPhoneSigner(b, "test-key", "RS512", &key.PublicKey)
+
+		sig, err := signer.Sign(rand.Reader, make([]byte, 64), crypto.SHA512)
+		if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+			t.Errorf("answered %q: expected backend.ErrInvalidAlgorithm, got %v", answered, err)
+		}
+		if sig != nil {
+			t.Errorf("answered %q: expected no signature, got %q", answered, sig)
+		}
+	}
+}
+
+// TestPhoneSigner_Sign_DeviceRefusesAlgorithm checks that the phone's own
+// unsupported-algorithm reply reaches the caller as an algorithm refusal,
+// with the phone's cause still reachable.
+func TestPhoneSigner_Sign_DeviceRefusesAlgorithm(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	sender := &mockSender{
+		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			return mockErrorResponse(pairingproto.ErrorCodeUnsupportedAlg, "unsupported algorithm"), nil
+		},
+	}
+
+	b := newTestBackend(t, sender)
+	signer := newPhoneSigner(b, "test-key", "RS512", &key.PublicKey)
+
+	_, err = signer.Sign(rand.Reader, make([]byte, 64), crypto.SHA512)
+	if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Errorf("expected backend.ErrInvalidAlgorithm, got %v", err)
+	}
+	if !errors.Is(err, ErrUnsupportedAlgorithm) {
+		t.Errorf("expected the phone's ErrUnsupportedAlgorithm to stay reachable, got %v", err)
 	}
 }
 

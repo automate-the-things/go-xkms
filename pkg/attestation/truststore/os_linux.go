@@ -146,6 +146,11 @@ type OSCertStore interface {
 	// IsInstalled checks if a certificate with the given label is installed.
 	IsInstalled(label string) (bool, error)
 
+	// InstalledCertificate returns the certificate installed under label,
+	// or nil when none is. A label names only part of a fingerprint, so a
+	// caller compares the certificate before it removes the entry.
+	InstalledCertificate(label string) (*x509.Certificate, error)
+
 	// RefreshSystemStore runs the OS-specific command to rebuild the trust store.
 	RefreshSystemStore() error
 }
@@ -291,6 +296,31 @@ func (s *LinuxCertStore) IsInstalled(label string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// InstalledCertificate reads the certificate installed under label. It
+// returns nil and no error when no certificate is installed there.
+func (s *LinuxCertStore) InstalledCertificate(label string) (*x509.Certificate, error) {
+	if err := validateLabel(label); err != nil {
+		return nil, err
+	}
+
+	data, err := os.ReadFile(s.certPath(label))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: err}
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, &DetailError{Err: ErrStorageRead, Detail: fmt.Sprintf(": %q holds no CERTIFICATE PEM block", label)}
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrStorageRead, Cause: err}
+	}
+	return cert, nil
 }
 
 // RefreshSystemStore runs the distribution-specific command to rebuild
