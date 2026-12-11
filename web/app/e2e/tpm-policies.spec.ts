@@ -115,4 +115,40 @@ test.describe('TPM policies', () => {
     await expect.poll(() => deleted).toEqual(['stale']);
     await expect(page.getByRole('button', { name: 'Open stale' })).toHaveCount(0);
   });
+
+  test('keeps the delete dialog open on Escape while the delete is in flight', async ({ page }) => {
+    await installDefaultApiMocks(page);
+    await seedAuthenticated(page, defaultAuthMe({ permissions: { ...ALL_PERMISSIONS, ...TPM_POLICY_PERMISSIONS } }));
+    await serveStore(page, [policy('boot'), policy('stale')], [], []);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let deleteSeen = false;
+    // Registered after serveStore, so it answers the DELETE first: hold it
+    // pending, then fail it.
+    await page.route(/\/api\/v1\/tpm\/policies\/stale(\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'DELETE') {
+        await route.fallback();
+        return;
+      }
+      deleteSeen = true;
+      await held;
+      await json(route, { error: 'policy is still bound' }, 409);
+    });
+
+    await page.goto('/#/tpm/policies');
+    await page.getByRole('button', { name: 'Delete stale' }).click();
+    const deleteDialog = page.getByRole('dialog');
+    await deleteDialog.getByLabel('Type stale to confirm').fill('stale');
+    await deleteDialog.getByRole('button', { name: 'Delete policy' }).click();
+    await expect.poll(() => deleteSeen).toBe(true);
+    await expect(deleteDialog.getByRole('status')).toHaveText('Deleting…');
+
+    await page.keyboard.press('Escape');
+    await expect(deleteDialog).toBeVisible();
+    await expect(deleteDialog.getByRole('heading', { name: 'Delete policy "stale"?' })).toBeVisible();
+
+    release();
+    await expect(deleteDialog.getByText('Could not delete policy "stale".')).toBeVisible();
+    await expect(deleteDialog).toBeVisible();
+  });
 });
