@@ -83,6 +83,7 @@ as every xkmsd build does; the row adds no cryptographic code.
 | `TestHSMDeviceNode_PeerCertificateAloneGrantsNoKeyAccess`: a peer of the configured client CA bound to no go-qrdb user is refused sign and read of the node's key | `pkg/server` | passes |
 | `TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant`: with a barrier registry (`barrier: {enabled: true, strategy: none}`) the administrator creates a second tenant, is refused 403 a user in it (go-qrdb `CrossTenantDeniedError`) and creates one in its own | `pkg/server` | passes |
 | `TestHandleCreateUser_CrossTenantDeniedIsForbidden`: `handleCreateUser` answers go-qrdb's `CrossTenantDeniedError` 403, not 500 | `pkg/api/rest` | passes |
+| `TestHandleCreateUser_CrossTenantDeniedIsForbidden`: MCP `user.create` answers the same refusal Forbidden, not an internal error, and keeps the qrdb detail out | `pkg/api/mcp` | passes |
 | `TestBuildHSMDeviceBuildsHeadlessArm64Xkmsd`: `make -n build-hsm-device` runs one linux/arm64 cgo `noui` build of `./cmd/xkmsd/` with no fallback | `internal/buildgates` | passes |
 | `TestBuildHSMDeviceFailsWithoutCrossCompiler`: the target fails, naming the compiler, and leaves no binary | `internal/buildgates` | passes |
 | CI job `hsm-device`: `make build-hsm-device`, then the `TestHSMDeviceNode` tests built for linux/arm64 and run under `qemu-aarch64` | `.github/workflows/ci.yml` | written, full tier, checked by CI Gate; first run on the row PR |
