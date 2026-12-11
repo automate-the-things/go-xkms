@@ -2360,6 +2360,7 @@ jobs:
             nested-module-test=Nested Module Tests (
             build-raft=Build & Test (raft tag matrix
             tpm2-simulator=TPM2 Simulator Tests
+            enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
           # v1.86.0: <gate check key>=<job name prefix> of the job whose
           # `ci-scope` annotation says whether the pull request run tested
           # an affected-package selection. A key whose deciding job
@@ -2912,6 +2913,7 @@ jobs:
             .github/scripts/require-tool-test.sh
             .github/scripts/make-gates-test.sh
             .github/scripts/apt-deps-test.sh
+            .github/scripts/devcontainer-build-test.sh
             make -C xkey check-skill-reference
           '
       # <<< CUSTOMIZE
@@ -4601,7 +4603,8 @@ jobs:
       # builder. A docker-container builder cannot see the daemon's local
       # images, so only builds whose FROM images all come from a registry move
       # (DS-11374). Every integration-images service qualifies:
-      #   devcontainer compose: softhsm, swtpm (alpine), xkms-server (golang)
+      #   devcontainer compose: devcontainer (golang, since #2690), softhsm,
+      #     swtpm (alpine), xkms-server (golang)
       #   suite compose: suite, suite-softhsm (golang)
       #   challenges: acme-server, test (golang)
       #   bootstrap: xkms-server, zone-generator (golang)
@@ -4652,6 +4655,10 @@ jobs:
         timeout-minutes: 150
         # CUSTOMIZE (go-xkms, #2525): the group pulls the images the
         # integration-images job handed over; with no refs it builds them.
+        # #2690: the handover carries the devcontainer image (go-xkms-dev),
+        # which each shard's first `up -d devcontainer` used to build; with
+        # refs but no go-xkms-dev, integration-images-pull builds that image
+        # alone (integration-dev-image) and prints a ::notice.
         env:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
@@ -6419,6 +6426,171 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # CUSTOMIZE (go-xkms, #2775): the pkg/enclaveprovider/tpm conformance tests
+  # against swtpm (`make test-enclaveprovider-swtpm`), on the same runner and
+  # image as TPM2 Simulator Tests, on the same tier: CI Gate checks it as
+  # `full`, as it does TPM2 Simulator Tests. Its steps follow that job's.
+  enclaveprovider-swtpm:
+    name: Enclave Provider TPM Tests (swtpm)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',enclaveprovider-swtpm,') }}
+    needs: [preflight, toolchain]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 25
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in TPM2 Simulator Tests.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      # v1.85.0 (the cache trust split), as in TPM2 Simulator Tests.
+      - name: Scope the host caches by trust class (v1.85.0)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          if [ -z "${CI_HOST_CACHE:-}" ]; then
+            echo "no CI_HOST_CACHE on this runner; the job uses its class-scoped volumes only"
+            exit 0
+          fi
+          case $CI_CACHE_CLASS in
+            pr | mq | main) ;;
+            *) echo "::error::CI_CACHE_CLASS must be pr, mq or main, not '$CI_CACHE_CLASS': the job would write outside its trust class"; exit 1 ;;
+          esac
+          d="$CI_HOST_CACHE/$CI_CACHE_CLASS"
+          if mkdir -p "$d/gocache" "$d/gomod" "$d/host" 2>/dev/null && [ -w "$d/gocache" ] && [ -w "$d/gomod" ] && [ -w "$d/host" ]; then
+            { echo "GOCACHE=$d/gocache"; echo "GOMODCACHE=$d/gomod"; echo "CI_HOST_CACHE=$d/host"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
+          l="${RUNNER_TEMP:?}/ci-cache-$CI_CACHE_CLASS"
+          mkdir -p "$l/gocache" "$l/gomod" "$l/host"
+          echo "::notice::the runner's $d is read-only on this runner; the job runs with a job-local cache"
+          { echo "GOCACHE=$l/gocache"; echo "GOMODCACHE=$l/gomod"; echo "CI_HOST_CACHE=$l/host"; } >> "$GITHUB_ENV"
+
+      - name: Reap stale CI stacks
+        if: runner.environment == 'github-hosted'
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Route the image build through Athens
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
+          fi
+      # >>> CUSTOMIZE (go-xkms): v1.85.0, the run's one toolchain image, as in
+      # TPM2 Simulator Tests; it carries swtpm.
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Pull the toolchain image from the registry cache
+        if: ${{ runner.environment == 'github-hosted' }}
+        id: tcache
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ runner.environment == 'github-hosted' && steps.tcache.outputs.hit != 'true' }}   # v1.77
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+      # <<< CUSTOMIZE
+
+      # v1.85.0 (ruling 1906): the hosted Go cache, as in TPM2 Simulator Tests.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ runner.environment == 'github-hosted' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          GO_CACHE_JOB: unit   # CUSTOMIZE (go-xkms): restores the unit class image or coverage saves; never saves
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-$hash-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-cache"
+          { echo "CI_GO_CACHE_DIR=$RUNNER_TEMP/go-cache"; echo "GO_CACHE_T0=$(date +%s)"; } >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-cache
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
+
+      - name: pkg/enclaveprovider/tpm on swtpm (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
+
+      # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: pkg/enclaveprovider/tpm on swtpm (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-swtpm
+
+      - name: Tear down
+        if: always() && runner.environment == 'github-hosted'
+        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -6541,7 +6713,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired)
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, enclaveprovider-swtpm, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6706,6 +6878,7 @@ jobs:
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
+          check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
           # <<< CUSTOMIZE
           exit $BAD
 
@@ -6832,7 +7005,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, tpm2-simulator, enclaveprovider-swtpm, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2775: enclaveprovider-swtpm
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
