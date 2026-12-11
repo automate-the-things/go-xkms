@@ -447,3 +447,72 @@ func TestPoolBuildsCheckTheirImages(t *testing.T) {
 		}
 	}
 }
+
+// handedCheckProblems: integration-images checks the images it hands to the
+// shards (#2690) after pulling them by digest. `handoff use` tags each pulled
+// digest as <image>:<run tag> and untags the digest reference, so the check
+// reads the run's tags, through make check-run-images under the job's
+// IT_PROJECT, never the digest references the pull has already untagged.
+func handedCheckProblems(body []byte) []string {
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []checkStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		return []string{"ci.yml does not parse: " + err.Error()}
+	}
+	job, ok := wf.Jobs["integration-images"]
+	if !ok {
+		return []string{"ci.yml has no integration-images job"}
+	}
+	i := slices.IndexFunc(job.Steps, func(s checkStep) bool {
+		return strings.Contains(s.Run, "make integration-images-pull")
+	})
+	if i < 0 {
+		return []string{"integration-images never pulls the handed digests"}
+	}
+	run := job.Steps[i].Run
+	var problems []string
+	pull := strings.Index(run, "make integration-images-pull")
+	check := strings.Index(run, checkRunImagesCall)
+	switch {
+	case check < 0:
+		problems = append(problems, "the handed images' check does not run "+checkRunImagesCall)
+	case check < pull:
+		problems = append(problems, "the handed images' check runs before the pull")
+	case !strings.Contains(run[check:], `IT_PROJECT="$IT_PROJECT"`):
+		problems = append(problems, "the handed images' check does not run under the job's IT_PROJECT, so it selects another tag's images")
+	}
+	if strings.Contains(run, imageHistoryScript) {
+		problems = append(problems, "the handed images' check reads digest references that handoff use has untagged")
+	}
+	return problems
+}
+
+func TestHandedImagesCheckReadsTheRunTags(t *testing.T) {
+	for _, p := range handedCheckProblems([]byte(readCacheFile(t, ".github/workflows/ci.yml"))) {
+		t.Error(p)
+	}
+	wf := func(run string) []byte {
+		return []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        run: |\n" + run)
+	}
+	const pull = "          make integration-images-pull INTEGRATION_IMAGE_REFS=\"$REFS\" IT_PROJECT=\"$IT_PROJECT\"\n"
+	const check = "          " + checkRunImagesCall + " IT_PROJECT=\"$IT_PROJECT\" IT_IMAGE=\"$IT_IMAGE\"\n"
+	if p := handedCheckProblems(wf(pull + check)); len(p) != 0 {
+		t.Fatalf("a correct check fails: %v", p)
+	}
+	for name, bad := range map[string][]byte{
+		"no pull":               []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        run: " + checkRunImagesCall + "\n"),
+		"no check":              wf(pull),
+		"check before pull":     wf(check + pull),
+		"another project":       wf(pull + "          " + checkRunImagesCall + " IT_IMAGE=\"$IT_IMAGE\"\n"),
+		"digest refs read":      wf(pull + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
+		"digest refs and make":  wf(pull + check + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
+		"no integration-images": []byte("jobs:\n  other:\n    steps:\n      - run: " + pull),
+	} {
+		if len(handedCheckProblems(bad)) == 0 {
+			t.Errorf("%s passed", name)
+		}
+	}
+}
