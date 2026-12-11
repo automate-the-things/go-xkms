@@ -244,11 +244,12 @@ func TestCachedNodeSigner_PropagatesBackendResolutionFailure(t *testing.T) {
 	p, err := New(opts, testLogger())
 	require.NoError(t, err)
 
-	signer, err := p.cachedNodeSigner(context.Background())
+	signer, nodeKey, err := p.cachedNodeSigner(context.Background())
 	var unavailable *ErrKeyBackendUnavailable
 	require.ErrorAs(t, err, &unavailable)
 	require.ErrorIs(t, err, error(wantErr))
 	assert.Nil(t, signer)
+	assert.Nil(t, nodeKey)
 }
 
 // TestKeyBackendName_DefaultsToSoftware verifies the unset key backend resolves

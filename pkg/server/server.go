@@ -311,6 +311,12 @@ type Server struct {
 	// the TrustedCA (ACME or local-CA mode) provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercapkg.ClusterCAKeyStrategy
 
+	// raftNodeKey names the backend key behind this node's Raft certificate
+	// when cluster ACME provisioned it. The key delivery decrypter runs its
+	// key agreement there (go-xkms#2083). nil for operator PEM files and for
+	// the signing-only IDevID key.
+	raftNodeKey *clustercapkg.NodeKey
+
 	// clusterCAKeyProvider is the TrustedCA as go-qrdb's cluster CA (Key A),
 	// handed to the node through WithClusterCAKeyProvider and bound in
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
