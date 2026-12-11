@@ -41,7 +41,9 @@ package auth
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
 // is go-qrdb's own. Every users:* and roles:* gate (REST, gRPC, MCP and the
 // ACME admin tenant routes) names qrdbsdk.PermissionUsers*/PermissionRoles*,
-// so this file declares no users or roles resource.
+// and every pin:* and piv:* gate (REST, gRPC and MCP) names
+// qrdbsdk.PermissionPIN*/PermissionPIV*, so this file declares no users,
+// roles, pin or piv resource.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
@@ -70,19 +72,13 @@ const (
 	// (pkg/apimodule/module_scopes.go).
 	ResourceOIDCCredentials = "oidc_credentials"
 
-	// Hardware and vault resources. Each is its own qrdb resource family so a
-	// deployment can mint a role that reaches, for example, the PIV slots
-	// without also reaching the password vault.
-	ResourcePIV       = "piv"
+	// Vault resources. Each is its own qrdb resource family so a
+	// deployment can mint a role that reaches, for example, the SSH vault
+	// without also reaching the password vault. The pin:* and piv:* gates
+	// name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV* constants, so
+	// this file declares no pin or piv resource.
 	ResourceSSH       = "ssh"
 	ResourcePasswords = "passwords"
-
-	// ResourcePIN is the token PIN surface of a hardware-backed barrier: the
-	// SO and user PINs plus their lockout counters. qrdb models it separately
-	// from seal:* so an operator role can verify or reset a PIN without also
-	// holding authority to seal, unseal, or rekey the barrier itself.
-	// Mirrors qrdb permission.PINRead / permission.PINWrite.
-	ResourcePIN = "pin"
 
 	// ResourceTenantBarrier is a single tenant's own barrier, distinct from
 	// the system barrier (seal:*). Mirrors the qrdb

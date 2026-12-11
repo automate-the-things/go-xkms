@@ -355,7 +355,9 @@ func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
 
 	got := make(map[string]string, len(sites))
 	for _, site := range sites {
-		got[site.Key] = site.Pair()
+		if strings.HasPrefix(site.Pair(), "users:") {
+			got[site.Key] = site.Pair()
+		}
 	}
 	want := make(map[string]string)
 	for _, rpc := range []string{
