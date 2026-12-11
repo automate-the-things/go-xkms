@@ -572,10 +572,6 @@ func TestTenantCAKeyProviderOptions(t *testing.T) {
 	if _, err := s.tenantCAKeyBackend(); err == nil {
 		t.Fatal("tenantCAKeyBackend() resolved a backend on a server with none")
 	}
-	if s.releaseLoginCAKeyNames != nil {
-		s.releaseLoginCAKeyNames()
-	}
-
 	// Without the cluster CA the node keeps its own certificate provider.
 	noCA := &Server{config: &config.Config{}}
 	if opts := noCA.tenantCAKeyProviderOptions(); len(opts) != 0 {
@@ -1074,7 +1070,12 @@ func TestTenantCAKeyFactory_TeardownWaitsForGenerateInFlight(t *testing.T) {
 	a := newTenantCAKeyFactory()
 	require.NoError(t, a.Bind(nodeA, claims, leases))
 
-	require.NoError(t, a.EnsureTenant(ctx, "tenant-a"))
+	// Teardown takes the lock as soon as the pass releases it, so it may
+	// finish before the pass's own final check: the pass then reports the
+	// removal instead of success.
+	if err := a.EnsureTenant(ctx, "tenant-a"); err != nil {
+		require.ErrorIs(t, err, errTenantLoginCARemoved)
+	}
 	<-removed
 	require.NoError(t, removeErr, "teardown proceeds once the generate returned")
 	assert.EqualValues(t, 1, nodeA.generated.Load())

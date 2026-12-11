@@ -32,7 +32,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
@@ -997,7 +996,6 @@ func TestBackend_DeleteKey_RemovesBothObjects(t *testing.T) {
 // deletes it with the same attributes. Only a tenant login CA key takes the
 // tenant-scoped ID, and it never falls back to an unscoped object.
 func TestBackend_TenantKeys_ResolveUnderTheirExistingTokenID(t *testing.T) {
-	t.Cleanup(loginca.Own())
 	ctx := context.Background()
 	b := newProvisionedBackend(t, "tenant-key-ids")
 	session := openIntrospectionSession(t, b)

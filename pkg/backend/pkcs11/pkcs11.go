@@ -2018,11 +2018,10 @@ func createKeyID(attrs *types.KeyAttributes) string {
 		id = fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
 	}
 	// Every tenant's login CA key has one CN, so its token ID carries its
-	// tenant: two tenants' login CA keys are two objects. Only that key,
-	// which no earlier release made, takes the scoped ID; every other key
-	// keeps the unscoped ID its existing token object was created under, so
-	// an upgrade still resolves it. System keys are never scoped.
-	if isLoginCAKeyCN(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
+	// tenant: two tenants' login CA keys are two objects. Only that key
+	// takes the scoped ID; every other key keeps the unscoped ID. System
+	// keys are never scoped.
+	if loginca.IsKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
 		id = tenantKeyIDPrefix + attrs.TenantID + "/" + id
 	}
 	return id
@@ -2031,11 +2030,6 @@ func createKeyID(attrs *types.KeyAttributes) string {
 // tenantKeyIDPrefix opens the token ID (CKA_ID and CKA_LABEL) of a tenant's
 // login CA key: "tenant=<tenant>/<CN>.<algorithm>".
 const tenantKeyIDPrefix = "tenant="
-
-// isLoginCAKeyCN reports whether cn names a login CA key while a tenant login CA key factory runs in this process.
-func isLoginCAKeyCN(cn string) bool {
-	return loginca.FactoryOwned(cn)
-}
 
 // decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,
 // the tenant included.

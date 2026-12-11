@@ -10,10 +10,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
-// loginCAKeyCN is the reserved name prefix of tenant login CA keys
-// (loginca.KeyCN).
-const loginCAKeyCN = loginca.KeyCN
-
 // errReservedKey refuses a user-addressable operation on a key the node
 // keeps for internal use. No role or key policy lifts it: keys:sign, held by
 // User and Operator, would otherwise let them mint login certificates.
@@ -31,8 +27,7 @@ func refuseReservedKey(ref string) error {
 	if base, _, ok := keyversion.Parse(name); ok {
 		name = base
 	}
-	// The bare name and the prefix are the factory's only while one runs.
-	if (name == loginCAKeyCN && loginca.Owned()) || loginca.FactoryOwned(name) {
+	if loginca.IsKeyName(name) {
 		return fmt.Errorf("%w: %q", errReservedKey, ref)
 	}
 	return nil
