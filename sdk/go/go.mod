@@ -7,7 +7,7 @@ require (
 	github.com/google/go-tpm v0.9.8
 	github.com/gorilla/mux v1.8.1
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.6-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms v0.64.0-alpha
 	github.com/mark3labs/mcp-go v1.6.0
@@ -138,7 +138,7 @@ require (
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
 	github.com/jeremyhahn/go-luks2 v1.0.3-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.1-alpha // indirect
-	github.com/jeremyhahn/go-qrdb v0.58.6-alpha // indirect
+	github.com/jeremyhahn/go-qrdb v0.58.7-alpha // indirect
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect

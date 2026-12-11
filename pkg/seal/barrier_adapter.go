@@ -18,8 +18,6 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
-	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -60,20 +58,17 @@ func (s tenantMetadataStore) PutIfAllAbsent(ctx context.Context, key string, val
 	return fc.PutIfAllAbsent(ctx, key, value, fences...)
 }
 
-// CompareAndSwap forwards the barrier's compare-and-swap: go-qrdb's
-// UpdateTenant commits a tenant record only against the record it read,
-// and refuses a store without one (ErrTenantUpdateNotAtomic).
-func (s tenantMetadataStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	switch cas := s.StorageBackend.(type) {
-	case interface {
-		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
-	}:
-		return cas.CompareAndSwap(ctx, key, expected, next)
-	case storage.CompareAndSwapper:
-		swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
-		return swapped, err
+// CompareAndSwap forwards the atomic update go-qrdb's TenantService commits a
+// changed tenant record with; a store without it reports
+// storage.ErrCompareAndSwapUnsupported.
+func (s tenantMetadataStore) CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error) {
+	cas, ok := s.StorageBackend.(interface {
+		CompareAndSwap(ctx context.Context, key string, expect, set []byte) (bool, error)
+	})
+	if !ok {
+		return false, storage.ErrCompareAndSwapUnsupported
 	}
-	return false, storage.ErrCompareAndSwapUnsupported
+	return cas.CompareAndSwap(ctx, key, expect, set)
 }
 
 // guardedStorageBackend adapts an xkms storage.Backend to go-qrdb's
@@ -111,17 +106,33 @@ type guardedStorageBackend struct {
 // Backend is nil -- a deferred nil dereference on the first storage access,
 // with nothing wrong at the call site. Returning an untyped nil keeps the
 // sentinel intact and lets upstream answer as it always did.
-// GuardedBatchUnsupportedError is returned by PutAllIfAllUnchanged when the backend has no atomic guarded batch.
-type GuardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
-
-// ErrGuardedBatchUnsupported is the sentinel a GuardedBatchUnsupportedError wraps.
-var ErrGuardedBatchUnsupported = qrdbseal.ErrGuardedBatchUnsupported
-
 func guardStorage(base storage.Backend) qrdbsdk.StorageBackend {
 	if base == nil {
 		return nil
 	}
+	if batcher, ok := base.(storage.GuardedBatcher); ok {
+		return guardedBatchStorageBackend{guardedStorageBackend: guardedStorageBackend{base}, batcher: batcher}
+	}
 	return guardedStorageBackend{base}
+}
+
+// guardedBatchStorageBackend is guardedStorageBackend for a base that can
+// apply a guarded multi-key batch atomically (storage.GuardedBatcher).
+// go-qrdb's StorageBarrier.PutAllIfAllUnchanged discovers that capability by
+// type assertion on the storage it wraps and refuses a base without it
+// (seal.ErrGuardedBatchUnsupported), so the method exists only on this type,
+// chosen when the base declares it.
+type guardedBatchStorageBackend struct {
+	guardedStorageBackend
+
+	batcher storage.GuardedBatcher
+}
+
+// PutAllIfAllUnchanged delegates the guarded batch to the base; the barrier
+// has already encrypted the writes and turned plaintext guards into the
+// stored ciphertexts.
+func (g guardedBatchStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	return g.batcher.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // MissingKeyError reports a key absent from the xkms storage backend under a
@@ -204,27 +215,6 @@ func (g guardedStorageBackend) CompareAndSwap(ctx context.Context, key string, e
 	}
 	swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
 	return swapped, err
-}
-
-// PutAllIfAllUnchanged hands the barrier's guarded batch to a backend that
-// applies it atomically and refuses with GuardedBatchUnsupportedError otherwise.
-func (g guardedStorageBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	gb, ok := g.Backend.(storage.GuardedBatcher)
-	if !ok {
-		return false, &kvstore.GuardedBatchUnsupportedError{Err: qrdbseal.ErrGuardedBatchUnsupported}
-	}
-	applied, err := gb.PutAllIfAllUnchanged(ctx, guards, writes)
-	if err == nil {
-		return applied, nil
-	}
-	var unsupported *kvstore.GuardedBatchUnsupportedError
-	if errors.As(err, &unsupported) {
-		return false, err
-	}
-	if errors.Is(err, storage.ErrGuardedBatchUnsupported) || errors.Is(err, kvstore.ErrAtomicWriteUnsupported) {
-		return false, &kvstore.GuardedBatchUnsupportedError{Err: errors.Join(qrdbseal.ErrGuardedBatchUnsupported, err)}
-	}
-	return false, err
 }
 
 // Barrier is a type alias for qrdbsdk.StorageBarrier. An xkms storage.Backend

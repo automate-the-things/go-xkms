@@ -975,46 +975,51 @@ func testJWTAuthConfig(t *testing.T) config.AuthConfig {
 
 // mintTestSessionJWT returns a short-lived session token the authenticator
 // testJWTAuthConfig configures accepts: RS256 over the package test key, with
-// the configured issuer and audience, holding the system tenant's built-in
-// Admin role as a login-minted administrator session does.
-func mintTestSessionJWT(t *testing.T, server *Server) string {
+// the configured issuer and audience, for a system-tenant account that s's
+// node holds with the built-in Admin role (see ensureTestSessionUser).
+func mintTestSessionJWT(t *testing.T, s *Server) string {
 	t.Helper()
-	bindTestSessionSubject(t, server)
+	ensureTestSessionUser(t, s)
 	key, err := testJWTSigningKey()
 	require.NoError(t, err)
 
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"sub":   "e2e-operator",
-		"roles": []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-		"iss":   "test-issuer",
-		"aud":   []string{"test-audience"},
-		"iat":   now.Unix(),
-		"exp":   now.Add(5 * time.Minute).Unix(),
+		"sub": testSessionSubject,
+		"iss": "test-issuer",
+		"aud": []string{"test-audience"},
+		"iat": now.Unix(),
+		"exp": now.Add(5 * time.Minute).Unix(),
 	})
 	signed, err := token.SignedString(key)
 	require.NoError(t, err)
 	return signed
 }
 
-// bindTestSessionSubject gives the session subject a go-qrdb user record in
-// the running node whose RoleIDs hold the system Admin role.
-func bindTestSessionSubject(t *testing.T, server *Server) {
+// testSessionSubject is the account mintTestSessionJWT signs in as.
+const testSessionSubject = "e2e-operator"
+
+// ensureTestSessionUser creates the system-tenant user record the session
+// token's subject names, holding the system Admin role. go-qrdb takes a
+// caller's roles only from its bound user record and ignores any roles a
+// token lists, so the record, not the token, carries the grant.
+func ensureTestSessionUser(t *testing.T, s *Server) {
 	t.Helper()
-	require.NotNil(t, server.qrdbNode, "the session subject binds to the embedded node's user store")
-	users := server.qrdbNode.UserService()
-	require.NotNil(t, users)
+	require.NotNil(t, s)
+	require.NotNil(t, s.qrdbNode, "the session user lives in the embedded qrdb node")
+	svcs := s.qrdbNode.Services()
+	require.NotNil(t, svcs)
+	require.NotNil(t, svcs.User)
+
 	ctx := context.Background()
-	if _, err := users.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, "e2e-operator"); err == nil {
+	if _, err := svcs.User.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, testSessionSubject); err == nil {
 		return
 	}
-	_, err := users.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
-		Username:  "e2e-operator",
-		TenantID:  qrdbsdk.SystemTenantID,
-		RoleIDs:   []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-		Lifecycle: qrdbsdk.LifecycleActive,
-
+	_, err := svcs.User.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username:             testSessionSubject,
 		WithoutEmailLoginKey: true,
+		TenantID:             qrdbsdk.SystemTenantID,
+		RoleIDs:              []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 	})
 	require.NoError(t, err)
 }

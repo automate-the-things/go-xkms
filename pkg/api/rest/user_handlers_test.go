@@ -113,16 +113,16 @@ func (m *restMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.L
 	return m.listUsers(ctx, req)
 }
 
-func (m *restMockUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
-}
-
-func (m *restMockUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
-}
-
 func (m *restMockUserClient) EnableUser(ctx context.Context, id uint64) error {
 	return m.enableUser(ctx, id)
+}
+
+func (m *restMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (m *restMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
 }
 
 func (m *restMockUserClient) DisableUser(ctx context.Context, id uint64) error {
