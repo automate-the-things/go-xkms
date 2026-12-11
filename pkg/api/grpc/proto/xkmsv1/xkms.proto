@@ -4827,6 +4827,10 @@ message AttestationResult {
   string boot_state = 10;
   // key_origin is where an Android attested key was created.
   string key_origin = 11;
+  // results are the Verifier's signed per-layer attestation results for
+  // this appraisal, one compact JWS (typ "ar+jwt") per layer, when the
+  // Verifier is configured to issue them (attestation.results).
+  repeated string results = 12;
 }
 
 // ==================== FIDO2/WebAuthn Registration ====================
