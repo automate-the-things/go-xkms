@@ -56,9 +56,11 @@ var roleGrantOnce sync.Once
 // admitted as ScopeSelf, so an undeclared one fails token issuance for every
 // identity holding it.
 //
-// The Security Officer role deliberately receives nothing here: xkms's
-// surface is overwhelmingly cryptographic and qrdb's SoD invariant
-// (FIPS 140-3 AS10.03) forbids crypto grants to SO.
+// The Security Officer role receives only passwords:administer_shared
+// (sharedPasswordAdministerPermissions): xkms's surface is overwhelmingly
+// cryptographic and qrdb's SoD invariant (FIPS 140-3 AS10.03) forbids crypto
+// grants to SO, while that override is vault administration of governance
+// duty and uses no key.
 //
 // RegisterRoleGrants is exported for a first boot that runs on a node built
 // without this module (`xkmsd init`): the roles it seeds must carry the same
@@ -95,6 +97,8 @@ func RegisterRoleGrants() {
 		// Owner is not granted here: go-qrdb gives Owner every registered
 		// permission, so registering the permissions above is its grant.
 		qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perms...)
+		// Governance duty, so the SoD invariant admits this SO grant.
+		qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleSO, sharedPasswordAdministerPermissions()...)
 		qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, operatorPermissions()...)
 		qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleUser, userPermissions()...)
 		qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, auditorPermissions()...)
@@ -108,8 +112,8 @@ func RegisterRoleGrants() {
 // them stays with Admin and Owner -- and passwords:write and
 // passwords:delete -- the password manager is a store for users, who create,
 // change and delete their personal entries and share entries with the
-// tenant. Changing or deleting a shared entry stays with its owner or an
-// administrator, which the service enforces
+// tenant. Changing or deleting a shared entry stays with its owner or a
+// holder of passwords:administer_shared, which the service enforces
 // (XKMSService.checkSharedPasswordOwnership); without passwords:delete an
 // owner could not delete even their own entry. It also holds the
 // peer_attestation pair, peerAttestationPermissions.
@@ -176,7 +180,9 @@ func auditorPermissions() []qrdbsdk.Permission {
 // duty: key-store state, TPM policy and trust-root administration, the trust
 // write verbs (DANE TLSA publication, AIA issuer import), the
 // tenant TPM mode, and the reads of that state, which qrdb also files under
-// governance (seal:status, ca:read, keys:get). None of them uses a key. The
+// governance (seal:status, ca:read, keys:get), and the shared-password
+// override passwords:administer_shared: deciding who may change another
+// user's shared entry is vault administration. None of them uses a key. The
 // rest xkms owns -- oidc_credentials, peer_attestation and ssh:service --
 // stay undeclared, like qrdb's own password, SSH and credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
@@ -199,6 +205,7 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
+		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
 	}
 }
 
@@ -229,12 +236,24 @@ func trustWritePermissions() []qrdbsdk.Permission {
 	}
 }
 
+// sharedPasswordAdministerPermissions returns the shared-password override,
+// passwords:administer_shared: the right to update or delete a shared
+// password-vault entry the caller does not own. It is checked below the
+// transport gate by XKMSService.checkSharedPasswordOwnership; no route names
+// it. It is granted to Admin and SO, the tenant administrators of the vault.
+func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+	}
+}
+
 // modulePermissions returns, sorted and de-duplicated, every permission the
 // xkms module declares across its three declaration surfaces: the REST route
 // table, the MCP method specs, and the qrdb.v1.permission options on its gRPC
 // method descriptors; plus the permissions it checks below the gate
-// (belowGatePermissions) and the trust write permissions its consumer gates
-// (trustWritePermissions).
+// (belowGatePermissions), the trust write permissions its consumer gates
+// (trustWritePermissions) and the shared-password override
+// (sharedPasswordAdministerPermissions).
 //
 // It is DERIVED rather than hand-copied so a new RPC, route, or tool is
 // granted — and scope-checked — the moment it is declared, and so the
@@ -274,6 +293,10 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range trustWritePermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range sharedPasswordAdministerPermissions() {
 		set[string(p)] = struct{}{}
 	}
 
