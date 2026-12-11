@@ -4337,7 +4337,7 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-test:
-    # #2837: one leg per module, and xkey in three package groups, run in
+    # #2837: one leg per module, and xkey in four package groups, run in
     # parallel. The MQ_PROOF_JOBS prefix "Nested Module Tests (" matches
     # every leg, and CI Gate's needs.nested-module-test.result is success
     # only when every leg is, so every leg is required as the one job was.
@@ -4382,6 +4382,11 @@ jobs:
               cd xkey
               go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
                 ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd
+          # ./cmd/xkey/cmd is the slowest package under either tag set (about
+          # 6 and 5 minutes of a local run), so each tag set has its own leg.
+          - leg: xkey cmd ble
+            run: |
+              cd xkey
               go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
           - leg: xkey pkg
             run: |
