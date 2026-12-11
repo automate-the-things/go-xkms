@@ -329,7 +329,7 @@ func scan(t *testing.T) (grpcPerm, restPerm, mcpPerm map[string]string) {
 		restPerm[s.Key] = s.Pair()
 	}
 
-	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle")
+	mcpSites, err := authzscan.ScanMap(mcpDir, "rpcMethods", "handle", "handlePermission")
 	require.NoError(t, err, "scanning pkg/api/mcp's rpcMethods table must succeed")
 	mcpPerm = make(map[string]string, len(mcpSites))
 	for _, s := range mcpSites {
