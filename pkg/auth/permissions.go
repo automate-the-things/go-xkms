@@ -36,6 +36,12 @@ package auth
 // transport must never declare its own resource or action string: two tables
 // expressing the same vocabulary drift silently, because a retyped pair simply
 // stops matching the grant with no compile error and no test failure.
+//
+// Where go-qrdb's SDK re-exports a permission, the gate names the
+// qrdbsdk.Permission* constant instead of a pair from this file, so the name
+// is go-qrdb's own: the REST, gRPC and MCP users:* gates do so far.
+// ResourceUsers and ResourceRoles stay until the ACME admin gates move to
+// the SDK constants as well.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
@@ -164,6 +170,13 @@ const (
 	// on process-wide state, so they are cross-scoped like trust_roots.
 	ResourceTrust = "trust"
 
+	// ResourceDevice is the paired-device registry (pkg/devicereg) and its
+	// sharing. One permission family governs pairing, revoking, sharing and
+	// syncing a paired device. go-qrdb (v0.58.7-alpha) declares the family's
+	// ScopeSelf scope; xkms registers the names and declares their duty
+	// (pkg/apimodule/module_grants.go).
+	ResourceDevice = "device"
+
 	// ResourceBackup is whole-node backup and restore: capturing shard
 	// snapshots of the embedded go-qrdb node's replicated state, listing and
 	// inspecting them, verifying their integrity, and restoring from one.
@@ -231,6 +244,13 @@ const (
 	// by trust_roots:import, which takes a root the caller supplies.
 	ActionPublishDANE   = "publish_dane"
 	ActionAutoImportAIA = "auto_import_aia"
+
+	// Device actions (ResourceDevice), with ActionRevoke. ActionPair adds a
+	// device record; ActionShare grants another identity use of a paired
+	// device; ActionSync distributes the device record and its policy.
+	ActionPair  = "pair"
+	ActionShare = "share"
+	ActionSync  = "sync"
 
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct
@@ -329,6 +349,13 @@ const (
 	// Password vault actions.
 	ActionLock   = "lock"
 	ActionUnlock = "unlock"
+
+	// ActionAdministerShared (passwords:administer_shared) lets its holder
+	// update or delete a shared password-vault entry it does not own.
+	// passwords:write and passwords:delete, which User and Operator hold,
+	// never imply it. qrdb does not declare this name: xkms owns it and
+	// registers its scope, duty and grants (pkg/apimodule).
+	ActionAdministerShared = "administer_shared"
 
 	// ActionRestore overwrites live state from a backup (backup:restore). It
 	// is the most destructive backup action, so qrdb grants it separately
