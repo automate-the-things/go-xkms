@@ -27,3 +27,21 @@ var ErrFIDO2HashCacheFailed = errors.New("pintpm2: could not cache the FIDO2 PIN
 // ErrFIDO2HashDestroyFailed is returned when the locked memory holding a
 // cached FIDO2 PIN hash cannot be wiped and released.
 var ErrFIDO2HashDestroyFailed = errors.New("pintpm2: could not wipe the cached FIDO2 PIN hash")
+
+// PINChangeCommittedError reports an error raised after a PIN change was
+// committed: the new PIN is in force although the change returned an
+// error. Callers that keep state bound to the PIN (the passphrase barrier)
+// detect it with errors.As on interface{ PINChangeCommitted() bool }, so
+// they keep that state on the new PIN instead of rolling it back.
+type PINChangeCommittedError struct {
+	Err error
+}
+
+func (e *PINChangeCommittedError) Error() string {
+	return "pintpm2: PIN changed, then: " + e.Err.Error()
+}
+
+func (e *PINChangeCommittedError) Unwrap() error { return e.Err }
+
+// PINChangeCommitted reports that the PIN change took effect.
+func (e *PINChangeCommittedError) PINChangeCommitted() bool { return true }

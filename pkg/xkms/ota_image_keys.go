@@ -76,7 +76,6 @@ func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAI
 		KeyType:   "signing",
 		Algorithm: "ecdsa",
 		Curve:     "P-256",
-		TenantID:  req.TenantID,
 	})
 }
 
@@ -87,13 +86,12 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.requireES256Key(ctx, req.Backend, req.TenantID, keyID); err != nil {
+	if _, err := s.requireES256Key(ctx, req.Backend, keyID); err != nil {
 		return nil, err
 	}
 	return s.RotateKey(ctx, &transport.RotateKeyRequest{
-		Backend:  req.Backend,
-		KeyID:    keyID,
-		TenantID: req.TenantID,
+		Backend: req.Backend,
+		KeyID:   keyID,
 	})
 }
 
@@ -109,7 +107,7 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 	if err != nil {
 		return nil, err
 	}
-	pub, err := s.requireES256Key(ctx, req.Backend, req.TenantID, keyID)
+	pub, err := s.requireES256Key(ctx, req.Backend, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +117,6 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 		Data:         req.Data,
 		Hash:         crypto.SHA256.String(),
 		DataIsDigest: req.DataIsDigest,
-		TenantID:     req.TenantID,
 	})
 	if err != nil {
 		return nil, err
@@ -135,15 +132,15 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 // P-256 key, so a key created under the board's key ID by another path never
 // signs an image or is rotated as one. It returns the current version's
 // public key.
-func (s *XKMSService) requireES256Key(ctx context.Context, backendName, tenantID, keyID string) (*ecdsa.PublicKey, error) {
-	pub, _, err := s.requireES256KeyVersion(ctx, backendName, tenantID, keyID)
+func (s *XKMSService) requireES256Key(ctx context.Context, backendName, keyID string) (*ecdsa.PublicKey, error) {
+	pub, _, err := s.requireES256KeyVersion(ctx, backendName, keyID)
 	return pub, err
 }
 
 // requireES256KeyVersion is requireES256Key that also returns the number of
 // the current version the public key belongs to.
-func (s *XKMSService) requireES256KeyVersion(ctx context.Context, backendName, tenantID, keyID string) (*ecdsa.PublicKey, uint32, error) {
-	k, err := s.resolveKeyIn(ctx, backendName, tenantID, keyID)
+func (s *XKMSService) requireES256KeyVersion(ctx context.Context, backendName, keyID string) (*ecdsa.PublicKey, uint32, error) {
+	k, err := s.resolveKeyIn(ctx, backendName, keyID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -185,7 +182,7 @@ func (s *XKMSService) ExportOTAImagePublicKey(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	pub, version, err := s.requireES256KeyVersion(ctx, req.Backend, req.TenantID, keyID)
+	pub, version, err := s.requireES256KeyVersion(ctx, req.Backend, keyID)
 	if err != nil {
 		return nil, err
 	}

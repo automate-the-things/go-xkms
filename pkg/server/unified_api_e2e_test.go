@@ -210,7 +210,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 
 	ports.Release(t)
 
-	server, err := New(cfg, WithExtraModules(adminModule))
+	server, err := newServerWithCleanup(t, cfg, WithExtraModules(adminModule))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = server.Shutdown() })
 
@@ -256,7 +256,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 
 	// A session JWT as xkmsd's login plane mints it: signed by the key the
 	// configured authenticator verifies against.
-	session := mintTestSessionJWT(t)
+	session := mintTestSessionJWT(t, server)
 
 	// Admin plane: the node's chain refuses an anonymous caller before the
 	// admin router runs, over HTTP/1.1-2 and over HTTP/3 alike; the session

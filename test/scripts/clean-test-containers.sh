@@ -74,14 +74,12 @@ for compose_file in "${REPO_ROOT}"/xkey/test/integration/*/docker-compose.yml; d
     down_lane "${compose_file}" "${lane}"
 done
 
-# Dangling images and build cache are unowned by definition -- removing them
-# cannot orphan another job's running stack, and CI runners need the disk.
-# `docker image prune -a` and `--volumes` are deliberately NOT used: both
-# reach past this run into images and volumes other jobs are still using.
-if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-    echo "CI detected - reclaiming dangling images and build cache..."
-    docker image prune -f >/dev/null 2>&1 || true
-    docker builder prune -f >/dev/null 2>&1 || true
-fi
+# No prune of any kind, on CI or off it. On Docker 29 with the containerd
+# image store, every `docker image prune` (the dangling-only form included)
+# first deletes the lease of every pull in progress on the daemon, so one
+# shard's cleanup failed its neighbours' pulls with "lease does not exist".
+# `docker builder prune` reaches the whole host's build cache the same way.
+# The runner host's housekeeping reclaims dangling images and cache; this
+# script removes only what this run's compose projects own.
 
 echo "Cleanup complete!"

@@ -308,7 +308,6 @@ export interface AttestKeyRequest {
   backend: string;
   key_id: string;
   nonce: Base64;
-  tenant_id?: string;
 }
 
 /** Mirrors pkg/api/transport/types.go AttestKeyResponse. */
@@ -333,7 +332,6 @@ export interface DeriveKeyECDHRequest {
   kdf_info?: Base64;
   kdf_label?: Base64;
   key_length?: number;
-  tenant_id?: string;
   /** Agree with this enabled version of the local key; omitted uses the current one. */
   key_version?: number;
 }
@@ -364,7 +362,6 @@ export interface WrapKeyByIDRequest {
   aad?: Base64;
   tag_bits?: number;
   oaep_label?: Base64;
-  tenant_id?: string;
 }
 
 /** Mirrors pkg/api/transport/types.go WrapKeyByIDResponse. */
@@ -392,7 +389,6 @@ export interface UnwrapKeyByIDRequest {
   target_curve?: string;
   target_partition?: string;
   target_exportable?: boolean;
-  tenant_id?: string;
   /**
    * Unwrap with this enabled version. Omitted tries every enabled version for
    * AES-KW, AES-KWP, AES-GCM and RSA-OAEP, and requires exactly one enabled

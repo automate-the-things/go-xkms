@@ -49,7 +49,10 @@ const minModulePermissions = 69
 // test, and claiming TestMain for the whole package to take it would put a
 // package-wide hook in the way of the next person who needs one.
 var (
-	upstreamDeclared    map[qrdbsdk.Permission]qrdbsdk.PermissionScope
+	upstreamDeclared map[qrdbsdk.Permission]qrdbsdk.PermissionScope
+	// upstreamDuty is the duty go-qrdb alone gives each module permission,
+	// taken in the same snapshot, before xkms declares any.
+	upstreamDuty        map[qrdbsdk.Permission]qrdbsdk.PermissionDuty
 	upstreamSnapshotErr error
 )
 
@@ -61,7 +64,9 @@ func init() {
 	}
 	ctx := context.Background()
 	upstreamDeclared = map[qrdbsdk.Permission]qrdbsdk.PermissionScope{}
+	upstreamDuty = map[qrdbsdk.Permission]qrdbsdk.PermissionDuty{}
 	for _, p := range modulePermissions() {
+		upstreamDuty[p] = qrdbsdk.LookupPermissionDuty(p)
 		scope, err := resolver.Scope(ctx, p)
 		if err != nil {
 			continue // undeclared upstream; xkms must declare it
@@ -343,6 +348,121 @@ func TestUnknownTrustActionIsNotRegistered(t *testing.T) {
 	}
 }
 
+// TestDevicePermissionsAreSelfScopedAndAdminOnly pins the device-share-policy
+// family: each device:* permission is registered, ScopeSelf (the device
+// registry is tenant-scoped), governance duty, and granted to Admin only.
+// Owner holds it through go-qrdb's registration, not through an xkms grant;
+// the Security Officer who seals xkey's policy is the tenant Admin role, so SO
+// carries no grant.
+func TestDevicePermissionsAreSelfScopedAndAdminOnly(t *testing.T) {
+	RegisterRoleGrants()
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+
+	registered := map[qrdbsdk.Permission]bool{}
+	for _, p := range modulePermissions() {
+		registered[p] = true
+	}
+	all := map[qrdbsdk.Permission]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		all[p] = true
+	}
+
+	for _, perm := range []qrdbsdk.Permission{"device:pair", "device:revoke", "device:share", "device:sync"} {
+		if !registered[perm] {
+			t.Fatalf("modulePermissions() omits %s", perm)
+		}
+		scope, err := resolver.Scope(context.Background(), perm)
+		if err != nil {
+			t.Fatalf("Scope(%s): %v", perm, err)
+		}
+		if scope != qrdbsdk.PermissionScopeSelf {
+			t.Fatalf("%s scope = %v, want self", perm, scope)
+		}
+		if duty := qrdbsdk.LookupPermissionDuty(perm); duty != qrdbsdk.PermissionDutyGovernance {
+			t.Fatalf("%s duty = %v, want governance", perm, duty)
+		}
+		if !qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+			t.Fatalf("Admin does not hold %s", perm)
+		}
+		for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionRoleSO} {
+			if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+				t.Fatalf("%s must not hold %s", role, perm)
+			}
+		}
+		if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm) {
+			t.Fatalf("Owner must not carry an xkms grant for %s", perm)
+		}
+		if !all[perm] {
+			t.Fatalf("AllPermissions() omits %s: Owner does not hold it through go-qrdb", perm)
+		}
+	}
+}
+
+// TestDeviceFamilyFeedsScopeAndDuty holds the device family to one list:
+// devicePermissions() names exactly the four device permissions, go-qrdb
+// declares the scope of each (ScopeSelf) so module_scopes.go declares none of
+// them, and the governance list carries every one of them once.
+func TestDeviceFamilyFeedsScopeAndDuty(t *testing.T) {
+	want := []qrdbsdk.Permission{"device:pair", "device:revoke", "device:share", "device:sync"}
+	got := devicePermissions()
+	if len(got) != len(want) {
+		t.Fatalf("devicePermissions() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("devicePermissions()[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+
+	if upstreamSnapshotErr != nil {
+		t.Fatalf("upstream scope snapshot failed: %v", upstreamSnapshotErr)
+	}
+	for _, p := range want {
+		if scope, ok := upstreamDeclared[p]; !ok || scope != qrdbsdk.PermissionScopeSelf {
+			t.Fatalf("go-qrdb declares %s scope = %v (declared %v), want self", p, scope, ok)
+		}
+	}
+	owned := map[qrdbsdk.Permission]bool{}
+	for _, p := range ownedScopedPermissions() {
+		owned[p] = true
+	}
+	for _, p := range want {
+		if owned[p] {
+			t.Fatalf("module_scopes.go declares %s, whose scope go-qrdb owns", p)
+		}
+	}
+
+	count := map[qrdbsdk.Permission]int{}
+	for _, p := range governancePermissions() {
+		count[p]++
+	}
+	for _, p := range want {
+		if count[p] != 1 {
+			t.Fatalf("governancePermissions() carries %s %d times, want once", p, count[p])
+		}
+	}
+}
+
+// TestUnknownDeviceActionIsNotRegistered pins that only the declared device
+// actions are registered: an undeclared one has no scope and no grant.
+func TestUnknownDeviceActionIsNotRegistered(t *testing.T) {
+	RegisterRoleGrants()
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	perm := qrdbsdk.Permission("device:delete")
+	if _, err := resolver.Scope(context.Background(), perm); err == nil {
+		t.Fatalf("Scope(%s) succeeded for an undeclared permission", perm)
+	}
+	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+		t.Fatalf("Admin holds undeclared %s", perm)
+	}
+}
+
 // TestCertsIssueServiceIsSelfScopedAndAdminOnly proves certs:issue_service,
 // the below-gate permission SignCSR requires for the svc SPIFFE kind
 // (go-xkms#1659), is registered, self-scoped, held by Admin, and granted to
@@ -377,5 +497,62 @@ func TestCertsIssueServiceIsSelfScopedAndAdminOnly(t *testing.T) {
 		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
 			t.Fatalf("%s must not hold %s", role, perm)
 		}
+	}
+}
+
+// TestSharedPasswordOverrideIsSelfScopedAdminAndSO proves the shared-password
+// override is a registered permission confined to the caller's tenant, of
+// governance duty, held by Admin and SO (and Owner through go-qrdb's
+// registration) and by no other role.
+func TestSharedPasswordOverrideIsSelfScopedAdminAndSO(t *testing.T) {
+	RegisterRoleGrants()
+	perm := qrdbsdk.Permission("passwords:administer_shared")
+
+	found := false
+	for _, p := range modulePermissions() {
+		found = found || p == perm
+	}
+	if !found {
+		t.Fatalf("modulePermissions() omits %s", perm)
+	}
+
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	scope, err := resolver.Scope(context.Background(), perm)
+	if err != nil {
+		t.Fatalf("Scope(%s): %v", perm, err)
+	}
+	if scope != qrdbsdk.PermissionScopeSelf {
+		t.Fatalf("%s scope = %v, want self", perm, scope)
+	}
+	if duty := qrdbsdk.LookupPermissionDuty(perm); duty != qrdbsdk.PermissionDutyGovernance {
+		t.Fatalf("%s duty = %v, want governance", perm, duty)
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleSO} {
+		if !qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s does not hold %s", role, perm)
+		}
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor} {
+		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s must not hold %s", role, perm)
+		}
+	}
+
+	// Owner holds it through go-qrdb's registration, not a role grant. The
+	// service refuses the override to Owner all the same (it stays with Admin
+	// and SO): TestCheckSharedPasswordOwnership_OwnerRefused in
+	// pkg/xkms/servicer_password_owner_test.go.
+	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm) {
+		t.Fatalf("Owner must hold %s through registration, not a role grant", perm)
+	}
+	inAll := false
+	for _, p := range qrdbsdk.AllPermissions() {
+		inAll = inAll || p == perm
+	}
+	if !inAll {
+		t.Fatalf("AllPermissions() omits %s", perm)
 	}
 }

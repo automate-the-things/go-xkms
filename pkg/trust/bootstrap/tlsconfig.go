@@ -66,9 +66,20 @@ func NewDANETLSConfig(ctx context.Context, cfg *DANEConfig, hostname string, por
 
 // NewSPKIPinTLSConfig returns a client *tls.Config whose sole
 // certificate verification is a SHA-256 SubjectPublicKeyInfo pin match
-// against the presented chain (the documented custom-verifier pattern).
+// against the presented leaf (the documented custom-verifier pattern).
 // pin is the hex-encoded SHA-256 SPKI pin (64 hex characters), the same
 // value carried by SPKIConfig.Pin.
+//
+// spkipin.NewPinnedTLSConfig validates the pin and sets the TLS shape, but
+// its verifier accepts a pin match on any certificate in the chain. With CA
+// validation skipped the handshake proves possession of the leaf's key only,
+// so the verifier is replaced with SPKIPinVerifyConnection, which pins the
+// leaf.
 func NewSPKIPinTLSConfig(pin string) (*tls.Config, error) {
-	return spkipin.NewPinnedTLSConfig(pin)
+	cfg, err := spkipin.NewPinnedTLSConfig(pin)
+	if err != nil {
+		return nil, err
+	}
+	cfg.VerifyConnection = SPKIPinVerifyConnection(pin)
+	return cfg, nil
 }

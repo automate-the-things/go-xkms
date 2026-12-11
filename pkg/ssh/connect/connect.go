@@ -24,6 +24,8 @@ package connect
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -193,7 +195,11 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 	workDir := req.WorkDir
 	ownsWorkDir := false
 	if workDir == "" {
-		dir, err := os.MkdirTemp("", "xkey-ssh-")
+		base, err := defaultWorkDirBase()
+		if err != nil {
+			return nil, &LaunchError{Op: "tempdir", Err: err}
+		}
+		dir, err := os.MkdirTemp(base, workDirPattern)
 		if err != nil {
 			return nil, &LaunchError{Op: "tempdir", Err: err}
 		}
@@ -269,6 +275,15 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 		_ = agentSess.Stop(context.Background())
 		return nil, errors.Join(&LaunchError{Op: "write known_hosts", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
 	}
+	// IdentitiesOnly=yes stops ssh offering every key the agent holds, so it
+	// offers only keys an IdentityFile names. Name the agent-held key by its
+	// public half: ssh then asks the agent to sign with it, and no private
+	// material ever touches disk.
+	idFile, werr := writeIdentityFile(workDir, ssh.MarshalAuthorizedKey(req.Signer.PublicKey()))
+	if werr != nil {
+		_ = agentSess.Stop(context.Background())
+		return nil, errors.Join(&LaunchError{Op: "write identity", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
+	}
 
 	strict := req.StrictHostKeyChecking
 	if strict == "" {
@@ -276,6 +291,7 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 	}
 	args := []string{
 		"-o", "IdentitiesOnly=yes",
+		"-i", idFile,
 		"-o", "UserKnownHostsFile=" + khFile,
 		"-o", "StrictHostKeyChecking=" + strict,
 	}
@@ -609,11 +625,171 @@ var removeAll = os.RemoveAll
 // cleanupDir removes the work dir with remove, only when this package created
 // it. The caller passes the seam it read, so a background reaper uses the one
 // in force when it started.
+// maxSocketPathLen is the longest agent socket path a default work dir may
+// produce. AF_UNIX's sun_path buffer is 108 bytes on Linux and 104 on macOS,
+// each including the trailing NUL; staying under 104 is safe on both, so a
+// long TMPDIR fails over to a short base instead of failing bind(2) with
+// EINVAL (the same limit xkey/pkg/ipc applies to its own sockets).
+const maxSocketPathLen = 103
+
+// workDirPattern is the os.MkdirTemp pattern of a default work dir.
+const workDirPattern = "xkey-ssh-"
+
+// shortWorkDirBase is the last-resort base for a default work dir: short
+// enough that the agent socket under it always fits sun_path. A variable
+// so tests can stand in an unsafe base.
+var shortWorkDirBase = "/tmp"
+
+// geteuid is os.Geteuid, a seam so tests can stand in for another user.
+var geteuid = os.Geteuid
+
+// errNoSafeWorkDirBase is returned when no default work dir base both fits
+// sun_path and is safe from other users.
+var errNoSafeWorkDirBase = errors.New("ssh connect: no temporary directory short enough for the agent socket is safe from other users; set TMPDIR or pass a work dir")
+
+// defaultWorkDirBase picks the base directory of a default work dir: the
+// usual temp dir when the agent socket under it fits sun_path, else
+// $XDG_RUNTIME_DIR when it is a usable private directory that fits, else
+// /tmp when only root or this user can rename entries in it and its
+// ancestors (a sticky /tmp qualifies). A relative TMPDIR is measured, and
+// returned, as the absolute path bind(2) will see. With no safe base it
+// fails closed. MkdirTemp still makes the work dir itself 0700 and owned by
+// this process.
+func defaultWorkDirBase() (string, error) {
+	if tmp := os.TempDir(); filepath.IsAbs(tmp) {
+		if fitsSunPath(tmp) {
+			return "", nil
+		}
+	} else if abs, err := filepath.Abs(tmp); err == nil && fitsSunPath(abs) {
+		return abs, nil
+	}
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) && fitsSunPath(xdg) && isPrivateDir(xdg) {
+		return xdg, nil
+	}
+	if resolved, ok := isSafeBase(shortWorkDirBase); ok {
+		return resolved, nil
+	}
+	return "", errNoSafeWorkDirBase
+}
+
+// isSafeBase reports whether base, resolved through symlinks (macOS's /tmp
+// is one to /private/tmp, owned by root), is a directory in which, as in
+// each of its ancestors, only root or the effective user can rename
+// entries. It returns the resolved path it validated, which the caller must
+// use in place of base: a symlink could be re-pointed after the check.
+func isSafeBase(base string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(base)
+	if err != nil || !filepath.IsAbs(resolved) {
+		return "", false
+	}
+	for dir := resolved; ; dir = filepath.Dir(dir) {
+		if !isSafeAncestor(dir) {
+			return "", false
+		}
+		if dir == filepath.Dir(dir) {
+			return resolved, true
+		}
+	}
+}
+
+// fitsSunPath reports whether an agent socket in a default work dir under
+// base stays within maxSocketPathLen. It measures the socket path of the
+// longest work dir MkdirTemp can create there: its random suffix is a
+// decimal uint32, so no real work dir is longer than this probe.
+func fitsSunPath(base string) bool {
+	probe := filepath.Join(base, workDirPattern+longestTempSuffix)
+	return len(sshagent.SocketPath(probe)) <= maxSocketPathLen
+}
+
+// longestTempSuffix is the longest random suffix os.MkdirTemp appends to a
+// pattern: the decimal form of the largest uint32.
+var longestTempSuffix = strconv.FormatUint(math.MaxUint32, 10)
+
+// isPrivateDir reports whether dir is a 0700 directory owned by the
+// effective user that nobody else can swap out. Writability is not enough:
+// root may write any 0700 directory, and if it inherited an unprivileged
+// user's XDG_RUNTIME_DIR that user could rename the session dir and
+// redirect UserKnownHostsFile and SSH_AUTH_SOCK. Root therefore gets no
+// exception. For the same reason no component of dir may be a symlink
+// (its owner could repoint it after this check), and every ancestor must
+// be owned by root or the effective user and be writable by nobody else
+// unless it is sticky, as /tmp is.
+func isPrivateDir(dir string) bool {
+	// An unclean path is refused, not cleaned: the kernel resolves l/..
+	// through the symlink l, so the cleaned path is not the one used.
+	if dir != filepath.Clean(dir) {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	if uid, ok := dirOwner(info); !ok || uid != geteuid() {
+		return false
+	}
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		if !isSafeAncestor(parent) {
+			return false
+		}
+		if parent == filepath.Dir(parent) {
+			return true
+		}
+	}
+}
+
+// isSafeAncestor reports whether only root or the effective user can
+// rename entries in dir: it is owned by one of them and is not group- or
+// other-writable unless the sticky bit is set.
+func isSafeAncestor(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if uid, ok := dirOwner(info); !ok || (uid != 0 && uid != geteuid()) {
+		return false
+	}
+	return info.Mode().Perm()&0o022 == 0 || info.Mode()&os.ModeSticky != 0
+}
+
 func cleanupDir(remove func(string) error, owns bool, dir string) error {
 	if owns && dir != "" {
 		return remove(dir)
 	}
 	return nil
+}
+
+// identityFileName is the fixed name, inside the session's WorkDir, of the
+// public key the ssh IdentityFile option names.
+const identityFileName = "identity.pub"
+
+// writeIdentityFile writes data, owner-only, as identityFileName inside
+// workDir and returns its path. The write goes through an os.Root opened on
+// workDir, so it cannot land outside it; a temp name renamed into place keeps
+// the file whole for the ssh client that reads it.
+func writeIdentityFile(workDir string, data []byte) (path string, err error) {
+	root, err := os.OpenRoot(filepath.Clean(workDir))
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+
+	const tmpName = identityFileName + ".tmp"
+	removeTmp := func() error {
+		if rerr := root.Remove(tmpName); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return rerr
+		}
+		return nil
+	}
+	if err := root.WriteFile(tmpName, data, 0o600); err != nil {
+		return "", errors.Join(err, removeTmp())
+	}
+	if err := root.Rename(tmpName, identityFileName); err != nil {
+		return "", errors.Join(err, removeTmp())
+	}
+	return filepath.Join(root.Name(), identityFileName), nil
 }
 
 // mirrorKnownHosts appends host-key lines present in src but not in dst,

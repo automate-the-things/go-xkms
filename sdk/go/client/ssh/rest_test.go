@@ -720,19 +720,12 @@ func TestREST_MalformedServerBody(t *testing.T) {
 // confirm Digest is a base64-encoded []byte (the default encoding/json
 // behavior for []byte).
 func TestREST_JSONEncodingPath(t *testing.T) {
+	keyLine, sshPub, want := testSignedKeyLine(t, []byte("digest"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/xkms/v1/ssh/keys/user/alice/sign/public" {
 			w.Header().Set("Content-Type", "application/json")
 			// Return a usable ed25519 public key so Signer can parse it.
-			pub, _, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				t.Fatalf("ed25519: %v", err)
-			}
-			sshPub, err := gossh.NewPublicKey(pub)
-			if err != nil {
-				t.Fatalf("NewPublicKey: %v", err)
-			}
-			line := strings.TrimRight(string(gossh.MarshalAuthorizedKey(sshPub)), "\n")
+			line := strings.TrimRight(keyLine, "\n")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"algorithm":   "ed25519",
 				"line":        line,
@@ -743,8 +736,8 @@ func TestREST_JSONEncodingPath(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/sign") {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"format": "ssh-ed25519",
-				"blob":   []byte("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
+				"format": want.Format,
+				"blob":   want.Blob,
 			})
 			return
 		}

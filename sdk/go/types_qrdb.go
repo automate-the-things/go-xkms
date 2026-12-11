@@ -309,7 +309,34 @@ type (
 type (
 	QRDBAuditEvent  = qrdb.AuditEvent
 	QRDBAuditLogger = qrdb.AuditLogger
+
+	// QRDBNodeAuditEvent is one audited service decision.
+	QRDBNodeAuditEvent = qrdb.NodeAuditEvent
+	// QRDBNodeAuditLogger is the sink every audited service decision goes
+	// to; nil leaves auditing off.
+	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
 )
+
+// Node audit query types: the filter and page of go-qrdb's compliance-grade
+// audit sink (Emit, Query, Close; QRDBNodeAuditLogger and QRDBNodeAuditEvent
+// above). A process that hosts no go-qrdb node, such as xkey, writes its audit
+// events to one of these sinks.
+type (
+	QRDBNodeAuditFilter = qrdb.NodeAuditFilter
+	QRDBNodeAuditPage   = qrdb.NodeAuditPage
+)
+
+// NewQRDBAuditFileLogger opens go-qrdb's SHA-256 hash-chained, tamper-evident
+// audit file at path as a node audit sink.
+func NewQRDBAuditFileLogger(path string) (QRDBNodeAuditLogger, error) {
+	return qrdb.NewAuditFileLogger(path)
+}
+
+// NewQRDBAuditRingBuffer returns go-qrdb's in-memory node audit sink holding
+// the most recent capacity events.
+func NewQRDBAuditRingBuffer(capacity int) QRDBNodeAuditLogger {
+	return qrdb.NewAuditRingBuffer(capacity)
+}
 
 // Identity and RBAC types: the go-qrdb authorizer and the identity it
 // decides for. Consumers authorize over these instead of keeping a local
@@ -331,6 +358,9 @@ var (
 	QRDBPermissionResource  = qrdb.PermissionResource
 	QRDBPermissionAction    = qrdb.PermissionAction
 )
+
+// WithIdentity binds the caller identity every KMS call takes its tenant from.
+var WithIdentity = qrdb.WithIdentity
 
 // Seal strategy ID constants are exported from the xkms SDK's seal.go
 // (StrategyTPM2/PKCS11/AWSKMS/GCPKMS/AzureKV/Vault/Shamir/Passphrase). The

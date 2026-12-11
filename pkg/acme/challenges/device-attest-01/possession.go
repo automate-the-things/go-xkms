@@ -26,6 +26,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -122,11 +123,45 @@ var (
 	// ErrPossessionCSRMalformed, when a possession set's measurements claim
 	// (273) is not the one shape that carries the application evidence.
 	ErrPossessionMeasurementsShape = errors.New("device-attest-01: the measurements claim is not the application evidence shape")
-	// ErrPossessionEvidenceMismatch rejects a possession request whose
-	// application evidence differs from the evidence the verified alias
-	// certificate carries.
-	ErrPossessionEvidenceMismatch = errors.New("device-attest-01: the possession request's application evidence is not the alias certificate's")
+
+	// ErrPossessionApplicationEvidenceMismatch is a possession request whose
+	// application evidence is not the reference registered for the device,
+	// or a device registered without one.
+	ErrPossessionApplicationEvidenceMismatch = errors.New("device-attest-01: the possession request application evidence is not the device's registered reference")
+
+	// errPossessionEvidenceMismatch is returned by VerifyPossessionCSR when
+	// the request's application evidence is not the evidence of the alias
+	// certificate the challenge verified: finalization holds the alias's
+	// evidence to the registered reference, so the request must carry the
+	// same evidence.
+	errPossessionEvidenceMismatch = errors.New("device-attest-01: the possession request's application evidence is not the verified alias certificate's")
 )
+
+// matchAliasEvidence refuses a possession request whose application evidence
+// differs from the verified alias certificate's. ConfirmRegistration holds the
+// alias's evidence to the registered application reference (docs/SPEC.md,
+// acme-issuance), so a request accepted here carries evidence that met the
+// reference. An alias without a measurements claim carries no evidence: with
+// a registered reference ConfirmRegistration refuses it; without one there is
+// nothing to match.
+func matchAliasEvidence(leaf *x509.Certificate, requested []byte) error {
+	claims, err := dice.UccsFromCertificate(leaf)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's claims set does not parse", Cause: err}
+	}
+	measurements := claims.Other[dice.ClaimMeasurements]
+	if measurements == nil {
+		return fmt.Errorf("%w: the alias certificate attests no measurements (claim 273)", errPossessionEvidenceMismatch)
+	}
+	evidence, err := dice.ApplicationEvidence(measurements)
+	if err != nil {
+		return &errs.Joined{Lead: errPossessionEvidenceMismatch, Detail: "the alias certificate's measurements are not the application evidence shape", Cause: err}
+	}
+	if subtle.ConstantTimeCompare(evidence, requested) != 1 {
+		return errPossessionEvidenceMismatch
+	}
+	return nil
+}
 
 // PossessionRequest is what a possession certificate request states.
 type PossessionRequest struct {
@@ -302,6 +337,11 @@ func AssemblePossessionCSR(cri, signature []byte) ([]byte, error) {
 	if rest, err := asn1.Unmarshal(signature, &sig); err != nil || len(rest) != 0 {
 		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not a DER ECDSA-Sig-Value"}
 	}
+	// The decoder ignores elements past the struct's two inside the
+	// SEQUENCE; re-encoding holds the signature to exactly r and s.
+	if exact, err := asn1.Marshal(sig); err != nil || !bytes.Equal(exact, signature) {
+		return nil, &errs.Detail{Err: ErrPossessionSignatureInvalid, Detail: "the signature is not exactly the two-integer ECDSA-Sig-Value"}
+	}
 
 	csr, err := asn1.Marshal(possessionCSR{
 		Info:      asn1.RawValue{FullBytes: cri},
@@ -385,17 +425,20 @@ func possessionClaims(extensions []pkix.Extension) (*dice.ClaimsSet, error) {
 	return nil, &errs.Detail{Err: ErrPossessionCSRMalformed, Detail: "no UCCS evidence extension"}
 }
 
-// VerifyPossessionCSR runs the four finalize checks a DICE device's
+// VerifyPossessionCSR runs the five finalize checks a DICE device's
 // possession request must pass, each refusing with its own error:
 //
 //  1. the request signature verifies       ErrPossessionSignatureInvalid
 //  2. its key is the attested key           ErrPossessionKeyMismatch
 //  3. its nonce is this order's challenge   ErrPossessionNonceMismatch
 //  4. its identifiers are the order's       ErrPossessionIdentifierMismatch
+//  5. its application evidence is           ErrPossessionApplicationEvidenceMismatch
+//     applicationReference, the device's registered reference
+//     (VerifiedAttestation.ApplicationReference); nil is refused
 //
 // A request that is not the possession template at all is
 // ErrPossessionCSRMalformed, and none of the checks run.
-func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier) error {
+func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, orderIdentifiers []entities.ACMEIdentifier, applicationReference []byte) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
 	}
@@ -417,28 +460,23 @@ func (v *VerifiedAttestation) VerifyPossessionCSR(csr *x509.CertificateRequest, 
 	if !bytes.Equal(csr.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo) {
 		return ErrPossessionKeyMismatch
 	}
-	// When the verified alias carries application evidence, the request's
-	// evidence must be that evidence, so the reference gate at finalization
-	// and the issued certificate hold the attested value and not one the
-	// client chose. An alias without a measurements claim attests none; the
-	// reference gate refuses such a leaf for a device with a reference.
-	aliasClaims, err := dice.UccsFromCertificate(leaf)
-	if err != nil {
-		return &errs.Joined{Lead: ErrPossessionEvidenceMismatch, Detail: "the alias certificate carries no UCCS evidence", Cause: err}
-	}
-	if _, attested := aliasClaims.Other[dice.ClaimMeasurements]; attested {
-		if err := dice.VerifyApplicationReference(aliasClaims, request.ApplicationEvidence); err != nil {
-			return &errs.Joined{Lead: ErrPossessionEvidenceMismatch, Cause: err}
-		}
-	}
 	if subtle.ConstantTimeCompare(request.Claims.Nonce, DICENonce(v.KeyAuthorization)) != 1 {
 		return ErrPossessionNonceMismatch
+	}
+	if err := matchAliasEvidence(leaf, request.ApplicationEvidence); err != nil {
+		return err
 	}
 	if len(orderIdentifiers) != 1 || orderIdentifiers[0] != request.Identifier() {
 		return &errs.Detail{
 			Err:    ErrPossessionIdentifierMismatch,
 			Detail: "the request names only " + request.Identifier().Type + " " + request.Identifier().Value,
 		}
+	}
+	// The reference is the device's registered one
+	// (VerifiedAttestation.ApplicationReference); nil or any other value
+	// that is not exactly the request's evidence is refused.
+	if subtle.ConstantTimeCompare(request.ApplicationEvidence, applicationReference) != 1 {
+		return ErrPossessionApplicationEvidenceMismatch
 	}
 	return nil
 }

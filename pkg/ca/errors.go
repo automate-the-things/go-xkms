@@ -5,7 +5,11 @@
 // punctuation.
 package ca
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
+)
 
 // Initialization errors indicate issues with CA lifecycle management.
 var (
@@ -385,7 +389,7 @@ var (
 	// Every certificate the CA issues carries its tenant as the subject's
 	// first organizational unit; the system tenant's own certificates name
 	// qrdbsdk.SystemTenantID.
-	ErrTenantRequired = errors.New("ca: certificate request names no tenant")
+	ErrTenantRequired = certsubject.ErrTenantRequired
 
 	// ErrTCGNetworkZoneEmpty indicates an empty network zone was provided.
 	ErrTCGNetworkZoneEmpty = errors.New("ca: network zone must not be empty")
@@ -426,6 +430,11 @@ var (
 	// TPM holds the key; a relying party reading it would conclude only that
 	// the CA had verified less than it did. Issuance refuses instead.
 	ErrTCGMandatoryExtension = errors.New("ca: mandatory tcg certificate extension could not be built")
+
+	// ErrTCGDuplicateExtension indicates a request extension carries the OID
+	// of an extension the CA writes itself. Issuance refuses rather than put
+	// two values under one OID in the certificate.
+	ErrTCGDuplicateExtension = errors.New("ca: request extension duplicates a tcg certificate extension")
 
 	// ErrTCGEKCertUntrusted indicates the endorsement key certificate could
 	// not be chained to a configured TPM-manufacturer trust anchor, or does
