@@ -29,7 +29,7 @@ func TestVerifyPolicyAcceptsTenantSignerThroughIntermediate(t *testing.T) {
 	v := newTestVerifier(t, rootsOf(root.cert))
 
 	payload := []byte(`{"tenant":"tenant-a","response":"key-wipe"}`)
-	p, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, payload)}})
+	p, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, KindPolicy, payload)}})
 	if err != nil {
 		t.Fatalf("VerifyPolicy: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestVerifyPolicyDefaultsToLockdown(t *testing.T) {
 	v := newTestVerifier(t, rootsOf(root.cert))
 
 	payload := []byte(`{"tenant":"tenant-a"}`)
-	p, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, payload)}})
+	p, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, KindPolicy, payload)}})
 	if err != nil {
 		t.Fatalf("VerifyPolicy: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestVerifyPolicyAcceptsEd25519Signer(t *testing.T) {
 	v := newTestVerifier(t, rootsOf(root.cert))
 
 	payload := []byte(`{"tenant":"tenant-a","response":"lockdown"}`)
-	if _, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, payload)}}); err != nil {
+	if _, err := v.VerifyPolicy("tenant-a", Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, KindPolicy, payload)}}); err != nil {
 		t.Fatalf("VerifyPolicy: %v", err)
 	}
 }
@@ -80,7 +80,7 @@ func TestVerifyArtefactCustomScript(t *testing.T) {
 	v := newTestVerifier(t, rootsOf(root.cert))
 
 	script := []byte("#!/bin/sh\nexit 0\n")
-	signers, err := v.VerifyArtefact("tenant-a", Artefact{Payload: script, Signatures: []Signature{a1.sign(t, script), a2.sign(t, script)}})
+	signers, err := v.VerifyArtefact("tenant-a", KindScript, Artefact{Payload: script, Signatures: []Signature{a1.sign(t, KindScript, script), a2.sign(t, KindScript, script)}})
 	if err != nil {
 		t.Fatalf("VerifyArtefact: %v", err)
 	}
@@ -94,13 +94,16 @@ func TestVerifyRefusals(t *testing.T) {
 	other := newTestCA(t, "other-root")
 	good := root.signer(t, "tenant-a")
 	payload := []byte(`{"tenant":"tenant-a"}`)
-	goodSig := good.sign(t, payload)
+	goodSig := good.sign(t, KindPolicy, payload)
 
 	wrongOU := root.signer(t, "tenant-b")
 	noOU := root.signer(t)
 	ouNotFirst := root.signer(t, "ops", "tenant-a")
 	untrusted := other.signer(t, "tenant-a")
 	expired := root.certify(t, good.key, testNow.Add(-time.Minute), "tenant-a")
+	serverAuth := root.signerEKU(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, "tenant-a")
+	clientAuth := root.signerEKU(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, "tenant-a")
+	noEKU := root.signerEKU(t, nil, "tenant-a")
 
 	tampered := goodSig
 	tampered.Value = append([]byte(nil), goodSig.Value...)
@@ -127,22 +130,27 @@ func TestVerifyRefusals(t *testing.T) {
 	}{
 		{"unsigned", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload}, is(ErrUnsigned)},
 		{"empty tenant", "", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{goodSig}}, is(ErrNoTenant)},
-		{"OU of another tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{wrongOU.sign(t, payload)}}, as(&signerErr)},
-		{"no OU", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{noOU.sign(t, payload)}}, as(&signerErr)},
-		{"tenant OU not first", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{ouNotFirst.sign(t, payload)}}, as(&signerErr)},
-		{"root not in store", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{untrusted.sign(t, payload)}}, is(ErrUntrustedSigner)},
+		{"OU of another tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{wrongOU.sign(t, KindPolicy, payload)}}, as(&signerErr)},
+		{"no OU", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{noOU.sign(t, KindPolicy, payload)}}, as(&signerErr)},
+		{"tenant OU not first", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{ouNotFirst.sign(t, KindPolicy, payload)}}, as(&signerErr)},
+		{"root not in store", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{untrusted.sign(t, KindPolicy, payload)}}, is(ErrUntrustedSigner)},
 		{"root under another purpose", "tenant-a", &fakeRoots{byPurpose: map[truststore.CertPurpose][]*x509.Certificate{truststore.PurposeImageSigner: {root.cert}}}, Artefact{Payload: payload, Signatures: []Signature{goodSig}}, is(ErrUntrustedSigner)},
-		{"expired signer", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{expired.sign(t, payload)}}, is(ErrUntrustedSigner)},
+		{"TLS server certificate signer", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{serverAuth.sign(t, KindPolicy, payload)}}, is(ErrUntrustedSigner)},
+		{"TLS client certificate signer", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{clientAuth.sign(t, KindPolicy, payload)}}, is(ErrUntrustedSigner)},
+		{"signer without extended key usage", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{noEKU.sign(t, KindPolicy, payload)}}, is(ErrUntrustedSigner)},
+		{"signature made for a script", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{good.sign(t, KindScript, payload)}}, is(ErrBadSignature)},
+		{"signature made for an unlock", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{good.sign(t, KindUnlock, payload)}}, is(ErrBadSignature)},
+		{"expired signer", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{expired.sign(t, KindPolicy, payload)}}, is(ErrUntrustedSigner)},
 		{"no certificate", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{noChain}}, is(ErrUntrustedSigner)},
 		{"tampered signature", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{tampered}}, is(ErrBadSignature)},
 		{"unknown algorithm", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{unknownAlg}}, is(ErrBadSignature)},
 		{"payload changed after signing", "tenant-a", rootsOf(root.cert), Artefact{Payload: []byte(`{"tenant":"tenant-a","response":"key-wipe"}`), Signatures: []Signature{goodSig}}, is(ErrBadSignature)},
-		{"one bad signature among good", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{goodSig, wrongOU.sign(t, payload)}}, as(&signerErr)},
+		{"one bad signature among good", "tenant-a", rootsOf(root.cert), Artefact{Payload: payload, Signatures: []Signature{goodSig, wrongOU.sign(t, KindPolicy, payload)}}, as(&signerErr)},
 		{"store error", "tenant-a", &fakeRoots{err: errStore}, Artefact{Payload: payload, Signatures: []Signature{goodSig}}, is(errStore)},
-		{"policy names another tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: otherTenantPayload, Signatures: []Signature{good.sign(t, otherTenantPayload)}}, is(ErrTenantMismatch)},
-		{"unknown response", "tenant-a", rootsOf(root.cert), Artefact{Payload: unknownResponse, Signatures: []Signature{good.sign(t, unknownResponse)}}, is(ErrUnknownResponse)},
-		{"unknown field", "tenant-a", rootsOf(root.cert), Artefact{Payload: unknownField, Signatures: []Signature{good.sign(t, unknownField)}}, is(ErrMalformedPolicy)},
-		{"policy without tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: noTenant, Signatures: []Signature{good.sign(t, noTenant)}}, is(ErrMalformedPolicy)},
+		{"policy names another tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: otherTenantPayload, Signatures: []Signature{good.sign(t, KindPolicy, otherTenantPayload)}}, is(ErrTenantMismatch)},
+		{"unknown response", "tenant-a", rootsOf(root.cert), Artefact{Payload: unknownResponse, Signatures: []Signature{good.sign(t, KindPolicy, unknownResponse)}}, is(ErrUnknownResponse)},
+		{"unknown field", "tenant-a", rootsOf(root.cert), Artefact{Payload: unknownField, Signatures: []Signature{good.sign(t, KindPolicy, unknownField)}}, is(ErrMalformedPolicy)},
+		{"policy without tenant", "tenant-a", rootsOf(root.cert), Artefact{Payload: noTenant, Signatures: []Signature{good.sign(t, KindPolicy, noTenant)}}, is(ErrMalformedPolicy)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,10 +169,44 @@ func TestSignerErrorNamesTheOU(t *testing.T) {
 	payload := []byte(`{"tenant":"tenant-a"}`)
 	v := newTestVerifier(t, rootsOf(root.cert))
 
-	_, err := v.VerifyArtefact("tenant-a", Artefact{Payload: payload, Signatures: []Signature{wrongOU.sign(t, payload)}})
+	_, err := v.VerifyArtefact("tenant-a", KindPolicy, Artefact{Payload: payload, Signatures: []Signature{wrongOU.sign(t, KindPolicy, payload)}})
 	var se *SignerError
 	if !errors.As(err, &se) || se.Tenant != "tenant-a" || se.OU != "tenant-b" {
 		t.Fatalf("err = %v, want SignerError tenant-a/tenant-b", err)
+	}
+}
+
+// TestArtefactKindIsBound proves a signature made for one artefact kind
+// never verifies as another, whatever the payload.
+func TestArtefactKindIsBound(t *testing.T) {
+	root := newTestCA(t, "root")
+	signer := root.signer(t, "tenant-a")
+	v := newTestVerifier(t, rootsOf(root.cert))
+	payload := []byte(`{"tenant":"tenant-a"}`)
+
+	kinds := []Kind{KindPolicy, KindUnlock, KindScript}
+	for _, signedAs := range kinds {
+		a := Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, signedAs, payload)}}
+		for _, verifiedAs := range kinds {
+			_, err := v.VerifyArtefact("tenant-a", verifiedAs, a)
+			if signedAs == verifiedAs {
+				if err != nil {
+					t.Fatalf("signed and verified as %s: %v", signedAs, err)
+				}
+				continue
+			}
+			if !errors.Is(err, ErrBadSignature) {
+				t.Fatalf("signed as %s, verified as %s = %v; want ErrBadSignature", signedAs, verifiedAs, err)
+			}
+		}
+	}
+
+	a := Artefact{Payload: payload, Signatures: []Signature{signer.sign(t, KindPolicy, payload)}}
+	if _, err := v.VerifyArtefact("tenant-a", Kind("firmware"), a); !errors.Is(err, ErrUnknownKind) {
+		t.Fatalf("unknown kind = %v, want ErrUnknownKind", err)
+	}
+	if _, err := SignedBytes("", payload); !errors.Is(err, ErrUnknownKind) {
+		t.Fatalf("SignedBytes empty kind = %v, want ErrUnknownKind", err)
 	}
 }
 

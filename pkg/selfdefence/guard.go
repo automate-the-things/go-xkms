@@ -120,10 +120,28 @@ func parseUnlock(payload []byte) (UnlockStatement, error) {
 	return st, nil
 }
 
+// LockdownState is a guard's lockdown state as a StateStore keeps it.
+type LockdownState struct {
+	Locked  bool   `json:"locked"`
+	Episode string `json:"episode,omitempty"`
+}
+
+// StateStore keeps a guard's lockdown state across restarts: NewGuard loads
+// it, and the guard saves it before a lockdown takes effect for the caller
+// and before an unlock lifts the lockdown. On the device it must survive a
+// power cycle. It must not call back into the Guard.
+type StateStore interface {
+	LoadLockdown() (LockdownState, error)
+	SaveLockdown(LockdownState) error
+}
+
 // GuardConfig configures a Guard.
 type GuardConfig struct {
 	// Tenant is the tenant whose keys the guard defends. Required.
 	Tenant string
+	// State keeps the lockdown across restarts. Required: a guard restarted
+	// in a lockdown comes back locked down in the same episode.
+	State StateStore
 	// Verifier verifies unlock signatures. Required.
 	Verifier *Verifier
 	// Quorum is k: the number of distinct tenant signers an unlock needs.
@@ -143,6 +161,7 @@ type Guard struct {
 	tenant string
 	verify *Verifier
 	quorum int
+	state  StateStore
 	wiper  KeyWiper
 	audit  AuditSink
 	now    func() time.Time
@@ -156,7 +175,9 @@ type Guard struct {
 	episode string
 }
 
-// NewGuard returns an open Guard for cfg.
+// NewGuard returns a Guard for cfg in the lockdown state cfg.State holds:
+// open, or locked down in the stored episode. A state that cannot be loaded,
+// or a lockdown with no episode, refuses with *StateError.
 func NewGuard(cfg GuardConfig) (*Guard, error) {
 	if cfg.Tenant == "" {
 		return nil, ErrNoTenant
@@ -167,17 +188,33 @@ func NewGuard(cfg GuardConfig) (*Guard, error) {
 	if cfg.Quorum < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrBadQuorum, cfg.Quorum)
 	}
+	if cfg.State == nil {
+		return nil, ErrNoState
+	}
+	st, err := cfg.State.LoadLockdown()
+	if err != nil {
+		return nil, &StateError{Op: "load", Err: err}
+	}
+	if st.Locked && st.Episode == "" {
+		return nil, &StateError{Op: "load", Err: errors.New("locked down with no episode")}
+	}
+	if !st.Locked {
+		st.Episode = ""
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Guard{
-		tenant: cfg.Tenant,
-		verify: cfg.Verifier,
-		quorum: cfg.Quorum,
-		wiper:  cfg.Wiper,
-		audit:  cfg.Audit,
-		now:    now,
+		tenant:  cfg.Tenant,
+		verify:  cfg.Verifier,
+		quorum:  cfg.Quorum,
+		state:   cfg.State,
+		wiper:   cfg.Wiper,
+		audit:   cfg.Audit,
+		now:     now,
+		locked:  st.Locked,
+		episode: st.Episode,
 	}, nil
 }
 
@@ -204,16 +241,21 @@ func (g *Guard) LockedDown() (episode string, locked bool) {
 	return g.episode, g.locked
 }
 
-// lockdown locks the guard down and returns the episode. A guard already
-// locked down keeps its episode.
-func (g *Guard) lockdown() string {
+// lockdown locks the guard down, saves the lockdown to the StateStore and
+// returns the episode. A guard already locked down keeps its episode (and
+// saves it again). A failed save returns *StateError with the guard locked
+// down in memory.
+func (g *Guard) lockdown() (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.locked {
 		g.locked = true
 		g.episode = rand.Text()
 	}
-	return g.episode
+	if err := g.state.SaveLockdown(LockdownState{Locked: true, Episode: g.episode}); err != nil {
+		return g.episode, &StateError{Op: "save", Err: err}
+	}
+	return g.episode, nil
 }
 
 // Respond applies a verified policy of the guard's tenant to an incident.
@@ -224,7 +266,10 @@ func (g *Guard) lockdown() string {
 // stays locked down whatever the wipe returns. A refused wipe returns
 // ErrWipeNotCorroborated or ErrNoWiper with the guard locked down. An audit
 // failure is returned as *AuditError, joined to any other error; the
-// response is applied all the same, except that a wipe is not started.
+// response is applied all the same, except that a wipe is not started. The
+// lockdown is saved to the StateStore before Respond returns; a failed save
+// is returned as *StateError with the guard locked down in memory and no
+// wipe started.
 func (g *Guard) Respond(ctx context.Context, p *VerifiedPolicy, in Incident) error {
 	g.op.Lock()
 	defer g.op.Unlock()
@@ -241,7 +286,16 @@ func (g *Guard) Respond(ctx context.Context, p *VerifiedPolicy, in Incident) err
 		return errors.Join(err, g.record(ctx, d))
 	}
 
-	d.Episode = g.lockdown()
+	episode, serr := g.lockdown()
+	d.Episode = episode
+	if serr != nil {
+		// Locked down in memory, but a restart would lift it: start no wipe.
+		d.Outcome, d.Reason = OutcomeLockedDown, serr.Error()
+		if p.Response() == ResponseKeyWipe {
+			d.Outcome = OutcomeWipeRefused
+		}
+		return errors.Join(serr, g.record(ctx, d))
+	}
 	// VerifyPolicy admits only lockdown and key wipe.
 	if p.Response() == ResponseKeyWipe {
 		return g.wipe(ctx, d, in)
@@ -279,7 +333,9 @@ func (g *Guard) wipe(ctx context.Context, d Decision, in Incident) error {
 
 // Unlock lifts the lockdown with a, an UnlockStatement for the guard's
 // tenant and current episode signed by at least Quorum distinct tenant
-// signers. Every signature must verify (Verifier.VerifyArtefact); one key
+// signers. Every signature must verify as a KindUnlock artefact
+// (Verifier.VerifyArtefact), and the open state is saved to the StateStore
+// before the lockdown lifts; one key
 // counts once however many signatures or certificates carry it. A refused
 // unlock leaves the guard locked down.
 func (g *Guard) Unlock(ctx context.Context, a Artefact) error {
@@ -305,13 +361,18 @@ func (g *Guard) Unlock(ctx context.Context, a Artefact) error {
 	if st.Episode != episode {
 		return refuse(fmt.Errorf("%w: unlock of episode %s, lockdown is %s", ErrStaleUnlock, st.Episode, episode))
 	}
-	signers, err := g.verify.VerifyArtefact(g.tenant, a)
+	signers, err := g.verify.VerifyArtefact(g.tenant, KindUnlock, a)
 	if err != nil {
 		return refuse(err)
 	}
 	d.Signers = keyIDs(signers)
 	if len(signers) < g.quorum {
 		return refuse(&QuorumError{Need: g.quorum, Have: len(signers)})
+	}
+	// Save first: a restart after a failed save must not find the guard
+	// open, and a guard that cannot save stays locked down.
+	if err := g.state.SaveLockdown(LockdownState{}); err != nil {
+		return refuse(&StateError{Op: "save", Err: err})
 	}
 
 	g.mu.Lock()

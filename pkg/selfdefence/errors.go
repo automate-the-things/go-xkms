@@ -71,7 +71,30 @@ var (
 	// ErrNoWiper is returned when a key wipe is requested of a guard with no
 	// KeyWiper. The guard locks down instead.
 	ErrNoWiper = errors.New("selfdefence: key wipe refused: no key wiper configured")
+
+	// ErrNoState is returned by NewGuard without a StateStore: a lockdown
+	// held only in memory would lift on a restart.
+	ErrNoState = errors.New("selfdefence: no lockdown state store")
+
+	// ErrUnknownKind is returned for an artefact kind the verifier does not
+	// know.
+	ErrUnknownKind = errors.New("selfdefence: unknown artefact kind")
 )
+
+// StateError reports a StateStore failure. A failed load refuses NewGuard;
+// a failed save of a lockdown leaves the guard locked down in memory and
+// starts no wipe; a failed save of an unlock leaves the guard locked down.
+type StateError struct {
+	// Op is "load" or "save".
+	Op  string
+	Err error
+}
+
+func (e *StateError) Error() string {
+	return fmt.Sprintf("selfdefence: %s lockdown state: %v", e.Op, e.Err)
+}
+
+func (e *StateError) Unwrap() error { return e.Err }
 
 // QuorumError reports an unlock signed by fewer distinct tenant signers
 // than the quorum.

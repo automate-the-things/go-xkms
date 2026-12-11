@@ -99,9 +99,25 @@ func (ca *testCA) signer(t *testing.T, ous ...string) *testSigner {
 	return ca.certify(t, key, testNow.Add(24*time.Hour), ous...)
 }
 
-// certify issues a leaf certificate for key; an intermediate CA appends
-// itself to the chain.
+// certify issues a code-signing leaf certificate for key; an intermediate CA
+// appends itself to the chain.
 func (ca *testCA) certify(t *testing.T, key crypto.Signer, notAfter time.Time, ous ...string) *testSigner {
+	t.Helper()
+	return ca.certifyEKU(t, key, notAfter, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, ous...)
+}
+
+// signerEKU issues a leaf certificate for a new ECDSA key with the given
+// extended key usages (none for nil) and OUs.
+func (ca *testCA) signerEKU(t *testing.T, ekus []x509.ExtKeyUsage, ous ...string) *testSigner {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca.certifyEKU(t, key, testNow.Add(24*time.Hour), ekus, ous...)
+}
+
+func (ca *testCA) certifyEKU(t *testing.T, key crypto.Signer, notAfter time.Time, ekus []x509.ExtKeyUsage, ous ...string) *testSigner {
 	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(serial.Add(1)),
@@ -109,6 +125,7 @@ func (ca *testCA) certify(t *testing.T, key crypto.Signer, notAfter time.Time, o
 		NotBefore:    testNow.Add(-time.Hour),
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  ekus,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, key.Public(), ca.key)
 	if err != nil {
@@ -125,9 +142,13 @@ func (ca *testCA) certify(t *testing.T, key crypto.Signer, notAfter time.Time, o
 	return &testSigner{key: key, chain: chain}
 }
 
-// sign signs payload with the signer's key.
-func (s *testSigner) sign(t *testing.T, payload []byte) Signature {
+// sign signs payload as an artefact of kind with the signer's key.
+func (s *testSigner) sign(t *testing.T, kind Kind, payload []byte) Signature {
 	t.Helper()
+	payload, err := SignedBytes(kind, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
 	switch k := s.key.(type) {
 	case ed25519.PrivateKey:
 		return Signature{Chain: s.chain, Algorithm: x509.PureEd25519, Value: ed25519.Sign(k, payload)}

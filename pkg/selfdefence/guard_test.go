@@ -67,6 +67,7 @@ type guardFixture struct {
 	verify  *Verifier
 	wiper   *recordingWiper
 	sink    *recordingSink
+	state   *memState
 	signers []*testSigner
 	other   *testSigner
 }
@@ -79,13 +80,23 @@ func newGuardFixture(t *testing.T, quorum int) *guardFixture {
 		verify: newTestVerifier(t, rootsOf(root.cert)),
 		wiper:  &recordingWiper{},
 		sink:   &recordingSink{},
+		state:  &memState{},
 		signers: []*testSigner{
 			root.signer(t, "tenant-a"), root.signer(t, "tenant-a"), root.signer(t, "tenant-a"),
 		},
 		other: root.signer(t, "tenant-b"),
 	}
+	f.guard = f.restart(t, quorum)
+	return f
+}
+
+// restart returns a new guard over the fixture's state store, as the device
+// builds one after a power cycle or a process restart.
+func (f *guardFixture) restart(t *testing.T, quorum int) *Guard {
+	t.Helper()
 	g, err := NewGuard(GuardConfig{
 		Tenant:   "tenant-a",
+		State:    f.state,
 		Verifier: f.verify,
 		Quorum:   quorum,
 		Wiper:    f.wiper,
@@ -95,13 +106,43 @@ func newGuardFixture(t *testing.T, quorum int) *guardFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.guard = g
-	return f
+	return g
+}
+
+// memState is a StateStore in memory; a test shares one between guards to
+// model a restart.
+type memState struct {
+	mu      sync.Mutex
+	st      LockdownState
+	loadErr error
+	saveErr error
+}
+
+func (m *memState) LoadLockdown() (LockdownState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st, m.loadErr
+}
+
+func (m *memState) SaveLockdown(st LockdownState) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.st = st
+	return nil
+}
+
+func (m *memState) saved() LockdownState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st
 }
 
 func (f *guardFixture) policy(t *testing.T, tenant string, signer *testSigner, payload string) *VerifiedPolicy {
 	t.Helper()
-	a := Artefact{Payload: []byte(payload), Signatures: []Signature{signer.sign(t, []byte(payload))}}
+	a := Artefact{Payload: []byte(payload), Signatures: []Signature{signer.sign(t, KindPolicy, []byte(payload))}}
 	p, err := f.verify.VerifyPolicy(tenant, a)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +158,7 @@ func (f *guardFixture) unlock(t *testing.T, st UnlockStatement, signers ...*test
 	}
 	a := Artefact{Payload: payload}
 	for _, s := range signers {
-		a.Signatures = append(a.Signatures, s.sign(t, payload))
+		a.Signatures = append(a.Signatures, s.sign(t, KindUnlock, payload))
 	}
 	return a
 }
@@ -175,9 +216,10 @@ func TestNewGuardRefusesMissingConfig(t *testing.T) {
 		cfg  GuardConfig
 		want error
 	}{
-		{"no tenant", GuardConfig{Verifier: v, Quorum: 1}, ErrNoTenant},
-		{"no verifier", GuardConfig{Tenant: "tenant-a", Quorum: 1}, ErrNoVerifier},
-		{"no quorum", GuardConfig{Tenant: "tenant-a", Verifier: v}, ErrBadQuorum},
+		{"no tenant", GuardConfig{Verifier: v, Quorum: 1, State: &memState{}}, ErrNoTenant},
+		{"no verifier", GuardConfig{Tenant: "tenant-a", Quorum: 1, State: &memState{}}, ErrNoVerifier},
+		{"no quorum", GuardConfig{Tenant: "tenant-a", Verifier: v, State: &memState{}}, ErrBadQuorum},
+		{"no state store", GuardConfig{Tenant: "tenant-a", Verifier: v, Quorum: 1}, ErrNoState},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,6 +227,119 @@ func TestNewGuardRefusesMissingConfig(t *testing.T) {
 				t.Fatalf("NewGuard = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestLockdownSurvivesRestart proves a guard restarted over the same state
+// store stays locked down in the same episode until a quorum-signed unlock
+// of that episode, and that the unlock survives a restart too.
+func TestLockdownSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	f := newGuardFixture(t, 2)
+	episode := f.lockdown(t)
+	if st := f.state.saved(); !st.Locked || st.Episode != episode {
+		t.Fatalf("saved state = %+v, want locked in episode %s", st, episode)
+	}
+
+	restarted := f.restart(t, 2)
+	if got, locked := restarted.LockedDown(); !locked || got != episode {
+		t.Fatalf("restarted LockedDown = %q, %v; want %q, true", got, locked, episode)
+	}
+	assertLocked(t, restarted)
+
+	st := UnlockStatement{Tenant: "tenant-a", Episode: episode}
+	if err := restarted.Unlock(ctx, f.unlock(t, st, f.signers[0])); !errors.As(err, new(*QuorumError)) {
+		t.Fatalf("Unlock below quorum = %v, want QuorumError", err)
+	}
+	assertLocked(t, f.restart(t, 2))
+	if err := restarted.Unlock(ctx, f.unlock(t, st, f.signers[0], f.signers[1])); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if st := f.state.saved(); st.Locked {
+		t.Fatalf("saved state after unlock = %+v, want open", st)
+	}
+	assertOpen(t, f.restart(t, 2))
+}
+
+func TestNewGuardRefusesBadState(t *testing.T) {
+	v := newTestVerifier(t, rootsOf())
+	tests := []struct {
+		name  string
+		state *memState
+	}{
+		{"load fails", &memState{loadErr: errors.New("flash unreadable")}},
+		{"locked down with no episode", &memState{st: LockdownState{Locked: true}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, err := NewGuard(GuardConfig{Tenant: "tenant-a", State: tt.state, Verifier: v, Quorum: 1})
+			var se *StateError
+			if g != nil || !errors.As(err, &se) || se.Op != "load" {
+				t.Fatalf("NewGuard = %v, %v; want load StateError", g, err)
+			}
+		})
+	}
+}
+
+func TestLockdownStateSaveFails(t *testing.T) {
+	ctx := context.Background()
+	in := Incident{Signals: []Signal{{Source: "tamper-mesh", Deterministic: true}}}
+	for _, tc := range []struct {
+		policy string
+		want   Outcome
+	}{
+		{`{"tenant":"tenant-a"}`, OutcomeLockedDown},
+		{`{"tenant":"tenant-a","response":"key-wipe"}`, OutcomeWipeRefused},
+	} {
+		f := newGuardFixture(t, 1)
+		f.state.saveErr = errors.New("flash full")
+		err := f.guard.Respond(ctx, f.policy(t, "tenant-a", f.signers[0], tc.policy), in)
+		var se *StateError
+		if !errors.As(err, &se) || se.Op != "save" || !errors.Is(err, f.state.saveErr) {
+			t.Fatalf("Respond %s = %v, want save StateError", tc.policy, err)
+		}
+		assertLocked(t, f.guard)
+		if calls := f.wiper.calls(); len(calls) != 0 {
+			t.Fatalf("wiper called %v though the lockdown was not saved", calls)
+		}
+		if d := f.sink.last(); d.Outcome != tc.want || d.Reason == "" {
+			t.Fatalf("decision = %+v, want %s with a reason", d, tc.want)
+		}
+	}
+}
+
+func TestUnlockStateSaveFailsStaysLocked(t *testing.T) {
+	f := newGuardFixture(t, 1)
+	episode := f.lockdown(t)
+	f.state.saveErr = errors.New("flash full")
+	err := f.guard.Unlock(context.Background(), f.unlock(t, UnlockStatement{Tenant: "tenant-a", Episode: episode}, f.signers[0]))
+	var se *StateError
+	if !errors.As(err, &se) || se.Op != "save" {
+		t.Fatalf("Unlock = %v, want save StateError", err)
+	}
+	assertLocked(t, f.guard)
+	if st := f.state.saved(); !st.Locked || st.Episode != episode {
+		t.Fatalf("saved state = %+v, want still locked in %s", st, episode)
+	}
+	if d := f.sink.last(); d.Outcome != OutcomeUnlockRefused {
+		t.Fatalf("decision = %+v, want unlock-refused", d)
+	}
+}
+
+// TestUnlockRefusesSignatureOfAnotherKind proves an unlock statement signed
+// as a policy or a script does not lift a lockdown.
+func TestUnlockRefusesSignatureOfAnotherKind(t *testing.T) {
+	for _, kind := range []Kind{KindPolicy, KindScript} {
+		f := newGuardFixture(t, 1)
+		payload, err := UnlockStatement{Tenant: "tenant-a", Episode: f.lockdown(t)}.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := Artefact{Payload: payload, Signatures: []Signature{f.signers[0].sign(t, kind, payload)}}
+		if err := f.guard.Unlock(context.Background(), a); !errors.Is(err, ErrBadSignature) {
+			t.Fatalf("Unlock signed as %s = %v, want ErrBadSignature", kind, err)
+		}
+		assertLocked(t, f.guard)
 	}
 }
 
@@ -305,7 +460,7 @@ func TestUnlockRefusals(t *testing.T) {
 		f := newGuardFixture(t, 1)
 		f.lockdown(t)
 		payload := []byte(`{"tenant":"tenant-a","episode":"x","extra":1}`)
-		a := Artefact{Payload: payload, Signatures: []Signature{f.signers[0].sign(t, payload)}}
+		a := Artefact{Payload: payload, Signatures: []Signature{f.signers[0].sign(t, KindUnlock, payload)}}
 		if err := f.guard.Unlock(ctx, a); !errors.Is(err, ErrMalformedUnlock) {
 			t.Fatalf("Unlock = %v, want ErrMalformedUnlock", err)
 		}
@@ -349,7 +504,7 @@ func TestKeyWipeWithDeterministicSignal(t *testing.T) {
 
 func TestKeyWipeWithoutWiperRefused(t *testing.T) {
 	f := newGuardFixture(t, 2)
-	g, err := NewGuard(GuardConfig{Tenant: "tenant-a", Verifier: f.verify, Quorum: 1, Audit: f.sink})
+	g, err := NewGuard(GuardConfig{Tenant: "tenant-a", State: &memState{}, Verifier: f.verify, Quorum: 1, Audit: f.sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +585,7 @@ func TestRespondRefusesUnverifiedOrForeignPolicy(t *testing.T) {
 
 func TestGuardWithoutAuditSink(t *testing.T) {
 	f := newGuardFixture(t, 1)
-	g, err := NewGuard(GuardConfig{Tenant: "tenant-a", Verifier: f.verify, Quorum: 1})
+	g, err := NewGuard(GuardConfig{Tenant: "tenant-a", State: &memState{}, Verifier: f.verify, Quorum: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
