@@ -16,7 +16,7 @@ const testArgon2Memory = 256
 // package's tests. Time and threads are unchanged, and the parameters the
 // managers store and the tests assert stay at production values.
 func TestMain(m *testing.M) {
-	argon2IDKey = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	argon2Derive = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 		return argon2.IDKey(password, salt, time, min(memory, testArgon2Memory), threads, keyLen)
 	}
 	os.Exit(m.Run())
