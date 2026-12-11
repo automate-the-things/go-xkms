@@ -102,6 +102,7 @@ export const navPlaces: NavPlace[] = [
       { route: "keyBatch", path: "/keys/batch", label: "Batch Crypto", icon: "Lock", requires: { resource: "keys", action: "encrypt" }, anyOf: [{ resource: "keys", action: "decrypt" }] },
       { route: "keyPublicKey", path: "/keys/public-key", label: "Public Keys", icon: "Key", requires: { resource: "keys", action: "get" } },
       { route: "keyLifecycle", path: "/keys/lifecycle", label: "Key Lifecycle", icon: "ShieldCheck", requires: { resource: "keys", action: "rotate" }, anyOf: [{ resource: "keys", action: "delete" }] },
+      { route: "signingKeys", path: "/signing-keys", label: "Image signing keys", icon: "ScrollText", requires: { resource: "attestation_signing_keys", action: "list" } },
     ],
   },
   {
@@ -115,7 +116,6 @@ export const navPlaces: NavPlace[] = [
       { route: "ca", path: "/ca", label: "Certificate Authority", icon: "Landmark", capability: "ca" },
       { route: "caTcg", path: "/ca/tcg", label: "TCG Certificates", icon: "Fingerprint", capability: "ca", requires: { resource: "certs", action: "issue" } },
       { route: "trustRoots", path: "/trust/roots", label: "Trust Roots", icon: "Fingerprint", capability: "trust_roots", requires: { resource: "trust_roots", action: "list" } },
-      { route: "signingKeys", path: "/attestation/signing-keys", label: "Signing Keys", icon: "KeyRound", requires: { resource: "attestation_signing_keys", action: "list" } },
     ],
   },
   {

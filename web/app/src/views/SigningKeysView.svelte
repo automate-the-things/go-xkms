@@ -1,40 +1,36 @@
 <script lang="ts">
+  // Image signing keys: the key that signs each OCI repository's images and
+  // OTA updates. A repository with no binding is signed by the tenant's
+  // release key; resolve answers which key signs a given repository.
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import Modal from "$components/Modal.svelte";
   import Alert from "$components/Alert.svelte";
+  import TypedConfirm from "$components/TypedConfirm.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
+  import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
-  import type { SetSigningKeyBindingRequest, SigningKeyBinding, SigningKeyResolution } from "@go-xkms/sdk";
+  import { keyDetailPath } from "$lib/keyDetailTabs.ts";
+  import type { KeyInfo, SigningKeyBinding, SigningKeyResolution } from "@go-xkms/sdk";
+
+  const RESOURCE = "attestation_signing_keys";
 
   let bindings = $state<SigningKeyBinding[]>([]);
   let error = $state<string | null>(null);
   let loading = $state(true);
 
-  // The set dialog.
-  let showSet = $state(false);
-  let sRepository = $state("");
-  let sKeyId = $state("");
-  let sBackend = $state("");
-  let sBusy = $state(false);
-  const sInvalid = $derived(sRepository.trim() === "" || sKeyId.trim() === "");
+  // Keys that can sign: a symmetric key cannot, so it is never offered.
+  let signers = $state<KeyInfo[]>([]);
 
-  let deleteTarget = $state<SigningKeyBinding | null>(null);
-  let deleteBusy = $state(false);
+  let showBind = $state(false);
+  let bRepository = $state("");
+  let bKeyId = $state("");
+  let bBusy = $state(false);
+  let bError = $state<string | null>(null);
 
-  // The resolve lookup.
   let rRepository = $state("");
   let rBusy = $state(false);
-  let resolution = $state<SigningKeyResolution | null>(null);
-
-  function message(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
-  }
-
-  function fmtTime(iso: string): string {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-  }
+  let resolved = $state<SigningKeyResolution | null>(null);
 
   async function load(): Promise<void> {
     loading = true;
@@ -43,58 +39,87 @@
       const resp = await getSDKClient().signingKeys.list();
       bindings = resp.bindings;
     } catch (e) {
-      error = message(e);
+      error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
     }
   }
 
-  function openSet(): void {
-    sRepository = "";
-    sKeyId = "";
-    sBackend = "";
-    showSet = true;
-  }
-
-  async function save(): Promise<void> {
-    sBusy = true;
+  async function loadSigners(): Promise<void> {
+    if (!can("keys", "list")) return;
     try {
-      const req: SetSigningKeyBindingRequest = { repository: sRepository.trim(), key_id: sKeyId.trim() };
-      if (sBackend.trim() !== "") req.backend = sBackend.trim();
-      const b = await getSDKClient().signingKeys.set(req);
-      showSet = false;
-      showToast("success", `Signing key "${b.key_id}" bound to ${b.repository}.`);
-      await load();
-    } catch (e) {
-      showToast("error", message(e));
-    } finally {
-      sBusy = false;
+      const resp = await getSDKClient().keys.list();
+      signers = resp.keys.filter((k) => k.key_type !== "symmetric");
+    } catch {
+      // Without the key list the dialog takes a typed key ID instead.
+      signers = [];
     }
   }
 
-  async function confirmDelete(): Promise<void> {
-    if (deleteTarget === null) return;
-    const repository = deleteTarget.repository;
-    deleteBusy = true;
+  function openBind(): void {
+    bRepository = "";
+    bKeyId = "";
+    bError = null;
+    showBind = true;
+    void loadSigners();
+  }
+
+  async function bind(): Promise<void> {
+    bBusy = true;
+    bError = null;
+    try {
+      const backend = signers.find((k) => k.key_id === bKeyId)?.backend;
+      const repository = bRepository.trim();
+      await getSDKClient().signingKeys.set({
+        repository,
+        key_id: bKeyId,
+        ...(backend ? { backend } : {}),
+      });
+      showToast("success", `${repository} is now signed by "${bKeyId}".`);
+      showBind = false;
+      await load();
+    } catch (e) {
+      bError = e instanceof Error ? e.message : String(e);
+    } finally {
+      bBusy = false;
+    }
+  }
+
+  // Unbind changes which key signs a repository's images, so it asks for
+  // the repository name before any SDK call.
+  let pendingUnbind = $state<string | null>(null);
+  let uBusy = $state(false);
+  let uError = $state<string | null>(null);
+
+  function askUnbind(repository: string): void {
+    uError = null;
+    pendingUnbind = repository;
+  }
+
+  async function unbind(): Promise<void> {
+    if (pendingUnbind === null) return;
+    const repository = pendingUnbind;
+    uBusy = true;
+    uError = null;
     try {
       await getSDKClient().signingKeys.delete(repository);
-      showToast("success", `Binding for ${repository} deleted; the release key signs it.`);
-      deleteTarget = null;
+      showToast("success", `${repository} now uses the tenant release key.`);
+      pendingUnbind = null;
       await load();
     } catch (e) {
-      showToast("error", message(e));
+      uError = e instanceof Error ? e.message : String(e);
     } finally {
-      deleteBusy = false;
+      uBusy = false;
     }
   }
 
-  async function lookUp(): Promise<void> {
+  async function resolveKey(): Promise<void> {
     rBusy = true;
-    resolution = null;
+    resolved = null;
     try {
-      resolution = await getSDKClient().signingKeys.resolve(rRepository.trim());
+      resolved = await getSDKClient().signingKeys.resolve(rRepository.trim());
     } catch (e) {
-      showToast("error", message(e));
+      showToast("error", e instanceof Error ? e.message : String(e));
     } finally {
       rBusy = false;
     }
@@ -105,106 +130,134 @@
   });
 </script>
 
-<PageHeader title="Signing Keys" subtitle="The key that signs each repository's releases; the release key signs every repository not named here">
+<PageHeader
+  title="Image signing keys"
+  subtitle="The key that signs each repository's images and OTA updates"
+>
   {#snippet actions()}
-    <button class="btn btn-primary btn-sm" onclick={openSet}>Set binding</button>
+    {#if can(RESOURCE, "bind")}
+      <button class="btn btn-primary btn-sm" onclick={openBind}>+ Bind</button>
+    {/if}
   {/snippet}
 </PageHeader>
 
 {#if loading}
-  <div class="flex justify-center py-8"><span class="loading loading-spinner"></span></div>
+  <div class="flex justify-center py-12"><span class="loading loading-spinner loading-lg"></span></div>
 {:else if error}
   <Alert kind="error"><span>{error}</span></Alert>
-{:else if bindings.length === 0}
-  <p class="text-sm text-base-content/70">No bindings: the tenant release key signs every repository.</p>
 {:else}
-  <table class="table table-sm">
-    <thead>
-      <tr>
-        <th scope="col">Repository</th>
-        <th scope="col">Key ID</th>
-        <th scope="col">Backend</th>
-        <th scope="col">Updated</th>
-        <th scope="col"><span class="sr-only">Actions</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {#each bindings as b (b.repository)}
+  <div class="overflow-x-auto">
+    <table class="table table-sm">
+      <caption class="sr-only">Repository signing keys</caption>
+      <thead>
         <tr>
-          <td class="font-mono">{b.repository}</td>
-          <td class="font-mono">{b.key_id}</td>
-          <td>{b.backend ?? ""}</td>
-          <td><time datetime={b.updated_at}>{fmtTime(b.updated_at)}</time></td>
-          <td class="text-right">
-            <button
-              class="btn btn-ghost btn-xs text-wax-text"
-              aria-label={`Delete binding for ${b.repository}`}
-              onclick={() => (deleteTarget = b)}>Delete</button
-            >
-          </td>
+          <th scope="col">Repository</th>
+          <th scope="col">Key</th>
+          <th scope="col">Backend</th>
+          <th scope="col">Updated</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
-      {/each}
-    </tbody>
-  </table>
-{/if}
+      </thead>
+      <tbody>
+        {#each bindings as b (b.repository)}
+          <tr>
+            <td class="font-mono text-sm">{b.repository}</td>
+            <td><a class="link" href={`#${keyDetailPath(b.key_id)}`}>{b.key_id}</a></td>
+            <td>{b.backend || "default"}</td>
+            <td class="text-sm">{b.updated_at}</td>
+            <td class="text-right">
+              {#if can(RESOURCE, "bind")}
+                <button
+                  class="btn btn-ghost btn-xs text-wax-text"
+                  aria-label={`Unbind ${b.repository}`}
+                  onclick={() => askUnbind(b.repository)}
+                >
+                  Unbind
+                </button>
+              {/if}
+            </td>
+          </tr>
+        {/each}
+        {#if bindings.length === 0}
+          <tr>
+            <td colspan="5" class="text-center text-base-content/60 py-6">
+              No repository has its own signing key; every repository is signed by the tenant release key.
+            </td>
+          </tr>
+        {/if}
+      </tbody>
+    </table>
+  </div>
 
-<section class="mt-8 space-y-3">
-  <h2 class="text-lg font-semibold">Resolve</h2>
-  <form
-    class="flex gap-2"
-    onsubmit={(e) => {
-      e.preventDefault();
-      void lookUp();
-    }}
-  >
-    <input
-      class="input input-bordered input-sm w-full max-w-md"
-      aria-label="Repository to resolve"
-      placeholder="owner/repository"
-      bind:value={rRepository}
-    />
-    <button class="btn btn-sm" type="submit" disabled={rBusy || rRepository.trim() === ""}>Resolve</button>
-  </form>
-  {#if resolution}
-    <p class="text-sm" data-testid="resolve-result">
-      {#if resolution.default}
-        No binding: the tenant release key signs {resolution.repository}.
-      {:else}
-        {resolution.repository} is signed by <span class="font-mono">{resolution.key_id}</span>{#if resolution.backend}
-          on backend {resolution.backend}{/if}.
+  {#if can(RESOURCE, "get")}
+    <section class="mt-6 space-y-2" aria-labelledby="resolve-title">
+      <h2 id="resolve-title" class="font-semibold">Which key signs a repository?</h2>
+      <div class="flex gap-2">
+        <input
+          class="input input-bordered input-sm w-full max-w-md"
+          aria-label="Repository to resolve"
+          placeholder="acme/app"
+          bind:value={rRepository}
+        />
+        <button class="btn btn-sm" onclick={resolveKey} disabled={rBusy || rRepository.trim() === ""}>Resolve</button>
+      </div>
+      {#if resolved}
+        <p class="text-sm" role="status">
+          {resolved.repository} is signed by {resolved.key_id}{resolved.default
+            ? ", the tenant release key"
+            : ""}{resolved.backend ? ` (${resolved.backend})` : ""}.
+        </p>
       {/if}
-    </p>
+    </section>
   {/if}
-</section>
+{/if}
 
-{#if showSet}
-  <Modal open={showSet} onClose={() => (showSet = false)} labelledby="set-signing-key-title">
-    <h3 id="set-signing-key-title" class="text-lg font-semibold mb-4">Set signing key binding</h3>
+{#if showBind}
+  <Modal open={showBind} onClose={() => (showBind = false)} labelledby="bind-signing-key-title">
+    <h3 id="bind-signing-key-title" class="text-lg font-semibold mb-4">Bind a repository to a signing key</h3>
+    {#if bError}<Alert kind="error" class="mb-3"><span>{bError}</span></Alert>{/if}
     <div class="space-y-3">
-      <input class="input input-bordered w-full" aria-label="Repository" placeholder="owner/repository" bind:value={sRepository} />
-      <input class="input input-bordered w-full" aria-label="Key ID" placeholder="Key ID" bind:value={sKeyId} />
-      <input class="input input-bordered w-full" aria-label="Backend" placeholder="Backend (optional)" bind:value={sBackend} />
+      <label class="form-control">
+        <span class="label-text">Repository</span>
+        <input class="input input-bordered" placeholder="acme/app" bind:value={bRepository} />
+      </label>
+      <label class="form-control">
+        <span class="label-text">Signing key</span>
+        {#if signers.length > 0}
+          <select class="select select-bordered" bind:value={bKeyId}>
+            <option value="" disabled>Choose a key</option>
+            {#each signers as k (k.key_id)}
+              <option value={k.key_id}>{k.key_id} ({k.algorithm}, {k.backend})</option>
+            {/each}
+          </select>
+        {:else}
+          <input class="input input-bordered" placeholder="Key ID" bind:value={bKeyId} />
+        {/if}
+      </label>
     </div>
     <div class="modal-action">
-      <button class="btn btn-ghost" onclick={() => (showSet = false)} disabled={sBusy}>Close</button>
-      <button class="btn btn-primary" onclick={save} disabled={sBusy || sInvalid}>
-        {#if sBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
-        Save
+      <button class="btn btn-ghost" onclick={() => (showBind = false)} disabled={bBusy}>Cancel</button>
+      <button
+        class="btn btn-primary"
+        onclick={bind}
+        disabled={bBusy || bRepository.trim() === "" || bKeyId === ""}
+      >
+        {#if bBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
+        Bind
       </button>
     </div>
   </Modal>
 {/if}
 
-{#if deleteTarget}
-  <Modal open={deleteTarget !== null} onClose={() => (deleteTarget = null)} labelledby="delete-signing-key-title">
-    <h3 id="delete-signing-key-title" class="text-lg font-semibold mb-4">Delete the binding for "{deleteTarget.repository}"?</h3>
-    <p class="text-sm text-base-content/70">The tenant release key signs this repository from then on.</p>
-    <div class="modal-action">
-      <button class="btn btn-ghost" onclick={() => (deleteTarget = null)} disabled={deleteBusy}>Cancel</button>
-      <button class="btn btn-error" onclick={confirmDelete} disabled={deleteBusy}>
-        {#if deleteBusy}<span class="loading loading-spinner loading-xs"></span>{/if}
-        Delete
-      </button>
-    </div>
-  </Modal>
+{#if pendingUnbind !== null}
+  <TypedConfirm
+    open={pendingUnbind !== null}
+    action="Unbind signing key"
+    name={pendingUnbind}
+    description={`Images and OTA updates for ${pendingUnbind} are signed by the tenant release key from now on.`}
+    busy={uBusy}
+    error={uError}
+    onConfirm={() => void unbind()}
+    onCancel={() => (pendingUnbind = null)}
+  />
 {/if}
