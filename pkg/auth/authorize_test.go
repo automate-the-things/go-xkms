@@ -65,6 +65,10 @@ func (f *fakeRBACClient) ListOwnPermissions(ctx context.Context) ([]qrdbtranspor
 	return f.own, f.err
 }
 
+// CallerScopedListing declares that ListOwnPermissions answers for the
+// identity on ctx, as go-qrdb's embedded client does.
+func (f *fakeRBACClient) CallerScopedListing() bool { return true }
+
 func TestNewAuthorizer_NilRBAC_Disabled(t *testing.T) {
 	a := NewAuthorizer(nil)
 	require.NotNil(t, a)
