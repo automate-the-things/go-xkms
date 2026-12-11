@@ -68,6 +68,7 @@ func platformAttrs(t *testing.T, b Backend, keyID string) *types.KeyAttributes {
 func setupSameCNKeys(t *testing.T) (*XKMSService, map[string]tenantKeyState) {
 	t.Helper()
 	svc := setupDeriveService(t)
+	withKeyPolicyStore(t, svc)
 	genKey(t, svc, "aaa", "k", "ecdsa", 0)
 	genKey(t, svc, "acme", "k", "ecdsa", 0)
 	genKey(t, svc, "", "k", "ecdsa", 0)
@@ -152,6 +153,7 @@ func TestKeyLookup_TenantExact_SystemTenant(t *testing.T) {
 			t.Run("delete", func(t *testing.T) {
 				svc, tenants := setupSameCNKeys(t)
 				require.NoError(t, svc.DeleteKey(ctx, "software", "k"))
+				purgeDeletedKeys(t, svc)
 
 				_, err := FindKeyAttributes(context.Background(), unscopedSoftware(t, svc), "k")
 				assert.ErrorIs(t, err, ErrKeyNotFound, "the platform key is deleted")
@@ -227,6 +229,7 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 	assert.False(t, found, "the platform key is not rotated")
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "k"))
+	purgeDeletedKeys(t, svc)
 	_, err = svc.GetKey(ctx, "software", "k")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 	assert.Equal(t, tenants["aaa"], tenantKeyOf(t, svc, "aaa", "k"))
