@@ -1695,7 +1695,7 @@ jobs:
           # hosted <why>: no count, so the default, with the reason shown.
           hosted() {
             echo "::warning::runner selection: $1; every job of this run but Integration takes the GitHub-hosted default, ubuntu-latest; Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
-            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
+            emit "$HOSTED" "$HOSTED" "$HOSTED"
             exit 0
           }
           if [ "$SERVER" != https://github.com ]; then
@@ -1729,7 +1729,7 @@ jobs:
           # Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z).
           if [ "${POOL:-}" != balanced ]; then
             echo "::notice::runner selection: every job of this run but Integration takes the GitHub-hosted default, ubuntu-latest; Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
-            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
+            emit "$HOSTED" "$HOSTED" "$HOSTED"
             exit 0
           fi
           # v1.63: a push to main takes the main-only runner units when both
@@ -1871,7 +1871,7 @@ jobs:
             emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
           else
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest, but Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
-            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
+            emit "$HOSTED" "$HOSTED" "$HOSTED"
           fi
 
       # v1.34: the full history on a PR run for the changed-files diff, one
@@ -3350,6 +3350,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
 
+      # A hosted runner is a fresh VM per job, so nothing is pruned: the step
+      # only removes preinstalled toolchains this job never uses (#2690).
+      - name: Free runner disk
+        timeout-minutes: 10
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
       - name: Mask the forge credentials
         timeout-minutes: 2
         run: |
@@ -3420,12 +3430,6 @@ jobs:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
         run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
-      # Ruling 888: no image leaves this host carrying a private address.
-      - name: Check the images carry no private address
-        timeout-minutes: 20
-        if: ${{ runner.environment != 'github-hosted' }}
-        run: make check-run-images IT_IMAGE="$IT_IMAGE"
-
       - name: Hand the images to the shards
         id: handoff
         timeout-minutes: 30
@@ -3453,6 +3457,29 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # Ruling 888 (#2690): no handed image carries a private address. The
+      # check pulls the very digests the shards then pull, after the push and
+      # before any shard starts (every shard needs this job), on hosted and
+      # self-hosted runners alike. A finding fails this job, so no shard runs.
+      - name: Check the handed images carry no private address
+        timeout-minutes: 30
+        if: ${{ steps.handoff.outputs.refs != '' }}
+        env:
+          REFS: ${{ steps.handoff.outputs.refs }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          make integration-images-pull INTEGRATION_IMAGE_REFS="$REFS" IT_PROJECT="$IT_PROJECT"
+          images=()
+          # shellcheck disable=SC2086 # one <image>=<digest ref> per word
+          for pair in $REFS; do images+=("${pair#*=}"); done
+          # As make check-run-images: the integration image too, when the
+          # daemon holds it.
+          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then images=("$IT_IMAGE" "${images[@]}"); fi
+          scripts/ci-image-history.sh "${images[@]}"
 
       - name: Tear down
         timeout-minutes: 15
@@ -3534,11 +3561,11 @@ jobs:
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
-    # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing), Tenant
-    # order 2026-11-27 17:18Z: Integration always takes the bigdisk-docker
-    # pool on a push to main or a same-repository pull request (the
-    # preflight's `runner_integration`), whatever the balance picks: a
-    # hosted runner's disk is too small for the integration image build. A
+    # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing): Integration
+    # takes the preflight's `runner_integration`, which follows the runner
+    # balance like every other job (the Tenant withdrew the 2026-11-27 17:18Z
+    # order that kept it on bigdisk-docker, 12-10 05:15Z, #2690). On a hosted
+    # runner the Free runner disk step makes room for the image build. A
     # fork pull request and a refused event stay on ubuntu-latest.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_integration) || 'bigdisk' }}   # v1.48
     timeout-minutes: 180      # CUSTOMIZE (go-xkms): the Integration job's bound before v1.25
@@ -3556,6 +3583,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
+
+      # A hosted runner is a fresh VM per job, so nothing is pruned: the step
+      # only removes preinstalled toolchains this job never uses (#2690).
+      - name: Free runner disk
+        timeout-minutes: 10
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -3667,10 +3704,21 @@ jobs:
           cleanup: false
       # <<< CUSTOMIZE
 
+      # #2690: a hosted shard may not build its own images: with no handoff
+      # refs it fails here, before the suite, rather than rebuild. A
+      # self-hosted shard still falls back to the build, which the image
+      # check below covers.
+      - name: Refuse a hosted shard without handoff refs
+        timeout-minutes: 2
+        if: ${{ needs.integration-images.outputs.refs == '' && runner.environment == 'github-hosted' }}
+        run: |
+          echo "::error::no handoff image refs reached this shard (the image job's refs output is empty); a GitHub-hosted shard does not rebuild the images unchecked" >&2
+          exit 1
+
       # CUSTOMIZE (go-xkms): this job's suite group (v1.80, see the matrix).
       # SUITES is word-split on purpose: one make target per word.
       # DS-11365: IMAGES_BUILDER puts integration-images alone on the job's
-      # builder when the step above made one (Makefile integration-images),
+      # builder when the buildx step made one (Makefile integration-images),
       # for the build integration-images-pull falls back to when no images
       # were handed over; the suites keep the default builder.
       - name: make integration-test (integration image)
@@ -3691,11 +3739,20 @@ jobs:
           # shellcheck disable=SC2086
           make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
 
+      # Every shard records its disk need, on either runner kind (#2690).
+      - name: Disk after the shard
+        timeout-minutes: 2
+        if: ${{ always() }}
+        run: df -h /
+
       # Ruling 888: no image this run built carries a private address in its
-      # history or config, whatever the suite's result.
+      # history or config, whatever the suite's result. The handed digests
+      # were checked on every runner kind in integration-images before this
+      # shard started; this step also covers a shard's own fallback build,
+      # on every runner kind: it is never skipped for the runner (#2690).
       - name: Check the images carry no private address
         timeout-minutes: 20
-        if: ${{ !cancelled() && runner.environment != 'github-hosted' }}
+        if: ${{ !cancelled() }}
         run: make check-run-images IT_IMAGE="$IT_IMAGE"
 
       - name: Tear down
