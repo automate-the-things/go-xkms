@@ -96,7 +96,7 @@
     <span class="label-text">Ciphertext (base64)</span>
     <textarea class="textarea textarea-bordered font-mono text-xs" rows="3" bind:value={ciphertext}></textarea>
     {#if ciphertext !== "" && !isB64(ciphertext)}
-      <span class="label-text-alt text-error">not valid base64</span>
+      <span class="label-text-alt text-wax-text">not valid base64</span>
     {/if}
   </label>
 

@@ -880,6 +880,7 @@ func TestDeleteKeyHandler(t *testing.T) {
 
 		key, _ := rsa.GenerateKey(rand.Reader, 2048)
 		ks.SetKey("test-key", key)
+		withKeyPolicyStore(t)
 
 		router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
 
