@@ -25,14 +25,15 @@ import (
 // map the service's errors through the key-operation classification.
 
 // The per-request tenant and key ID accessors keyVersionCall needs.
-func keyManagementKeyID(p *transport.KeyManagementRequest) string   { return p.KeyID }
-func publicKeyKeyID(p *transport.GetPublicKeyRequest) string        { return p.KeyID }
-func revokeKeyKeyID(p *transport.RevokeKeyRequest) string           { return p.KeyID }
-func keyStatusKeyID(p *transport.UpdateKeyStatusRequest) string     { return p.KeyID }
-func metadataKeyID(p *transport.UpdateKeyMetadataRequest) string    { return p.KeyID }
-func keyPolicyKeyID(p *transport.SetKeyPolicyRequest) string        { return p.KeyID }
-func rotationKeyID(p *transport.SetKeyRotationPolicyRequest) string { return p.KeyID }
-func safetyKeyID(p *transport.SetKeySafetyRequest) string           { return p.KeyID }
+func keyManagementKeyID(p *transport.KeyManagementRequest) string          { return p.KeyID }
+func publicKeyKeyID(p *transport.GetPublicKeyRequest) string               { return p.KeyID }
+func revokeKeyKeyID(p *transport.RevokeKeyRequest) string                  { return p.KeyID }
+func keyStatusKeyID(p *transport.UpdateKeyStatusRequest) string            { return p.KeyID }
+func metadataKeyID(p *transport.UpdateKeyMetadataRequest) string           { return p.KeyID }
+func keyPolicyKeyID(p *transport.SetKeyPolicyRequest) string               { return p.KeyID }
+func rotationKeyID(p *transport.SetKeyRotationPolicyRequest) string        { return p.KeyID }
+func safetyKeyID(p *transport.SetKeySafetyRequest) string                  { return p.KeyID }
+func scheduleDeletionKeyID(p *transport.ScheduleKeyDeletionRequest) string { return p.KeyID }
 
 // tenantCall decodes the optional params of a request that names no key,
 // scopes it to the caller's tenant and runs call with it, mapping its error
@@ -62,6 +63,16 @@ func (s *Server) handleGetPublicKey(ctx context.Context, req *JSONRPCRequest) (i
 // handleRevokeKey handles xkms.revokeKey.
 func (s *Server) handleRevokeKey(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	return keyVersionCall(s, ctx, req, revokeKeyKeyID, s.xkmsService.RevokeKey)
+}
+
+// handleScheduleKeyDeletion handles xkms.scheduleKeyDeletion.
+func (s *Server) handleScheduleKeyDeletion(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return keyVersionCall(s, ctx, req, scheduleDeletionKeyID, s.xkmsService.ScheduleKeyDeletion)
+}
+
+// handleCancelKeyDeletion handles xkms.cancelKeyDeletion.
+func (s *Server) handleCancelKeyDeletion(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return keyVersionCall(s, ctx, req, keyManagementKeyID, s.xkmsService.CancelKeyDeletion)
 }
 
 // handleUpdateKeyStatus handles xkms.updateKeyStatus.
