@@ -20,6 +20,7 @@
   import TenantDetailView from "$views/TenantDetailView.svelte";
   import PasswordsView from "$views/PasswordsView.svelte";
   import OidcCredentialsView from "$views/OidcCredentialsView.svelte";
+  import SigningKeysView from "$views/SigningKeysView.svelte";
   import PlatformView from "$views/PlatformView.svelte";
   import PivView from "$views/PivView.svelte";
   import CaView from "$views/CaView.svelte";
@@ -64,6 +65,8 @@
       <SshView />
     {:else if routerStore.name === "tpmPolicies"}
       <TpmPoliciesView />
+    {:else if routerStore.name === "signingKeys"}
+      <SigningKeysView />
     {:else if routerStore.name === "users"}
       <UsersView />
     {:else if routerStore.name === "frost"}
