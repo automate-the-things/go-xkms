@@ -41,6 +41,9 @@ func TestDeriveKey_ARefusedIoctlIsAFirmwareErrorAndWritesNothing(t *testing.T) {
 }
 
 func TestNewKeyProtector_RefusesWithoutAnSNPReport(t *testing.T) {
+	if !secretErasure {
+		t.Skip("NewKeyProtector refuses before the report without GOEXPERIMENT=runtimesecret")
+	}
 	useDevice(t, notADevice(t))
 	useRoot(t, filepath.Join(t.TempDir(), "absent"))
 	_, err := NewKeyProtector()

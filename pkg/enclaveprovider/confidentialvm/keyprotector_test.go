@@ -285,8 +285,39 @@ func TestNewKeyProtector_RefusesWithoutTheGuestDevice(t *testing.T) {
 		wantDerived(t, err, "")
 		return
 	}
+	if !secretErasure {
+		wantDerived(t, err, opErase)
+		return
+	}
 	if de := wantDerived(t, err, "open"); !errors.Is(de, fs.ErrNotExist) {
 		t.Fatalf("Cause = %v, want fs.ErrNotExist", de.Cause)
+	}
+}
+
+// A build without runtime/secret erasure leaves the derived key's AES-GCM
+// schedule in the heap after each operation, so NewKeyProtector refuses before
+// it touches the guest device, even when the device is there.
+func TestNewKeyProtector_RefusesWithoutSecretErasure(t *testing.T) {
+	if !supported || secretErasure {
+		t.Skip("needs linux/amd64 built without GOEXPERIMENT=runtimesecret")
+	}
+	dev := filepath.Join(t.TempDir(), "sev-guest")
+	if err := os.WriteFile(dev, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useDevice(t, dev)
+	saved := deriveFn
+	t.Cleanup(func() { deriveFn = saved })
+	deriveFn = func(context.Context, string, keyRequest, []byte) error {
+		t.Fatal("NewKeyProtector derived a key in a build without erasure")
+		return nil
+	}
+	kp, err := NewKeyProtector()
+	if kp != nil {
+		t.Fatalf("NewKeyProtector returned %v with %v", kp, err)
+	}
+	if de := wantDerived(t, err, opErase); de.Cause != nil {
+		t.Fatalf("Cause = %v, want nil", de.Cause)
 	}
 }
 
