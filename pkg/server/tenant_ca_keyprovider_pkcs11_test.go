@@ -60,7 +60,7 @@ func TestTenantCAKeyFactory_PKCS11ConcurrentPassesMakeOneKey(t *testing.T) {
 	factories := make([]*tenantCAKeyFactory, passes)
 	for i := range factories {
 		factories[i] = newTenantCAKeyFactory()
-		require.NoError(t, factories[i].Bind(base, claims))
+		require.NoError(t, factories[i].Bind(base, claims, nil))
 	}
 
 	var (
