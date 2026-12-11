@@ -18,19 +18,38 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"google.golang.org/grpc/metadata"
 )
 
-func newStaticAuth() *StaticTokenAuthenticator {
+// staticTokenAdminRoleID is the role ID the test's bound go-qrdb user holds.
+const staticTokenAdminRoleID = "role-system-admin"
+
+// newStaticAuth binds the loopback token to the go-qrdb user desktop-owner
+// in tenant system, which holds staticTokenAdminRoleID. The binding itself
+// carries a role the user does not hold: the authenticator must never read it.
+func newStaticAuth(t *testing.T) *StaticTokenAuthenticator {
+	t.Helper()
+	fake := testutil.NewQRDBFakeTransport()
+	_, err := fake.CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
+		Username: "desktop-owner",
+		TenantID: "system",
+		RoleIDs:  []string{staticTokenAdminRoleID},
+	})
+	require.NoError(t, err)
 	return NewStaticTokenAuthenticator("secret-token", Identity{
 		Subject:  "desktop-owner",
 		TenantID: "system",
-		Roles:    []string{"admin"},
-	})
+		Roles:    []string{"claimed-role"},
+	}, NewQRDBUserResolver(fake))
 }
 
 func TestStaticToken_AcceptsLoopbackWithToken(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	req := httptest.NewRequest("GET", "/api/v1/keys", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("Authorization", "Bearer secret-token")
@@ -51,7 +70,7 @@ func TestStaticToken_AcceptsLoopbackWithToken(t *testing.T) {
 }
 
 func TestStaticToken_RejectsWrongToken(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("Authorization", "Bearer wrong")
@@ -62,7 +81,7 @@ func TestStaticToken_RejectsWrongToken(t *testing.T) {
 }
 
 func TestStaticToken_RejectsMissingToken(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
 
@@ -72,7 +91,7 @@ func TestStaticToken_RejectsMissingToken(t *testing.T) {
 }
 
 func TestStaticToken_RejectsNonLoopback(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "10.0.0.5:443"
 	req.Header.Set("Authorization", "Bearer secret-token")
@@ -84,14 +103,14 @@ func TestStaticToken_RejectsNonLoopback(t *testing.T) {
 }
 
 func TestStaticToken_RejectsGRPC(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	if _, err := a.AuthenticateGRPC(context.Background(), metadata.New(nil)); err == nil {
 		t.Fatal("expected gRPC authentication to be refused")
 	}
 }
 
 func TestStaticToken_IdentityIsCopied(t *testing.T) {
-	a := newStaticAuth()
+	a := newStaticAuth(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:1"
 	req.Header.Set("Authorization", "Bearer secret-token")
@@ -111,14 +130,49 @@ func TestStaticToken_IdentityIsCopied(t *testing.T) {
 	if _, ok := second.Metadata["tampered"]; ok {
 		t.Error("identity metadata leaked between requests")
 	}
-	if second.Roles[0] != "admin" {
+	if second.Roles[0] != staticTokenAdminRoleID {
 		t.Errorf("identity roles leaked between requests: %v", second.Roles)
 	}
 }
 
+// TestStaticToken_RolesComeFromBoundQRDBUser proves the loopback token's
+// identity carries the role IDs of the go-qrdb user it binds to, never the
+// roles the binding names (row authz-claim-roles, #2605).
+func TestStaticToken_RolesComeFromBoundQRDBUser(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	req.Header.Set("Authorization", "Bearer secret-token")
+
+	id, err := newStaticAuth(t).AuthenticateHTTP(req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{staticTokenAdminRoleID}, id.Roles)
+	assert.Equal(t, "desktop-owner", id.Subject)
+	assert.Equal(t, "system", id.TenantID)
+	assert.Equal(t, "loopback-token", id.Metadata["auth_method"])
+}
+
+// TestStaticToken_RefusesUnboundSubject proves a token whose subject no
+// go-qrdb user backs, or an authenticator with no resolver, is refused.
+func TestStaticToken_RefusesUnboundSubject(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	req.Header.Set("Authorization", "Bearer secret-token")
+	binding := Identity{Subject: "desktop-owner", TenantID: "system", Roles: []string{"claimed-role"}}
+
+	unbound := NewStaticTokenAuthenticator("secret-token", binding, NewQRDBUserResolver(testutil.NewQRDBFakeTransport()))
+	id, err := unbound.AuthenticateHTTP(req)
+	assert.Nil(t, id)
+	assert.ErrorIs(t, err, ErrAuthenticationFailed)
+
+	noResolver := NewStaticTokenAuthenticator("secret-token", binding, nil)
+	id, err = noResolver.AuthenticateHTTP(req)
+	assert.Nil(t, id)
+	assert.ErrorIs(t, err, ErrAuthenticationFailed)
+}
+
 func TestStaticToken_Name(t *testing.T) {
-	if newStaticAuth().Name() != "statictoken" {
-		t.Errorf("unexpected name %q", newStaticAuth().Name())
+	if newStaticAuth(t).Name() != "statictoken" {
+		t.Errorf("unexpected name %q", newStaticAuth(t).Name())
 	}
 }
 
