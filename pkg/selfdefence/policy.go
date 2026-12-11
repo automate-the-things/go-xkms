@@ -32,8 +32,42 @@ type Signature struct {
 	Value []byte
 }
 
+// Kind is the kind of a tenant-signed artefact. It is bound into the signed
+// bytes (SignedBytes), so a signature made for one kind never verifies as
+// another.
+type Kind string
+
+const (
+	// KindPolicy is a response policy (Verifier.VerifyPolicy).
+	KindPolicy Kind = "policy"
+	// KindUnlock is an unlock statement (Guard.Unlock).
+	KindUnlock Kind = "unlock"
+	// KindScript is a custom script (clause 8).
+	KindScript Kind = "script"
+)
+
+// signedPrefix opens the domain-separation prefix of every signed artefact.
+const signedPrefix = "go-xkms/selfdefence/v1/"
+
+// SignedBytes returns the bytes a tenant signer signs for an artefact of
+// kind with payload: a domain-separation prefix naming the kind, a NUL, then
+// the payload. It refuses an unknown kind with ErrUnknownKind.
+func SignedBytes(kind Kind, payload []byte) ([]byte, error) {
+	switch kind {
+	case KindPolicy, KindUnlock, KindScript:
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnknownKind, kind)
+	}
+	b := make([]byte, 0, len(signedPrefix)+len(kind)+1+len(payload))
+	b = append(b, signedPrefix...)
+	b = append(b, kind...)
+	b = append(b, 0)
+	return append(b, payload...), nil
+}
+
 // Artefact is a tenant-signed payload: a response policy, an unlock
-// statement or a custom script.
+// statement or a custom script. Each signature covers
+// SignedBytes(kind, Payload) for the kind the artefact is verified as.
 type Artefact struct {
 	Payload    []byte
 	Signatures []Signature
@@ -81,12 +115,17 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	return &Verifier{roots: cfg.Roots, purpose: cfg.Purpose, now: now}, nil
 }
 
-// VerifyArtefact verifies every signature on a against the trust roots for
-// tenant and returns the distinct signers, by key, in signature order. One
-// signature that fails refuses the whole artefact.
-func (v *Verifier) VerifyArtefact(tenant string, a Artefact) ([]Signer, error) {
+// VerifyArtefact verifies every signature on a, as an artefact of kind,
+// against the trust roots for tenant and returns the distinct signers, by
+// key, in signature order. Each signature must cover SignedBytes(kind,
+// a.Payload). One signature that fails refuses the whole artefact.
+func (v *Verifier) VerifyArtefact(tenant string, kind Kind, a Artefact) ([]Signer, error) {
 	if tenant == "" {
 		return nil, ErrNoTenant
+	}
+	signed, err := SignedBytes(kind, a.Payload)
+	if err != nil {
+		return nil, err
 	}
 	if len(a.Signatures) == 0 {
 		return nil, ErrUnsigned
@@ -98,7 +137,7 @@ func (v *Verifier) VerifyArtefact(tenant string, a Artefact) ([]Signer, error) {
 	seen := make(map[string]bool, len(a.Signatures))
 	signers := make([]Signer, 0, len(a.Signatures))
 	for i, sig := range a.Signatures {
-		s, err := v.verifySignature(roots, tenant, a.Payload, sig)
+		s, err := v.verifySignature(roots, tenant, signed, sig)
 		if err != nil {
 			return nil, fmt.Errorf("signature %d: %w", i, err)
 		}
@@ -122,9 +161,10 @@ func (v *Verifier) rootPool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// verifySignature checks, in order, that the signer chains to a trust root,
-// that its first OU is the tenant, and that the signature verifies.
-func (v *Verifier) verifySignature(roots *x509.CertPool, tenant string, payload []byte, sig Signature) (Signer, error) {
+// verifySignature checks, in order, that the signer chains to a trust root
+// with the code-signing extended key usage, that its first OU is the tenant,
+// and that the signature verifies.
+func (v *Verifier) verifySignature(roots *x509.CertPool, tenant string, signed []byte, sig Signature) (Signer, error) {
 	if len(sig.Chain) == 0 || sig.Chain[0] == nil {
 		return Signer{}, fmt.Errorf("%w: no signer certificate", ErrUntrustedSigner)
 	}
@@ -139,9 +179,14 @@ func (v *Verifier) verifySignature(roots *x509.CertPool, tenant string, payload 
 		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   v.now(),
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}); err != nil {
 		return Signer{}, fmt.Errorf("%w: %v", ErrUntrustedSigner, err)
+	}
+	// Verify admits a leaf that lists no extended key usage at all; an
+	// artefact signer must name code signing itself.
+	if !hasEKU(leaf, x509.ExtKeyUsageCodeSigning) {
+		return Signer{}, fmt.Errorf("%w: signer %q lacks the code-signing extended key usage", ErrUntrustedSigner, leaf.Subject.String())
 	}
 	if ous := leaf.Subject.OrganizationalUnit; len(ous) == 0 || ous[0] != tenant {
 		ou := ""
@@ -153,11 +198,20 @@ func (v *Verifier) verifySignature(roots *x509.CertPool, tenant string, payload 
 	if sig.Algorithm == x509.UnknownSignatureAlgorithm {
 		return Signer{}, fmt.Errorf("%w: no signature algorithm", ErrBadSignature)
 	}
-	if err := leaf.CheckSignature(sig.Algorithm, payload, sig.Value); err != nil {
+	if err := leaf.CheckSignature(sig.Algorithm, signed, sig.Value); err != nil {
 		return Signer{}, fmt.Errorf("%w: %v", ErrBadSignature, err)
 	}
 	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 	return Signer{Certificate: leaf, KeyID: hex.EncodeToString(sum[:])}, nil
+}
+
+func hasEKU(c *x509.Certificate, want x509.ExtKeyUsage) bool {
+	for _, u := range c.ExtKeyUsage {
+		if u == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Response is a predetermined response to an incident on an HSM device.
@@ -223,10 +277,10 @@ func (p *VerifiedPolicy) Response() Response { return p.policy.Response }
 func (p *VerifiedPolicy) Signers() []Signer { return append([]Signer(nil), p.signers...) }
 
 // VerifyPolicy verifies a as a response policy of tenant: every signature
-// verifies (VerifyArtefact), the payload parses (ParsePolicy) and names
-// tenant.
+// verifies as a KindPolicy artefact (VerifyArtefact), the payload parses
+// (ParsePolicy) and names tenant.
 func (v *Verifier) VerifyPolicy(tenant string, a Artefact) (*VerifiedPolicy, error) {
-	signers, err := v.VerifyArtefact(tenant, a)
+	signers, err := v.VerifyArtefact(tenant, KindPolicy, a)
 	if err != nil {
 		return nil, err
 	}
