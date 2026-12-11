@@ -17,7 +17,7 @@
  * when served at /ui/ (daemon) or / (Wails desktop).
  */
 
-import { legacyRedirect, parseDetailPath } from "$lib/access.ts";
+import { parseDetailPath } from "$lib/access.ts";
 
 export type RouteName =
   | "dashboard"
@@ -46,8 +46,6 @@ export interface Route {
   name: RouteName;
   params: Record<string, string>;
   hash: string;
-  /** Set when the hash is an old route: the path it now lives at. */
-  redirect?: string;
 }
 
 // staticRoutes maps an exact hash path to a route name. Parameterised routes
@@ -81,10 +79,6 @@ export function parseHash(hash: string): Route {
   if (name !== undefined) {
     return { name, params: {}, hash };
   }
-  const moved = legacyRedirect(path);
-  if (moved !== undefined) {
-    return { ...parseHash(`#${moved}`), redirect: moved };
-  }
   const detail = parseDetailPath(path);
   if (detail !== undefined) {
     const params: Record<string, string> = { id: detail.id };
@@ -96,12 +90,7 @@ export function parseHash(hash: string): Route {
   return { name: "not-found", params: {}, hash };
 }
 
-/** Apply a parsed route, replacing the address of an old route in place. */
 function apply(next: Route): void {
-  if (next.redirect !== undefined && typeof window !== "undefined") {
-    window.history.replaceState(null, "", `#${next.redirect}`);
-    next = { ...next, hash: `#${next.redirect}` };
-  }
   _name = next.name;
   _params = next.params;
   _hash = next.hash;
@@ -134,9 +123,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("hashchange", () => {
     apply(parseHash(window.location.hash));
   });
-  if (initial.redirect !== undefined) {
-    apply(initial);
-  }
 }
 
 /** Navigate to a hash path, e.g. navigateTo('/backends'). */
