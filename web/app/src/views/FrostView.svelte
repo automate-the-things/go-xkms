@@ -35,6 +35,62 @@
   let vSignature = $state("");
   let vErr = $state<string | null>(null);
 
+  // Import takes one participant's key package as a dealer handed it out.
+  let showImport = $state(false);
+  let iPackage = $state("");
+  let iErr = $state<string | null>(null);
+
+  const PACKAGE_FIELDS = [
+    "key_id",
+    "algorithm",
+    "threshold",
+    "total",
+    "participant_id",
+    "secret_share",
+    "group_public_key",
+    "verification_shares",
+  ] as const;
+
+  function parsePackage(text: string): FrostKeyPackage {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("The key package is not valid JSON.");
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("The key package must be a JSON object.");
+    }
+    const missing = PACKAGE_FIELDS.filter((f) => !(f in parsed));
+    if (missing.length > 0) {
+      throw new Error(`The key package is missing ${missing.join(", ")}.`);
+    }
+    return parsed as FrostKeyPackage;
+  }
+
+  function openImport(): void {
+    iPackage = "";
+    iErr = null;
+    showImport = true;
+  }
+
+  async function importPackage(): Promise<void> {
+    busy = true;
+    iErr = null;
+    try {
+      const pkg = parsePackage(iPackage);
+      const resp = await getSDKClient().frost.importKey({ package: pkg });
+      showToast("success", `FROST key "${resp.key_id}" imported as participant ${resp.participant_id}.`);
+      showImport = false;
+      iPackage = "";
+      await load();
+    } catch (e) {
+      iErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function load(): Promise<void> {
     loading = true;
     error = null;
@@ -123,6 +179,9 @@
   {#snippet actions()}
     {#if can("keys", "verify")}
       <button class="btn btn-ghost btn-sm" onclick={() => (showVerify = true)}>Verify</button>
+    {/if}
+    {#if can("keys", "import")}
+      <button class="btn btn-ghost btn-sm" onclick={openImport}>Import</button>
     {/if}
     {#if can("keys", "create")}
       <button class="btn btn-primary btn-sm" onclick={() => (showGenerate = true)}>+ Generate</button>
@@ -259,6 +318,31 @@
           Generate
         </button>
       </div>
+  </Modal>
+{/if}
+
+{#if showImport}
+  <Modal open={showImport} onClose={() => (showImport = false)} labelledby="import-frost-title">
+    <h3 id="import-frost-title" class="text-lg font-semibold mb-4">Import FROST key package</h3>
+    {#if iErr}<Alert kind="error" class="mb-3"><span>{iErr}</span></Alert>{/if}
+    <label class="form-control">
+      <span class="label-text">Key package (JSON)</span>
+      <textarea
+        class="textarea textarea-bordered w-full font-mono text-xs"
+        rows="8"
+        placeholder={'{"key_id": "…", "participant_id": 1, "secret_share": "…", …}'}
+        bind:value={iPackage}
+      ></textarea>
+    </label>
+    <p class="text-xs text-base-content/70 mt-2">
+      The package holds this participant's secret share as the dealer handed it out.
+    </p>
+    <div class="modal-action">
+      <button class="btn btn-ghost" onclick={() => (showImport = false)} disabled={busy}>Cancel</button>
+      <button class="btn btn-primary" onclick={importPackage} disabled={busy || iPackage.trim() === ""}>
+        Import
+      </button>
+    </div>
   </Modal>
 {/if}
 
