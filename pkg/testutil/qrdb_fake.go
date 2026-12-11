@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -456,14 +455,45 @@ func (f *QRDBFakeTransport) EnableUser(ctx context.Context, id uint64) error {
 	return nil
 }
 
-// ActivatePending is not supported by the fake.
+// ActivatePending implements transport.UserClient: a pending account moves
+// to active, any other lifecycle is refused with *AccountNotPendingError.
 func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle}
+	}
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
 }
 
-// ActivateWithCertBinding is not supported by the fake.
+// ActivateWithCertBinding implements transport.UserClient: a pending account
+// with no binding gets the thumbprint and moves to active; any other account
+// is refused with *AccountNotPendingError and nothing is written.
 func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	hasBinding := false
+	for _, id := range f.usersByCert {
+		if id == userID {
+			hasBinding = true
+			break
+		}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) || hasBinding {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle, HasCredential: hasBinding}
+	}
+	f.usersByCert[thumbprint] = userID
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
 }
 
 // DisableUser implements transport.UserClient.

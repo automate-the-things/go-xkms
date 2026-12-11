@@ -1,1 +1,0 @@
-- **go-qrdb v0.58.6-alpha and go-enclave v0.12.0-alpha.** The SDK `UserClient` gains `ActivatePending` and `ActivateWithCertBinding`; the root, sdk/go, xkey and web/desktop modules require the same go-qrdb and SDK version.

@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/server/credentials"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/nodecreds"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -228,7 +227,7 @@ func TestCredentialHandleGetStrategy_Barrier(t *testing.T) {
 	barrier := initTestBarrier(t)
 	svc, err := credentials.New(
 		&credentials.Config{Strategy: "barrier"},
-		nil, nodecreds.FromBarrier(t, barrier), initTestLogger(),
+		nil, barrier, initTestLogger(),
 	)
 	require.NoError(t, err)
 

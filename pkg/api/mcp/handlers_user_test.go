@@ -78,6 +78,14 @@ func (m *mcpMockUserClient) AddCertBinding(ctx context.Context, userID uint64, t
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (m *mcpMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
+func (m *mcpMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
 func (m *mcpMockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errMCPMockUnused
 }
@@ -92,14 +100,6 @@ func (m *mcpMockUserClient) DeleteUser(ctx context.Context, id uint64) error {
 
 func (m *mcpMockUserClient) ListUsers(ctx context.Context, req *qrdbtransport.ListUsersRequest) (*qrdbtransport.ListUsersResponse, error) {
 	return m.listUsers(ctx, req)
-}
-
-func (m *mcpMockUserClient) ActivatePending(_ context.Context, _ uint64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
-}
-
-func (m *mcpMockUserClient) ActivateWithCertBinding(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
-	return nil, errors.ErrUnsupported
 }
 
 func (m *mcpMockUserClient) EnableUser(ctx context.Context, id uint64) error {

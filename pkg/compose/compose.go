@@ -58,10 +58,6 @@ type Deps struct {
 	// credential strategy.
 	BarrierRegistry *seal.BarrierRegistry
 
-	// NodeCredentials is the qrdb node's credential service. Enables the
-	// "barrier" credential strategy.
-	NodeCredentials credentialspkg.NodeCredentials
-
 	// TenantStores resolves each tenant's go-qrdb store, behind that
 	// tenant's barrier (the node's StoreResolver). With DAOs it enables
 	// per-tenant Password Manager routing.
@@ -210,6 +206,11 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	b := &builder{logger: orDefault(d.Logger), stores: &Stores{}}
 	st := b.stores
 
+	var systemBarrier *seal.Barrier
+	if d.BarrierRegistry != nil {
+		systemBarrier = d.BarrierRegistry.SystemBarrier()
+	}
+
 	// Password Manager: the system store, then per-tenant routing.
 	if b.need(FeaturePasswords, d.DAOs != nil, "DAO factory") {
 		st.PasswordStore = built(b, FeaturePasswords, func() (*staticpw.DAOStore, error) {
@@ -234,7 +235,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildPlatformStore(b.logger, d.Storage, *d.PlatformSealer)
 		})
 	}
-	b.credentials(d.CredentialStrategy, d.NodeCredentials)
+	b.credentials(d.CredentialStrategy, systemBarrier)
 
 	if b.need(FeatureSSH, d.DAOs != nil, "DAO factory") {
 		st.SSH = built(b, FeatureSSH, func() (sdkssh.Client, error) {
@@ -392,8 +393,8 @@ func (b *builder) off(err error) {
 
 // credentials builds the credential service, turning a strategy whose
 // storage is not composed into a disabled feature rather than a failure.
-func (b *builder) credentials(strategy string, node credentialspkg.NodeCredentials) {
-	svc, err := BuildCredentialService(b.logger, strategy, b.stores.PlatformStore, node)
+func (b *builder) credentials(strategy string, barrier *seal.Barrier) {
+	svc, err := BuildCredentialService(b.logger, strategy, b.stores.PlatformStore, barrier)
 	switch {
 	case errors.Is(err, credentialspkg.ErrNilBarrier):
 		b.off(&FeatureDisabledError{Feature: FeatureCredentials, Missing: "barrier registry"})
