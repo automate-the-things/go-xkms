@@ -17,6 +17,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // ---------------------------------------------------------------------------
@@ -175,7 +176,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
 		// like qrdb's own passwords:* verbs. qrdb does not declare this
 		// name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}
 }
 

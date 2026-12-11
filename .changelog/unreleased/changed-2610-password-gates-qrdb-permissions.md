@@ -1,0 +1,1 @@
+- **Password gates name go-qrdb permissions (#2610)** — the REST `/passwords` and `/password-vault` routes, the gRPC password and password-vault RPCs and the MCP `password.*` methods gate on go-qrdb's own `passwords:*` permission constants, and `passwords:administer_shared` is declared once in `pkg/xkms`; the permissions they require are unchanged.

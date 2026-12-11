@@ -97,9 +97,9 @@ func TestScan_DisambiguatesRepeatedGatesAndRecordsIndirection(t *testing.T) {
 		"routes.go": `package svc
 
 func (s *Server) setupRoutes() {
-	s.authorize(w, r, auth.ResourcePasswords, operationForMethod(r.Method))
-	s.authorize(w, r, auth.ResourcePasswords, auth.ActionUnlock)
-	s.authorize(w, r, auth.ResourcePasswords, dynamicAction)
+	s.authorize(w, r, auth.ResourceKeys, operationForMethod(r.Method))
+	s.authorize(w, r, auth.ResourceKeys, auth.ActionUnlock)
+	s.authorize(w, r, auth.ResourceKeys, dynamicAction)
 }
 `,
 	})
@@ -109,11 +109,11 @@ func (s *Server) setupRoutes() {
 	require.Len(t, sites, 3)
 
 	assert.Equal(t, "setupRoutes#0", sites[0].Key)
-	assert.Equal(t, auth.ResourcePasswords+":<operationForMethod>", sites[0].Pair())
+	assert.Equal(t, auth.ResourceKeys+":<operationForMethod>", sites[0].Pair())
 	assert.Equal(t, "setupRoutes#1", sites[1].Key)
-	assert.Equal(t, auth.ResourcePasswords+":"+auth.ActionUnlock, sites[1].Pair())
+	assert.Equal(t, auth.ResourceKeys+":"+auth.ActionUnlock, sites[1].Pair())
 	assert.Equal(t, "setupRoutes#2", sites[2].Key)
-	assert.Equal(t, auth.ResourcePasswords+":<dynamicAction>", sites[2].Pair())
+	assert.Equal(t, auth.ResourceKeys+":<dynamicAction>", sites[2].Pair())
 }
 
 func TestScan_RecordsEveryIndirectionShape(t *testing.T) {
