@@ -251,7 +251,7 @@ const (
 // TestSchedulerReportsFailures checks that the scheduler reports each
 // failure of its lease and of its refresh pass, and keeps going.
 func TestSchedulerReportsFailures(t *testing.T) {
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	newScheduler := func(t *testing.T) (*env, *faultyLeases, *logWatch) {
 		t.Helper()
 		leases := newFaultyLeases()

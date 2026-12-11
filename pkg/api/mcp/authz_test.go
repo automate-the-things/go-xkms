@@ -738,12 +738,6 @@ var goldenMethodPermissions = map[string]string{
 	"trust.root.quarantine": "trust_roots:update",
 	"trust.root.remove":     "trust_roots:delete",
 
-	"xkms.ca.transparency-log.head":              "vlog:head",
-	"xkms.ca.transparency-log.entry":             "vlog:get",
-	"xkms.ca.transparency-log.inclusion-proof":   "vlog:proof",
-	"xkms.ca.transparency-log.consistency-proof": "vlog:proof",
-	"xkms.ca.transparency-log.append":            "vlog:append",
-
 	// Server-side OIDC credentials — pkg/api/grpc's OIDCCredential* RPCs.
 	"oidc.credential.create":       "oidc_credentials:create",
 	"oidc.credential.import":       "oidc_credentials:update",
@@ -756,13 +750,11 @@ var goldenMethodPermissions = map[string]string{
 	"oidc.credential.device.poll":  "oidc_credentials:update",
 
 	// Repository signing keys (go-xkms#1697).
-	"attestation.signing_key.set":        "attestation_signing_keys:bind",
-	"attestation.signing_key.get":        "attestation_signing_keys:get",
-	"attestation.signing_key.list":       "attestation_signing_keys:list",
-	"attestation.signing_key.delete":     "attestation_signing_keys:bind",
-	"attestation.signing_key.resolve":    "attestation_signing_keys:get",
-	"attestation.signing_key.sign_corim": "attestation_signing_keys:sign",
-	"attestation.signing_key.sign_image": "attestation_signing_keys:sign",
+	"attestation.signing_key.set":     "attestation_signing_keys:bind",
+	"attestation.signing_key.get":     "attestation_signing_keys:get",
+	"attestation.signing_key.list":    "attestation_signing_keys:list",
+	"attestation.signing_key.delete":  "attestation_signing_keys:bind",
+	"attestation.signing_key.resolve": "attestation_signing_keys:get",
 
 	"attestation.endorsement.put":         "attestation_endorsements:create",
 	"attestation.endorsement.list":        "attestation_endorsements:list",
@@ -886,7 +878,6 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourcePeerAttestation:            {},
 		auth.ResourcePIN:                        {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
 		auth.ResourceUsers: {}, auth.ResourceBackup: {},
-		auth.ResourceVlog: {},
 	}
 
 	for method, perm := range registeredPermissions() {
