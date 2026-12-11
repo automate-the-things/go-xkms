@@ -127,6 +127,10 @@ type Policy struct {
 	// counted only for reporting, under no limit, consume no allowance.
 	UsesBase  uint64 `json:"uses_base,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
+
+	// Release is the attestation a workload must present for the key to
+	// be released to it; nil means the key is never released.
+	Release *ReleaseCondition `json:"release,omitempty"`
 }
 
 // Rotation is a key's automatic rotation policy.
