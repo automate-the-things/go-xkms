@@ -3,3 +3,5 @@
 - **Keys carry a fingerprint glyph.** A small mirrored pattern drawn from the key ID sits beside each key in the key list and in the key detail header, in neutral greys so it never reads as key state (go-xkms#2483).
 - **Ctrl K search.** Ctrl K, Cmd K or the Search button in the top bar opens a search over places, pages and the keys, certificates, TPM policies and users the role can read; arrow keys move, Enter opens the page and Escape closes (go-xkms#2483).
 - **Readable state colours in both themes.** Verdigris, ochre and wax used as text have lighter variants in the dark theme and a darker ochre in the light theme, so they meet WCAG AA contrast; error and success messages and delete actions across the console now use these variants (go-xkms#2483).
+- **Tenant switcher and seal mark in the top bar.** Operators who can list tenants pick the tenant from the top bar; the seal mark beside it shows that tenant's barrier state, a wax lock when sealed and a verdigris open lock when unsealed (go-xkms#2483).
+- **Fixed: the Users page shows each user's roles** instead of a dash (go-xkms#2483).
