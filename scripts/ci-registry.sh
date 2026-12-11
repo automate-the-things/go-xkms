@@ -1164,7 +1164,7 @@ buildcache() {
       [ ! -d "$buildx_state" ] || ln -s "$buildx_state" "$DOCKER_CONFIG/buildx"
       read_login "$host"
       printf '%s\n' "FROM $repo@$digest AS cache" "FROM $base" \
-        "RUN --mount=type=bind,from=cache,target=/seed $mounts cp -a /seed/gocache/. /gocache/ && cp -a /seed/gomodcache/. /gomodcache/" >"$dir/Dockerfile"
+        "RUN --mount=type=bind,from=cache,target=/seed $mounts cp -a /seed/gocache/. /gocache/ && cp -a /seed/gomodcache/. /gomodcache/ && chown -R 1000:1000 /gocache /gomodcache" >"$dir/Dockerfile"
       if docker buildx build --builder "$builder" --output type=cacheonly "$dir" >&2; then
         echo "==> restored the Go build cache from $repo@$digest into $builder" >&2
       else
