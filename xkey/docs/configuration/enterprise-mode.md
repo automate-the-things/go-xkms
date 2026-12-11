@@ -136,8 +136,36 @@ it is true the sealed policy does. All default to false, the safe value
 
 The answers of these fields (not the locks) form one `DeviceSharePolicy`
 (`xkey/pkg/config/device_share_policy.go:29`), read only from a sealed,
-verified section. A host merges it with its backend's policy by taking the
-stricter answer: a permission holds only when both allow it.
+verified section.
+
+### Backend Device-Share Policy
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `device_share_policy_key` | string | "" | The go-xkms backend's Ed25519 public key, standard base64 of the 32 raw bytes |
+| `device_share_policy_tenant` | string | "" | The tenant this host belongs to on that backend |
+
+Together these name the backend whose signed device-share policy caps the
+host's answers above (`policy.go:135-136`). Set both or neither: one without
+the other, or a key that does not decode to 32 bytes, fails the config
+(`DeviceSharePolicyAnchor`, `device_share_policy_source.go:27`). Both are
+omitted from the sealed JSON when empty, so a policy sealed before they
+existed still verifies.
+
+With both set, the host's pairing and sync answers become the stricter of its
+own answer (the user's setting, or the sealed policy while the `lock_*` field
+is set) and the backend's. A permission holds only when both allow it, and the
+application list keeps only the builds and signing digests both list
+(`CapUnattestablePairing`, `CapSecretExport`, `CapApplicationPolicy`,
+`device_share_policy.go:82-96`). `xkey device pair`, `listen` and `relay` and
+the GUI's pairing all apply the cap. The backend's policy is the signed
+statement cached in `device-share-policy.json` in the config directory. It is
+used only when it verifies under the key for the tenant; while it is missing
+or does not verify, the host refuses rather than drop the cap
+(`ResolveBackendDeviceSharePolicy`, `device_share_policy_source.go:58`).
+
+The key is read whether or not the section is sealed: the backend's policy can
+only tighten the host's answers, never widen them.
 
 ### Organization
 
