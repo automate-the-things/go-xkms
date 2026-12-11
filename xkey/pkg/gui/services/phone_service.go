@@ -984,10 +984,19 @@ func (s *PhoneService) attestForPairing(
 // Absent means "no enterprise plane, the user decides". A file that exists and
 // cannot be read may well be one that locks the setting closed, and the only
 // answer that cannot be wrong in the direction an attacker wants is to refuse.
+//
+// The go-xkms backend's device-share policy then caps that answer, as it does
+// for `xkey device pair` (#2628). The cap applies when the policy section
+// names a backend, and a missing or unverifiable cached statement refuses.
 func (s *PhoneService) allowUnattestablePairing(cfg *phoneConfig) bool {
 	unified, err := config.Load()
 	if err != nil {
 		s.log.Error("pairing policy: unified config unreadable; refusing unattestable devices", "error", err)
+		return false
+	}
+	backend, err := config.ResolveBackendDeviceSharePolicy(&unified.Policy, config.ConfigDir())
+	if err != nil {
+		s.log.Error("pairing policy: backend device-share policy unavailable; refusing unattestable devices", "error", err)
 		return false
 	}
 	policy, err := config.LoadVerifiedPolicy(unified, config.ConfigDir(), "")
@@ -996,7 +1005,7 @@ func (s *PhoneService) allowUnattestablePairing(cfg *phoneConfig) bool {
 			"config_dir", config.ConfigDir(), "reason", err)
 		policy = nil
 	}
-	return xkeyAttestation.AllowUnattestablePairing(cfg.allowsUnattestablePairing(), policy)
+	return backend.CapUnattestablePairing(xkeyAttestation.AllowUnattestablePairing(cfg.allowsUnattestablePairing(), policy))
 }
 
 // Unpair removes pairing information for the named device.
@@ -2314,7 +2323,31 @@ func (s *PhoneService) loadAttestationTrust() (*xkms.AndroidDeviceTrust, error) 
 // It is loadAttestationTrust's resolution exposed on its own so a caller —
 // chiefly a test pinning applyCapabilityPolicy's wiring — can observe which
 // plane governs without opening a trust store.
+//
+// The go-xkms backend's device-share policy then caps the resolved list, as it
+// does for `xkey device pair` (#2628). Only the applications and signing
+// digests both allow remain. A policy section that names a backend whose
+// statement is not cached, or does not verify, refuses with
+// config.ErrDeviceSharePolicyUnavailable.
 func (s *PhoneService) ResolvedApplicationPolicy(userPolicy pairing.ApplicationPolicy) (pairing.ApplicationPolicy, error) {
+	local, err := s.resolvedHostApplicationPolicy(userPolicy)
+	if err != nil {
+		return pairing.ApplicationPolicy{}, err
+	}
+	unified, err := config.Load()
+	if err != nil {
+		return pairing.ApplicationPolicy{}, err
+	}
+	backend, err := config.ResolveBackendDeviceSharePolicy(&unified.Policy, config.ConfigDir())
+	if err != nil {
+		return pairing.ApplicationPolicy{}, err
+	}
+	return backend.CapApplicationPolicy(local), nil
+}
+
+// resolvedHostApplicationPolicy is the host's own answer: devices.yaml, or
+// the verified enterprise policy while it locks the list.
+func (s *PhoneService) resolvedHostApplicationPolicy(userPolicy pairing.ApplicationPolicy) (pairing.ApplicationPolicy, error) {
 	if verified := s.policy.Load(); verified != nil {
 		return xkeyAttestation.ResolveApplicationPolicy(userPolicy, verified), nil
 	}

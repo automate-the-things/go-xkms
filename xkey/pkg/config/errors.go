@@ -78,6 +78,17 @@ var (
 	// one already cached, and an older policy never replaces a newer one.
 	ErrDeviceSharePolicyRollback = errors.New("config: device-share policy is older than the cached one")
 
+	// ErrDeviceSharePolicyAnchorInvalid: the policy section names the
+	// backend's device-share policy key without the tenant, or the other way
+	// round, or a key that is not standard base64 of an Ed25519 public key.
+	ErrDeviceSharePolicyAnchorInvalid = errors.New("config: device-share policy anchor is invalid")
+
+	// ErrDeviceSharePolicyUnavailable: the policy section names a backend
+	// whose device-share policy caps this host, and no cached statement from
+	// that backend for this tenant verifies. The host refuses rather than
+	// act as though no backend policy applied.
+	ErrDeviceSharePolicyUnavailable = errors.New("config: the backend's device-share policy is unavailable")
+
 	// ErrBarrierCloudKMSConfigInvalid is returned when a cloud KMS barrier
 	// strategy (aws_kms, gcp_kms, azure_kv, vault) is missing required
 	// configuration or combines fields inconsistently (e.g. a partial
