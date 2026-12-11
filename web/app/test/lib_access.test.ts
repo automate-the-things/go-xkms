@@ -105,13 +105,9 @@ describe("tenantAction", () => {
     expect(tenantAction(canFrom(["tenants:set_tpm_mode"]), "tpm")).toEqual({ allowed: true });
   });
 
-  it("refuses quota and entitlement saves even with the permission: no read gives the current values", () => {
-    const q = tenantAction(canFrom(["tenants:set_quotas"]), "quotas");
-    expect(q.allowed).toBe(false);
-    expect(q.reason).toMatch(/no read of the tenant's current quotas/);
-    const e = tenantAction(canFrom(["tenants:set_entitlements"]), "entitlements");
-    expect(e.allowed).toBe(false);
-    expect(e.reason).toMatch(/no read of the tenant's current entitlements/);
+  it("allows quota and entitlement saves with their own permission", () => {
+    expect(tenantAction(canFrom(["tenants:set_quotas"]), "quotas")).toEqual({ allowed: true });
+    expect(tenantAction(canFrom(["tenants:set_entitlements"]), "entitlements")).toEqual({ allowed: true });
   });
 });
 
