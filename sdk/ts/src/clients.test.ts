@@ -299,7 +299,7 @@ describe('SshClient', () => {
     await c.ssh.verifyKnownHost('db1', {
       scope: 'user',
       owner: 'alice',
-      public_key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:x',
     });
     expect(fake.calls[4]?.url).toBe(`${BASE}/xkms/v1/ssh/known-hosts/db1/verify`);
 

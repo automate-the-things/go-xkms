@@ -762,7 +762,7 @@ describe('SshClient (generate/import/delete keys, known-hosts, authorized-keys)'
       scope: 'user',
       owner: 'alice',
       host: 'db1',
-      public_key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:x',
     });
     expect(fake.calls[0]?.method).toBe('POST');
     expect(fake.calls[0]?.url).toBe(`${BASE}/xkms/v1/ssh/known-hosts`);
