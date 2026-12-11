@@ -163,6 +163,48 @@ func TestIntegrationStepsHaveTimeoutMinutes(t *testing.T) {
 	}
 }
 
+// TestFreeDiskStepsHaveTimeoutMinutes pins the v1.86.0 free-disk steps of
+// the integration-images and integration jobs: the background start is
+// bounded at 5 minutes and the wait at 10, so a hung disk cleanup fails
+// its step instead of holding the job to its own timeout.
+func TestFreeDiskStepsHaveTimeoutMinutes(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join(cachesRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf timeoutWorkflow
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := map[string]int{
+		"Free the hosted runner's disk in the background (v1.86.0)": 5,
+		"Wait for the freed disk (v1.86.0)":                         10,
+	}
+	for _, jobName := range []string{"integration-images", "integration"} {
+		job, ok := wf.Jobs[jobName]
+		if !ok {
+			t.Errorf("%s: no such job", jobName)
+			continue
+		}
+		seen := map[string]bool{}
+		for _, s := range job.Steps {
+			limit, ok := want[s.Name]
+			if !ok {
+				continue
+			}
+			seen[s.Name] = true
+			if v, isInt := s.TimeoutMinutes.(int); !isInt || v != limit {
+				t.Errorf("%s: step %q timeout-minutes %v, want %d", jobName, s.Name, s.TimeoutMinutes, limit)
+			}
+		}
+		for name := range want {
+			if !seen[name] {
+				t.Errorf("%s: no step %q", jobName, name)
+			}
+		}
+	}
+}
+
 func TestAptTimeout_CanFail(t *testing.T) {
 	for name, df := range map[string]string{
 		"first apt call unbounded": "FROM x\nRUN apt-get update && timeout 300 apt-get install -y x\n",
