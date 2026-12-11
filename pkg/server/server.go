@@ -1965,10 +1965,34 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -2097,6 +2121,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey   interface{}
 		issuer   string
 		audience []string
+		external bool
 	)
 
 	switch {
@@ -2115,6 +2140,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey = parsed
 		issuer = s.config.Auth.JWT.Issuer
 		audience = s.config.Auth.JWT.Audience
+		external = true
 
 	case s.tokenIssuer != nil:
 		pubKey = s.tokenIssuer.PublicKey()
@@ -2126,10 +2152,11 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	}
 
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
-		PublicKey:  pubKey,
-		Issuer:     issuer,
-		Audience:   audience,
-		HeaderName: "Authorization",
+		PublicKey:      pubKey,
+		Issuer:         issuer,
+		Audience:       audience,
+		HeaderName:     "Authorization",
+		ExternalIssuer: external,
 	})
 }
 
@@ -2720,6 +2747,9 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -2760,6 +2790,24 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	go func() {
 		defer s.wg.Done()
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// until Shutdown; each node purges and a purge is idempotent.
+func (s *Server) startKeyPurge() {
+	if s.xkmsService == nil {
+		return
+	}
+	ticker := time.NewTicker(keyPurgeInterval)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
 	}()
 }
 

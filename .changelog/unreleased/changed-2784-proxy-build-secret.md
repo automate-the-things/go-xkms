@@ -1,0 +1,1 @@
+- A build gate fails when a proxy or cache address would reach an image build as a `--build-arg`, an `ARG` or a non-literal `ENV`; such values pass only as BuildKit secrets (#2784).

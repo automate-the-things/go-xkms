@@ -70,6 +70,13 @@ type CertificateRequest struct {
 	// ChallengeCleanup is called to clean up after the challenge
 	ChallengeCleanup ChallengeCleanupFunc `yaml:"-" json:"-" mapstructure:"-"`
 
+	// HTTP01Addr, when ChallengeSetup is nil, makes the client solve the
+	// http-01 challenge itself: it serves the key authorization on this
+	// listen address from before it accepts the challenge until the
+	// authorization settles, whatever the outcome. Only http-01 can be
+	// solved this way.
+	HTTP01Addr string `yaml:"http01-addr,omitempty" json:"http01_addr,omitempty" mapstructure:"http01-addr"`
+
 	// AdditionalOptions for implementation-specific parameters
 	AdditionalOptions map[string]interface{} `yaml:"additional-options,omitempty" json:"additional_options,omitempty" mapstructure:"additional-options"`
 }
