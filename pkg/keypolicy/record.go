@@ -271,6 +271,7 @@ func (r *Record) Clone() *Record {
 		p.AllowedOperations = slices.Clone(p.AllowedOperations)
 		p.AllowedPrincipals = slices.Clone(p.AllowedPrincipals)
 		p.DeniedPrincipals = slices.Clone(p.DeniedPrincipals)
+		p.Release = cloneRelease(p.Release)
 		c.Policy = &p
 	}
 	if r.Rotation != nil {
@@ -280,6 +281,24 @@ func (r *Record) Clone() *Record {
 	if r.Safety != nil {
 		s := *r.Safety
 		c.Safety = &s
+	}
+	return &c
+}
+
+// cloneRelease returns a deep copy of rc, nil for nil: its lists and each
+// launch measurement's digest are copied, so the copy shares nothing with rc.
+func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
+	if rc == nil {
+		return nil
+	}
+	c := *rc
+	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
+	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
+	if rc.LaunchMeasurements != nil {
+		c.LaunchMeasurements = make([]LaunchMeasurement, len(rc.LaunchMeasurements))
+		for i, m := range rc.LaunchMeasurements {
+			c.LaunchMeasurements[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
+		}
 	}
 	return &c
 }
