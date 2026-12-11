@@ -129,39 +129,48 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	if strategy == StrategyBarrier && barrier == nil {
 		return nil, ErrNilBarrier
 	}
-	// The versioned service takes its record store as an interface and
-	// refuses a typed-nil pointer, so the manual strategy, which keeps no
-	// records, passes an untyped nil rather than a nil *seal.Barrier.
-	var versioned *qrdbsdk.VersionedCredentialService
-	var err error
+	// go-qrdb refuses a typed-nil store, so the manual strategy, which keeps
+	// no records, gets no store at all rather than a nil *seal.Barrier.
+	credCfg := &qrdbsdk.CredentialConfig{Strategy: strategy}
+	var (
+		store *qrdbsdk.VersionedCredentialService
+		err   error
+	)
 	if barrier == nil {
-		versioned, err = qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, nil, logger)
+		store, err = qrdbsdk.NewVersionedCredentialService(credCfg, nil, logger)
 	} else {
-		versioned, err = qrdbsdk.NewVersionedCredentialService(&qrdbsdk.CredentialConfig{Strategy: strategy}, barrier, logger)
+		store, err = qrdbsdk.NewVersionedCredentialService(credCfg, barrier, logger)
 	}
-	store := versioned
 	if err != nil {
 		return nil, err
 	}
 	return &Service{store: store, strategy: strategy}, nil
 }
 
-// NewOverNode builds the barrier-strategy service over an embedded go-qrdb
-// node's own credential service. A node binds its barrier-strategy records
-// to the system shard's replicated store and, at every bind, moves the
-// records an earlier store holds into it, so a service keeping its own
-// records on the node's system barrier finds them gone after a restart.
-// Going through the node's service reads and writes the one store the node
-// keeps them in.
-func NewOverNode(node qrdbsdk.ServiceCredentialServicer) (*Service, error) {
+// NewNodeBacked returns a barrier-strategy Service over the embedded go-qrdb
+// node's own credential service. The node binds its barrier-strategy records
+// to the system shard's replicated store and, at every boot, moves any
+// record it finds under the replicated layout in the system seal barrier
+// into that store and deletes it from the barrier (BindStoreFrom). A
+// service that wrote to the system barrier itself would therefore lose
+// every credential at the next boot; going through the node's service keeps
+// one store for both. node must use the barrier strategy.
+func NewNodeBacked(ctx context.Context, node qrdbsdk.ServiceCredentialServicer) (*Service, error) {
 	if node == nil {
 		return nil, ErrNilBarrier
+	}
+	strategy, err := node.CredentialStrategy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strategy != StrategyBarrier {
+		return nil, ErrInvalidStrategy
 	}
 	return &Service{store: nodeCredentials{svc: node}, strategy: StrategyBarrier}, nil
 }
 
-// nodeCredentials adapts a go-qrdb node's credential service to the
-// credentialStore the Service drives.
+// nodeCredentials adapts the node's service-layer credential API to
+// credentialStore.
 type nodeCredentials struct {
 	svc qrdbsdk.ServiceCredentialServicer
 }
