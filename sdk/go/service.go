@@ -18,6 +18,7 @@
 package xkms
 
 import (
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -498,6 +499,10 @@ var ServiceErrBackendNotFound = pkgxkms.ErrBackendNotFound
 // backend is missing or fails to start; startup fails closed and the error
 // wraps the backend's own cause.
 var ServiceErrDefaultBackendNotFound = pkgxkms.ErrDefaultBackendNotFound
+
+// NewServiceAuthorizer returns the authorizer XKMSService.SetAuthorizer
+// takes: it decides each request through the given go-qrdb RBAC client.
+var NewServiceAuthorizer = auth.NewAuthorizer
 
 // SPIFFE kind refusals for CSR signing, re-exported from pkg/xkms
 // (go-xkms#1659). The validation sentinels arrive wrapped in a validation
