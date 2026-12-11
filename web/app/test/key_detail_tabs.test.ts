@@ -97,14 +97,25 @@ describe("key detail tabs", () => {
     expect(visibleKeyTabs(ecKey, (_r, a) => a === "rotate")).toEqual(["overview", "operations", "lifecycle"]);
   });
 
-  it("shows state, algorithm, created and the glyph on the overview", async () => {
-    await session({});
-    open({ ...ecKey, state: "disabled", created_at: "2026-11-01T00:00:00Z" } as KeyInfo);
+  it("shows state and created from the key's versions, with algorithm and the glyph, on the overview", async () => {
+    await session(all);
+    open(ecKey);
+    await waitFor(() => expect(versionsList).toHaveBeenCalledWith("vault-ec", "pkcs11"));
     const panel = screen.getByRole("tabpanel", { name: "Overview" });
-    expect(within(panel).getByText("Disabled")).toBeInTheDocument();
+    await waitFor(() => expect(within(panel).getByText("Enabled")).toBeInTheDocument());
+    expect(within(panel).getByText("2026-10-01T00:00:00Z")).toBeInTheDocument();
     expect(within(panel).getByText("ecdsa-p256")).toBeInTheDocument();
-    expect(within(panel).getByText("2026-11-01T00:00:00Z")).toBeInTheDocument();
     expect(panel.querySelector("svg")).not.toBeNull();
+  });
+
+  it("shows no state or created on the overview without the list permission", async () => {
+    await session({});
+    open(ecKey);
+    const panel = screen.getByRole("tabpanel", { name: "Overview" });
+    expect(within(panel).getByText("ecdsa-p256")).toBeInTheDocument();
+    expect(within(panel).queryByText("State")).toBeNull();
+    expect(within(panel).queryByText("Created")).toBeNull();
+    expect(versionsList).not.toHaveBeenCalled();
   });
 
   it("lists the versions of the open key", async () => {
