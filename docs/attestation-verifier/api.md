@@ -76,7 +76,7 @@ USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:27`). The gRPC methods
 are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1052`–`:1073`. MCP routes them in
-`pkg/api/mcp/server.go:535`–`:539`. The TypeScript SDK serves them as
+`pkg/api/mcp/server.go:540`–`:544`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -106,7 +106,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:543-550`, handles them in
+routes the tools in `pkg/api/mcp/server.go:548-555`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 
