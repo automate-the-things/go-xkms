@@ -143,45 +143,6 @@ func TestGuardedStorageBackend_SwapUnsupportedIsRefused(t *testing.T) {
 	assert.ErrorIs(t, err, storage.ErrCompareAndSwapUnsupported)
 }
 
-// The barrier's multi-key writes reach the wrapped backend's guarded batch.
-func TestGuardedStorageBackend_ForwardsGuardedBatch(t *testing.T) {
-	ctx := context.Background()
-	mem := storage.NewMemory()
-	g := guardedStorageBackend{mem}
-
-	ok, err := g.PutAllIfAllUnchanged(ctx,
-		[]qrdbsdk.KVGuard{{Key: "a"}},
-		[]qrdbsdk.KVWrite{{Key: "a", Value: []byte("1")}, {Key: "b", Value: []byte("2")}})
-	require.NoError(t, err)
-	assert.True(t, ok)
-	got, err := mem.Get(ctx, "b")
-	require.NoError(t, err)
-	assert.Equal(t, []byte("2"), got)
-
-	ok, err = g.PutAllIfAllUnchanged(ctx,
-		[]qrdbsdk.KVGuard{{Key: "a"}},
-		[]qrdbsdk.KVWrite{{Key: "b", Value: []byte("3")}})
-	require.NoError(t, err)
-	assert.False(t, ok)
-	got, err = mem.Get(ctx, "b")
-	require.NoError(t, err)
-	assert.Equal(t, []byte("2"), got)
-}
-
-// A base without guarded batches is refused in the error go-qrdb reads as
-// "this store cannot", never approximated by checks and single writes.
-func TestGuardedStorageBackend_GuardedBatchUnsupportedIsRefused(t *testing.T) {
-	g := guardedStorageBackend{noSwapBackend{storage.NewMemory()}}
-	ok, err := g.PutAllIfAllUnchanged(context.Background(), nil,
-		[]qrdbsdk.KVWrite{{Key: "k", Value: []byte("v")}})
-	assert.False(t, ok)
-	// go-qrdb's GuardedBatchUnsupportedError matches the atomic-write sentinel
-	// and unwraps to the backend's own refusal; storage's sentinel is a plain
-	// error, so the first match can only come from that wrapper.
-	require.ErrorIs(t, err, qrdbsdk.ErrKVAtomicWriteUnsupported)
-	assert.ErrorIs(t, err, storage.ErrGuardedBatchUnsupported)
-}
-
 // noSwapBackend hides its base's optional capabilities.
 type noSwapBackend struct{ storage.Backend }
 

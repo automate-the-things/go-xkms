@@ -124,14 +124,13 @@ func TestShutdown_DrainsInFlightRequestBeforeClosingStorage(t *testing.T) {
 		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 	}}
 	t.Cleanup(client.CloseIdleConnections)
-	bindTestSessionUser(t, server)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("https://localhost:%d/admin/inflight", restPort), nil)
 	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+mintTestSessionJWT(t))
+	req.Header.Set("Authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	requestDone := make(chan error, 1)
 	go func() {

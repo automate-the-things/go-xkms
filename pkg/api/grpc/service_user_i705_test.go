@@ -102,14 +102,6 @@ func (f *grpcFakeUserClient) AddCertBinding(_ context.Context, userID uint64, th
 	return u, nil
 }
 
-func (f *grpcFakeUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
-	return nil, errors.New("grpcFakeUserClient: ActivateWithCertBinding not used")
-}
-
-func (f *grpcFakeUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
-	return nil, errors.New("grpcFakeUserClient: ActivatePending not used")
-}
-
 func (f *grpcFakeUserClient) RemoveCertBinding(context.Context, uint64, string) (*qrdbtransport.User, error) {
 	return nil, errors.New("not used")
 }
@@ -143,6 +135,14 @@ func (f *grpcFakeUserClient) EnableUser(_ context.Context, id uint64) error {
 	}
 	u.Lifecycle = string(qrdbsdk.LifecycleActive)
 	return nil
+}
+
+func (f *grpcFakeUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (f *grpcFakeUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
 }
 
 func (f *grpcFakeUserClient) DisableUser(_ context.Context, id uint64) error {

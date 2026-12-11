@@ -1962,16 +1962,31 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	var svc *credentialspkg.Service
-	var err error
-	if node := s.nodeCredentialService(); node != nil {
-		// The embedded node keeps barrier-strategy records in the store it
-		// bound and moves them out of its system barrier at every bind, so
-		// they are read and written through its credential service.
-		svc, err = credentialspkg.NewOverNode(node)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
 	} else {
 		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
 	}
@@ -1982,19 +1997,6 @@ func (s *Server) initializeCredentialService() error {
 	s.credentialService = svc
 	s.logger.Info("Credential service initialized", "strategy", svc.Strategy())
 	return nil
-}
-
-// nodeCredentialService is the embedded node's credential service when the
-// barrier strategy is configured and the node serves one, else nil.
-func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
-	if s.config.Credentials.SealStrategy != credentialspkg.StrategyBarrier || s.qrdbNode == nil {
-		return nil
-	}
-	services := s.qrdbNode.Services()
-	if services == nil || services.Credential == nil {
-		return nil
-	}
-	return services.Credential
 }
 
 // initializeEscrow builds the external key-escrow agent registry
