@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FingerprintGlyph from "./FingerprintGlyph.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -179,7 +180,10 @@
     >
       <div class="flex items-start justify-between mb-4">
         <div>
-          <h2 id="key-detail-title" class="text-xl font-semibold">{keyInfo.key_id}</h2>
+          <h2 id="key-detail-title" class="text-xl font-semibold flex items-center gap-2">
+            <FingerprintGlyph fingerprint={keyInfo.key_id} size={24} decorative />
+            <span class="font-id">{keyInfo.key_id}</span>
+          </h2>
           <p class="text-sm text-base-content/60">{keyInfo.key_type} · {keyInfo.algorithm} · {keyInfo.backend}</p>
         </div>
         <button class="btn btn-ghost btn-sm btn-square" aria-label="Close" onclick={onClose}>✕</button>

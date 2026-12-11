@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import DataTable from "$components/DataTable.svelte";
+  import FingerprintGlyph from "$components/FingerprintGlyph.svelte";
   import KeyDetail from "$components/KeyDetail.svelte";
   import ImportWizard from "$components/keys/ImportWizard.svelte";
   import Modal from "$components/Modal.svelte";
@@ -139,7 +140,12 @@
       emptyMessage="No keys yet. Generate one to get started."
       onRowClick={rowClick}
       caption="Cryptographic keys"
-    />
+      leadColumn="key_id"
+    >
+      {#snippet lead(row: Record<string, unknown>)}
+        <FingerprintGlyph fingerprint={String(row.key_id ?? "")} size={16} decorative />{" "}
+      {/snippet}
+    </DataTable>
   </div>
 {/if}
 
