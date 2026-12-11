@@ -64,10 +64,19 @@ bootstrap path (`WithoutEmailLoginKey`) mints no invitation and needs only
 allowed.
 
 go-xkms grants `users:invite` to no role itself: the default roles hold it as
-go-qrdb's grant table places it (SO and Admin; not Operator, User or
+go-qrdb's grant table places it (SO, Admin and Owner; not Operator, User or
 Auditor), and a role ID of one tenant grants it in no other.
 `TestServer_DefaultRolesUsersInvite` (`pkg/server`) pins that table against
 the server's production RBAC, so a go-qrdb bump that moves the grant fails it.
+
+Device onboarding is a permission, never a role: go-qrdb's `devices:onboard`
+(sdk/go `PermissionDevicesOnboard`, in the caller's own tenant only). go-xkms
+grants it to no role itself; the default roles hold it as go-qrdb's grant
+table places it (Admin and Owner; not SO, Operator, User or Auditor), and
+another tenant's caller presenting the system Admin role ID is refused.
+`TestServer_DefaultRolesDevicesOnboard` (`pkg/server`) pins that table. No
+go-xkms operation asks for it yet: which operations count as device
+onboarding is an open owner question (docs/plans/2091.md).
 
 ### `pkg/webauthn` (relying party)
 
