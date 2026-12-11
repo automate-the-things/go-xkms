@@ -44,6 +44,8 @@ type JWTAuthenticator struct {
 	headerName string
 	// users resolves a subject's go-qrdb user record, the source of its roles
 	users UserRecordLookup
+	// externalIssuer drops the token's role claims.
+	externalIssuer bool
 }
 
 // JWTConfig configures the JWT authenticator.
@@ -59,6 +61,8 @@ type JWTConfig struct {
 	// Users binds each token subject to its go-qrdb user record, the only
 	// source of the identity's roles.
 	Users UserRecordLookup
+	// ExternalIssuer marks tokens from an external issuer: they grant no roles; roles come from the go-qrdb role store.
+	ExternalIssuer bool
 }
 
 // NewJWTAuthenticator creates a new JWT authenticator.
@@ -81,12 +85,13 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 	}
 
 	return &JWTAuthenticator{
-		publicKey:    config.PublicKey,
-		validMethods: validMethods,
-		issuer:       config.Issuer,
-		audience:     config.Audience,
-		headerName:   headerName,
-		users:        config.Users,
+		publicKey:      config.PublicKey,
+		validMethods:   validMethods,
+		issuer:         config.Issuer,
+		audience:       config.Audience,
+		headerName:     headerName,
+		externalIssuer: config.ExternalIssuer,
+		users:          config.Users,
 	}, nil
 }
 
@@ -284,7 +289,10 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 // to: the roles the issuer signed into the token are kept as they are.
 func (a *JWTAuthenticator) bindUserRecord(identity *Identity, claims jwt.MapClaims) error {
 	if a.users == nil {
-		identity.Roles = extractRolesClaim(claims)
+		// An external issuer's role claims grant nothing.
+		if !a.externalIssuer {
+			identity.Roles = extractRolesClaim(claims)
+		}
 		return nil
 	}
 	return bindToUserRecord(context.Background(), a.users, identity)
