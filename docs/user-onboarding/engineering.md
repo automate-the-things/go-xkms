@@ -63,6 +63,12 @@ bootstrap path (`WithoutEmailLoginKey`) mints no invitation and needs only
 `users:create`; with no authorizer wired (RBAC disabled) every request is
 allowed.
 
+go-xkms grants `users:invite` to no role itself: the default roles hold it as
+go-qrdb's grant table places it (SO and Admin; not Operator, User or
+Auditor), and a role ID of one tenant grants it in no other.
+`TestServer_DefaultRolesUsersInvite` (`pkg/server`) pins that table against
+the server's production RBAC, so a go-qrdb bump that moves the grant fails it.
+
 ### `pkg/webauthn` (relying party)
 
 ```go
