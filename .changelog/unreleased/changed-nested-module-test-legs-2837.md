@@ -1,8 +1,9 @@
-- **Nested Module Tests runs as five parallel legs.** The one
+- **Nested Module Tests runs as six parallel legs.** The one
   `nested-module-test` job ran the sdk/go, web/desktop and xkey suites one
   after another for about 33 minutes; it is now a matrix with one leg each for
-  sdk/go and web/desktop and three for xkey (core packages with `go vet -tags
-  ble`, the CLI packages under both tag sets, the remaining `pkg/` packages),
+  sdk/go and web/desktop and four for xkey (core packages with `go vet -tags
+  ble`, the CLI packages, the CLI and GUI services under `ble`, the remaining
+  `pkg/` packages),
   so the job takes about as long as its slowest leg. Every command keeps its
   flags and each package runs in exactly one leg; the toolchain-image and
   native steps both run the leg's own shell from the matrix, so the two paths
