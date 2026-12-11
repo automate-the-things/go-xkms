@@ -2,7 +2,7 @@
 # Contains all tools needed to run the full CI pipeline locally
 # Matches the GitHub CI workflow environment
 
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 LABEL maintainer="go-xkms"
 LABEL description="CI environment for go-xkms with all linters, security scanners, and test dependencies"
