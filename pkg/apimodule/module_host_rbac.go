@@ -7,6 +7,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // hostRBAC is the host's SDK RBAC client with its decisions made by the
@@ -33,6 +35,13 @@ func (r hostRBAC) ListPermissions(ctx context.Context, identity *qrdbtransport.I
 		return nil, errNoHostRBACClient
 	}
 	return r.RBACClient.ListPermissions(ctx, identity)
+}
+
+// CallerScopedListing reports whether the host's SDK client lists the
+// caller on ctx (auth.IsCallerScoped): a host's embedded node client does,
+// a dialed client answers for its own principal, and no client lists none.
+func (r hostRBAC) CallerScopedListing() bool {
+	return auth.IsCallerScoped(r.RBACClient)
 }
 
 // ListOwnPermissions lists the permissions of the caller ctx carries through
