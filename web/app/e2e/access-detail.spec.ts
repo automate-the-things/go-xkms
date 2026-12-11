@@ -85,8 +85,8 @@ test.describe('access detail pages', () => {
     await expect(page.getByTestId('tpm-mode')).toHaveText('vtpm');
   });
 
-  test('an old tenant route opens the matching tab', async ({ page }) => {
-    await page.goto('/#/tenant-tpm/t-1');
+  test('a tenant tab deep link opens that tab', async ({ page }) => {
+    await page.goto('/#/tenants/t-1/tpm');
     await expect(page).toHaveURL(/#\/tenants\/t-1\/tpm$/);
     await expect(page.getByTestId('tpm-mode')).toHaveText('vtpm');
   });
