@@ -374,9 +374,26 @@ case("I POOL unset, a same-repository pull request: hosted, Integration on bigdi
 case("I POOL unset, a fork's pull request: all hosted",
      WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
      event="pull_request", head="fork/r")
-case("I POOL unset, a merge_group run: all hosted",
-     WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
-     event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-1-" + "0123456789" * 4)
+# v1.66 (owner item 393 a, DS-11028): a merge_group run on its queue ref is
+# no longer a refused event: Integration takes bigdisk-docker as for a
+# same-repository pull request, and under `balanced` the run is balanced
+# like one. merge_group off a queue ref stays a refused event.
+QREF = "refs/heads/gh-readonly-queue/main/pr-1-" + "0123456789" * 4
+case("I POOL unset, a merge_group run: hosted, Integration on bigdisk-docker, no call (v1.66)",
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None,
+     event="merge_group", ref=QREF)
+case("V6 POOL=balanced, merge_group, self-hosted use lower: self-hosted (v1.66)",
+     WIN, SELF, SELF_D, ["run on the Dells"], ["self-hosted runners refuse"], integ=SELF_D,
+     event="merge_group", ref=QREF)
+case("V8 POOL=balanced, merge_group, hosted use lower: hosted by the balance, Integration on bigdisk-docker (v1.66)",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells", "self-hosted runners refuse"], integ=SELF_D,
+     event="merge_group", ref=QREF)
+case("V9 POOL=balanced, merge_group with main labels set: balanced, never the main-only label (v1.66)",
+     WIN, SELF, SELF_D, ["run on the Dells"], ["m1"], integ=SELF_D,
+     event="merge_group", ref=QREF, ml="m1", mld="m1-docker")
+case("V10 POOL=balanced, merge_group off a queue ref: hosted by the event case, no call",
+     WIN, HOSTED, HOSTED, ["not a push to main, a pull request or a merge queue run"], calls=0, integ=HOSTED,
+     event="merge_group", ref="refs/heads/main")
 case("I POOL=balanced, a push to main with main-only labels: those labels, no call",
      WIN, '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
      ["ci-template v1.63"], calls=0, integ='["self-hosted","linux","x64","m1-docker"]', ml="m1", mld="m1-docker")
