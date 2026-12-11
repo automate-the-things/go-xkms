@@ -49,6 +49,11 @@ import (
 
 type OrderFinalizeRequest struct {
 	CSR string `json:"csr"`
+	// EndorsementRequest is, for an endorse-01 order, the QR request the
+	// device showed its admin (endorsement.Request.Encode): finalize issues
+	// the EK certificate only when an admin approved this request, its EK,
+	// MAC and nonce. Other orders ignore it.
+	EndorsementRequest string `json:"endorsementRequest,omitempty"`
 }
 
 // Tenant CA resolution errors. These are returned by resolveTenantSigningCA,

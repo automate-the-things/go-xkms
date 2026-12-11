@@ -2298,6 +2298,9 @@ type endorse01Fixture struct {
 	account  *entities.ACMEAccount
 	order    *entities.ACMEOrder
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	// endorsementRequest is the encoded QR request finalize presents;
+	// empty sends none.
+	endorsementRequest string
 }
 
 // newEndorse01Fixture creates the account and its ready endorse-01 order.
@@ -2354,7 +2357,10 @@ func (f *endorse01Fixture) bindEAB(t *testing.T, manufacturer string) {
 // finalize submits csrDER to the fixture's order.
 func (f *endorse01Fixture) finalize(t *testing.T, csrDER []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	payload := OrderFinalizeRequest{CSR: base64.RawURLEncoding.EncodeToString(csrDER)}
+	payload := OrderFinalizeRequest{
+		CSR:                base64.RawURLEncoding.EncodeToString(csrDER),
+		EndorsementRequest: f.endorsementRequest,
+	}
 	url := fmt.Sprintf("%s/acme/orders/%d/finalize", f.service.baseRESTURI, f.order.ID)
 	req := createJWSRequest(t, f.service, f.key, url, payload, true, f.account.ID)
 	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", f.order.ID)})
