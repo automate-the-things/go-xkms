@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -273,6 +274,17 @@ func (s *XKMSService) resolveKeyIn(ctx context.Context, backendName, keyID strin
 	return s.resolveKey(ctx, b, resolvedName, keyID)
 }
 
+// resolveKeyInTenant resolves keyID among tenantID's own keys only, even on
+// the system tenant's unscoped view of the backend.
+func (s *XKMSService) resolveKeyInTenant(ctx context.Context, backendName, tenantID, keyID string) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	only := recordTenant(tenantID)
+	return s.resolveKeyOf(ctx, b, resolvedName, keyID, only)
+}
+
 // attrsOf returns the backend key of version n, which the record holds.
 func (k *versionedKey) attrsOf(n uint32) (keyVersion, error) {
 	attrs, ok := k.present[n]
@@ -459,6 +471,15 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 	if k, err = s.resolveKey(ctx, b, backendName, keyID); err != nil {
 		return nil, err
 	}
+	// Only an enabled key is rotated: a key pending deletion, revoked or
+	// disabled keeps the versions it has, whichever entry point asks.
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
+		return nil, &keypolicy.KeyUnavailableError{KeyID: keyID, Status: status}
+	}
 
 	cur, err := k.current()
 	if err != nil {
@@ -539,11 +560,24 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 
 	// The record is written only while the stored one is still the record
 	// read and this rotation still holds the claim; otherwise it fails with
-	// a *keyversion.VersionConflictError. The new key is then left in place
-	// and not removed: once the claim may have passed to another rotation,
-	// the name is that rotation's, which removes the key as an orphan.
+	// a *keyversion.VersionConflictError. The claim then expired and passed
+	// to another rotation or to a purge, which may already have listed the
+	// key's versions -- a purge deletes the record and never lists them
+	// again -- so the new key is removed here, or it would outlive the key
+	// as an orphan. The name is this rotation's alone: a holder that takes
+	// an expired claim over reserves a higher version, so no other rotation
+	// creates or records a key under it. Only a definite conflict removes
+	// the key; a store error may hide a write that went through.
 	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
 	if err := store.CompareAndPut(ctx, k.tenant, token, read, k.record); err != nil {
+		var conflict *keyversion.VersionConflictError
+		if errors.As(err, &conflict) {
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+			defer cancel()
+			if derr := b.DeleteKey(dctx, attrs); derr != nil && !errors.Is(derr, backend.ErrKeyNotFound) {
+				err = errors.Join(err, &ErrKeyOperation{Operation: "remove unrecorded rotation", KeyID: name, Err: derr})
+			}
+		}
 		return nil, release(err)
 	}
 	if err := s.keyRotated(ctx, k); err != nil {
@@ -646,17 +680,16 @@ func (s *XKMSService) tpmPolicyOf(ctx context.Context, cur *types.KeyAttributes)
 	return assignment.Policy, nil
 }
 
-// deleteAllVersions deletes k's record and then every backend key of k --
-// each version, and any key an interrupted rotation left -- newest first.
+// deleteVersionsLocked deletes k's record and then every backend key of k --
+// each version, and any key an interrupted rotation left -- newest first. The
+// caller holds k's version lock.
 //
 // The record goes first. A failure part-way through the keys then leaves
 // versions with no record, which resolve as an unrotated key and are all
 // deleted again by a retry; the other order could leave a record naming keys
 // that no longer exist, which a new key of the same ID would inherit.
-func (s *XKMSService) deleteAllVersions(ctx context.Context, k *versionedKey) error {
+func (s *XKMSService) deleteVersionsLocked(ctx context.Context, k *versionedKey) error {
 	if store := s.keyVersions.load(); store != nil {
-		unlock := store.Lock(k.tenant, k.backendName, k.keyID)
-		defer unlock()
 		if err := store.Delete(ctx, k.tenant, k.backendName, k.keyID); err != nil {
 			return err
 		}
