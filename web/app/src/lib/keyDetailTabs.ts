@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+import type { KeyInfo, KeyVersionState } from "@go-xkms/sdk";
+
+export type KeyTab = "overview" | "versions" | "policy" | "operations" | "public-key" | "activity" | "lifecycle";
+
+export type Can = (resource: string, action: string) => boolean;
+
+interface TabDef {
+  id: KeyTab;
+  label: string;
+  /** The role may read the tab when it holds any of these keys actions; none means always. */
+  anyOf: string[];
+}
+
+/** The key detail sections, in display order; the permissions follow the Keys entries in nav.ts. */
+export const KEY_TABS: readonly TabDef[] = [
+  { id: "overview", label: "Overview", anyOf: [] },
+  { id: "versions", label: "Versions", anyOf: ["list"] },
+  { id: "policy", label: "Policy", anyOf: [] },
+  { id: "operations", label: "Operations", anyOf: [] },
+  { id: "public-key", label: "Public key", anyOf: ["get"] },
+  { id: "activity", label: "Activity", anyOf: ["list"] },
+  { id: "lifecycle", label: "Lifecycle", anyOf: ["delete"] },
+];
+
+/** isKeyTab reports whether s names a key detail section. */
+export function isKeyTab(s: string): s is KeyTab {
+  return KEY_TABS.some((t) => t.id === s);
+}
+
+/** isSymmetric reports whether the key has no public half. */
+export function isSymmetric(key: KeyInfo): boolean {
+  return key.key_type === "symmetric";
+}
+
+/** visibleKeyTabs lists the sections shown for the key and role. */
+export function visibleKeyTabs(key: KeyInfo, can: Can): KeyTab[] {
+  return KEY_TABS.filter((t) => {
+    if (t.id === "public-key" && isSymmetric(key)) return false;
+    return t.anyOf.length === 0 || t.anyOf.some((a) => can("keys", a));
+  }).map((t) => t.id);
+}
+
+export type KeyOperation = "sign" | "verify" | "encrypt" | "decrypt" | "wrap" | "derive" | "transfer" | "attestation";
+
+interface OperationDef {
+  id: KeyOperation;
+  label: string;
+  /** The keys actions any one of which lets the role run it; none means ungated. */
+  anyOf: string[];
+  /** The key types the operation runs on; none means every type. */
+  keyTypes: string[];
+  /** The plain-language name of keyTypes, for the disabled reason. */
+  needs?: string;
+}
+
+/** The Operations sub-list; permissions follow nav.ts where it names one. */
+export const KEY_OPERATIONS: readonly OperationDef[] = [
+  { id: "sign", label: "Sign", anyOf: ["sign"], keyTypes: ["rsa", "ecdsa", "ed25519"], needs: "an asymmetric key" },
+  { id: "verify", label: "Verify", anyOf: ["verify"], keyTypes: ["rsa", "ecdsa", "ed25519"], needs: "an asymmetric key" },
+  { id: "encrypt", label: "Encrypt", anyOf: ["encrypt"], keyTypes: ["symmetric", "rsa"], needs: "a symmetric or RSA key" },
+  { id: "decrypt", label: "Decrypt", anyOf: ["decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
+  { id: "wrap", label: "Wrap", anyOf: ["wrap"], keyTypes: [] },
+  { id: "derive", label: "Derive", anyOf: ["derive"], keyTypes: ["ecdsa"], needs: "an ECDSA key" },
+  { id: "transfer", label: "Transfer", anyOf: [], keyTypes: [] },
+  { id: "attestation", label: "Attestation", anyOf: [], keyTypes: [] },
+];
+
+/** isKeyOperation reports whether s names a key operation. */
+export function isKeyOperation(s: string): s is KeyOperation {
+  return KEY_OPERATIONS.some((o) => o.id === s);
+}
+
+/** roleMay reports whether the role holds a permission for the operation. */
+export function roleMay(op: KeyOperation, can: Can): boolean {
+  const def = KEY_OPERATIONS.find((o) => o.id === op);
+  return def !== undefined && (def.anyOf.length === 0 || def.anyOf.some((a) => can("keys", a)));
+}
+
+/**
+ * operationDisabledReason says why the operation cannot run on the key, or
+ * returns null when it can. state is the current version's state, undefined
+ * while unknown (the role cannot list versions, or they are still loading).
+ * A disabled key still verifies; a retired key runs nothing.
+ */
+export function operationDisabledReason(
+  op: KeyOperation,
+  key: KeyInfo,
+  state: KeyVersionState | undefined,
+  can: Can,
+): string | null {
+  const def = KEY_OPERATIONS.find((o) => o.id === op);
+  if (def === undefined) return "Unknown operation.";
+  if (!roleMay(op, can)) {
+    return `Your role does not hold the keys ${def.anyOf.join(" or ")} permission.`;
+  }
+  if (def.keyTypes.length > 0 && !def.keyTypes.includes(key.key_type)) {
+    return `${def.label} needs ${def.needs ?? def.keyTypes.join(" or ")}; this key is ${key.key_type} (${key.algorithm}).`;
+  }
+  if (state === "retired") {
+    return "The key's current version is retired: rotate the key to run operations.";
+  }
+  if (state === "disabled" && op !== "verify") {
+    return "The key's current version is disabled: enable it to run this operation.";
+  }
+  return null;
+}
+
+/** enabledOperations lists the operations the key, its state and the role allow. */
+export function enabledOperations(key: KeyInfo, state: KeyVersionState | undefined, can: Can): KeyOperation[] {
+  return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can) === null).map((o) => o.id);
+}
+
+/** The hash path of a key's detail section, and of one operation on it. */
+export function keyDetailPath(keyId: string, tab?: KeyTab, op?: KeyOperation): string {
+  let p = `/keys/${encodeURIComponent(keyId)}`;
+  if (tab !== undefined && tab !== "overview") p += `/${tab}`;
+  else if (op !== undefined) p += "/operations";
+  if (op !== undefined) p += `/${op}`;
+  return p;
+}
+
+/** A parsed key detail path: the key, its section and operation, and the canonical path when it differs. */
+export interface KeyDetailRoute {
+  key: string;
+  tab: KeyTab;
+  op?: KeyOperation;
+  /** Set when the path was an old per-key route; the router replaces the hash with it. */
+  redirect?: string;
+}
+
+/**
+ * parseKeyDetailPath reads /keys/<id>[/<tab>[/<op>]]. The old per-key
+ * operation routes, /keys/<id>/<op> (e.g. /keys/k1/encrypt), and the old
+ * /keys/<id>/rotate, redirect to the matching tab. Anything else is null.
+ */
+export function parseKeyDetailPath(path: string): KeyDetailRoute | null {
+  const parts = path.split("/");
+  if (parts[0] !== "" || parts[1] !== "keys" || parts.length < 3 || parts.length > 5) return null;
+  let key: string;
+  try {
+    key = decodeURIComponent(parts[2] ?? "");
+  } catch {
+    return null;
+  }
+  if (key === "") return null;
+  const seg = parts[3];
+  const sub = parts[4];
+  if (seg === undefined || seg === "") return { key, tab: "overview" };
+  if (sub === undefined) {
+    if (isKeyTab(seg)) return { key, tab: seg };
+    if (isKeyOperation(seg)) return { key, tab: "operations", op: seg, redirect: keyDetailPath(key, "operations", seg) };
+    if (seg === "rotate") return { key, tab: "policy", redirect: keyDetailPath(key, "policy") };
+    if (seg === "delete") return { key, tab: "lifecycle", redirect: keyDetailPath(key, "lifecycle") };
+    return null;
+  }
+  if (seg === "operations" && isKeyOperation(sub)) return { key, tab: "operations", op: sub };
+  return null;
+}
