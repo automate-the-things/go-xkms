@@ -1825,6 +1825,35 @@ bench-tpm2-simulator:
 	@echo "$(CYAN)→ Running tpm2 simulator benchmarks...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" -bench=. -benchmem -run=^$$ ./pkg/tpm2/...
 
+# pkg/enclaveprovider/tpm on a real TPM 2.0 (swtpm).
+#
+# The `swtpm` build tag guards the conformance tests that the fake device
+# cannot prove: the label binding, the sealed blob length and the handle
+# reclaim on a TPM without a resource manager. The target starts swtpm in
+# socket mode on a temporary state directory, points GO_ENCLAVE_SWTPM at its
+# command socket and stops it on exit, pass or fail. The CI job
+# `enclaveprovider-swtpm` calls it.
+SWTPM ?= swtpm
+ENCLAVEPROVIDER_SWTPM_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-swtpm
+## test-enclaveprovider-swtpm: Run the pkg/enclaveprovider/tpm conformance tests against swtpm
+test-enclaveprovider-swtpm:
+	@echo "$(CYAN)→ Testing enclaveprovider/tpm on swtpm...$(RESET)"
+	@command -v $(SWTPM) >/dev/null 2>&1 || { echo "$(SWTPM) not found: install swtpm (Ubuntu/Debian: swtpm swtpm-tools)"; exit 1; }
+	@state=$$(mktemp -d); pid=; \
+	trap 'if [ -n "$$pid" ]; then kill $$pid 2>/dev/null; wait $$pid 2>/dev/null; fi; rm -rf "$$state"' EXIT; \
+	$(SWTPM) socket --tpm2 --tpmstate dir="$$state" \
+		--server type=unixio,path="$$state/tpm.sock" \
+		--ctrl type=unixio,path="$$state/ctrl.sock" \
+		--flags not-need-init,startup-clear --log file="$$state/swtpm.log" & pid=$$!; \
+	i=0; while [ ! -S "$$state/tpm.sock" ] && [ $$i -lt 100 ]; do sleep 0.1; i=$$((i+1)); done; \
+	[ -S "$$state/tpm.sock" ] || { echo "swtpm did not open its command socket"; exit 1; }; \
+	GO_ENCLAVE_SWTPM="unix:$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_SWTPM_TIMEOUT) \
+		-tags="$(call go_tags,swtpm)" ./pkg/enclaveprovider/tpm/; \
+	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
+	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
+
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
 # pkg/factor/pkcs11 and pkg/pivcert/pkcs11 have no buildable files at all
@@ -3973,16 +4002,21 @@ IT_CI_IMAGE = go-xkms-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git diff HEAD
 # the checkout; locally it is the file stage-gomodauth writes.
 MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # GO_BUILD_PROXY is the GOPROXY of the image's go install / go mod download
-# stages. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
+# RUNs. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
 # `direct` entry, when the runner's Athens answers (ci-template v1.29.4,
-# v1.29.5, v1.34.1); empty, the
-# Dockerfile default applies. The build line quotes it, where an unquoted `|`
-# is a shell pipe (handbook devcontainer.md §4).
+# v1.29.5, v1.34.1); empty, the Dockerfile's https://proxy.golang.org applies.
+# It reaches the build only as the BuildKit secret goproxy, never as a build
+# argument, which BuildKit records in the history of every RUN in its scope
+# (handbook devcontainer.md §4): GOPROXY_SECRET writes it to a private
+# temporary file for each build, which the recipe's EXIT trap deletes.
 GO_BUILD_PROXY ?=
-GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)")
+export GO_BUILD_PROXY
+GOPROXY_SECRET = goproxy_secret=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$goproxy_secret"' EXIT; \
+	printf '%s' "$${GO_BUILD_PROXY:-}" > "$$goproxy_secret";
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
@@ -3999,6 +4033,7 @@ docker-build: docker-build-toolchain docker-build-it
 # the loser with "already exists", which is success once the image is there.
 docker-build-toolchain: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; then \
 		echo "$(TOOLCHAIN_IMAGE) is present"; \
 	else \
@@ -4033,6 +4068,7 @@ docker-build-node-ci:
 # other tag, go-xkms-it:local included, is rebuilt every time.
 docker-build-it: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; then \
 		echo "$(IT_IMAGE) is present"; \
 	else \
