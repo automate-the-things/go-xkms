@@ -63,6 +63,46 @@ func TestNew_GuardedBatchBackendSatisfiesMultiGuardedBatchKVStore(t *testing.T) 
 	require.False(t, exists)
 }
 
+// newGuardedBatchStore wraps a memory backend, which implements
+// storage.GuardedBatcher, and asserts the multi-key guarded batch that
+// go-qrdb's dao unit of work requires.
+func newGuardedBatchStore(t *testing.T) qrdbsdk.MultiGuardedBatchKVStore {
+	t.Helper()
+	backend := storage.NewMemory()
+	t.Cleanup(func() { _ = backend.Close() })
+
+	store, err := New(backend)
+	require.NoError(t, err)
+	mg, ok := store.(qrdbsdk.MultiGuardedBatchKVStore)
+	require.True(t, ok, "adapter over a GuardedBatcher backend must offer the multi-key guarded batch")
+	return mg
+}
+
+func TestAtomicAdapter_PutAllIfAllUnchanged_AppliesWhileGuardsHold(t *testing.T) {
+	ctx := context.Background()
+	store := newGuardedBatchStore(t)
+
+	applied, err := store.PutAllIfAllUnchanged(ctx,
+		[]qrdbsdk.KVGuard{{Key: "a"}, {Key: "b"}},
+		[]qrdbsdk.KVWrite{{Key: "a", Value: []byte("1")}, {Key: "b", Value: []byte("2")}})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	got, err := store.Get(ctx, "b")
+	require.NoError(t, err)
+	require.Equal(t, []byte("2"), got)
+
+	// The absent-guard on "a" no longer holds: nothing is written.
+	applied, err = store.PutAllIfAllUnchanged(ctx,
+		[]qrdbsdk.KVGuard{{Key: "a"}},
+		[]qrdbsdk.KVWrite{{Key: "c", Value: []byte("3")}})
+	require.NoError(t, err)
+	require.False(t, applied)
+	exists, err := store.Exists(ctx, "c")
+	require.NoError(t, err)
+	require.False(t, exists)
+}
+
 // guardedNoBatchBackend has the guarded single-key verbs but no batch.
 type guardedNoBatchBackend struct {
 	storage.Backend
@@ -122,4 +162,20 @@ func TestGuardedBatchAdapter_RunTimeRefusalIsGuardedBatchUnsupported(t *testing.
 	// The probe's no-op batch is refused the same way.
 	_, err = mg.PutAllIfAllUnchanged(context.Background(), []qrdbsdk.KVGuard{{Key: "probe"}}, nil)
 	require.True(t, errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported), "err = %v", err)
+}
+
+func TestAtomicAdapter_PutAllIfUnchanged_SingleGuard(t *testing.T) {
+	ctx := context.Background()
+	store := newGuardedBatchStore(t)
+	require.NoError(t, store.Put(ctx, "owner", []byte("me")))
+
+	applied, err := store.PutAllIfUnchanged(ctx, "owner", []byte("me"),
+		[]qrdbsdk.KVWrite{{Key: "x", Value: []byte("1")}})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	applied, err = store.PutAllIfUnchanged(ctx, "owner", []byte("you"),
+		[]qrdbsdk.KVWrite{{Key: "y", Value: []byte("1")}})
+	require.NoError(t, err)
+	require.False(t, applied)
 }
