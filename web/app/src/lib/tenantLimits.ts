@@ -1,8 +1,8 @@
 // Form state for the tenant detail Quotas and Entitlements tabs.
 //
 // The server offers no read of a tenant's current quotas or entitlements, and
-// each PUT replaces every value: the quota form therefore starts empty and
-// asks for every quota, and both forms only save a change. After a save the
+// each PUT replaces every value: both forms therefore start with nothing
+// stated and ask for every value, and only save a change. After a save the
 // forms hold what the server answered, so the next edit starts from it.
 import type { TenantEntitlements, TenantQuotas } from "@go-xkms/sdk";
 
@@ -98,18 +98,39 @@ export const entitlementLists: ReadonlyArray<{ key: ListKey; label: string }> = 
   { key: "allowed_barrier_modes", label: "Allowed barrier modes" },
 ];
 
-/** The entitlement form: a box per flag, comma-separated text per list. */
-export type EntitlementForm = Record<FlagKey, boolean> & Record<ListKey, string>;
+/** A flag's choice: "" until the operator states it. */
+export type FlagChoice = "" | "yes" | "no";
 
-export function entitlementFormFrom(e: TenantEntitlements = {}): EntitlementForm {
-  return {
-    allowed_isolation_modes: (e.allowed_isolation_modes ?? []).join(", "),
-    allow_dedicated_raft: e.allow_dedicated_raft ?? false,
-    allow_volume_storage: e.allow_volume_storage ?? false,
-    allow_system_managed_barrier: e.allow_system_managed_barrier ?? false,
-    allowed_barrier_modes: (e.allowed_barrier_modes ?? []).join(", "),
-    allow_dedicated_wal: e.allow_dedicated_wal ?? false,
-  };
+/**
+ * The entitlement form. Nothing starts as off: the server has no read of the
+ * current entitlements, so a flag is "" and a list is neither listed nor
+ * ticked None until the operator states it.
+ */
+export interface EntitlementForm {
+  flags: Record<FlagKey, FlagChoice>;
+  /** Comma-separated modes per list. */
+  lists: Record<ListKey, string>;
+  /** Ticked when a list is stated as empty; it wins over the text. */
+  none: Record<ListKey, boolean>;
+}
+
+/**
+ * The form holding e, the server's answer to a save; with no argument, the
+ * form with nothing stated.
+ */
+export function entitlementFormFrom(e?: TenantEntitlements): EntitlementForm {
+  const flags = {} as Record<FlagKey, FlagChoice>;
+  for (const f of entitlementFlags) {
+    flags[f.key] = e === undefined ? "" : e[f.key] ? "yes" : "no";
+  }
+  const lists = {} as Record<ListKey, string>;
+  const none = {} as Record<ListKey, boolean>;
+  for (const l of entitlementLists) {
+    const modes = e?.[l.key] ?? [];
+    lists[l.key] = modes.join(", ");
+    none[l.key] = e !== undefined && modes.length === 0;
+  }
+  return { flags, lists, none };
 }
 
 function splitList(text: string): string[] {
@@ -126,22 +147,28 @@ function sameEntitlements(a: Required<TenantEntitlements>, b: Required<TenantEnt
   );
 }
 
+function listOf(form: EntitlementForm, key: ListKey): string[] {
+  return form.none[key] ? [] : splitList(form.lists[key]);
+}
+
 function entitlementsOf(form: EntitlementForm): Required<TenantEntitlements> {
   return {
-    allowed_isolation_modes: splitList(form.allowed_isolation_modes),
-    allow_dedicated_raft: form.allow_dedicated_raft,
-    allow_volume_storage: form.allow_volume_storage,
-    allow_system_managed_barrier: form.allow_system_managed_barrier,
-    allowed_barrier_modes: splitList(form.allowed_barrier_modes),
-    allow_dedicated_wal: form.allow_dedicated_wal,
+    allowed_isolation_modes: listOf(form, "allowed_isolation_modes"),
+    allow_dedicated_raft: form.flags.allow_dedicated_raft === "yes",
+    allow_volume_storage: form.flags.allow_volume_storage === "yes",
+    allow_system_managed_barrier: form.flags.allow_system_managed_barrier === "yes",
+    allowed_barrier_modes: listOf(form, "allowed_barrier_modes"),
+    allow_dedicated_wal: form.flags.allow_dedicated_wal === "yes",
   };
 }
 
 /**
- * Checks the entitlement form against saved: what the server last answered,
- * or the empty form when nothing was saved in this view.
+ * Checks the entitlement form. saved is what the server last answered, or
+ * null when nothing was saved in this view (the server has no read of the
+ * entitlements). Save replaces every entitlement, so it needs every flag and
+ * every list stated: a flag left unstated is never sent as off.
  */
-export function checkEntitlements(form: EntitlementForm, saved: EntitlementForm): FormCheck<TenantEntitlements> {
+export function checkEntitlements(form: EntitlementForm, saved: EntitlementForm | null): FormCheck<TenantEntitlements> {
   const next = entitlementsOf(form);
   for (const l of entitlementLists) {
     const seen = new Set<string>();
@@ -152,11 +179,16 @@ export function checkEntitlements(form: EntitlementForm, saved: EntitlementForm)
       seen.add(mode);
     }
   }
-  if (sameEntitlements(next, entitlementsOf(saved))) {
+  const unstated =
+    entitlementFlags.some((f) => form.flags[f.key] === "") ||
+    entitlementLists.some((l) => !form.none[l.key] && next[l.key].length === 0);
+  if (unstated) {
     return {
-      reason:
-        "Change an entitlement to save: the server has no read of the current entitlements, and Save replaces them all.",
+      reason: "State every entitlement: the server has no read of the current entitlements, and Save replaces them all.",
     };
+  }
+  if (saved !== null && sameEntitlements(next, entitlementsOf(saved))) {
+    return { reason: "Change an entitlement to save." };
   }
   return { value: next };
 }
