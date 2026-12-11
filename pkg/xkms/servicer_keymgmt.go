@@ -21,10 +21,12 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -546,8 +548,10 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 
 // SafetyReport returns the usage of every key of the caller's tenant with
 // usage limits, and how many are at warning and critical. It only reads.
-// Data encryption keys belong to go-qrdb's DEKClient, so their counts are
-// zero here.
+// With a DEK status source wired, TotalDEKs counts the caller's live (not
+// retired) data-encryption keyring versions, kept by go-qrdb; a source error
+// fails the report. DEKsAtWarning and DEKsAtCritical stay zero: the keyring
+// has no usage limits.
 func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyReportRequest) (*transport.SafetyReportResponse, error) {
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil safety report request"}
@@ -566,6 +570,17 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 			resp.KeysAtWarning++
 		case keypolicy.LevelCritical, keypolicy.LevelExceeded:
 			resp.KeysAtCritical++
+		}
+	}
+	if src := s.dekStatus.load(); src != nil {
+		status, err := src.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{})
+		if err != nil {
+			return nil, fmt.Errorf("safety report: dek status: %w", err)
+		}
+		for _, v := range status.Versions {
+			if v.RetiredAt == nil {
+				resp.TotalDEKs++
+			}
 		}
 	}
 	return resp, nil
