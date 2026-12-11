@@ -183,10 +183,12 @@ while read -r id name project; do
 done < <(dk ps -a --filter "name=^$prefix" \
   --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}')
 
-# Content-addressed integration images (v2, above).
+# Content-addressed integration images (v2, above). CUSTOMIZE (go-xkms): and
+# the devcontainer image's content tag, <prefix>dev:<toolchain hash>
+# (scripts/ci-registry.sh handoff), under the same age rule.
 images=0
-for ref in $(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}'); do
-  case $ref in "${prefix}it:"*) ;; *) continue ;; esac
+for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --format '{{.Repository}}:{{.Tag}}'); do
+  case $ref in "${prefix}it:"* | "${prefix}dev:"*) ;; *) continue ;; esac
   in_budget || break
   # The inspect's own exit status decides: an image whose inspect fails or
   # does not answer in time is kept, like a container whose inspect fails.
