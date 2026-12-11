@@ -4400,6 +4400,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2   # CUSTOMIZE (go-xkms): HEAD^1, the pull request's base, for the module scope below
+
+      # >>> CUSTOMIZE (go-xkms): owner direction, a pull request runs a nested
+      # module's tests only when it changes a package they build
+      # (scripts/nested-module-scope.sh, go list -deps -test). A merge_group
+      # run, a push to main and every other event write no list and run all.
+      - name: List the pull request's changed files (nested module scope)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          mkdir -p build/ci
+          git diff --name-only --no-renames HEAD^1 HEAD > build/ci/nested-scope-changed.txt
+          echo "$(wc -l < build/ci/nested-scope-changed.txt) changed files"
+      # <<< CUSTOMIZE
 
       - name: Mask the forge credentials
         run: |
@@ -4457,8 +4470,8 @@ jobs:
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
-            (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-            (cd web/desktop && go test -race -timeout 60m -v ./...)
+            if scripts/nested-module-scope.sh sdk/go build/ci/nested-scope-changed.txt codec_json; then (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...); fi
+            if scripts/nested-module-scope.sh web/desktop build/ci/nested-scope-changed.txt; then (cd web/desktop && go test -race -timeout 60m -v ./...); fi
           '
 
       - name: xkey tests (toolchain image)
@@ -4466,6 +4479,7 @@ jobs:
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
+            scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble "" || exit 0
             cd xkey
             go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
             go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
@@ -4504,8 +4518,8 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           set -e
-          (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...)
-          (cd web/desktop && go test -race -timeout 60m -v ./...)
+          if scripts/nested-module-scope.sh sdk/go build/ci/nested-scope-changed.txt codec_json; then (cd sdk/go && go test -race -timeout 60m -v -tags codec_json ./...); fi
+          if scripts/nested-module-scope.sh web/desktop build/ci/nested-scope-changed.txt; then (cd web/desktop && go test -race -timeout 60m -v ./...); fi
 
       - name: xkey tests (native)
         if: ${{ runner.environment == 'self-hosted' }}
@@ -4515,6 +4529,7 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           set -e
+          scripts/nested-module-scope.sh xkey build/ci/nested-scope-changed.txt "codec_json tpm_simulator" codec_json "ble codec_json tpm_simulator" ble "" || exit 0
           cd xkey
           go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
           go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
