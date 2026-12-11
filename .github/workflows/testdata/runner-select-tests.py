@@ -187,20 +187,22 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
         return p.returncode, p.stdout + p.stderr, outs, (d / "log").read_text().splitlines()
 
 
-def case(label, resp, runner, docker, want=(), not_want=(), calls=None, integ=None, **kw):
-    """integ, when given, is the runner_integration output wanted (Tenant
-    order 2026-11-27 17:18Z: Integration keeps bigdisk-docker)."""
+def case(label, resp, runner, docker, want=(), not_want=(), calls=None, **kw):
+    """Integration reads runner_docker like every other image job (the
+    Integration pin was lifted by Tenant 2026-12-11 13:34Z; ruling 1137), so
+    every case requires that the step outputs exactly runner and
+    runner_docker and no Integration-only output."""
     global FAILS
     rc, out, outs, log = run(resp, **kw)
     ok = (rc == 0 and outs.get("runner") == runner and outs.get("runner_docker") == docker
-          and (integ is None or outs.get("runner_integration") == integ)
+          and set(outs) == {"runner", "runner_docker"}
           and all((w.search(out) if isinstance(w, re.Pattern) else w in out) for w in want)
           and not any(w in out for w in not_want)
           and (calls is None or len(log) == calls) and TOKEN not in out)
     print(f"{'PASS' if ok else 'FAIL'}: {label}")
     if not ok:
         FAILS += 1
-        print(f"  exit {rc}; outputs {outs}; wanted runner={runner} runner_docker={docker} runner_integration={integ}; calls {len(log)}")
+        print(f"  exit {rc}; outputs {outs}; wanted only runner={runner} runner_docker={docker}; calls {len(log)}")
         print("  " + out.replace("\n", "\n  "))
 
 
@@ -437,68 +439,67 @@ case("G a tie (equal use) goes self-hosted",
 case("G both pools full with equal queues goes self-hosted",
      pool(h=10, hq=1, s1=10, s1q=1), SELF, SELF_D, ["both pools full: hosted 1 queued, self-hosted 1 queued"])
 
-# H. Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z): on a
-# push to main or a same-repository pull request runner_integration is
-# bigdisk-docker whatever the balance picks or whether a count was read; a
-# fork, a refused event and off github.com keep the hosted default.
+# H. Integration follows the balanced split (ruling 1137): the Integration pin
+# was lifted by Tenant 2026-12-11 13:34Z. Integration reads runner_docker, so
+# it takes whatever the balance picks, and the step outputs no
+# Integration-only output (case() requires exactly runner and runner_docker).
 PR = dict(event="pull_request", head="o/r", ref="refs/pull/7/merge")
 for who, ekw in (("a push to main", {}), ("a same-repository pull request", PR)):
-    case(f"H {who}, self-hosted picked: Integration on bigdisk-docker",
-         WIN, SELF, SELF_D, ["run on the Dells"], integ=SELF_D, **ekw)
-    case(f"H {who}, hosted picked: Integration still on bigdisk-docker",
-         pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells"], integ=SELF_D, **ekw)
-    case(f"H {who}, self-hosted full: Integration still on bigdisk-docker",
-         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], integ=SELF_D, **ekw)
-    case(f"H {who}, a count cannot be read (403): Integration still on bigdisk-docker",
-         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], integ=SELF_D, **ekw)
-    case(f"H {who}, a self-hosted capacity unset: Integration still on bigdisk-docker",
-         pool(h=10), HOSTED, HOSTED, ["::warning::"], calls=0, integ=SELF_D, c1="", **ekw)
+    case(f"H {who}, self-hosted picked: Integration on bigdisk-docker through runner_docker",
+         WIN, SELF, SELF_D, ["run on the Dells"], **ekw)
+    case(f"H {who}, hosted picked: Integration hosted with every other job",
+         pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells"], **ekw)
+    case(f"H {who}, self-hosted full: Integration hosted with every other job",
+         pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"], **ekw)
+    case(f"H {who}, a count cannot be read (403): Integration hosted with every other job",
+         [["runs?status=queued", 403, '{"message":"no"}']], HOSTED, HOSTED, ["::warning::"], **ekw)
+    case(f"H {who}, a self-hosted capacity unset: Integration hosted with every other job",
+         pool(h=10), HOSTED, HOSTED, ["::warning::"], calls=0, c1="", **ekw)
 case("H a fork's pull request: Integration hosted, no call",
-     WIN, HOSTED, HOSTED, ["a fork"], calls=0, integ=HOSTED, event="pull_request", head="fork/r")
+     WIN, HOSTED, HOSTED, ["a fork"], calls=0, event="pull_request", head="fork/r")
 case("H a pull request whose head repository is gone: Integration hosted",
-     WIN, HOSTED, HOSTED, ["a fork"], calls=0, integ=HOSTED, event="pull_request", head="")
+     WIN, HOSTED, HOSTED, ["a fork"], calls=0, event="pull_request", head="")
 for label, ev, rf in [("a workflow_dispatch on main", "workflow_dispatch", "refs/heads/main"),
                       ("a schedule", "schedule", "refs/heads/main"),
                       ("a push to a branch other than main", "push", "refs/heads/row/1-x")]:
     case(f"H {label}: Integration hosted, no call",
-         WIN, HOSTED, HOSTED, ["self-hosted runners refuse"], calls=0, integ=HOSTED, event=ev, ref=rf)
+         WIN, HOSTED, HOSTED, ["self-hosted runners refuse"], calls=0, event=ev, ref=rf)
 case("H off github.com: Integration hosted default, no call",
-     [], HOSTED, HOSTED, ["not github.com"], calls=0, integ=HOSTED, server="https://forge.example")
+     [], HOSTED, HOSTED, ["not github.com"], calls=0, server="https://forge.example")
 
-# I. v1.64: CI_RUNNER_POOL unset is hosted (Integration on bigdisk-docker for
-# a push to main or a same-repository pull request); v1.63 main-only labels;
+# I. v1.64: CI_RUNNER_POOL unset is hosted, Integration included; v1.63 main-only labels;
 # v1.62 overflow on a public repository.
-case("I POOL unset, a same-repository pull request: hosted, Integration on bigdisk-docker, no call",
-     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None, **PR)
+case("I POOL unset, a same-repository pull request: hosted, Integration included, no call",
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, pool=None, **PR)
 case("I POOL unset, a fork's pull request: all hosted",
-     WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, integ=HOSTED, pool=None,
+     WIN, HOSTED, HOSTED, [], ["run on the Dells"], calls=0, pool=None,
      event="pull_request", head="fork/r")
 # v1.66 (owner item 393 a, DS-11028): a merge_group run on its queue ref is
-# no longer a refused event: Integration takes bigdisk-docker as for a
-# same-repository pull request, and under `balanced` the run is balanced
+# no longer a refused event: it is placed as a same-repository pull
+# request, and under `balanced` the run is balanced
 # like one. merge_group off a queue ref stays a refused event.
 QREF = "refs/heads/gh-readonly-queue/main/pr-1-" + "0123456789" * 4
-case("I POOL unset, a merge_group run: hosted, Integration on bigdisk-docker, no call (v1.66)",
-     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, integ=SELF_D, pool=None,
+case("I POOL unset, a merge_group run: hosted, Integration included, no call (v1.66)",
+     WIN, HOSTED, HOSTED, ["ci-template v1.64"], ["run on the Dells"], calls=0, pool=None,
      event="merge_group", ref=QREF)
 case("V6 POOL=balanced, merge_group, self-hosted use lower: self-hosted (v1.66)",
-     WIN, SELF, SELF_D, ["run on the Dells"], ["self-hosted runners refuse"], integ=SELF_D,
+     WIN, SELF, SELF_D, ["run on the Dells"], ["self-hosted runners refuse"],
      event="merge_group", ref=QREF)
-case("V8 POOL=balanced, merge_group, hosted use lower: hosted by the balance, Integration on bigdisk-docker (v1.66)",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells", "self-hosted runners refuse"], integ=SELF_D,
+case("V8 POOL=balanced, merge_group, hosted use lower: hosted by the balance, Integration included (v1.66)",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], ["run on the Dells", "self-hosted runners refuse"],
      event="merge_group", ref=QREF)
 case("V9 POOL=balanced, merge_group with main labels set: balanced, never the main-only label (v1.66)",
-     WIN, SELF, SELF_D, ["run on the Dells"], ["m1"], integ=SELF_D,
+     WIN, SELF, SELF_D, ["run on the Dells"], ["m1"],
      event="merge_group", ref=QREF, ml="m1", mld="m1-docker")
 case("V10 POOL=balanced, merge_group off a queue ref: hosted by the event case, no call",
-     WIN, HOSTED, HOSTED, ["not a push to main, a pull request or a merge queue run"], calls=0, integ=HOSTED,
+     WIN, HOSTED, HOSTED, ["not a push to main, a pull request or a merge queue run"], calls=0,
      event="merge_group", ref="refs/heads/main")
 case("I POOL=balanced, a push to main with main-only labels: those labels, no call",
      WIN, '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
-     ["ci-template v1.63"], calls=0, integ='["self-hosted","linux","x64","m1-docker"]', ml="m1", mld="m1-docker")
+     ["ci-template v1.63"], calls=0, ml="m1", mld="m1-docker")
 case("I POOL=balanced, PRIVATE=false, a bigdisk-docker job queued 900 s, hosted below its share: overflow to hosted (v1.79 now places it)",
      pool(h=5, extra=[jobj(101, "queued", SH, age=900)]), HOSTED, HOSTED, ["two-way overflow (v1.79), self-hosted backlogged"], ["run on the Dells"],
-     integ=SELF_D, private="false")
+     private="false")
 
 # O. v1.62 overflow: base pool(h=5, s2=2) picks self-hosted on use.
 OLD_D = [jobj(101, "queued", SH, age=900)]
@@ -621,11 +622,11 @@ case("Q8 pull request, CI_QUEUE_RUNNER_LABEL unset: unchanged",
      pool(h=9, s1=0), SELF, SELF_D, [], [V68], event="pull_request", head="o/r", ref="refs/pull/1/merge")
 case("Q9 merge_group, label set, hosted by the balance: hosted, no label, no notice",
      pool(h=2, s1=5), HOSTED, HOSTED, [], [V68], event="merge_group", ref=QREF, ql="merge-queue")
-# LOCAL (go-xkms): Integration keeps bigdisk-docker under CI_RUNNER_POOL unset
-# (Tenant order 2026-11-27 17:18Z), so on a merge_group run it takes the queue
-# label beside its pool label; every other job is hosted with no label.
-case("Q10 merge_group, label set, CI_RUNNER_POOL unset: hosted, no label; Integration on bigdisk-docker with the queue label",
-     pool(h=9), HOSTED, HOSTED, ["queue runner label merge-queue"], [V68], calls=0, integ=QSELF_D, pool=None,
+# LOCAL (go-xkms): with CI_RUNNER_POOL unset every job, Integration included,
+# is hosted (the Integration pin was lifted by Tenant 2026-12-11 13:34Z), so a
+# merge_group run has no self-hosted list to take the queue label.
+case("Q10 merge_group, label set, CI_RUNNER_POOL unset: every job hosted, Integration included, no label",
+     pool(h=9), HOSTED, HOSTED, ["ci-template v1.64"], ["queue runner label merge-queue", V68], calls=0, pool=None,
      event="merge_group", ref=QREF, ql="merge-queue")
 case("Q11 push to main with the main-only labels and the queue label: the main-only lists unchanged, no queue label (v1.68)",
      pool(h=9), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]',
