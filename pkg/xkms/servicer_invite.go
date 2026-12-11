@@ -296,6 +296,16 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	}
 
 	if err := s.activateInviteUser(ctx, userID); err != nil {
+		if errors.Is(err, ErrInviteUnusable) {
+			// The passkey was saved before the refused activation; withdraw
+			// it so the account this call did not activate keeps no
+			// credential from it. CreateCredential stores the credential
+			// under the attested credential ID.
+			credID := parsed.Response.AttestationObject.AuthData.AttData.CredentialID
+			if delErr := s.webauthnService.DeleteCredential(ctx, credID); delErr != nil {
+				return nil, &ErrUserOperation{Operation: "withdraw refused invite passkey", Err: delErr}
+			}
+		}
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
@@ -358,13 +368,23 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, ErrInviteUnusable
 	}
 
+	// Bind and activate are ONE conditional commit: the account gets this
+	// certificate and becomes active only while it is still pending with no
+	// binding. Of concurrent redemptions exactly one commits, and an
+	// administrator's disable that lands first wins; every refusal answers
+	// ErrInviteUnusable, never the store's lifecycle detail.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	if _, err := s.users.AddCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
-		return nil, &ErrUserOperation{Operation: "bind piv certificate", Err: err}
-	}
-
-	if err := s.activateInviteUser(ctx, userID); err != nil {
-		return nil, err
+	if _, err := s.users.ActivateWithCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+		var notPending *qrdbtransport.AccountNotPendingError
+		if errors.As(err, &notPending) {
+			return nil, ErrInviteUnusable
+		}
+		// A lost response may hide a commit. Only this caller's own
+		// thumbprint on an active account proves the commit was ours; any
+		// other state fails closed.
+		if !s.activatedWithBinding(ctx, userID, thumbprint) {
+			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
+		}
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
 		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
@@ -384,14 +404,34 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 // which leaves the invitation intact and the account recoverable — mirrors
 // go-quicbaas's ActivateFIDO2Finish / PIVActivator.Activate.
 func (s *XKMSService) activateInviteUser(ctx context.Context, userID uint64) error {
-	active := string(qrdbsdk.LifecycleActive)
-	if _, err := s.users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: active}); err != nil {
-		if u, gErr := s.users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == active {
+	if _, err := s.users.ActivatePending(ctx, userID); err != nil {
+		// The account is no longer pending: another redemption activated it,
+		// or an administrator disabled it first. Either way this caller did
+		// not activate it, and must not read the winner's activation as its
+		// own.
+		var notPending *qrdbtransport.AccountNotPendingError
+		if errors.As(err, &notPending) {
+			return ErrInviteUnusable
+		}
+		if u, gErr := s.users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == string(qrdbsdk.LifecycleActive) {
 			return nil
 		}
 		return &ErrUserOperation{Operation: "activate invited user", Err: err}
 	}
 	return nil
+}
+
+// activatedWithBinding reports whether userID is active and thumbprint
+// resolves to it: the state a committed ActivateWithCertBinding by this
+// caller leaves. It is the re-read after an activation error whose response
+// may have been lost; a loser reads a binding of another thumbprint (or
+// none) and is refused.
+func (s *XKMSService) activatedWithBinding(ctx context.Context, userID uint64, thumbprint string) bool {
+	u, err := s.users.GetUserByCertThumbprint(ctx, thumbprint)
+	if err != nil || u == nil {
+		return false
+	}
+	return u.ID == userID && u.Lifecycle == string(qrdbsdk.LifecycleActive)
 }
 
 // caRootPool builds the trust-root pool PIV invite activation verifies
