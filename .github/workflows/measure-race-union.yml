@@ -1,0 +1,215 @@
+# MEASUREMENT ONLY: never lands (draft PR, title `measure:`).
+#
+# Question (ruling 1967, audit item 6): if the four -race coverage shards ran
+# with the union of their tags and Race Detector's, what would the merged
+# coverage be, what would they cost, and what would lose race coverage?
+#
+#   scope:  go list under the coverage tags, the race tags and their union:
+#           the packages only Race Detector tests, and per package the files
+#           each tag set compiles that the union does not (or the reverse).
+#   shard:  make coverage-unit-shard, 4 shards, as the coverage job runs it,
+#           once with today's tags (baseline) and once with the union
+#           (GO_BUILD_TAGS adds the six backend tags; SoftHSM token at slot 0
+#           as Race Detector sets it up). Same packages, flags and -race.
+#   report: merges each configuration's shard profiles as coverage-total does
+#           and prints total and per-group coverage for both.
+#
+# All jobs run natively on the bigdisk pool, as Race Detector's native step
+# does, so baseline and candidate share hosts and toolchain.
+name: measure race union
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-race-union-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  XKMS_NATIVE_BUILD: '1'
+  COV_TAGS: codec_cbor,codec_json,codec_msgpack,tpm_simulator,frost
+  RACE_TAGS: pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
+  UNION_TAGS: codec_cbor,codec_json,codec_msgpack,tpm_simulator,frost,pkcs8,awskms,gcpkms,azurekv,pkcs11,vault
+
+jobs:
+  scope:
+    name: scope (packages and files per tag set)
+    if: ${{ startsWith(github.event.pull_request.title, 'measure:') }}
+    runs-on: [self-hosted, linux, x64, bigdisk]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: false
+          go-version: '1.27.4'
+      - name: List packages and files per tag set
+        run: |
+          scripts/ci-go-integrity.sh
+          set -euo pipefail
+          out=build/measure; mkdir -p "$out"
+          make -s unit-test-pkgs | LC_ALL=C sort -u > "$out/cov.pkgs"
+          go list -tags="$RACE_TAGS" ./... | LC_ALL=C sort -u > "$out/race.pkgs"
+          LC_ALL=C comm -23 "$out/race.pkgs" "$out/cov.pkgs" > "$out/race-only.pkgs"
+          # shellcheck disable=SC2016 # a go template, not a shell expansion
+          tmpl='{{$p := .ImportPath}}{{range .GoFiles}}{{$p}} {{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$p}} {{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$p}} {{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$p}} {{.}}{{"\n"}}{{end}}'
+          for n in cov race union; do
+            case $n in cov) t=$COV_TAGS ;; race) t=$RACE_TAGS ;; union) t=$UNION_TAGS ;; esac
+            # shellcheck disable=SC2046
+            go list -e -tags="$t" -f "$tmpl" $(cat "$out/cov.pkgs" "$out/race.pkgs" | LC_ALL=C sort -u) | LC_ALL=C sort -u > "$out/files-$n.txt"
+          done
+          # Restrict each comparison to the packages the tag set's job runs.
+          inpkgs() { awk 'NR==FNR { p[$1]; next } ($1 in p)' "$1" "$2"; }
+          inpkgs "$out/cov.pkgs" "$out/files-cov.txt" > "$out/fc.txt"
+          inpkgs "$out/cov.pkgs" "$out/files-union.txt" > "$out/fu.txt"
+          inpkgs "$out/race.pkgs" "$out/files-race.txt" > "$out/fr.txt"
+          inpkgs "$out/race.pkgs" "$out/files-union.txt" > "$out/fur.txt"
+          LC_ALL=C comm -23 "$out/fc.txt" "$out/fu.txt" > "$out/cov-not-union.files"
+          LC_ALL=C comm -13 "$out/fc.txt" "$out/fu.txt" > "$out/union-not-cov.files"
+          LC_ALL=C comm -23 "$out/fr.txt" "$out/fur.txt" > "$out/race-not-union.files"
+          {
+            echo "## Scope"
+            echo "coverage packages: $(wc -l < "$out/cov.pkgs"); race packages: $(wc -l < "$out/race.pkgs"); race-only packages: $(wc -l < "$out/race-only.pkgs")"
+            echo; echo "### Packages only Race Detector tests"; echo '```'; cat "$out/race-only.pkgs"; echo '```'
+            echo; echo "### Files the coverage shards compile today that the union does not"; echo '```'; cat "$out/cov-not-union.files"; echo '```'
+            echo; echo "### Files Race Detector compiles today that the union does not (in race's packages)"; echo '```'; cat "$out/race-not-union.files"; echo '```'
+            echo; echo "### Files the union adds to the coverage shards"; echo '```'; cat "$out/union-not-cov.files"; echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: measure-scope
+          path: build/measure
+
+  shard:
+    name: shard ${{ matrix.part }} (${{ matrix.config }})
+    if: ${{ startsWith(github.event.pull_request.title, 'measure:') }}
+    runs-on: [self-hosted, linux, x64, bigdisk]
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [baseline, union]
+        part: ['1', '2', '3', '4']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: false
+          go-version: '1.27.4'
+      - name: make coverage-unit-shard
+        env:
+          CONFIG: ${{ matrix.config }}
+          PART: ${{ matrix.part }}
+        run: |
+          scripts/ci-go-integrity.sh
+          set -euo pipefail
+          extra=
+          if [ "$CONFIG" = union ]; then
+            # Race Detector's SoftHSM setup, under RUNNER_TEMP.
+            hsm="$RUNNER_TEMP/softhsm2"
+            rm -rf "$hsm"; mkdir -p "$hsm/tokens"
+            printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
+            export SOFTHSM2_CONF="$hsm/softhsm2.conf"
+            softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
+            extra="pkcs8 awskms gcpkms azurekv pkcs11 vault"
+          fi
+          start=$(date +%s)
+          make coverage-unit-shard COVERAGE_SHARD="$PART" COVERAGE_SHARDS=4 GO_BUILD_TAGS="$extra"
+          echo "shard $PART ($CONFIG): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: measure-${{ matrix.config }}-${{ matrix.part }}
+          path: |
+            build/coverage/shards/shard-${{ matrix.part }}.out
+            build/coverage/shards/shard-${{ matrix.part }}.pkgs
+            build/coverage/shards/shard-${{ matrix.part }}.log
+
+  report:
+    name: report (coverage per group, both configurations)
+    needs: [scope, shard]
+    if: ${{ !cancelled() && startsWith(github.event.pull_request.title, 'measure:') }}
+    runs-on: [self-hosted, linux, x64, bigdisk]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: false
+          go-version: '1.27.4'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: measure-*
+          path: build/measure
+      - name: Merge and report
+        run: |
+          set -euo pipefail
+          for c in baseline union; do
+            f=build/measure/$c.out
+            echo "mode: atomic" > "$f"
+            for i in 1 2 3 4; do
+              p=build/measure/measure-$c-$i/shard-$i.out
+              [ -s "$p" ] || { echo "$c shard $i: no profile"; exit 1; }
+              tail -n +2 "$p" >> "$f"
+            done
+            echo "$c: $(go tool cover -func="$f" | awk '/^total:/ {print $3}')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          python3 -I - build/measure/baseline.out build/measure/union.out <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys, collections
+          mod = "github.com/jeremyhahn/go-xkms/"
+          def load(path):
+              blocks = {}
+              for line in open(path):
+                  if line.startswith("mode:"):
+                      continue
+                  loc, n, c = line.rsplit(" ", 2)
+                  k = loc
+                  n, c = int(n), int(c)
+                  old = blocks.get(k)
+                  blocks[k] = (n, max(c, old[1]) if old else c)
+              return blocks
+          def group(loc):
+              path = loc.split(":")[0]
+              if path.startswith(mod):
+                  path = path[len(mod):]
+              parts = path.split("/")
+              return "/".join(parts[:2]) if parts[0] in ("pkg", "cmd", "sdk") else parts[0]
+          def agg(blocks):
+              g = collections.defaultdict(lambda: [0, 0])
+              for loc, (n, c) in blocks.items():
+                  g[group(loc)][0] += n
+                  if c > 0:
+                      g[group(loc)][1] += n
+              return g
+          b, u = agg(load(sys.argv[1])), agg(load(sys.argv[2]))
+          def pct(x):
+              return 100.0 * x[1] / x[0] if x[0] else 0.0
+          tb = [sum(v[0] for v in b.values()), sum(v[1] for v in b.values())]
+          tu = [sum(v[0] for v in u.values()), sum(v[1] for v in u.values())]
+          print("| group | baseline stmts | baseline % | union stmts | union % | delta |")
+          print("|---|---|---|---|---|---|")
+          for k in sorted(set(b) | set(u)):
+              x, y = b.get(k, [0, 0]), u.get(k, [0, 0])
+              print(f"| {k} | {x[0]} | {pct(x):.1f} | {y[0]} | {pct(y):.1f} | {pct(y) - pct(x):+.1f} |")
+          print(f"| TOTAL | {tb[0]} | {pct(tb):.1f} | {tu[0]} | {pct(tu):.1f} | {pct(tu) - pct(tb):+.1f} |")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: report-merged
+          path: build/measure/*.out
