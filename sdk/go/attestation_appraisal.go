@@ -329,6 +329,7 @@ var (
 type (
 	AttestationResults           = appraisal.Results
 	AttestationResultRecord      = appraisal.ResultRecord
+	AttestationQuoteClock        = appraisal.QuoteClock
 	AttestationResultStore       = appraisal.ResultStore
 	AttestationAtomicResultStore = appraisal.AtomicResultStore
 )

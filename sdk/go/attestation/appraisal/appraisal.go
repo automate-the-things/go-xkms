@@ -152,6 +152,7 @@ var (
 type (
 	Results           = xkmsappraisal.Results
 	ResultRecord      = xkmsappraisal.ResultRecord
+	QuoteClock        = xkmsappraisal.QuoteClock
 	ResultStore       = xkmsappraisal.ResultStore
 	AtomicResultStore = xkmsappraisal.AtomicResultStore
 )

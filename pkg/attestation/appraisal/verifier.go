@@ -853,7 +853,11 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	// Only a quote that verified carries a clock the results store can
 	// order by; a result that cannot be recorded fails the appraisal.
 	if a.results != nil && quote != nil {
-		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, quote.Clock.Clock); err != nil {
+		if err := a.results.Record(ctx, tenant, req.AKCertificatePEM, result, QuoteClock{
+			ResetCount:   quote.Clock.ResetCount,
+			RestartCount: quote.Clock.RestartCount,
+			Clock:        quote.Clock.Clock,
+		}); err != nil {
 			return nil, nil, nil, err
 		}
 	}

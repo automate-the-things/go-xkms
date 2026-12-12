@@ -69,10 +69,31 @@ type ResultRecord struct {
 	Subject string `json:"subject"`
 	// Result is the appraisal as the Appraiser returned it.
 	Result AttestationResult `json:"result"`
-	// QuoteClock is the TPM clock of the appraised quote. The TPM clock
-	// only moves forward, so a record is never replaced by the appraisal
-	// of an older quote.
-	QuoteClock uint64 `json:"quote_clock,omitempty"`
+	// QuoteClock is the TPM clock state of the appraised quote; a record
+	// is never replaced by the appraisal of an older quote.
+	QuoteClock QuoteClock `json:"quote_clock"`
+}
+
+// QuoteClock is the part of a quote's TPMS_CLOCK_INFO that orders quotes
+// from one TPM. The TPM clock alone is not monotonic: it is saved to NV
+// only now and then, so a non-orderly shutdown can wind it back. Each
+// TPM reset increments ResetCount and each restart RestartCount, so quotes
+// are ordered by (ResetCount, RestartCount, Clock).
+type QuoteClock struct {
+	ResetCount   uint32 `json:"reset_count,omitempty"`
+	RestartCount uint32 `json:"restart_count,omitempty"`
+	Clock        uint64 `json:"clock,omitempty"`
+}
+
+// Before reports whether c was taken before other on the same TPM.
+func (c QuoteClock) Before(other QuoteClock) bool {
+	if c.ResetCount != other.ResetCount {
+		return c.ResetCount < other.ResetCount
+	}
+	if c.RestartCount != other.RestartCount {
+		return c.RestartCount < other.RestartCount
+	}
+	return c.Clock < other.Clock
 }
 
 // Results are the attestation results the Verifier records: the latest
@@ -157,7 +178,7 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 // akCertificate, appraised from a quote taken at quoteClock. A stored
 // result of a newer quote is kept: a replayed older quote is appraised but
 // does not replace it. A result that could not be recorded is an error.
-func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock uint64) error {
+func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
 	if result == nil {
 		return ErrNilRequest
 	}
@@ -181,7 +202,7 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 			var record ResultRecord
 			// A record that does not decode carries no clock to order by,
 			// so it is replaced.
-			if json.Unmarshal(existing, &record) == nil && record.QuoteClock > quoteClock {
+			if json.Unmarshal(existing, &record) == nil && quoteClock.Before(record.QuoteClock) {
 				return nil
 			}
 		}

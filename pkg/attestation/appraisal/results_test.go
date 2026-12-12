@@ -110,7 +110,7 @@ func TestResults_OrdersByResetAndRestartBeforeClock(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			latest := func() appraisal.ResultRecord {
+			latest := func() *appraisal.ResultRecord {
 				t.Helper()
 				rec, found, err := results.Latest(ctx, "acme", akPEM)
 				if err != nil || !found {
