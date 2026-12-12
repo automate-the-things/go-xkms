@@ -29,6 +29,7 @@ clients only ever hard-code the directory URL.
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
 | Certificate | `POST /acme/cert/{id}` | JWS, account key |
+| Renewal information (RFC 9773) | `GET /acme/renewal-info/{certID}` | public |
 | Revoke certificate | `POST /acme/revoke-cert` | JWS, account or certificate key |
 | CA bundle | `GET /acme/ca-bundle` | public |
 | Health | `GET /acme/health` | public |
@@ -227,6 +228,18 @@ never copied onto the certificate (`order_finalize.go:851`). The request's key m
 registry vouched for at the challenge, and finalize asks the registry again, so
 a device withdrawn or re-keyed since its challenge is `unauthorized`.
 
+A device or its host assembles that request through `sdk/go/acme`:
+`BuildPossessionCRI(pub, claims, nonce)` returns the bytes to sign, the device
+signs SHA-256 of them as a DER ECDSA signature, and
+`AssemblePossessionCSR(cri, signature)` returns the DER CSR to finalize with.
+`SignPossessionCSR(signer, claims, nonce)` does all three for a device
+reachable as a `crypto.Signer`, and `DICENonce(keyAuthorization)` is the
+nonce. Each is the `deviceattest01` value itself, as are `ParsePossessionCSR`,
+`PossessionRequest` and the `ErrPossession*` sentinels, so `errors.Is` matches
+across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
+`BuildPossessionCRI`, `:35` `SignPossessionCSR`, `:38` `DICENonce`, `:41`
+`PossessionRequest`, `:44` `ParsePossessionCSR`, `:47-56` the sentinels).
+
 The challenge itself also refuses to validate unless the device identity the
 evidence carries — the RFC 4043 `permanentIdentifier` otherName on the AIK
 certificate for `tpm`, the hex-encoded TCG DICE `tcg-dice-Ueid` extension for
@@ -250,14 +263,17 @@ xkmsd serves the RFC 8555 surface on its own ACME listener
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
+`TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode` (`pkg/server/unified_api_e2e_test.go`)
+proves each xkmsd row: an anonymous caller is refused, a session without the
+permission is denied, and an admin session is served.
 
 | Transport | Admin plane in xkmsd | Admin plane in `MultiProtocolServer` | Client adapter |
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
-| **grpc** | not served | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
-| **quic** | not served | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
-| **mcp** | not served | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp` |
-| **unix** | not served | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
+| **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc` (`pkg/server/qrdb_node.go:61-62`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
+| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:87-90`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).
@@ -288,10 +304,11 @@ allowed (`server.go:96-106`, `pkg/acme/admin/authz.go:47-57`).
   `PermissionDenied` (`ErrOperationUnmapped`, `:95-130`).
 - **gRPC over the Unix socket** has no TLS. The caller is identified by
   `SO_PEERCRED`, and on platforms without it the socket refuses to start
-  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into qrdb
-  roles (`role_mapper.go:47-65`). `DefaultRoleMapping` grants `admin` to UID 0
-  and GID 0, and `operator` to GIDs 10 and 80 (`:73-79`). A peer that matches
-  no rule gets no role and is denied (`:42-46`).
+  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into
+  go-qrdb system role IDs (`qrdbsdk.SystemRoleID`, `role_mapper.go:36-54`,
+  `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
+  `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
+  no role and is denied (`:31-35`).
 - **MCP** has 27 methods, such as `admin.getStatus` and
   `admin.listCertificates` (`server.go:219`). Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
