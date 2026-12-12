@@ -153,13 +153,8 @@ func parseErrorBody(statusCode int, body []byte) error {
 	if len(body) > 0 {
 		err := json.Unmarshal(body, &problem)
 		if err == nil {
-			switch problem.Type {
-			case admin.ProblemTypeTenantStatusUnsupported:
-				return admin.TenantStatusUnsupported()
-			case admin.ProblemTypeTenantStatusInvalid:
-				return invalidTenantStatusFromDetail(problem.Detail)
-			case admin.ProblemTypeTenantStatusTransition:
-				return tenantStatusTransitionFromDetail(problem.Detail)
+			if typed := admin.TenantStatusProblem(problem.Type, problem.Detail); typed != nil {
+				return typed
 			}
 		}
 		if err == nil && problem.Detail != "" {
@@ -167,30 +162,6 @@ func parseErrorBody(statusCode int, body []byte) error {
 		}
 	}
 	return caerrors.ConnectionFailureError("request failed with status %d: %s", statusCode, string(body))
-}
-
-// invalidTenantStatusFromDetail rebuilds the invalid-status refusal from the
-// problem detail the admin handler writes (the error's own text). A detail
-// that does not carry the refused value leaves it empty.
-func invalidTenantStatusFromDetail(detail string) *admin.InvalidTenantStatusError {
-	out := &admin.InvalidTenantStatusError{}
-	var value string
-	if _, err := fmt.Sscanf(detail, "admin: invalid tenant status %q", &value); err == nil {
-		out.Value = value
-	}
-	return out
-}
-
-// tenantStatusTransitionFromDetail rebuilds the refused-move error from the
-// problem detail the admin handler writes (the error's own text). A detail
-// that does not carry the tenant and both statuses leaves the fields empty.
-func tenantStatusTransitionFromDetail(detail string) *admin.TenantStatusTransitionError {
-	out := &admin.TenantStatusTransitionError{}
-	var tenantID, from, to string
-	if _, err := fmt.Sscanf(detail, "admin: tenant %q cannot move from status %q to %q", &tenantID, &from, &to); err == nil {
-		out.TenantID, out.From, out.To = tenantID, from, to
-	}
-	return out
 }
 
 // decodeResponse reads the response body, checks for errors using HTTP status

@@ -239,11 +239,12 @@ func (s *MultiProtocolServer) initMCPHandlers() {
 		"admin.disableAccount": {adminv1.AdminService_DisableAccount_FullMethodName, s.mcpDisableAccount},
 
 		// Tenant operations
-		"admin.createTenant": {adminv1.AdminService_CreateTenant_FullMethodName, s.mcpCreateTenant},
-		"admin.getTenant":    {adminv1.AdminService_GetTenant_FullMethodName, s.mcpGetTenant},
-		"admin.updateTenant": {adminv1.AdminService_UpdateTenant_FullMethodName, s.mcpUpdateTenant},
-		"admin.deleteTenant": {adminv1.AdminService_DeleteTenant_FullMethodName, s.mcpDeleteTenant},
-		"admin.listTenants":  {adminv1.AdminService_ListTenants_FullMethodName, s.mcpListTenants},
+		"admin.createTenant":       {adminv1.AdminService_CreateTenant_FullMethodName, s.mcpCreateTenant},
+		"admin.getTenant":          {adminv1.AdminService_GetTenant_FullMethodName, s.mcpGetTenant},
+		"admin.updateTenant":       {adminv1.AdminService_UpdateTenant_FullMethodName, s.mcpUpdateTenant},
+		"admin.updateTenantStatus": {adminv1.AdminService_UpdateTenantStatus_FullMethodName, s.mcpUpdateTenantStatus},
+		"admin.deleteTenant":       {adminv1.AdminService_DeleteTenant_FullMethodName, s.mcpDeleteTenant},
+		"admin.listTenants":        {adminv1.AdminService_ListTenants_FullMethodName, s.mcpListTenants},
 
 		// EAB operations
 		"admin.createEAB": {adminv1.AdminService_CreateEAB_FullMethodName, s.mcpCreateEAB},
@@ -386,6 +387,21 @@ func (s *MultiProtocolServer) mcpUpdateTenant(ctx context.Context, params json.R
 		Name:     p.Name,
 		Settings: p.Settings,
 	})
+}
+
+// mcpUpdateTenantStatus moves a tenant to a go-qrdb tenant status.
+func (s *MultiProtocolServer) mcpUpdateTenantStatus(ctx context.Context, params json.RawMessage) (interface{}, error) {
+	if s.tenantService == nil {
+		return nil, caerrors.InternalServerError("tenant service not available")
+	}
+	var p struct {
+		TenantID string `json:"tenantId"`
+		Status   string `json:"status"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, err
+	}
+	return nil, s.tenantService.UpdateTenantStatus(ctx, p.TenantID, p.Status)
 }
 
 func (s *MultiProtocolServer) mcpDeleteTenant(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -1145,6 +1161,15 @@ func (s *MultiProtocolServer) handleMCP(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, admin.ErrUnauthorized):
 			code = -32002
 			message = "Unauthorized"
+		case errors.Is(err, admin.ErrTenantStatusInvalid):
+			code = -32602
+			message = "Invalid params"
+		case errors.As(err, new(*admin.PlatformScopeError)):
+			code = -32003
+			message = "Forbidden"
+		case errors.Is(err, admin.ErrTenantStatusTransition):
+			code = -32004
+			message = "Conflict"
 		default:
 			// An unclassified fault: its text is withheld from the client
 			// and logged server-side instead (go-xkms#1118).
