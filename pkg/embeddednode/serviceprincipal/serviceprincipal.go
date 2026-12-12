@@ -55,6 +55,8 @@ const Name = "xkms"
 //     shard-state read.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
 //   - users:add_cert_binding -- invite redemption binds the invitee's enrolled certificate.
+//   - users:enable -- invite redemption activates the pending invitee (ActivatePending, ActivateWithCertBinding).
+//   - users:get_by_cert_thumbprint -- certificate redemption re-reads its binding after a lost response.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -74,6 +76,8 @@ var grant = []qrdbsdk.Permission{
 	"users:read",
 	"users:update",
 	"users:add_cert_binding",
+	"users:enable",
+	"users:get_by_cert_thumbprint",
 }
 
 var registerOnce sync.Once

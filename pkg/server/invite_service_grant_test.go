@@ -62,13 +62,26 @@ func TestInviteCallContext_ServiceGrantCoversRedemption(t *testing.T) {
 	_, err = users.GetUser(ctx, created.ID)
 	require.NoError(t, err, "GetInvite/BeginInviteRegistration read the invited user")
 
+	// Passkey redemption: one conditional pending-to-active commit.
+	_, err = users.ActivatePending(ctx, created.ID)
+	require.NoError(t, err, "passkey redemption activates the invited user")
+
+	// Certificate redemption: bind and activate as one conditional commit,
+	// then the lost-response re-read resolves the thumbprint.
+	pivUser, err := users.CreateUser(ctx, &qrdbtransport.CreateUserRequest{
+		Username: "piv-invitee@example.com",
+		Email:    "piv-invitee@example.com",
+		TenantID: qrdbsdk.SystemTenantID,
+		Pending:  true,
+	})
+	require.NoError(t, err)
 	cert := inviteGrantTestCert(t)
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	_, err = users.AddCertBinding(ctx, created.ID, thumbprint, cert.NotAfter.Unix())
-	require.NoError(t, err, "certificate redemption binds the enrolled certificate")
-
-	_, err = users.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: created.ID, Lifecycle: string(qrdbsdk.LifecycleActive)})
-	require.NoError(t, err, "redemption activates the invited user")
+	_, err = users.ActivateWithCertBinding(ctx, pivUser.ID, thumbprint, cert.NotAfter.Unix())
+	require.NoError(t, err, "certificate redemption binds and activates the invited user")
+	bound, err := users.GetUserByCertThumbprint(ctx, thumbprint)
+	require.NoError(t, err, "certificate redemption re-reads the binding after a lost response")
+	require.Equal(t, pivUser.ID, bound.ID)
 }
 
 func inviteGrantTestCert(t *testing.T) *x509.Certificate {
