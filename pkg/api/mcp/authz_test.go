@@ -765,6 +765,7 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.signing_key.resolve":    "attestation_signing_keys:get",
 	"attestation.signing_key.sign_corim": "attestation_signing_keys:sign",
 	"attestation.signing_key.sign_image": "attestation_signing_keys:sign",
+	"attestation.signing_key.sign":       "attestation_signing_keys:sign",
 
 	"attestation.endorsement.put":         "attestation_endorsements:create",
 	"attestation.endorsement.list":        "attestation_endorsements:list",

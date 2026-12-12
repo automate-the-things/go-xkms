@@ -38,6 +38,7 @@ type TPMPolicyService = pkgtransport.TPMPolicyService
 type OIDCCredentialService = pkgtransport.OIDCCredentialService
 type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
 type SigningKeyService = pkgtransport.SigningKeyService
+type ReleaseSigningService = pkgtransport.ReleaseSigningService
 type TrustRootService = pkgtransport.TrustRootService
 type CredentialManagementService = pkgtransport.CredentialManagementService
 type TenantService = pkgtransport.TenantService

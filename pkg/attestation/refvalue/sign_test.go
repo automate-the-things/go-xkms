@@ -69,7 +69,7 @@ func TestSign_RoundTrip(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			unsigned := buildUnsigned(t, buildCoMID(t), nil)
-			data, err := Sign(unsigned, signMeta(), tc.signer)
+			data, err := SignWithMeta(unsigned, signMeta(), tc.signer)
 			if err != nil {
 				t.Fatalf("Sign: %v", err)
 			}
@@ -120,7 +120,7 @@ func TestSign_TaggedInputAndRSAStrength(t *testing.T) {
 		t.Fatalf("tag: %v", err)
 	}
 	key := newRSAKey(t, 3072)
-	data, err := Sign(tagged, Meta{SignerName: "rvp"}, key)
+	data, err := SignWithMeta(tagged, Meta{SignerName: "rvp"}, key)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestSign_KeyVersionAlgorithmChoosesTheCOSEAlgorithm(t *testing.T) {
 	unsigned := buildUnsigned(t, buildCoMID(t), nil)
 
 	pss := fixedAlgorithmSigner{Signer: key, alg: x509.SHA256WithRSAPSS}
-	data, err := Sign(unsigned, signMeta(), pss)
+	data, err := SignWithMeta(unsigned, signMeta(), pss)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSign_KeyVersionAlgorithmChoosesTheCOSEAlgorithm(t *testing.T) {
 	checkProtectedHeader(t, data, cose.AlgorithmPS256)
 
 	for _, alg := range []x509.SignatureAlgorithm{x509.SHA256WithRSA, x509.ECDSAWithSHA256, x509.PureEd25519} {
-		_, err := Sign(unsigned, signMeta(), fixedAlgorithmSigner{Signer: key, alg: alg})
+		_, err := SignWithMeta(unsigned, signMeta(), fixedAlgorithmSigner{Signer: key, alg: alg})
 		if !errors.Is(err, ErrSignerKey) {
 			t.Fatalf("Sign with an RSA key bound to %v: err = %v, want ErrSignerKey", alg, err)
 		}
@@ -192,7 +192,7 @@ func TestSign_PreservesExtensionEntries(t *testing.T) {
 	}
 
 	key := newKey(t, elliptic.P256())
-	data, err := Sign(unsigned, signMeta(), key)
+	data, err := SignWithMeta(unsigned, signMeta(), key)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestSign_Errors(t *testing.T) {
 		{"signer fails", unsigned, signMeta(), failingSigner{key}, ErrSign},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Sign(tc.unsigned, tc.meta, tc.signer); !errors.Is(err, tc.want) {
+			if _, err := SignWithMeta(tc.unsigned, tc.meta, tc.signer); !errors.Is(err, tc.want) {
 				t.Fatalf("Sign err = %v, want %v", err, tc.want)
 			}
 		})
@@ -289,7 +289,7 @@ func TestSign_Errors(t *testing.T) {
 
 func TestSign_TamperedPayloadFailsVerification(t *testing.T) {
 	key := newKey(t, elliptic.P256())
-	data, err := Sign(buildUnsigned(t, buildCoMID(t), nil), signMeta(), key)
+	data, err := SignWithMeta(buildUnsigned(t, buildCoMID(t), nil), signMeta(), key)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}

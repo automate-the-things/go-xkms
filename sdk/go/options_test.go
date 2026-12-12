@@ -1587,3 +1587,7 @@ func (*mockService) SignCoRIM(context.Context, *SignAttestationCoRIMRequest) (*S
 func (*mockService) SignImage(context.Context, *SignAttestationImageRequest) (*SignedAttestationImage, error) {
 	return nil, nil
 }
+
+func (*mockService) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

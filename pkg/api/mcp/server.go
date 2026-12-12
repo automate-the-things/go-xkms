@@ -554,6 +554,7 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.signing_key.resolve":    handle(auth.ResourceAttestationSigningKeys, auth.ActionGet, (*Server).handleSigningKeyResolve),
 	"attestation.signing_key.sign_corim": handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySignCoRIM),
 	"attestation.signing_key.sign_image": handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySignImage),
+	"attestation.signing_key.sign":       handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySign),
 
 	// Attestation Verifier appraisal (row 1660): the same resource:action
 	// pairs as the /api/v1/attestation/ REST routes.

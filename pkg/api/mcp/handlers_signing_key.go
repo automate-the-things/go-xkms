@@ -104,3 +104,9 @@ func (s *Server) handleSigningKeySignImage(ctx context.Context, req *JSONRPCRequ
 	}
 	return resp, nil
 }
+
+// handleSigningKeySign signs a CoRIM with the repository's key in the
+// caller's tenant (attestation_signing_keys:sign).
+func (s *Server) handleSigningKeySign(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	return signingKeyCall(s, ctx, req, "signing key sign", s.xkmsService.SignReleaseCoRIM)
+}

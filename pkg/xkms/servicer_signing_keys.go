@@ -426,7 +426,7 @@ func (s *XKMSService) SignCoRIM(ctx context.Context, req *appraisal.SignCoRIMReq
 		NotBefore:  req.NotBefore,
 		NotAfter:   req.NotAfter,
 	}
-	signed, err := refvalue.Sign(req.CoRIM, meta, signer)
+	signed, err := refvalue.SignWithMeta(req.CoRIM, meta, signer)
 	if err != nil {
 		return nil, &CoRIMSignError{Repository: req.Repository, KeyID: key.KeyID, Err: err}
 	}

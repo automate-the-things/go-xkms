@@ -99,3 +99,12 @@ func (t *Transport) SignImage(ctx context.Context, req *transport.SignImageReque
 	}
 	return c.SignImage(ctx, req)
 }
+
+// SignReleaseCoRIM implements transport.ReleaseSigningService.
+func (t *Transport) SignReleaseCoRIM(ctx context.Context, req *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	c, err := t.signingKeys()
+	if err != nil {
+		return nil, err
+	}
+	return c.SignReleaseCoRIM(ctx, req)
+}

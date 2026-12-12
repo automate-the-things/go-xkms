@@ -57,3 +57,9 @@ func (t *Transport) SignCoRIM(_ context.Context, _ *transport.SignCoRIMRequest) 
 func (t *Transport) SignImage(_ context.Context, _ *transport.SignImageRequest) (*transport.SignedImage, error) {
 	return nil, ErrNotSupported
 }
+
+// SignReleaseCoRIM implements transport.ReleaseSigningService; USB does not
+// carry the signing-key API.
+func (t *Transport) SignReleaseCoRIM(_ context.Context, _ *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, ErrNotSupported
+}

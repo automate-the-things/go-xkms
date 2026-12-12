@@ -747,3 +747,7 @@ func (*stubClient) DeleteAttestationReferenceValues(context.Context, *DeleteAtte
 func (*stubClient) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
 	return nil, nil
 }
+
+func (*stubClient) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

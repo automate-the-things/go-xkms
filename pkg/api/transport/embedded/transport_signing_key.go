@@ -78,3 +78,11 @@ func (t *Transport) SignImage(ctx context.Context, req *transport.SignImageReque
 	}
 	return t.service.SignImage(ctx, req)
 }
+
+// SignReleaseCoRIM implements transport.ReleaseSigningService.
+func (t *Transport) SignReleaseCoRIM(ctx context.Context, req *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.SignReleaseCoRIM(ctx, req)
+}
