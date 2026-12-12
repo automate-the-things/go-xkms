@@ -5,6 +5,7 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import { textToB64, randomB64 } from "$lib/b64.ts";
+  import { listBackendCerts } from "$lib/certList.ts";
   import Alert from "$components/Alert.svelte";
   import { drawerA11y } from "$components/Modal.svelte";
   import EncryptPanel from "$components/keys/EncryptPanel.svelte";
@@ -230,6 +231,26 @@
     }
   }
 
+  // The certificate saved for this key, found on the key's backend; certificates share the key's id.
+  let certId = $state<string | null>(null);
+
+  async function findCert(k: KeyInfo): Promise<void> {
+    certId = null;
+    if (!can("certs", "list")) return;
+    try {
+      const certs = await listBackendCerts(getSDKClient(), k.backend);
+      if (certs.some((c) => c.key_id === k.key_id) && k.key_id === keyInfo.key_id && k.backend === keyInfo.backend) {
+        certId = k.key_id;
+      }
+    } catch {
+      // No certificate link when the list cannot be read.
+    }
+  }
+
+  $effect(() => {
+    void findCert(keyInfo);
+  });
+
   let opBusy = $state(false);
 
   async function rotate(): Promise<void> {
@@ -316,6 +337,16 @@
             {#if firstCreated}<dt class="text-base-content/60">Created</dt><dd>{firstCreated}</dd>{/if}
           </dl>
         </div>
+        {#if certId}
+          <div class="mt-4">
+            <div class="text-xs uppercase text-base-content/60 mb-1">Certificate</div>
+            <a
+              href={`#/certs/${encodeURIComponent(certId)}?backend=${encodeURIComponent(keyInfo.backend)}`}
+              aria-label={`Open certificate ${certId}`}
+              class="font-id break-all underline">{certId}</a
+            >
+          </div>
+        {/if}
       {:else if tab === "versions"}
         {#if versionsErr}<Alert kind="error"><span>{versionsErr}</span></Alert>{/if}
         {#if versions === null && !versionsErr}
