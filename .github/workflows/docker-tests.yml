@@ -14,7 +14,7 @@ on:
 # ci.yml records -- `GOSUMDB: off` disabled checksum verification for every
 # third-party dependency.
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   lint:
