@@ -74,6 +74,9 @@ type Options struct {
 	Roots *x509.CertPool
 	// CurrentTime is the time certificates are checked at; zero is now.
 	CurrentTime time.Time
+	// Nonce is the verifier's own fresh challenge, the nonce the GPU request
+	// must carry. A zero (empty) nonce refuses every report.
+	Nonce [NonceSize]byte
 }
 
 // Measurement is one signed SPDM measurement block.
@@ -114,6 +117,7 @@ var (
 	ErrSignature = errors.New("gpu: report signature does not verify")
 	ErrVMReport  = errors.New("gpu: unusable VM report")
 	ErrUnbound   = errors.New("gpu: report not bound to the VM report")
+	ErrNonce     = errors.New("gpu: report not for the verifier's challenge nonce")
 )
 
 // Verify verifies ev against the vendor roots in opts and its binding to vm.
@@ -123,7 +127,8 @@ var (
 // certificate chain that does not reach a root in opts.Roots at
 // opts.CurrentTime ([ErrChain]); a response whose ECDSA signature by the
 // leaf key, over the request and the unsigned response hashed by the leaf's
-// curve, does not verify ([ErrSignature]); a VM report that is not an SNP
+// curve, does not verify ([ErrSignature]); a request nonce that is not
+// opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
 // report data does not begin with the requester nonce ([ErrUnbound]).
 //
@@ -142,6 +147,13 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	}
 	if err := verifySignature(leaf, ex); err != nil {
 		return nil, err
+	}
+	var empty [NonceSize]byte
+	if opts.Nonce == empty {
+		return nil, ErrNonce
+	}
+	if subtle.ConstantTimeCompare(ex.nonce[:], opts.Nonce[:]) != 1 {
+		return nil, ErrNonce
 	}
 	reportData, err := vmReportData(vm)
 	if err != nil {
