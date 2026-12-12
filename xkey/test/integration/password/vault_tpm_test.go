@@ -80,7 +80,7 @@ func ownerNVIndexes(t *testing.T, device string) map[gotpm2.TPMHandle]bool {
 	require.NoError(t, errors.Join(err, d.Close()))
 	indexes := map[gotpm2.TPMHandle]bool{}
 	for _, nv := range props.NVIndexes {
-		if nv.Handle >= xkms.TPMNVOwnerIndexFirst && nv.Handle <= xkms.TPMNVOwnerIndexLast {
+		if nv.Handle >= xkmstest.TPMNVOwnerIndexFirst && nv.Handle <= xkmstest.TPMNVOwnerIndexLast {
 			indexes[nv.Handle] = true
 		}
 	}
@@ -98,7 +98,7 @@ func undefineNewNVIndexes(t *testing.T, device string, before map[gotpm2.TPMHand
 	require.True(t, ok, "the TPM undefines NV indexes")
 	if err == nil {
 		for _, nv := range props.NVIndexes {
-			if nv.Handle >= xkms.TPMNVOwnerIndexFirst && nv.Handle <= xkms.TPMNVOwnerIndexLast && !before[nv.Handle] {
+			if nv.Handle >= xkmstest.TPMNVOwnerIndexFirst && nv.Handle <= xkmstest.TPMNVOwnerIndexLast && !before[nv.Handle] {
 				err = errors.Join(err, undefiner.UndefineNVIndex(nv.Handle, nil))
 			}
 		}
@@ -123,7 +123,7 @@ func provisionSWTPM(address string) error {
 	tpm, err := xkms.NewTPM2(&xkms.TPMParams{Logger: logger, Config: &cfg, Backend: factory.KeyBackend()})
 	switch {
 	case errors.Is(err, xkms.ErrTPMNotInitialized) && tpm != nil:
-		err = xkms.ProvisionTPMFresh(tpm, &cfg)
+		err = xkmstest.ProvisionTPMFresh(tpm, &cfg)
 	case err == nil:
 		err = xkmstest.EnrollPlatformSRK(tpm, &cfg)
 	default:

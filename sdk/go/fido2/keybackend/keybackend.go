@@ -21,8 +21,7 @@ import (
 )
 
 const (
-	AttestationCertificateOU = keybackend.AttestationCertificateOU
-	AttestationFormatPacked  = keybackend.AttestationFormatPacked
+	AttestationFormatPacked = keybackend.AttestationFormatPacked
 
 	COSEAlgES256 = keybackend.COSEAlgES256
 	COSEAlgES384 = keybackend.COSEAlgES384
@@ -45,12 +44,19 @@ var (
 	ErrUserVerificationCancelled   = keybackend.ErrUserVerificationCancelled
 
 	EncodeCOSEPublicKey            = keybackend.EncodeCOSEPublicKey
-	ErrAttestationAAGUIDMismatch   = keybackend.ErrAttestationAAGUIDMismatch
-	ErrAttestationCertInvalid      = keybackend.ErrAttestationCertInvalid
-	MarshalAAGUIDExtensionValue    = keybackend.MarshalAAGUIDExtensionValue
 	NewBackendAdapter              = keybackend.NewBackendAdapter
 	NewCompositeBackend            = keybackend.NewCompositeBackend
 	NewTPM2AttestingBackend        = keybackend.NewTPM2AttestingBackend
-	OIDFIDOGenCEAAGUID             = keybackend.OIDFIDOGenCEAAGUID
 	ValidateAttestationCertificate = keybackend.ValidateAttestationCertificate
+)
+
+// Attestation certificate profile values xkey checks.
+const AttestationCertificateOU = keybackend.AttestationCertificateOU
+
+var (
+	MarshalAAGUIDExtensionValue = keybackend.MarshalAAGUIDExtensionValue
+	OIDFIDOGenCEAAGUID          = keybackend.OIDFIDOGenCEAAGUID
+
+	ErrAttestationAAGUIDMismatch = keybackend.ErrAttestationAAGUIDMismatch
+	ErrAttestationCertInvalid    = keybackend.ErrAttestationCertInvalid
 )

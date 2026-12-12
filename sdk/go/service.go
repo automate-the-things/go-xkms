@@ -500,11 +500,6 @@ var ServiceErrKeyNotFound = pkgxkms.ErrKeyNotFound
 // registered.
 var ServiceErrBackendNotFound = pkgxkms.ErrBackendNotFound
 
-// ServiceErrDefaultBackendNotFound is returned when the configured default
-// backend is missing or fails to start; startup fails closed and the error
-// wraps the backend's own cause.
-var ServiceErrDefaultBackendNotFound = pkgxkms.ErrDefaultBackendNotFound
-
 // NewServiceAuthorizer returns the authorizer XKMSService.SetAuthorizer
 // takes: it decides each request through the given go-qrdb RBAC client.
 var NewServiceAuthorizer = auth.NewAuthorizer
