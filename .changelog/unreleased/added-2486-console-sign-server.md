@@ -1,0 +1,1 @@
+- **Sign server in the console's Keys place.** `#/sign-server` (keys list permission) closes the Keys place. The sign server has no network route, so the page says what it is, that it is reached only over a unix socket on the daemon's host, and how a consumer's PKCS#11 module points at it; it calls no API (go-xkms#2486).
