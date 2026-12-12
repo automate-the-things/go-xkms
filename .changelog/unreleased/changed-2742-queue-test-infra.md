@@ -1,0 +1,1 @@
+- **Merge-queue test infrastructure.** The PKCS#11 integration suites keep their token store on a devcontainer tmpfs, and the API stack's xkms-server healthcheck waits for the final daemon (its ready marker and unix socket) rather than the transient seed boot (Refs go-xkms#2742).

@@ -101,3 +101,45 @@ func TestWebAuthnTokenAdapter_IdentityOmitsEmptyEmail(t *testing.T) {
 	_, present = authenticated.Metadata["email"]
 	assert.False(t, present, "the token must not carry an empty email claim: %v", authenticated.Metadata)
 }
+
+// TestWebAuthnTokenAdapter_IdentityCarriesQRDBRoleIDs proves a WebAuthn login
+// mints the bound go-qrdb user's role IDs, the same set a refresh of the
+// pair re-reads, on the identity and in the minted token.
+func TestWebAuthnTokenAdapter_IdentityCarriesQRDBRoleIDs(t *testing.T) {
+	adapter := NewWebAuthnTokenAdapter(newTestTokenIssuer(t), "tenant-a")
+	user := webauthn.NewDefaultUser([]byte("user-3"), "dana@example.com", "Dana")
+	want := []string{"role-id-a", "role-id-b"}
+	user.SetRoleIDs(want)
+
+	id := adapter.identityFor(user)
+	assert.Equal(t, want, id.Roles)
+
+	accessToken, err := adapter.GenerateToken(context.Background(), user)
+	require.NoError(t, err)
+	authenticated := authenticateMinted(t, adapter, accessToken)
+	assert.Equal(t, want, authenticated.Roles)
+}
+
+// duckTypedRoleUser is a WebAuthn user that exposes a role of its own but
+// carries no go-qrdb role IDs.
+type duckTypedRoleUser struct {
+	*webauthn.DefaultUser
+}
+
+func (duckTypedRoleUser) GetRole() string { return "admin" }
+
+// TestWebAuthnTokenAdapter_IgnoresDuckTypedRole proves a role the WebAuthn
+// user object exposes is never minted: only the bound go-qrdb user's role IDs
+// are.
+func TestWebAuthnTokenAdapter_IgnoresDuckTypedRole(t *testing.T) {
+	adapter := NewWebAuthnTokenAdapter(newTestTokenIssuer(t), "tenant-a")
+	user := duckTypedRoleUser{webauthn.NewDefaultUser([]byte("user-4"), "eve@example.com", "Eve")}
+
+	id := adapter.identityFor(user)
+	assert.Empty(t, id.Roles)
+
+	accessToken, err := adapter.GenerateToken(context.Background(), user)
+	require.NoError(t, err)
+	authenticated := authenticateMinted(t, adapter, accessToken)
+	assert.Empty(t, authenticated.Roles)
+}

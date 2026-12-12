@@ -192,7 +192,7 @@ func TestServer_UnixGRPC_GetCACertificate_NoCA(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	_, err := client.GetCACertificate(ctx, &pb.GetCACertificateRequest{})
 	require.Error(t, err)
@@ -231,7 +231,7 @@ func TestServer_UnixGRPC_GetCACertificate_WithCA(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWT(t, server))
 
 	resp, err := client.GetCACertificate(ctx, &pb.GetCACertificateRequest{})
 	require.NoError(t, err)
