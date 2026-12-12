@@ -403,6 +403,11 @@ var (
 // configuration. This composes a key provider with certificate storage.
 var NewServiceBackend = pkgxkms.New
 
+// NewXKMSService builds an *XKMSService over the backends a ServiceConfig
+// names, the constructor an embedding host (or an xkey test standing up an
+// in-process xkmsd) uses instead of the package-level singleton.
+var NewXKMSService = pkgxkms.NewService
+
 // ========================================================================
 // PIV Operations
 // ========================================================================
