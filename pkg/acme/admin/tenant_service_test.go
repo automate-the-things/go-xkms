@@ -273,21 +273,28 @@ func TestTenantAwareAdminService_UpdateTenantStatus_Validation(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
-	// Any status, empty or unknown included, is refused with the typed error.
-	for _, status := range []string{"", "unknown", entities.TenantStatusActive} {
-		assertTenantStatusUnsupported(t, service.UpdateTenantStatus(context.Background(), "tenant-123", status))
+	// A status go-qrdb does not know is refused with the typed error before
+	// the tenant service (not wired here) is consulted. go-qrdb has no
+	// "deleted": deleting a tenant removes it.
+	for _, status := range []string{"", "unknown", entities.TenantStatusDeleted, "Active"} {
+		assertTenantStatusInvalid(t, service.UpdateTenantStatus(context.Background(), "tenant-123", status), status)
 	}
+
+	// A known status with no tenant service fails closed.
+	err = service.UpdateTenantStatus(context.Background(), "tenant-123", string(qrdbsdk.TenantStatusSuspended))
+	require.ErrorIs(t, err, ErrTenantServiceUnavailable)
 }
 
-// assertTenantStatusUnsupported checks the SPEC.md:129 refusal: the sentinel
-// matches and the typed error names the status field.
-func assertTenantStatusUnsupported(t *testing.T, err error) {
+// assertTenantStatusInvalid checks the refusal of a status go-qrdb does not
+// know: the sentinel matches, the typed error names the value, and every
+// transport reads it as a validation error.
+func assertTenantStatusInvalid(t *testing.T, err error, value string) {
 	t.Helper()
-	require.ErrorIs(t, err, ErrTenantStatusUnsupported)
-	var ufe *UnsupportedFieldError
-	require.ErrorAs(t, err, &ufe)
-	assert.Equal(t, "status", ufe.Field)
-	assert.Equal(t, tenantStatusUnsupportedReason, ufe.Reason)
+	require.ErrorIs(t, err, ErrTenantStatusInvalid)
+	var ise *InvalidTenantStatusError
+	require.ErrorAs(t, err, &ise)
+	assert.Equal(t, value, ise.Value)
+	assert.True(t, IsValidationError(err))
 }
 
 // markTenantDeleted sets the internal deleted marker straight through the
@@ -302,21 +309,22 @@ func markTenantDeleted(t *testing.T, service *TenantAwareAdminService, tenantID 
 }
 
 func TestValidTenantStatuses(t *testing.T) {
-	validStatuses := []string{"active", "suspended", "deleted"}
+	service := newTenantAwareTestService(t)
+	ctx := context.Background()
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-123", Name: "Tenant 123"})
+	require.NoError(t, err)
 
-	logger := slog.Default()
-	qrdbSvc := newTestQRDB(t)
-
-	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
-
-	for _, status := range validStatuses {
-		t.Run(status, func(t *testing.T) {
-			err := service.UpdateTenantStatus(context.Background(), "tenant-123", status)
-			// The validation should pass - no "invalid status" error
-			if err != nil {
-				assert.NotContains(t, err.Error(), "invalid status")
-			}
-		})
+	// Every go-qrdb status is accepted, each move through active.
+	for _, status := range []qrdbsdk.TenantStatus{
+		qrdbsdk.TenantStatusSuspended,
+		qrdbsdk.TenantStatusActive,
+		qrdbsdk.TenantStatusDisabled,
+		qrdbsdk.TenantStatusActive,
+	} {
+		require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-123", string(status)), status)
+		qt, err := service.tenantSvc.GetTenant(ctx, "tenant-123")
+		require.NoError(t, err)
+		assert.Equal(t, status, qt.Status)
 	}
 }
 
@@ -2245,12 +2253,16 @@ func TestTenantAwareAdminService_ListTenants_WithTenantDAO(t *testing.T) {
 	assert.Equal(t, 10, pagination.PerPage)
 }
 
-func TestTenantAwareAdminService_ListTenants_StatusFilterRefusedWithoutTenantService(t *testing.T) {
+func TestTenantAwareAdminService_ListTenants_StatusFilterInvalidWithoutTenantService(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 
-	// The status filter is refused before the tenant service is consulted.
-	_, _, err := service.ListTenants(context.Background(), ListTenantsRequest{Status: entities.TenantStatusActive})
-	assertTenantStatusUnsupported(t, err)
+	// An unknown status filter is refused before the tenant service is
+	// consulted; a known one reaches it and fails closed.
+	_, _, err := service.ListTenants(context.Background(), ListTenantsRequest{Status: entities.TenantStatusDeleted})
+	assertTenantStatusInvalid(t, err, entities.TenantStatusDeleted)
+
+	_, _, err = service.ListTenants(context.Background(), ListTenantsRequest{Status: string(qrdbsdk.TenantStatusActive)})
+	require.ErrorIs(t, err, ErrTenantServiceUnavailable)
 }
 
 func TestTenantAwareAdminService_ListTenants_EmptyResult(t *testing.T) {
@@ -2385,8 +2397,9 @@ func TestTenantAwareAdminService_DeleteTenant_NotFoundWithDAO(t *testing.T) {
 	assert.Equal(t, ErrTenantNotFound, err)
 }
 
-func TestTenantAwareAdminService_UpdateTenantStatus_RefusedRecordUnchanged(t *testing.T) {
+func TestTenantAwareAdminService_UpdateTenantStatus_MovesGoQRDBStatus(t *testing.T) {
 	service := newTenantAwareTestService(t)
+	fake := service.tenantSvc.(*fakeTenantServicer)
 	ctx := context.Background()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{
@@ -2395,29 +2408,115 @@ func TestTenantAwareAdminService_UpdateTenantStatus_RefusedRecordUnchanged(t *te
 	})
 	require.NoError(t, err)
 
-	for _, status := range []string{
-		entities.TenantStatusSuspended,
-		entities.TenantStatusDeleted,
-		entities.TenantStatusActive,
-	} {
-		assertTenantStatusUnsupported(t, service.UpdateTenantStatus(ctx, "tenant-status-update", status))
-	}
+	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-status-update", string(qrdbsdk.TenantStatusSuspended)))
+	assert.Equal(t, qrdbsdk.TenantStatusSuspended, fake.tenants["tenant-status-update"].Status)
+	assert.Equal(t, 1, fake.statusPatches)
 
+	// The CA record is left alone: go-qrdb owns the status.
 	tenant, err := service.GetTenant(ctx, "tenant-status-update")
 	require.NoError(t, err)
 	assert.Equal(t, entities.TenantStatusActive, tenant.Status)
 	assert.Equal(t, "Status Update Tenant", tenant.Name)
+
+	// A refused value reaches neither read nor patch.
+	assertTenantStatusInvalid(t, service.UpdateTenantStatus(ctx, "tenant-status-update", entities.TenantStatusDeleted), entities.TenantStatusDeleted)
+	assert.Equal(t, qrdbsdk.TenantStatusSuspended, fake.tenants["tenant-status-update"].Status)
+	assert.Equal(t, 1, fake.statusPatches)
 }
 
-func TestTenantAwareAdminService_UpdateTenantStatus_RefusedBeforeStorage(t *testing.T) {
+func TestTenantAwareAdminService_UpdateTenantStatus_TenantScopedCallerRefused(t *testing.T) {
+	service := newTenantAwareTestService(t)
+	fake := service.tenantSvc.(*fakeTenantServicer)
+	ctx := context.Background()
+
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-self", Name: "Self"})
+	require.NoError(t, err)
+	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-self", string(qrdbsdk.TenantStatusSuspended)))
+
+	// A tenant-scoped caller cannot move any status, its own included, so a
+	// suspended tenant cannot reactivate itself.
+	tenantCtx := callerCtx("tenant-self")
+	err = service.UpdateTenantStatus(tenantCtx, "tenant-self", string(qrdbsdk.TenantStatusActive))
+	require.ErrorIs(t, err, ErrForbidden)
+	var pse *PlatformScopeError
+	require.ErrorAs(t, err, &pse)
+	assert.Equal(t, qrdbsdk.TenantStatusSuspended, fake.tenants["tenant-self"].Status)
+	assert.Equal(t, 1, fake.statusPatches)
+}
+
+func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing.T) {
+	statuses := []qrdbsdk.TenantStatus{
+		qrdbsdk.TenantStatusActive,
+		qrdbsdk.TenantStatusSuspended,
+		qrdbsdk.TenantStatusDisabled,
+	}
+	refused := 0
+	for _, from := range statuses {
+		for _, to := range statuses {
+			if from.CanTransitionTo(to) {
+				continue
+			}
+			refused++
+			service := newTenantAwareTestService(t)
+			fake := service.tenantSvc.(*fakeTenantServicer)
+			ctx := context.Background()
+			_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: "tenant-move", Name: "Move"})
+			require.NoError(t, err)
+			fake.tenants["tenant-move"].Status = from
+
+			err = service.UpdateTenantStatus(ctx, "tenant-move", string(to))
+			require.ErrorIs(t, err, ErrTenantStatusTransition)
+			var tse *TenantStatusTransitionError
+			require.ErrorAs(t, err, &tse)
+			assert.Equal(t, string(from), tse.From)
+			assert.Equal(t, string(to), tse.To)
+			assert.Equal(t, from, fake.tenants["tenant-move"].Status)
+			assert.Zero(t, fake.statusPatches)
+		}
+	}
+	if refused == 0 {
+		t.Skip("go-qrdb allows every move between known statuses")
+	}
+}
+
+func TestTenantAwareAdminService_UpdateTenantStatus_UnknownTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	ctx := context.Background()
 
-	// The refusal comes before any storage read: an unknown tenant is refused
-	// with the typed error, not reported missing.
-	err := service.UpdateTenantStatus(ctx, "nonexistent-for-status", entities.TenantStatusActive)
-	assertTenantStatusUnsupported(t, err)
+	err := service.UpdateTenantStatus(ctx, "nonexistent-for-status", string(qrdbsdk.TenantStatusActive))
+	require.ErrorIs(t, err, ErrTenantNotFound)
+
+	// An invalid value is refused before the read, so the tenant is not
+	// reported missing.
+	err = service.UpdateTenantStatus(ctx, "nonexistent-for-status", "unknown")
+	assertTenantStatusInvalid(t, err, "unknown")
 	assert.NotErrorIs(t, err, ErrTenantNotFound)
+}
+
+func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
+	service := newTenantAwareTestService(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"tenant-a", "tenant-b", "tenant-c"} {
+		_, err := service.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
+		require.NoError(t, err)
+	}
+	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-b", string(qrdbsdk.TenantStatusSuspended)))
+
+	ids := func(status qrdbsdk.TenantStatus) []string {
+		t.Helper()
+		tenants, _, err := service.ListTenants(ctx, ListTenantsRequest{Page: 1, PerPage: 10, Status: string(status)})
+		require.NoError(t, err)
+		out := make([]string, 0, len(tenants))
+		for _, tenant := range tenants {
+			out = append(out, tenant.ID)
+		}
+		return out
+	}
+	assert.ElementsMatch(t, []string{"tenant-a", "tenant-c"}, ids(qrdbsdk.TenantStatusActive))
+	assert.ElementsMatch(t, []string{"tenant-b"}, ids(qrdbsdk.TenantStatusSuspended))
+	assert.Empty(t, ids(qrdbsdk.TenantStatusDisabled))
+	assert.Len(t, ids(""), 3)
 }
 
 func TestTenantAwareAdminService_GetTenantEABDAO_NoStorageFactory(t *testing.T) {
@@ -2509,24 +2608,19 @@ func TestTenantAwareAdminService_DeleteTenant_WithRBACAndKVCleanup(t *testing.T)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
 
-func TestTenantAwareAdminService_ListTenants_StatusFilterRefused(t *testing.T) {
+func TestTenantAwareAdminService_ListTenants_StatusFilterInvalid(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	ctx := context.Background()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{
-		ID:   "tenant-filter-refused",
-		Name: "Filter Refused Tenant",
+		ID:   "tenant-filter-invalid",
+		Name: "Filter Invalid Tenant",
 	})
 	require.NoError(t, err)
 
-	for _, status := range []string{
-		entities.TenantStatusActive,
-		entities.TenantStatusSuspended,
-		entities.TenantStatusDeleted,
-		"unknown",
-	} {
+	for _, status := range []string{entities.TenantStatusDeleted, "unknown", "Active"} {
 		tenants, pagination, err := service.ListTenants(ctx, ListTenantsRequest{Page: 1, PerPage: 10, Status: status})
-		assertTenantStatusUnsupported(t, err)
+		assertTenantStatusInvalid(t, err, status)
 		assert.Nil(t, tenants)
 		assert.Nil(t, pagination)
 	}
@@ -2534,7 +2628,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilterRefused(t *testing.T) {
 	tenants, _, err := service.ListTenants(ctx, ListTenantsRequest{Page: 1, PerPage: 10})
 	require.NoError(t, err)
 	require.Len(t, tenants, 1)
-	assert.Equal(t, "tenant-filter-refused", tenants[0].ID)
+	assert.Equal(t, "tenant-filter-invalid", tenants[0].ID)
 }
 
 func TestTenantAwareAdminService_UpdateIntermediateCAStatus_WithTenantDAO(t *testing.T) {
