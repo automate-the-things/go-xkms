@@ -57,7 +57,7 @@ describe("key detail certificate link", () => {
     renderKey();
 
     const link = await screen.findByRole("link", { name: "Open certificate web-tls" });
-    expect(link).toHaveAttribute("href", "#/certs/web-tls");
+    expect(link).toHaveAttribute("href", "#/certs/web-tls?backend=pkcs8");
     expect(list).toHaveBeenCalledWith("pkcs8", { page: 1 });
     expect(list).toHaveBeenCalledWith("pkcs8", { page: 2 });
   });

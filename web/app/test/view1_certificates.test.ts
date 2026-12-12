@@ -81,7 +81,7 @@ describe("CertificatesView", () => {
     await screen.findByText("cert-1");
     await fireEvent.click(screen.getByText("cert-1"));
 
-    await waitFor(() => expect(window.location.hash).toBe("#/certs/cert-1"));
+    await waitFor(() => expect(window.location.hash).toBe("#/certs/cert-1?backend=pkcs8"));
     // The detail page loads the certificate itself; the list makes no detail calls.
     expect(get).not.toHaveBeenCalled();
     expect(getChain).not.toHaveBeenCalled();

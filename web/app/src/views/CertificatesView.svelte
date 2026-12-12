@@ -42,7 +42,7 @@
 
   function open(row: Record<string, unknown>): void {
     if (typeof row.key_id !== "string") return;
-    navigateTo(certTabPath(row.key_id, "overview"));
+    navigateTo(certTabPath(row.key_id, "overview", String(row.backend ?? "")));
   }
 
   // Mount-time load: the view has no reactive inputs, so onMount is both

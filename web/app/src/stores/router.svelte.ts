@@ -75,12 +75,14 @@ export function parseHash(hash: string): Route {
   if (name !== undefined) {
     return { name, params: {}, hash };
   }
-  // Certificate detail: /#/certs/<id> or /#/certs/<id>/<tab>.
-  const cert = /^\/certs\/([^/]+)(?:\/(overview|chain|export))?$/.exec(path);
+  // Certificate detail: /#/certs/<id> or /#/certs/<id>/<tab>, with an optional
+  // ?backend=<id> naming the backend that holds the certificate.
+  const cert = /^\/certs\/([^/?]+)(?:\/(overview|chain|export))?(?:\?backend=([^&]+))?$/.exec(path);
   if (cert) {
     try {
       const params: Record<string, string> = { id: decodeURIComponent(cert[1] ?? "") };
       if (cert[2]) params.tab = cert[2];
+      if (cert[3]) params.backend = decodeURIComponent(cert[3]);
       return { name: "certificates", params, hash };
     } catch {
       return { name: "not-found", params: {}, hash };

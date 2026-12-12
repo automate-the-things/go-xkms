@@ -61,19 +61,29 @@ export async function listAllCerts(client: CertListClient): Promise<BackendCert[
   return out;
 }
 
-/** Finds the backend that holds certId and that backend's certificates. */
+/**
+ * Finds the backend that holds certId and that backend's certificates. With
+ * backend given, only that backend is read; otherwise the first that holds it.
+ */
 export async function findCertBackend(
   client: CertListClient,
   certId: string,
+  backend?: string,
 ): Promise<{ backend: string; certs: CertificateInfo[] } | null> {
-  for (const backend of await listBackendIds(client)) {
+  // A named backend is the only one asked: the same id may exist on another
+  // backend, and the caller wants this one's certificate.
+  if (backend) {
+    const certs = await listBackendCerts(client, backend);
+    return certs.some((c) => c.key_id === certId) ? { backend, certs } : null;
+  }
+  for (const b of await listBackendIds(client)) {
     let certs: CertificateInfo[];
     try {
-      certs = await listBackendCerts(client, backend);
+      certs = await listBackendCerts(client, b);
     } catch {
       continue;
     }
-    if (certs.some((c) => c.key_id === certId)) return { backend, certs };
+    if (certs.some((c) => c.key_id === certId)) return { backend: b, certs };
   }
   return null;
 }

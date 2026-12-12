@@ -50,6 +50,7 @@ vi.mock("../src/lib/pem.ts", async (orig) => ({
 
 import CertDetailView from "../src/views/CertDetailView.svelte";
 import { parseHash } from "../src/stores/router.svelte.ts";
+import { certTabPath } from "../src/lib/certDetail.ts";
 
 const pem = (body: string): string => `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----`;
 
@@ -93,18 +94,30 @@ describe("certificate detail route", () => {
     expect(parseHash("#/certs/cert%2F2")).toMatchObject({ name: "certificates", params: { id: "cert/2" } });
     expect(parseHash("#/certs").params).toEqual({});
   });
+
+  it("carries the certificate's backend in the route", () => {
+    expect(parseHash("#/certs/cert-1/chain?backend=tpm2")).toMatchObject({
+      name: "certificates",
+      params: { id: "cert-1", tab: "chain", backend: "tpm2" },
+    });
+    expect(parseHash("#/certs/cert-1?backend=a%2Fb").params).toEqual({ id: "cert-1", backend: "a/b" });
+    expect(parseHash("#/certs/cert-1?other=x").name).toBe("not-found");
+    expect(certTabPath("cert-1", "overview", "tpm2")).toBe("/certs/cert-1?backend=tpm2");
+    expect(certTabPath("cert-1", "export", "a/b")).toBe("/certs/cert-1/export?backend=a%2Fb");
+    expect(certTabPath("cert-1", "chain")).toBe("/certs/cert-1/chain");
+  });
 });
 
 describe("CertDetailView", () => {
   it("renders the tabs with the certificate id and the overview fields", async () => {
-    render(CertDetailView, { props: { id: "cert-1", tab: "overview" } });
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview", backendId: "pkcs8" } });
 
     expect(await screen.findByRole("heading", { name: "cert-1" })).toBeInTheDocument();
     const tabs = within(screen.getByRole("tablist")).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(["Overview", "Chain", "Export"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(tabs[0]).toHaveAttribute("href", "#/certs/cert-1");
-    expect(tabs[1]).toHaveAttribute("href", "#/certs/cert-1/chain");
+    expect(tabs[0]).toHaveAttribute("href", "#/certs/cert-1?backend=pkcs8");
+    expect(tabs[1]).toHaveAttribute("href", "#/certs/cert-1/chain?backend=pkcs8");
     expect(await screen.findByText("CN=server.example.com")).toBeInTheDocument();
     expect(screen.getByText("CN=Intermediate")).toBeInTheDocument();
     expect(screen.getByText("0a")).toBeInTheDocument();
@@ -113,13 +126,20 @@ describe("CertDetailView", () => {
   });
 
   it("moves between tabs with the arrow keys and keeps the tab in the hash", async () => {
-    render(CertDetailView, { props: { id: "cert-1", tab: "overview" } });
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview", backendId: "pkcs8" } });
     const tabs = within(await screen.findByRole("tablist")).getAllByRole("tab");
 
     await fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
-    expect(window.location.hash).toBe("#/certs/cert-1/chain");
+    expect(window.location.hash).toBe("#/certs/cert-1/chain?backend=pkcs8");
     await fireEvent.keyDown(tabs[0]!, { key: "ArrowLeft" });
-    expect(window.location.hash).toBe("#/certs/cert-1/export");
+    expect(window.location.hash).toBe("#/certs/cert-1/export?backend=pkcs8");
+  });
+
+  it("keeps the backend it found in the tab links", async () => {
+    render(CertDetailView, { props: { id: "cert-1", tab: "overview" } });
+    const tabs = within(await screen.findByRole("tablist")).getAllByRole("tab");
+
+    await waitFor(() => expect(tabs[1]).toHaveAttribute("href", "#/certs/cert-1/chain?backend=pkcs8"));
   });
 
   it("lists the chain in the order getChain returns it", async () => {
