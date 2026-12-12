@@ -34,6 +34,10 @@ type grpcCAMethodIssueAK interface {
 	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
 }
 
+type grpcCAMethodChallengeAK interface {
+	ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error)
+}
+
 // grpcCAMethodSignTCGCSR signs a TCG-CSR-IDEVID.
 type grpcCAMethodSignTCGCSR interface {
 	SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRRequest) (*transport.SignTCGCSRResponse, error)
@@ -89,8 +93,10 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 	}, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate for a TPM.
-func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
+// ChallengeAKCertificate starts Attestation Key certification: the CA
+// verifies the EK chain and the AK public area and returns a
+// TPM2_MakeCredential challenge. Nothing is signed.
+func (s *Service) ChallengeAKCertificate(ctx context.Context, req *pb.ChallengeAKCertificateRequest) (*pb.ChallengeAKCertificateResponse, error) {
 	ca := s.ca
 	if ca == nil {
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
@@ -103,9 +109,54 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 	if req.GetCommonName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "common name is required")
 	}
+	if len(req.GetAkPublicArea()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "ak public area is required")
+	}
+	if len(req.GetEkCertificate()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "ek certificate is required")
+	}
 
-	if len(req.GetPublicKey()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "public key is required")
+	challenger, ok := ca.(grpcCAMethodChallengeAK)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
+	}
+
+	resp, err := challenger.ChallengeAKCertificate(ctx, &transport.ChallengeAKCertificateRequest{
+		CommonName:    req.GetCommonName(),
+		Organization:  req.GetOrganization(),
+		AKPublicArea:  req.GetAkPublicArea(),
+		EKCertificate: req.GetEkCertificate(),
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to challenge AK certificate: %v", err)
+	}
+
+	return &pb.ChallengeAKCertificateResponse{
+		ChallengeId:     resp.ChallengeID,
+		CredentialBlob:  resp.CredentialBlob,
+		EncryptedSecret: resp.EncryptedSecret,
+	}, nil
+}
+
+// IssueAKCertificate completes Attestation Key certification: the AK
+// certificate is issued only when the activated secret answers the
+// challenge from ChallengeAKCertificate.
+func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
+	ca := s.ca
+	if ca == nil {
+		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
+	}
+
+	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+		return nil, err
+	}
+
+	if req.GetChallengeId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "challenge id is required")
+	}
+
+	if len(req.GetActivatedSecret()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "activated secret is required")
 	}
 
 	issuer, ok := ca.(grpcCAMethodIssueAK)
@@ -114,9 +165,8 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 	}
 
 	resp, err := issuer.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName:   req.GetCommonName(),
-		Organization: req.GetOrganization(),
-		PublicKey:    req.GetPublicKey(),
+		ChallengeID:     req.GetChallengeId(),
+		ActivatedSecret: req.GetActivatedSecret(),
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to issue AK certificate: %v", err)

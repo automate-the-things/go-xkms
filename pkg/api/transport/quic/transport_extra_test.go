@@ -260,7 +260,7 @@ func TestIssueEKCertificate_Connected(t *testing.T) {
 func TestIssueAKCertificate_Connected(t *testing.T) {
 	tr, cleanup := newFullMockTransport(t)
 	defer cleanup()
-	resp, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{CommonName: "test", Organization: "org", PublicKey: []byte("ak")})
+	resp, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s")})
 	require.NoError(t, err)
 	assert.Equal(t, "AK1234", resp.SerialNumber)
 }

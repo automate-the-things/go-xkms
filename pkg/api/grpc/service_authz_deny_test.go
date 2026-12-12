@@ -336,7 +336,12 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 		}},
 		{"IssueAKCertificate", func() error {
 			svc.SetCA(&mockCAIssueAK{})
-			_, err := svc.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{CommonName: "test", PublicKey: []byte("k")})
+			_, err := svc.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{ChallengeId: "id", ActivatedSecret: []byte("s")})
+			return err
+		}},
+		{"ChallengeAKCertificate", func() error {
+			svc.SetCA(&mockCAChallengeAK{})
+			_, err := svc.ChallengeAKCertificate(ctx, &pb.ChallengeAKCertificateRequest{CommonName: "test", AkPublicArea: []byte("a"), EkCertificate: []byte("e")})
 			return err
 		}},
 		{"SignTCGCSR", func() error {

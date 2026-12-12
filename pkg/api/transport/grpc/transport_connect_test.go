@@ -947,7 +947,7 @@ func TestIssueAKCertificate_ServerError(t *testing.T) {
 	tr, cleanup := newErrorBufconnTransport(t)
 	defer cleanup()
 
-	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{CommonName: "test"})
+	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{ChallengeID: "id"})
 	require.Error(t, err)
 }
 

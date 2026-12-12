@@ -438,6 +438,14 @@ func (m *MockCA) IssueEKCertificate(_ context.Context, _ *ca.CertificateRequest,
 func (m *MockCA) IssueAKCertificate(_ context.Context, _ *ca.CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
 	return &x509.Certificate{}, nil
 }
+
+func (m *MockCA) ChallengeAKCertificate(_ context.Context, _ *ca.CertificateRequest, _, _ []byte) (*ca.AKChallenge, error) {
+	return &ca.AKChallenge{}, nil
+}
+
+func (m *MockCA) ActivateAKCertificate(_ context.Context, _, _ string, _ []byte) (*x509.Certificate, error) {
+	return &x509.Certificate{}, nil
+}
 func (m *MockCA) SignTCGCSRIDevID(_ context.Context, _ *tpm2.TCG_CSR_IDEVID, _ *ca.CertificateRequest) ([]byte, []byte, error) {
 	return []byte("mock-iak"), []byte("mock-idevid"), nil
 }

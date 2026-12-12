@@ -332,6 +332,10 @@ func (m *mockPIVClient) IsRevoked(_ context.Context, _ *transport.IsRevokedReque
 func (m *mockPIVClient) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, errMockNotImplemented
 }
+func (m *mockPIVClient) ChallengeAKCertificate(_ context.Context, _ *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, errMockNotImplemented
+}
+
 func (m *mockPIVClient) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, errMockNotImplemented
 }

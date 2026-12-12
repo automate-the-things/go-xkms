@@ -617,6 +617,15 @@ var (
 	// ErrIssueAKCertificateFailed is the sentinel error "failed to issue AK certificate".
 	ErrIssueAKCertificateFailed = errors.New("failed to issue AK certificate")
 
+	// ErrChallengeAKCertificateFailed is the sentinel error "failed to challenge AK certificate".
+	ErrChallengeAKCertificateFailed = errors.New("failed to challenge AK certificate")
+
+	// ErrReadAKInputFailed is the sentinel error "failed to read AK certification input".
+	ErrReadAKInputFailed = errors.New("failed to read AK certification input")
+
+	// ErrWriteAKChallengeFailed is the sentinel error "failed to write AK challenge".
+	ErrWriteAKChallengeFailed = errors.New("failed to write AK challenge")
+
 	// ErrIssueLAKCertificateFailed is the sentinel error "failed to issue LAK certificate".
 	ErrIssueLAKCertificateFailed = errors.New("failed to issue LAK certificate")
 

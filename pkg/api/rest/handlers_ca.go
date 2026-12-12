@@ -95,6 +95,18 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrSPIFFEKindForbidden:          http.StatusForbidden,
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
 	ca.ErrFleetAgentClaimRequested: http.StatusBadRequest,
+
+	// Attestation key credential activation (TCG DevID §6.1.2): refused
+	// evidence is the caller's fault, never a server error.
+	ca.ErrTCGAKResidencyUnverified: http.StatusBadRequest,
+	ca.ErrTCGAKInvalidPublicArea:   http.StatusBadRequest,
+	ca.ErrTCGMissingEKCert:         http.StatusBadRequest,
+	ca.ErrTCGInvalidEKCert:         http.StatusBadRequest,
+	ca.ErrTCGEKCertUntrusted:       http.StatusForbidden,
+	ca.ErrTCGAKChallengeUnknown:    http.StatusForbidden,
+	ca.ErrTCGAKChallengeExpired:    http.StatusForbidden,
+	ca.ErrTCGAKActivationFailed:    http.StatusForbidden,
+	ca.ErrTCGAKChallengeLimit:      http.StatusTooManyRequests,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.

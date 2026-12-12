@@ -309,6 +309,10 @@ func (m *mockClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*t
 func (m *mockClient) IssueEKCertificate(context.Context, *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, nil
 }
+func (m *mockClient) ChallengeAKCertificate(context.Context, *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, nil
+}
+
 func (m *mockClient) IssueAKCertificate(context.Context, *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

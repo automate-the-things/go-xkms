@@ -401,7 +401,12 @@ type TCGCAService interface {
 	// IssueEKCertificate issues an Endorsement Key certificate.
 	IssueEKCertificate(ctx context.Context, req *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 
-	// IssueAKCertificate issues an Attestation Key certificate.
+	// ChallengeAKCertificate starts Attestation Key certification and
+	// returns a TPM2_MakeCredential challenge for the AK and EK.
+	ChallengeAKCertificate(ctx context.Context, req *ChallengeAKCertificateRequest) (*ChallengeAKCertificateResponse, error)
+
+	// IssueAKCertificate completes Attestation Key certification with the
+	// secret recovered by TPM2_ActivateCredential.
 	IssueAKCertificate(ctx context.Context, req *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 
 	// SignTCGCSR signs a TCG-CSR-IDEVID for device identity enrollment.

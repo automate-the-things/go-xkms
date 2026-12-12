@@ -162,70 +162,121 @@ func TestIssueEKCertificate(t *testing.T) {
 	})
 }
 
-func TestIssueAKCertificate(t *testing.T) {
+// mockCAChallengeAK implements grpcCAMethodChallengeAK.
+type mockCAChallengeAK struct {
+	resp *transport.ChallengeAKCertificateResponse
+	err  error
+	got  *transport.ChallengeAKCertificateRequest
+}
+
+func (m *mockCAChallengeAK) ChallengeAKCertificate(_ context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	m.got = req
+	return m.resp, m.err
+}
+
+func TestChallengeAKCertificate(t *testing.T) {
 	svc := NewService(nil, nil, nil)
+	valid := func() *pb.ChallengeAKCertificateRequest {
+		return &pb.ChallengeAKCertificateRequest{
+			CommonName:    "test",
+			AkPublicArea:  []byte("area"),
+			EkCertificate: []byte("ek"),
+		}
+	}
+	code := func(t *testing.T, err error) codes.Code {
+		t.Helper()
+		require.Error(t, err)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		return st.Code()
+	}
 
 	t.Run("returns error when CA not configured", func(t *testing.T) {
 		svc.SetCA(nil)
-
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			CommonName: "test",
-			PublicKey:  []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		_, err := svc.ChallengeAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Unavailable, code(t, err))
 	})
 
-	t.Run("returns error when common name is empty", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueAK{})
-
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			PublicKey: []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-	})
-
-	t.Run("returns error when public key is empty", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueAK{})
-
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			CommonName: "test",
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+	t.Run("refuses a request without evidence", func(t *testing.T) {
+		svc.SetCA(&mockCAChallengeAK{})
+		for name, mutate := range map[string]func(*pb.ChallengeAKCertificateRequest){
+			"no common name": func(r *pb.ChallengeAKCertificateRequest) { r.CommonName = "" },
+			"no public area": func(r *pb.ChallengeAKCertificateRequest) { r.AkPublicArea = nil },
+			"no ek":          func(r *pb.ChallengeAKCertificateRequest) { r.EkCertificate = nil },
+		} {
+			req := valid()
+			mutate(req)
+			_, err := svc.ChallengeAKCertificate(context.Background(), req)
+			assert.Equal(t, codes.InvalidArgument, code(t, err), name)
+		}
 	})
 
 	t.Run("returns error when CA does not support TCG", func(t *testing.T) {
 		svc.SetCA("not-tcg-ca")
-
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			CommonName: "test",
-			PublicKey:  []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
+		_, err := svc.ChallengeAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Unavailable, code(t, err))
 	})
 
-	t.Run("returns error when issuance fails", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueAK{err: errors.New("ak issue failed")})
+	t.Run("returns error when the CA refuses the evidence", func(t *testing.T) {
+		svc.SetCA(&mockCAChallengeAK{err: errors.New("software key")})
+		_, err := svc.ChallengeAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Internal, code(t, err))
+	})
 
-		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			CommonName: "test",
-			PublicKey:  []byte("key"),
-		})
+	t.Run("returns the challenge on success", func(t *testing.T) {
+		m := &mockCAChallengeAK{resp: &transport.ChallengeAKCertificateResponse{
+			ChallengeID:     "id",
+			CredentialBlob:  []byte("blob"),
+			EncryptedSecret: []byte("enc"),
+		}}
+		svc.SetCA(m)
+		resp, err := svc.ChallengeAKCertificate(context.Background(), valid())
+		require.NoError(t, err)
+		assert.Equal(t, "id", resp.ChallengeId)
+		assert.Equal(t, []byte("blob"), resp.CredentialBlob)
+		assert.Equal(t, []byte("enc"), resp.EncryptedSecret)
+		assert.Equal(t, []byte("area"), m.got.AKPublicArea)
+		assert.Equal(t, []byte("ek"), m.got.EKCertificate)
+	})
+}
+
+func TestIssueAKCertificate(t *testing.T) {
+	svc := NewService(nil, nil, nil)
+	valid := func() *pb.IssueAKCertificateRequest {
+		return &pb.IssueAKCertificateRequest{ChallengeId: "id", ActivatedSecret: []byte("secret")}
+	}
+	code := func(t *testing.T, err error) codes.Code {
+		t.Helper()
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
-		assert.Equal(t, codes.Internal, st.Code())
+		return st.Code()
+	}
+
+	t.Run("returns error when CA not configured", func(t *testing.T) {
+		svc.SetCA(nil)
+		_, err := svc.IssueAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Unavailable, code(t, err))
+	})
+
+	t.Run("refuses a bare request without a challenge answer", func(t *testing.T) {
+		svc.SetCA(&mockCAIssueAK{})
+		_, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{ActivatedSecret: []byte("s")})
+		assert.Equal(t, codes.InvalidArgument, code(t, err))
+		_, err = svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{ChallengeId: "id"})
+		assert.Equal(t, codes.InvalidArgument, code(t, err))
+	})
+
+	t.Run("returns error when CA does not support TCG", func(t *testing.T) {
+		svc.SetCA("not-tcg-ca")
+		_, err := svc.IssueAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Unavailable, code(t, err))
+	})
+
+	t.Run("returns error when activation fails", func(t *testing.T) {
+		svc.SetCA(&mockCAIssueAK{err: errors.New("wrong secret")})
+		_, err := svc.IssueAKCertificate(context.Background(), valid())
+		assert.Equal(t, codes.Internal, code(t, err))
 	})
 
 	t.Run("returns certificate on success", func(t *testing.T) {
@@ -234,12 +285,7 @@ func TestIssueAKCertificate(t *testing.T) {
 			CertificatePEM: []byte("pem"),
 			SerialNumber:   "def456",
 		}})
-
-		resp, err := svc.IssueAKCertificate(context.Background(), &pb.IssueAKCertificateRequest{
-			CommonName:   "test",
-			Organization: "org",
-			PublicKey:    []byte("key"),
-		})
+		resp, err := svc.IssueAKCertificate(context.Background(), valid())
 		require.NoError(t, err)
 		assert.Equal(t, []byte("der"), resp.CertificateDer)
 		assert.Equal(t, []byte("pem"), resp.CertificatePem)

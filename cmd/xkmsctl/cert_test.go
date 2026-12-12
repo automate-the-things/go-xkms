@@ -356,6 +356,10 @@ func (m *mockCertClient) IssueEKCertificate(ctx context.Context, req *transport.
 	return nil, nil
 }
 
+func (m *mockCertClient) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCertClient) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

@@ -123,6 +123,7 @@ var goldenRPCPermissions = map[string]string{
 	"ImportKey":                  "keys:import",
 	"ImportPIVCertificate":       "piv:write",
 	"IsRevoked":                  "certs:read",
+	"ChallengeAKCertificate":     "certs:issue",
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
 	"IssueEKCertificate":         "certs:issue",

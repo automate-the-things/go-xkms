@@ -54,10 +54,13 @@ type mockCAClient struct {
 	issueEKErr  error
 	issueAKResp *transport.IssueAKCertificateResponse
 	issueAKErr  error
-	signTCGResp *transport.SignTCGCSRResponse
-	signTCGErr  error
-	enrollResp  *transport.EnrollDeviceResponse
-	enrollErr   error
+
+	challengeAKResp *transport.ChallengeAKCertificateResponse
+	challengeAKErr  error
+	signTCGResp     *transport.SignTCGCSRResponse
+	signTCGErr      error
+	enrollResp      *transport.EnrollDeviceResponse
+	enrollErr       error
 
 	issueLAKResp *transport.IssueLAKCertificateResponse
 	issueLAKErr  error
@@ -274,6 +277,13 @@ func (m *mockCAClient) IssueEKCertificate(_ context.Context, _ *transport.IssueE
 	}
 	return m.issueEKResp, nil
 }
+func (m *mockCAClient) ChallengeAKCertificate(_ context.Context, _ *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	if m.challengeAKErr != nil {
+		return nil, m.challengeAKErr
+	}
+	return m.challengeAKResp, nil
+}
+
 func (m *mockCAClient) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if m.issueAKErr != nil {
 		return nil, m.issueAKErr
