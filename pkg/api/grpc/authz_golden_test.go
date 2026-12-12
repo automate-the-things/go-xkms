@@ -188,6 +188,8 @@ var goldenRPCPermissions = map[string]string{
 	"ListSigningKeyBindings":  "attestation_signing_keys:list",
 	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
 	"ResolveSigningKey":       "attestation_signing_keys:get",
+	"SignCoRIM":               "attestation_signing_keys:sign",
+	"SignImage":               "attestation_signing_keys:sign",
 
 	// The attestation Verifier's appraisal verbs (go-xkms#1660), the pairs
 	// of their REST and MCP routes.
@@ -217,6 +219,12 @@ var goldenRPCPermissions = map[string]string{
 	"TrustRootImport":     "trust_roots:import",
 	"TrustRootQuarantine": "trust_roots:update",
 	"TrustRootRemove":     "trust_roots:delete",
+	// CA transparency log reads (docs/transparency-log).
+	"GetTransparencyLogHead":             "vlog:head",
+	"GetTransparencyLogEntry":            "vlog:get",
+	"GetTransparencyLogInclusionProof":   "vlog:proof",
+	"GetTransparencyLogConsistencyProof": "vlog:proof",
+	"AppendTransparencyLogExternal":      "vlog:append",
 	// PKCS#11 remote-state RPCs persist a token's key/object state, so they
 	// gate on the keys resource with the same per-verb CRUD actions REST's
 	// /api/v1/pkcs11state/* routes carry (go-xkms#1249): create for the two

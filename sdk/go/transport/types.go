@@ -123,6 +123,19 @@ type FinishAuthenticationResponse = pkgtransport.FinishAuthenticationResponse
 // CA types.
 type GetCABundleRequest = pkgtransport.GetCABundleRequest
 type GetCABundleResponse = pkgtransport.GetCABundleResponse
+
+// CA transparency log types.
+type GetTransparencyLogHeadRequest = pkgtransport.GetTransparencyLogHeadRequest
+type GetTransparencyLogHeadResponse = pkgtransport.GetTransparencyLogHeadResponse
+type GetTransparencyLogEntryRequest = pkgtransport.GetTransparencyLogEntryRequest
+type GetTransparencyLogEntryResponse = pkgtransport.GetTransparencyLogEntryResponse
+type GetTransparencyLogInclusionProofRequest = pkgtransport.GetTransparencyLogInclusionProofRequest
+type GetTransparencyLogInclusionProofResponse = pkgtransport.GetTransparencyLogInclusionProofResponse
+type GetTransparencyLogConsistencyProofRequest = pkgtransport.GetTransparencyLogConsistencyProofRequest
+type GetTransparencyLogConsistencyProofResponse = pkgtransport.GetTransparencyLogConsistencyProofResponse
+type AppendTransparencyLogExternalRequest = pkgtransport.AppendTransparencyLogExternalRequest
+type AppendTransparencyLogExternalResponse = pkgtransport.AppendTransparencyLogExternalResponse
+
 type GetCACertificateRequest = pkgtransport.GetCACertificateRequest
 type GetCACertificateResponse = pkgtransport.GetCACertificateResponse
 type SignCSRRequest = pkgtransport.SignCSRRequest
@@ -363,17 +376,7 @@ type OIDCCredentialImportRequest = pkgtransport.OIDCCredentialImportRequest
 type OIDCCredentialListRequest = pkgtransport.OIDCCredentialListRequest
 type OIDCCredentialListResponse = pkgtransport.OIDCCredentialListResponse
 
-// Repository signing-key binding types (go-xkms#1697).
-type SigningKeyBinding = pkgtransport.SigningKeyBinding
-type SetSigningKeyBindingRequest = pkgtransport.SetSigningKeyBindingRequest
-type GetSigningKeyBindingRequest = pkgtransport.GetSigningKeyBindingRequest
-type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsResponse
-type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
-type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
-type SigningKeyResolution = pkgtransport.SigningKeyResolution
-
-// Attestation appraisal types (the verifier's endorsements, reference
-// values and quote appraisal).
+// Attestation Verifier types (go-xkms#1608).
 type AttestationEndorsement = pkgtransport.AttestationEndorsement
 type PutAttestationEndorsementRequest = pkgtransport.PutAttestationEndorsementRequest
 type ListAttestationEndorsementsRequest = pkgtransport.ListAttestationEndorsementsRequest
@@ -386,6 +389,20 @@ type ListAttestationReferenceValuesResponse = pkgtransport.ListAttestationRefere
 type DeleteAttestationReferenceValuesRequest = pkgtransport.DeleteAttestationReferenceValuesRequest
 type AppraiseAttestationQuoteRequest = pkgtransport.AppraiseAttestationQuoteRequest
 type AttestationResult = pkgtransport.AttestationResult
+
+// Repository signing-key binding types (go-xkms#1697).
+type SigningKeyBinding = pkgtransport.SigningKeyBinding
+type SetSigningKeyBindingRequest = pkgtransport.SetSigningKeyBindingRequest
+type GetSigningKeyBindingRequest = pkgtransport.GetSigningKeyBindingRequest
+type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsResponse
+type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
+type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
+type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignCoRIMRequest = pkgtransport.SignCoRIMRequest
+type SignedCoRIM = pkgtransport.SignedCoRIM
+type SignImageRequest = pkgtransport.SignImageRequest
+type ImageRegistryCredentials = pkgtransport.ImageRegistryCredentials
+type SignedImage = pkgtransport.SignedImage
 type OIDCDeviceLogin = pkgtransport.OIDCDeviceLogin
 type OIDCAccessToken = pkgtransport.OIDCAccessToken
 

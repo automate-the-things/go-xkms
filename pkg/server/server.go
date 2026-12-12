@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -316,6 +317,17 @@ type Server struct {
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
 	// TrustedCA is not the cluster CA (see trustedCAIsClusterCA).
 	clusterCAKeyProvider *clustercapkg.KeyProvider
+
+	// tlogKeys is the TrustedCA's issuing key as the CA transparency log's
+	// head-signing key, bound in initializeCA; tlogSigners is the head
+	// signer the node takes through WithHeadSignerProvider. Both are nil
+	// when the log is off (see transparencyLogNodeOptions).
+	tlogKeys    *clustercapkg.KeyProvider
+	tlogSigners *tlog.HeadSignerProvider
+	// tlogService is the opened CA log, read and appended as the node's
+	// service principal; openTransparencyLog sets it and the XKMSService
+	// serves the transparency-log reads from it. Nil when the log is off.
+	tlogService *serviceTransparencyLog
 
 	// tenantService is the node's go-qrdb TenantService, built over the
 	// node's barrier registry with the node seal strategy injected. It owns the
@@ -1038,6 +1050,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// tenant as a SPIFFE SAN in the deployment's trust domain, the
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
+		s.wireTransparencyLog(svc)
 		stores.Wire(svc)
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
@@ -2397,6 +2410,12 @@ func (s *Server) initializeCA() error {
 		if err := s.clusterCAKeyProvider.Bind(trustedCA); err != nil {
 			return &ErrCAInit{Operation: "bind cluster CA", Err: err}
 		}
+	}
+
+	// The transparency log goes on before the first issuance below, so no
+	// certificate this server issues is missing from it.
+	if err := s.openTransparencyLog(trustedCA); err != nil {
+		return err
 	}
 
 	cn := s.config.CA.Identity[0].Subject.CommonName

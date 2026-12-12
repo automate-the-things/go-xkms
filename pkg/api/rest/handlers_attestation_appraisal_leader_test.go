@@ -112,6 +112,7 @@ func TestAttestationAppraisalREST_ClientRetriesOnTheLeader(t *testing.T) {
 
 	cfg := transport.DefaultConfig()
 	cfg.Address = followerSrv.URL
+	cfg.AllowInsecureTransport = true // loopback httptest server
 	client, err := resttransport.NewWithConfig(cfg)
 	require.NoError(t, err)
 	require.NoError(t, client.Connect(context.Background()))

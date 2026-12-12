@@ -79,6 +79,7 @@ export default defineConfig({
     execArgv: webstorageOff,
     setupFiles: ["./test/setup.ts"],
     include: ["test/**/*.test.ts"],
+    pool: "forks",
     coverage: {
       provider: "v8",
       reportsDirectory: "./coverage",

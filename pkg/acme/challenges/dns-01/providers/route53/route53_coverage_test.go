@@ -309,8 +309,8 @@ func TestLoadAWSConfigWithRole(t *testing.T) {
 		// This test validates that the loadAWSConfig function handles role config
 		// without actually making AWS API calls
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			Region:          "us-east-1",
 			Role:            "arn:aws:iam::123456789:role/TestRole",
 			HTTPTimeout:     30 * time.Second,
@@ -359,8 +359,8 @@ func TestNewFromEnvErrorPathsRoute53(t *testing.T) {
 		clearEnv()
 		defer clearEnv()
 
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envRoute53TTL, "0") // Zero should fall back to AWS_TTL or default
 		_ = os.Setenv(envAWSTTL, "600")
@@ -374,8 +374,8 @@ func TestNewFromEnvErrorPathsRoute53(t *testing.T) {
 		clearEnv()
 		defer clearEnv()
 
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envRoute53PollingInterval, "0s") // Zero should fall back to AWS value
 		_ = os.Setenv(envAWSPollingInterval, "5s")
@@ -390,8 +390,8 @@ func TestNewFromEnvErrorPathsRoute53(t *testing.T) {
 func TestConfigValidationAdditional(t *testing.T) {
 	t.Run("validates zero TTL is acceptable", func(t *testing.T) {
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			TTL:             0, // Zero is acceptable, will use default
 		}
 
@@ -401,8 +401,8 @@ func TestConfigValidationAdditional(t *testing.T) {
 
 	t.Run("validates zero timeout is acceptable", func(t *testing.T) {
 		cfg := Config{
-			AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:        "test-access-key-id",
+			SecretAccessKey:    "test-secret-access-key",
 			PropagationTimeout: 0, // Zero is acceptable, will use default
 		}
 

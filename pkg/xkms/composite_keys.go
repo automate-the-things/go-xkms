@@ -63,7 +63,7 @@ func (c *compositeBackend) GenerateRSA(ctx context.Context, attrs *types.KeyAttr
 	}
 
 	// Wrap in OpaqueKey for safe operations
-	pub := publicKey(key)
+	pub := c.generatedPublicKey(ctx, attrs, key)
 	if pub == nil {
 		return nil, &ErrPublicKeyExtraction{Algorithm: "RSA"}
 	}
@@ -146,7 +146,7 @@ func (c *compositeBackend) GenerateEd25519(ctx context.Context, attrs *types.Key
 	}
 
 	// Wrap in OpaqueKey for safe operations
-	pub := publicKey(key)
+	pub := c.generatedPublicKey(ctx, attrs, key)
 	if pub == nil {
 		return nil, &ErrPublicKeyExtraction{Algorithm: "Ed25519"}
 	}

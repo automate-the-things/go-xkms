@@ -214,3 +214,30 @@ func TestSigner_RefusesPaddingOtherThanKeyVersion(t *testing.T) {
 		t.Fatalf("PSS signature does not verify: %v", err)
 	}
 }
+
+// TestSigner_ReportsTheKeyVersionAlgorithm pins that the signer reports the
+// algorithm its key version fixes, padding included, so a caller labelling
+// the signature (a COSE header) checks it before signing.
+func TestSigner_ReportsTheKeyVersionAlgorithm(t *testing.T) {
+	cases := map[kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm]x509.SignatureAlgorithm{
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256: x509.SHA256WithRSA,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512: x509.SHA512WithRSA,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256:   x509.SHA256WithRSAPSS,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:   x509.SHA512WithRSAPSS,
+		kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256:        x509.ECDSAWithSHA256,
+		kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:        x509.ECDSAWithSHA384,
+		kmspb.CryptoKeyVersion_RSA_SIGN_RAW_PKCS1_2048:    x509.UnknownSignatureAlgorithm,
+	}
+	for version, want := range cases {
+		var s crypto.Signer = &kmsSigner{algorithm: version}
+		fixed, ok := s.(interface {
+			SignatureAlgorithm() x509.SignatureAlgorithm
+		})
+		if !ok {
+			t.Fatal("the GCP signer does not report its key version algorithm")
+		}
+		if got := fixed.SignatureAlgorithm(); got != want {
+			t.Errorf("%s: SignatureAlgorithm = %v, want %v", version, got, want)
+		}
+	}
+}

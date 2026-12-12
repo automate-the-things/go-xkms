@@ -100,6 +100,7 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	svc, node := newFirstBootTenantAwareTestService(t)
 	ctx := platformCtx()
 	f := &bindingFixture{svc: svc}
+	seedBuiltInRoles(t, svc, qrdbsdk.SystemTenantID)
 
 	for _, id := range []string{boundTenantA, boundTenantB} {
 		_, err := svc.CreateTenant(ctx, CreateTenantRequest{ID: id, Name: id})
@@ -107,6 +108,8 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 		require.NoError(t, node.ProvisionTenant(id))
 	}
 
+	// A grantor may grant only permissions it holds in the target tenant, so
+	// each tenant's own admin creates that tenant's role.
 	var err error
 	f.roleA, err = svc.CreateTenantRole(officerCtx(boundTenantA), boundTenantA, &db.CreateRoleRequest{Name: "role-a", Permissions: []string{"keys:get"}})
 	require.NoError(t, err)
@@ -121,6 +124,17 @@ func newBindingFixture(t *testing.T) *bindingFixture {
 	require.NoError(t, err)
 	f.eabB = eab.ID
 	return f
+}
+
+// seedBuiltInRoles stores qrdb's built-in roles (admin among them) in
+// tenantID. qrdb resolves a caller's role names in the tenant a request is
+// bound to, and the fake tenant service never creates the tenant in qrdb, so
+// without this the admin role the caller names is not found there.
+func seedBuiltInRoles(t *testing.T, svc *TenantAwareAdminService, tenantID string) {
+	t.Helper()
+	ctx := qrdbsdk.ContextWithTenant(platformCtx(), tenantID)
+	_, err := svc.qrdbService.Roles().ReconcileBuiltInRoles(ctx, &db.ReconcileRolesRequest{TenantID: tenantID})
+	require.NoError(t, err)
 }
 
 // TestTenantBinding_ForeignTenantRefusedAsNotFound is the go-xkms#1225

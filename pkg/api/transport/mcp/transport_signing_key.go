@@ -77,3 +77,33 @@ func (t *Transport) ResolveSigningKey(ctx context.Context, req *transport.Resolv
 	}
 	return &resp, nil
 }
+
+// SignCoRIM signs a repository's CoRIM with the key that signs the
+// repository.
+func (t *Transport) SignCoRIM(ctx context.Context, req *transport.SignCoRIMRequest) (*transport.SignedCoRIM, error) {
+	if !t.IsConnected() {
+		return nil, ErrNotConnected
+	}
+	var resp transport.SignedCoRIM
+	if err := t.rpcCall(ctx, "attestation.signing_key.sign_corim", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// SignImage signs an image with the key that signs its repository.
+func (t *Transport) SignImage(ctx context.Context, req *transport.SignImageRequest) (*transport.SignedImage, error) {
+	if !t.IsConnected() {
+		return nil, ErrNotConnected
+	}
+	if req != nil && req.Registry != nil {
+		if err := t.config.RequireSecureChannel("mcp", !t.core.SecureChannel()); err != nil {
+			return nil, err
+		}
+	}
+	var resp transport.SignedImage
+	if err := t.rpcCall(ctx, "attestation.signing_key.sign_image", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}

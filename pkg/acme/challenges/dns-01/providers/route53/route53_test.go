@@ -121,8 +121,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "valid static credentials",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				Region:          "us-east-1",
 			},
 			expectError: false,
@@ -138,7 +138,7 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "missing secret key",
 			config: Config{
-				AccessKeyID: "AKIAIOSFODNN7EXAMPLE",
+				AccessKeyID: "test-access-key-id",
 				Region:      "us-east-1",
 			},
 			expectError: true,
@@ -146,7 +146,7 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "missing access key",
 			config: Config{
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				SecretAccessKey: "test-secret-access-key",
 				Region:          "us-east-1",
 			},
 			expectError: true,
@@ -177,8 +177,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative TTL",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				TTL:             -1,
 			},
 			expectError: true,
@@ -186,8 +186,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative propagation timeout",
 			config: Config{
-				AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:        "test-access-key-id",
+				SecretAccessKey:    "test-secret-access-key",
 				PropagationTimeout: -1 * time.Second,
 			},
 			expectError: true,
@@ -195,8 +195,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative polling interval",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				PollingInterval: -1 * time.Second,
 			},
 			expectError: true,
@@ -204,8 +204,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "negative HTTP timeout",
 			config: Config{
-				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:     "test-access-key-id",
+				SecretAccessKey: "test-secret-access-key",
 				HTTPTimeout:     -1 * time.Second,
 			},
 			expectError: true,
@@ -213,8 +213,8 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "valid with custom timeouts",
 			config: Config{
-				AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-				SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				AccessKeyID:        "test-access-key-id",
+				SecretAccessKey:    "test-secret-access-key",
 				PropagationTimeout: 60 * time.Second,
 				PollingInterval:    2 * time.Second,
 				TTL:                300,
@@ -731,8 +731,8 @@ func TestNew(t *testing.T) {
 	t.Run("with static credentials", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			Region:          "us-east-1",
 			HostedZoneID:    "Z123456",
 		}
@@ -759,8 +759,8 @@ func TestNew(t *testing.T) {
 	t.Run("with custom timeouts", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:        "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey:    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:        "test-access-key-id",
+			SecretAccessKey:    "test-secret-access-key",
 			Region:             "us-east-1",
 			PropagationTimeout: 60 * time.Second,
 			PollingInterval:    2 * time.Second,
@@ -924,8 +924,8 @@ func TestNewFromEnv(t *testing.T) {
 	}()
 
 	t.Run("with static credentials", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSHostedZoneID, "Z123456")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Unsetenv(envAWSPropagationTimeout)
@@ -946,8 +946,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with AWS timeout env vars", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "60s")
 		_ = os.Setenv(envAWSPollingInterval, "2s")
@@ -966,8 +966,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("Route53 specific env vars take precedence", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "60s")
 		_ = os.Setenv(envAWSPollingInterval, "2s")
@@ -1008,8 +1008,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with invalid duration", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSPropagationTimeout, "invalid")
 		_ = os.Unsetenv(envRoute53PropagationTimeout)
@@ -1023,8 +1023,8 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with invalid TTL", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
-		_ = os.Setenv(envAWSSecretAccessKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
+		_ = os.Setenv(envAWSSecretAccessKey, "test-secret-access-key")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
 		_ = os.Setenv(envAWSTTL, "invalid")
 		_ = os.Unsetenv(envRoute53TTL)
@@ -1038,7 +1038,7 @@ func TestNewFromEnv(t *testing.T) {
 	})
 
 	t.Run("with partial static credentials error on secret file", func(t *testing.T) {
-		_ = os.Setenv(envAWSAccessKeyID, "AKIAIOSFODNN7EXAMPLE")
+		_ = os.Setenv(envAWSAccessKeyID, "test-access-key-id")
 		_ = os.Unsetenv(envAWSSecretAccessKey)
 		_ = os.Setenv(envAWSSecretAccessKey+"_FILE", "/nonexistent/path/to/file")
 		_ = os.Setenv(envAWSRegion, "us-east-1")
@@ -1079,11 +1079,11 @@ func TestNewFromEnvFileSupport(t *testing.T) {
 		defer func() { _ = os.Remove(secretKeyFile.Name()) }()
 
 		// Write credentials to files
-		_, err = accessKeyFile.WriteString("AKIAIOSFODNN7EXAMPLE")
+		_, err = accessKeyFile.WriteString("test-access-key-id")
 		require.NoError(t, err)
 		_ = accessKeyFile.Close()
 
-		_, err = secretKeyFile.WriteString("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+		_, err = secretKeyFile.WriteString("test-secret-access-key")
 		require.NoError(t, err)
 		_ = secretKeyFile.Close()
 
@@ -1189,8 +1189,8 @@ func TestLoadAWSConfig(t *testing.T) {
 	t.Run("with region", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			Region:          "us-east-1",
 			HTTPTimeout:     30 * time.Second,
 		}
@@ -1204,8 +1204,8 @@ func TestLoadAWSConfig(t *testing.T) {
 	t.Run("without region", func(t *testing.T) {
 		ctx := context.Background()
 		cfg := Config{
-			AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-			SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			AccessKeyID:     "test-access-key-id",
+			SecretAccessKey: "test-secret-access-key",
 			HTTPTimeout:     30 * time.Second,
 		}
 		cfg = applyDefaults(cfg)

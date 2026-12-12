@@ -78,6 +78,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	// Store metadata in memory
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"cn":        attrs.CN,
 		"algorithm": string(attrs.SymmetricAlgorithm),
 		"key_size":  keySize,

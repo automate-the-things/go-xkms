@@ -478,7 +478,13 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	b.mu.RUnlock()
 
 	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
-		// Key already exists, return its ID
+		// The vault names keys by common name alone, so an existing key is
+		// this caller's only when its recorded owner is the caller's
+		// tenant: another tenant's key under the same name is refused, never
+		// reported as the caller's own.
+		if err := b.requireKeyOwner(ctx, attrs); err != nil {
+			return "", err
+		}
 		return string(*existingResp.Key.KID), nil
 	}
 
@@ -507,6 +513,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	// json.Marshal as a JSON number and silently fails ListKeys' .(string)
 	// type assertion, dropping the key's type on every read (go-xkms#705).
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"key_type":  attrs.KeyType.String(),
 		"cn":        attrs.CN,
@@ -523,6 +530,30 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	}
 
 	return string(keyID), nil
+}
+
+// requireKeyOwner refuses attrs when the metadata recorded for an existing
+// vault key of the same name names a different tenant. A vault key with no
+// recorded metadata belongs to the system tenant (""). A metadata read or
+// decode failure is returned: ownership is never assumed.
+func (b *Backend) requireKeyOwner(ctx context.Context, attrs *types.KeyAttributes) error {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	owner := ""
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+	case err != nil:
+		return &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
+	default:
+		var metadata map[string]interface{}
+		if err := json.Unmarshal(data, &metadata); err != nil {
+			return &errs.Wrapped{Msg: "failed to decode key metadata", Err: err}
+		}
+		owner, _ = metadata["tenant_id"].(string)
+	}
+	if owner != attrs.TenantID {
+		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN + " (held by another tenant)"}
+	}
+	return nil
 }
 
 // Sign signs a digest using the Azure Key Vault key.
@@ -794,7 +825,13 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	b.mu.RUnlock()
 
 	if err == nil && existingResp.Key != nil && existingResp.Key.KID != nil {
-		// Key already exists, return its ID
+		// The vault names keys by common name alone, so an existing key is
+		// this caller's only when its recorded owner is the caller's
+		// tenant: another tenant's key under the same name is refused, never
+		// reported as the caller's own.
+		if err := b.requireKeyOwner(ctx, attrs); err != nil {
+			return "", err
+		}
 		return string(*existingResp.Key.KID), nil
 	}
 
@@ -828,6 +865,7 @@ func (b *Backend) CreateSecretKey(attrs *types.KeyAttributes, keySize int) (stri
 	// Store metadata. See the identical comment in CreateKey: key_type must
 	// be attrs.KeyType.String(), not the raw KeyType value.
 	metadata := map[string]interface{}{
+		"tenant_id": attrs.TenantID,
 		"key_id":    keyID,
 		"key_type":  attrs.KeyType.String(),
 		"cn":        attrs.CN,
@@ -991,6 +1029,12 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// Extract key type
 		if keyTypeStr, ok := metadata["key_type"].(string); ok {
 			attrs.KeyType = types.ParseKeyType(keyTypeStr)
+		}
+
+		// The tenant the key was created for: the tenant-scoped view
+		// (xkms.TenantScopedBackend) keeps only the caller tenant's keys.
+		if tenantID, ok := metadata["tenant_id"].(string); ok {
+			attrs.TenantID = tenantID
 		}
 
 		// Extract key algorithm

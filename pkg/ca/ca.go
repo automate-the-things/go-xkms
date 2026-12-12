@@ -296,6 +296,22 @@ type CA struct {
 	revocations      map[string]*RevocationInfo
 	revocationsMutex sync.RWMutex
 
+	// revocationAppendMu serializes revocation log appends with the
+	// removal of their pending-append records.
+	revocationAppendMu sync.Mutex
+
+	// issuedMu serializes a revocation cleanup's check-then-delete of the
+	// revoked key and certificate with issuance's key read-or-generate and
+	// certificate store under the same name. Neither store offers a
+	// compare-and-delete, so without it a reissuance landing between the
+	// check and the delete loses its new key or certificate.
+	//
+	// Issuance takes it shared, so concurrent issuers -- of any name -- never
+	// wait on one another; only a revocation cleanup takes it exclusively.
+	// Hold it only around key-store and certificate-store calls, never across
+	// a call that takes it again.
+	issuedMu sync.RWMutex
+
 	// clock is the time source CRL generation and staleness detection use
 	// (see now() in crl_persistence.go). nil in production, which falls
 	// back to time.Now(); tests inject a fixed/advancing clock to make
@@ -316,6 +332,10 @@ type CA struct {
 	// auditLogger records CA lifecycle events (see Params.AuditLogger and
 	// pkg/ca/audit.go). nil disables audit logging for this CA instance.
 	auditLogger qrdbsdk.NodeAuditLogger
+
+	// transparencyLog is the log issuance and revocation append to (see
+	// SetTransparencyLog in transparency_log.go). nil records nothing.
+	transparencyLog atomic.Pointer[transparencyLogRef]
 
 	// secondaryKeyErr records the error from the most recent
 	// initSecondaryKeys call during Init, or nil if every secondary key
@@ -1561,7 +1581,7 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificate(cert); err != nil {
 		return &errs.Wrapped{Msg: "failed to store root certificate", Err: err}
 	}
 
@@ -1640,7 +1660,7 @@ func (ca *CA) createIntermediateCertificates(ctx context.Context) error {
 		}
 
 		// Store the certificate
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificate(cert); err != nil {
 			return &errs.Wrapped{Msg: "failed to store intermediate certificate", Err: err}
 		}
 
@@ -2176,6 +2196,19 @@ func (ca *CA) signingSerial(ctx context.Context, opts *SignOptions) (*big.Int, e
 // certificate and records its tenant. signCSR and signCallerNamedCSR both end
 // here, so the two name-sourcing rules share one signing, storage and tenant
 // path.
+// unstoredIssuanceKey marks a context whose issuance issueSignedSpec does not
+// store in the certificate store. Only SignCSRUnstored sets it.
+type unstoredIssuanceKey struct{}
+
+func withUnstoredIssuance(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unstoredIssuanceKey{}, true)
+}
+
+func isUnstoredIssuance(ctx context.Context) bool {
+	unstored, _ := ctx.Value(unstoredIssuanceKey{}).(bool)
+	return unstored
+}
+
 func (ca *CA) issueSignedSpec(
 	ctx context.Context,
 	spec *CertificateSpec,
@@ -2257,13 +2290,22 @@ func (ca *CA) issueSignedSpec(
 		return cert, nil
 	}
 
+	// Every CSR-signed certificate, whichever verb issued it, is recorded
+	// here once, before it is stored or returned (fail closed).
+	if err := ca.appendCertIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+
 	// Store the certificate. The store is keyed by Common Name, so a
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
 	// and it stays revocable: RevokeCert takes the certificate itself, and
 	// its tenant is recorded below by serial.
-	if cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile) {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+	// An unstored issuance (SignCSRUnstored) returns the certificate to its
+	// caller only: its common name is the caller's to choose, so storing it
+	// would replace whatever certificate of any tenant carries that name.
+	if !isUnstoredIssuance(ctx) && (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) {
+		if err := ca.storeCertificate(cert); err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to store certificate", Err: err}
 		}
 	}

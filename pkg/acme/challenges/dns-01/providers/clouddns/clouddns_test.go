@@ -901,7 +901,7 @@ func TestCreateClientWithHTTPTimeout(t *testing.T) {
 		// (exercises the HTTPTimeout > 0 path for service accounts)
 		cfg := Config{
 			Project:            "test-project",
-			ServiceAccountJSON: []byte(`{"type": "service_account", "client_email": "test@test.iam.gserviceaccount.com", "private_key": "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBALRiMLAHudeSA2mO=\n-----END RSA PRIVATE KEY-----\n"}`),
+			ServiceAccountJSON: []byte(`{"type": "service_account", "client_email": "test@test.iam.gserviceaccount.com", "private_key": "not-a-pem-encoded-key"}`),
 			HTTPTimeout:        45 * time.Second,
 		}
 

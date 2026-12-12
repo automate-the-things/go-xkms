@@ -45,7 +45,18 @@ var (
 	ErrNotSupported = errors.New("operation not supported by this protocol")
 	// ErrConnectionFailed is returned when a connection fails.
 	ErrConnectionFailed = errors.New("connection failed")
+	// ErrTooManyRedirects is returned when a request is redirected more than
+	// maxRedirects times.
+	ErrTooManyRedirects = errors.New("too many redirects")
+	// ErrCrossOriginRedirect is returned when a redirect points at a host
+	// other than the one the request was sent to; the request carries the
+	// caller's credentials and body, so it is never replayed elsewhere.
+	ErrCrossOriginRedirect = errors.New("redirect to another host refused")
 )
+
+// maxRedirects is the redirect limit of the HTTP client, the same limit the
+// net/http default policy applies.
+const maxRedirects = 10
 
 // ErrMalformedLeaderAddress indicates the leader API address advertised in
 // the X-XKMS-Leader-API-Address header of a 421 Misdirected Request response
@@ -104,10 +115,44 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 	// Remove trailing slash
 	baseURL = strings.TrimSuffix(baseURL, "/")
 
-	return &Transport{
+	t := &Transport{
 		config:  cfg,
 		baseURL: baseURL,
-	}, nil
+	}
+	if err := t.requireSecureChannel(); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// requireSecureChannel refuses any base URL that is not https:// unless the
+// configuration opts out (ruling 152): the REST client dials TCP only, and
+// over http:// the bearer token, headers and every PIN, password and
+// registry credential a request carries would cross the network in the
+// clear.
+func (t *Transport) requireSecureChannel() error {
+	return t.requireSecureURL(t.baseURL)
+}
+
+// requireSecureURL applies the secure-channel guard to one request URL: any
+// URL that is not https:// is refused unless the configuration opts out.
+func (t *Transport) requireSecureURL(rawURL string) error {
+	return t.config.RequireSecureChannel("rest", !strings.HasPrefix(rawURL, "https://"))
+}
+
+// checkRedirect is the HTTP client's redirect policy. A 307 or 308 replays
+// the request body, and a same-host redirect keeps the Authorization header,
+// so every redirect target passes the same secure-channel guard as the base
+// URL: an https endpoint cannot bounce a credential onto plaintext (ruling
+// 152). It keeps the net/http default limit of ten redirects.
+func (t *Transport) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return ErrTooManyRedirects
+	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return ErrCrossOriginRedirect
+	}
+	return t.requireSecureURL(req.URL.String())
 }
 
 // Connect establishes a connection to the xkms server via REST.
@@ -163,7 +208,8 @@ func (t *Transport) Connect(ctx context.Context) error {
 	}
 
 	t.httpClient = &http.Client{
-		Transport: httpTransport,
+		Transport:     httpTransport,
+		CheckRedirect: t.checkRedirect,
 	}
 
 	// Test connection with health check

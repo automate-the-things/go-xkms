@@ -185,7 +185,7 @@ func (ca *CA) IssueLAKCertificate(
 	}
 
 	if ca.certStore != nil {
-		if err := ca.certStore.StoreCertificate(cert); err != nil {
+		if err := ca.storeCertificate(cert); err != nil {
 			return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 		}
 	}

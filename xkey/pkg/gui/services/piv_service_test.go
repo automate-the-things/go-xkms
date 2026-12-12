@@ -309,6 +309,25 @@ func (m *mockPIVClient) ActivateInvitePIV(_ context.Context, _ *transport.Activa
 func (m *mockPIVClient) GetCABundle(_ context.Context, _ *transport.GetCABundleRequest) (*transport.GetCABundleResponse, error) {
 	return nil, errMockNotImplemented
 }
+
+func (m *mockPIVClient) GetTransparencyLogHead(_ context.Context, _ *transport.GetTransparencyLogHeadRequest) (*transport.GetTransparencyLogHeadResponse, error) {
+	return nil, errMockNotImplemented
+}
+
+func (m *mockPIVClient) GetTransparencyLogEntry(_ context.Context, _ *transport.GetTransparencyLogEntryRequest) (*transport.GetTransparencyLogEntryResponse, error) {
+	return nil, errMockNotImplemented
+}
+
+func (m *mockPIVClient) GetTransparencyLogInclusionProof(_ context.Context, _ *transport.GetTransparencyLogInclusionProofRequest) (*transport.GetTransparencyLogInclusionProofResponse, error) {
+	return nil, errMockNotImplemented
+}
+
+func (m *mockPIVClient) GetTransparencyLogConsistencyProof(_ context.Context, _ *transport.GetTransparencyLogConsistencyProofRequest) (*transport.GetTransparencyLogConsistencyProofResponse, error) {
+	return nil, errMockNotImplemented
+}
+func (m *mockPIVClient) AppendTransparencyLogExternal(_ context.Context, _ *transport.AppendTransparencyLogExternalRequest) (*transport.AppendTransparencyLogExternalResponse, error) {
+	return nil, errMockNotImplemented
+}
 func (m *mockPIVClient) GetCACertificate(_ context.Context, _ *transport.GetCACertificateRequest) (*transport.GetCACertificateResponse, error) {
 	return nil, errMockNotImplemented
 }

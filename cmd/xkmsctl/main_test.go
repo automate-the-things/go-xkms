@@ -15,8 +15,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -29,4 +31,19 @@ func TestRun_PrintsCommandError(t *testing.T) {
 
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr.String(), "unknown flag: --no-such-flag")
+}
+
+func TestConfig_CreateClientRefusesPlaintextWithoutOptOut(t *testing.T) {
+	t.Setenv(transport.EnvAllowInsecureTransport, "")
+
+	for _, protocol := range []string{"grpc", "rest"} {
+		t.Run(protocol, func(t *testing.T) {
+			cfg := NewConfig()
+			cfg.Protocol = protocol
+
+			if _, err := cfg.CreateClient(); !errors.Is(err, transport.ErrInsecureTransport) {
+				t.Fatalf("CreateClient(%s) error = %v, want ErrInsecureTransport", protocol, err)
+			}
+		})
+	}
 }

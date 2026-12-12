@@ -520,6 +520,42 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:read";
   }
 
+  // ==================== CA Transparency Log Operations ====================
+  // The read verbs over the CA's transparency log (docs/transparency-log).
+  // Permissions are go-qrdb's verifiable-log actions.
+
+  // GetTransparencyLogHead returns the log's current signed tree head.
+  // REST equivalent: GET /api/v1/ca/transparency-log/head
+  rpc GetTransparencyLogHead(GetTransparencyLogHeadRequest) returns (GetTransparencyLogHeadResponse) {
+    option (qrdb.v1.permission) = "vlog:head";
+  }
+
+  // GetTransparencyLogEntry returns one encoded log entry.
+  // REST equivalent: GET /api/v1/ca/transparency-log/entries/{index}
+  rpc GetTransparencyLogEntry(GetTransparencyLogEntryRequest) returns (GetTransparencyLogEntryResponse) {
+    option (qrdb.v1.permission) = "vlog:get";
+  }
+
+  // GetTransparencyLogInclusionProof returns an RFC 9162 §2.1.3 inclusion proof.
+  // REST equivalent: GET /api/v1/ca/transparency-log/proofs/inclusion
+  rpc GetTransparencyLogInclusionProof(GetTransparencyLogInclusionProofRequest) returns (GetTransparencyLogInclusionProofResponse) {
+    option (qrdb.v1.permission) = "vlog:proof";
+  }
+
+  // GetTransparencyLogConsistencyProof returns an RFC 9162 §2.1.4 consistency proof.
+  // REST equivalent: GET /api/v1/ca/transparency-log/proofs/consistency
+  rpc GetTransparencyLogConsistencyProof(GetTransparencyLogConsistencyProofRequest) returns (GetTransparencyLogConsistencyProofResponse) {
+    option (qrdb.v1.permission) = "vlog:proof";
+  }
+
+  // AppendTransparencyLogExternal appends an external entry under the
+  // caller's SPIFFE ID, read from the caller's verified TLS client
+  // certificate, and returns its leaf index.
+  // REST equivalent: POST /api/v1/ca/transparency-log/entries
+  rpc AppendTransparencyLogExternal(AppendTransparencyLogExternalRequest) returns (AppendTransparencyLogExternalResponse) {
+    option (qrdb.v1.permission) = "vlog:append";
+  }
+
   // ==================== CA Operations ====================
 
   // GetCACertificate retrieves the CA certificate with metadata.
@@ -1040,6 +1076,19 @@ service KeystoreService {
   // ResolveSigningKey returns the key that signs a repository.
   rpc ResolveSigningKey(ResolveSigningKeyRequest) returns (SigningKeyResolution) {
     option (qrdb.v1.permission) = "attestation_signing_keys:get";
+  }
+
+  // SignCoRIM signs a repository's CoRIM with the key ResolveSigningKey
+  // returns, as a draft-ietf-rats-corim-11 §4.2 signed CoRIM.
+  rpc SignCoRIM(SignCoRIMRequest) returns (SignedCoRIM) {
+    option (qrdb.v1.permission) = "attestation_signing_keys:sign";
+  }
+
+  // SignImage signs an image with the key ResolveSigningKey returns for the
+  // image's repository and pushes the DSSE attestation to the registry as an
+  // OCI 1.1 referrer and to the image's cosign ".att" tag.
+  rpc SignImage(SignImageRequest) returns (SignedImage) {
+    option (qrdb.v1.permission) = "attestation_signing_keys:sign";
   }
 
   // ==================== Attestation Verifier ====================
@@ -3362,6 +3411,78 @@ message FrostVerifyResponse {
   string message = 2;
 }
 
+// ==================== CA Transparency Log Messages ====================
+
+// GetTransparencyLogHeadRequest requests the log's current signed tree head.
+message GetTransparencyLogHeadRequest {}
+
+// GetTransparencyLogHeadResponse is the log's signed tree head.
+message GetTransparencyLogHeadResponse {
+  // The tree head as a C2SP signed note (tlog-checkpoint), signed with the CA key.
+  bytes checkpoint = 1;
+  // The checkpoint's origin line.
+  string origin = 2;
+  // The number of entries the tree head covers.
+  uint64 size = 3;
+  // The RFC 9162 Merkle tree root hash at size.
+  bytes root_hash = 4;
+}
+
+// GetTransparencyLogEntryRequest requests one log entry.
+message GetTransparencyLogEntryRequest {
+  // The entry's zero-based index; below the current tree head's size.
+  uint64 index = 1;
+}
+
+// GetTransparencyLogEntryResponse is one encoded log entry.
+message GetTransparencyLogEntryResponse {
+  uint64 index = 1;
+  // The encoded entry: the leaf data whose leaf hash the inclusion proof proves.
+  bytes entry = 2;
+}
+
+// GetTransparencyLogInclusionProofRequest names an entry and a tree size.
+message GetTransparencyLogInclusionProofRequest {
+  // The entry's zero-based index; below tree_size.
+  uint64 index = 1;
+  // The tree size to prove against; 1 to the current tree head's size.
+  uint64 tree_size = 2;
+}
+
+// GetTransparencyLogInclusionProofResponse is an RFC 9162 §2.1.3 inclusion proof.
+message GetTransparencyLogInclusionProofResponse {
+  uint64 index = 1;
+  uint64 tree_size = 2;
+  // The inclusion path, leaf to root.
+  repeated bytes hashes = 3;
+}
+
+// GetTransparencyLogConsistencyProofRequest names two tree sizes,
+// 1 <= first_size <= second_size <= the current tree head's size.
+message GetTransparencyLogConsistencyProofRequest {
+  uint64 first_size = 1;
+  uint64 second_size = 2;
+}
+
+// GetTransparencyLogConsistencyProofResponse is an RFC 9162 §2.1.4 consistency proof.
+message GetTransparencyLogConsistencyProofResponse {
+  uint64 first_size = 1;
+  uint64 second_size = 2;
+  repeated bytes hashes = 3;
+}
+
+// AppendTransparencyLogExternalRequest carries only the payload: the entry's
+// SPIFFE ID is the authenticated caller's, never a request field.
+message AppendTransparencyLogExternalRequest {
+  // The caller's opaque payload, 1 to 65535 bytes.
+  bytes payload = 1;
+}
+
+// AppendTransparencyLogExternalResponse names the appended entry.
+message AppendTransparencyLogExternalResponse {
+  uint64 index = 1;
+}
+
 // ==================== CA Bundle Messages ====================
 
 // GetCABundleRequest requests the CA certificate bundle
@@ -4717,6 +4838,63 @@ message SigningKeyResolution {
   // default is true when no binding names the repository, so the key is
   // the tenant's release key.
   bool default = 4;
+}
+
+// SignCoRIMRequest is a repository's unsigned CoRIM and the corim-meta of
+// its signature, draft-ietf-rats-corim-11 §4.2.3.
+message SignCoRIMRequest {
+  string repository = 1;
+  // corim is the CBOR unsigned-corim-map, tagged #6.501 or not (§4.1).
+  bytes corim = 2;
+  string signer_name = 3;
+  string signer_uri = 4;
+  // not_before and not_after bound the signature validity (§7.3); an
+  // unset not_after omits it.
+  google.protobuf.Timestamp not_before = 5;
+  google.protobuf.Timestamp not_after = 6;
+}
+
+// SignedCoRIM is the signed CoRIM and the key that signed it.
+message SignedCoRIM {
+  SigningKeyResolution key = 1;
+  // corim is the COSE_Sign1 signed-corim (§4.2).
+  bytes corim = 2;
+}
+
+// SignImageRequest names the image to sign and the registry credentials to
+// push its attestation with; the credentials serve this call only.
+message SignImageRequest {
+  // reference is the image reference, name[:tag][@digest]; its repository
+  // selects the signing key.
+  string reference = 1;
+  // predicate_type is the in-toto predicate type; cosign's when empty.
+  string predicate_type = 2;
+  // predicate is the JSON predicate; empty only for cosign's type.
+  bytes predicate = 3;
+  ImageRegistryCredentials registry = 4;
+}
+
+// ImageRegistryCredentials are the registry's basic credentials.
+message ImageRegistryCredentials {
+  string username = 1;
+  bytes password = 2;
+}
+
+// SignedImage is the signed image's attestation and where it was pushed.
+message SignedImage {
+  SigningKeyResolution key = 1;
+  // digest is the signed manifest digest.
+  string digest = 2;
+  // envelope is the DSSE envelope JSON.
+  bytes envelope = 3;
+  // certificate is the PEM code-signing certificate the service CA issued.
+  bytes certificate = 4;
+  // referrer is the digest of the OCI 1.1 referrer manifest.
+  string referrer = 5;
+  // referrer_indexed reports whether the registry indexed the referrer.
+  bool referrer_indexed = 6;
+  // attestation_tag is the cosign ".att" tag the attestation was added to.
+  string attestation_tag = 7;
 }
 
 // AttestationEndorsement is a Verifier trust anchor: an attestation-key root

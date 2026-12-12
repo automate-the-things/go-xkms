@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -50,7 +51,13 @@ var (
 
 // Transport implements the transport.Client interface using gRPC.
 type Transport struct {
-	config    *transport.Config
+	config *transport.Config
+
+	// mu guards the published channel: conn, client, credsOpt and the
+	// security state below change together, under the write lock, so a
+	// reader never pairs one connection's client with another's state.
+	mu sync.RWMutex
+
 	conn      *grpc.ClientConn
 	client    pb.KeystoreServiceClient
 	connected bool
@@ -61,6 +68,16 @@ type Transport struct {
 	// credentials the caller's original connection presents: the caller's own
 	// identity must reach the leader, never a delegated one.
 	credsOpt grpc.DialOption
+
+	// dialed and plaintextChannel record, from Connect's credentials
+	// decision, whether the channel it established is plaintext. The
+	// secure-channel guard reads them once set, since the caller may change
+	// TLSEnabled on its Config after Connect without changing the channel.
+	// dialedTarget is the address Connect dialed, for the same reason: the
+	// caller may change Address after Connect without changing the channel.
+	dialed           bool
+	plaintextChannel bool
+	dialedTarget     string
 }
 
 // New creates a new gRPC transport with the given options.
@@ -69,10 +86,7 @@ func New(opts ...transport.Option) (*Transport, error) {
 	if err := transport.ApplyOptions(cfg, opts...); err != nil {
 		return nil, err
 	}
-
-	return &Transport{
-		config: cfg,
-	}, nil
+	return NewWithConfig(cfg)
 }
 
 // NewWithConfig creates a new gRPC transport with the given configuration.
@@ -81,30 +95,97 @@ func NewWithConfig(cfg *transport.Config) (*Transport, error) {
 		cfg = transport.DefaultConfig()
 	}
 
-	return &Transport{
+	t := &Transport{
 		config: cfg,
-	}, nil
+	}
+	if err := t.requireSecureChannel(); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
-// transportCredentialsOption builds the grpc.DialOption carrying this
-// transport's configured transport credentials (TLS, possibly mTLS, or
+// requireSecureChannel refuses a TLS-disabled dial target other than a unix
+// socket unless the configuration opts out (ruling 152): gRPC without TLS
+// dials with insecure credentials, so the bearer token and every PIN,
+// password and registry credential a request carries would cross the
+// network in the clear.
+func (t *Transport) requireSecureChannel() error {
+	_, err := t.secureClient()
+	return err
+}
+
+// channelSnapshot is one published state of the transport: the client and
+// the security facts of the channel that client runs over.
+type channelSnapshot struct {
+	client    pb.KeystoreServiceClient
+	dialed    bool
+	plaintext bool
+	target    string
+}
+
+// snapshot reads the published client and its security state together.
+func (t *Transport) snapshot() channelSnapshot {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return channelSnapshot{client: t.client, dialed: t.dialed, plaintext: t.plaintextChannel, target: t.dialedTarget}
+}
+
+// dialCredentials returns the transport credentials of the published channel.
+func (t *Transport) dialCredentials() grpc.DialOption {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.credsOpt
+}
+
+// secureClient returns the published client after checking the secure-channel
+// requirement against the state of that same client, so a concurrent
+// reconnect can never pair the guard's decision with another channel.
+func (t *Transport) secureClient() (pb.KeystoreServiceClient, error) {
+	s := t.snapshot()
+	target, tlsEnabled := t.config.Address, t.config.TLSEnabled
+	if s.dialed {
+		target, tlsEnabled = s.target, !s.plaintext
+	}
+	plaintext := !tlsEnabled && !transport.IsUnixEndpoint(target)
+	if err := t.config.RequireSecureChannel("grpc", plaintext); err != nil {
+		return nil, err
+	}
+	return s.client, nil
+}
+
+// requireSecureTarget applies the secure-channel guard to one dial target:
+// the configured address or a leader the server advertises. With TLS
+// disabled, only a unix target passes without the opt-out. After Connect,
+// TLS is judged from the channel Connect established, not from the Config;
+// the opt-out is still read at call time.
+func (t *Transport) requireSecureTarget(target string) error {
+	tlsEnabled := t.config.TLSEnabled
+	if s := t.snapshot(); s.dialed {
+		tlsEnabled = !s.plaintext
+	}
+	plaintext := !tlsEnabled && !transport.IsUnixEndpoint(target)
+	return t.config.RequireSecureChannel("grpc", plaintext)
+}
+
+// transportCredentialsOption builds the grpc.DialOption carrying cfg's
+// transport credentials (TLS, possibly mTLS, or
 // insecure). It is used both for the primary connection and, via credsOpt, to
 // redial a redirected leader with the identical credentials.
-func (t *Transport) transportCredentialsOption() (grpc.DialOption, error) {
-	if !t.config.TLSEnabled {
+func transportCredentialsOption(cfg *transport.Config) (opt grpc.DialOption, plaintext bool, err error) {
+	if !cfg.TLSEnabled {
 		// TLSEnabled=false is the caller's own explicit transport.Config choice.
-		return grpc.WithTransportCredentials(insecure.NewCredentials()), nil // insecure-ok: explicit-config transport. Allowlisted in Makefile check-insecure-tls.
+		return grpc.WithTransportCredentials(insecure.NewCredentials()), true, nil // insecure-ok: explicit-config transport. Allowlisted in Makefile check-insecure-tls.
 	}
 
 	// A caller-built tls.Config (transport.WithTLSConfig: a CA bundle held
 	// in memory, hardware-backed mTLS, pinning) is used as given; without
 	// one, the configuration is built from the file paths below.
-	if t.config.TLSConfig != nil {
-		tlsConfig := t.config.TLSConfig.Clone()
+	if cfg.TLSConfig != nil {
+		tlsConfig := cfg.TLSConfig.Clone()
 		if tlsConfig.MinVersion < tls.VersionTLS13 {
 			tlsConfig.MinVersion = tls.VersionTLS13
 		}
-		return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), nil
+		return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), false, nil
 	}
 
 	tlsConfig := &tls.Config{
@@ -112,32 +193,32 @@ func (t *Transport) transportCredentialsOption() (grpc.DialOption, error) {
 	}
 
 	// Load CA certificate if specified
-	if t.config.TLSCAFile != "" {
-		caCert, err := os.ReadFile(t.config.TLSCAFile)
+	if cfg.TLSCAFile != "" {
+		caCert, err := os.ReadFile(cfg.TLSCAFile)
 		if err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to read CA certificate", Err: err}
+			return nil, false, &errs.Wrapped{Msg: "failed to read CA certificate", Err: err}
 		}
 		caCertPool := x509.NewCertPool()
 		if !caCertPool.AppendCertsFromPEM(caCert) {
-			return nil, &errs.Message{Msg: "failed to parse CA certificate"}
+			return nil, false, &errs.Message{Msg: "failed to parse CA certificate"}
 		}
 		tlsConfig.RootCAs = caCertPool
 	}
 
 	// Load client certificate if specified (mTLS)
-	if t.config.TLSCertFile != "" && t.config.TLSKeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(t.config.TLSCertFile, t.config.TLSKeyFile)
+	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to load client certificate", Err: err}
+			return nil, false, &errs.Wrapped{Msg: "failed to load client certificate", Err: err}
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 
-	if t.config.SPKIPin != "" {
-		tlsConfig = bootstrap.PinTLSConfig(tlsConfig, t.config.SPKIPin)
+	if cfg.SPKIPin != "" {
+		tlsConfig = bootstrap.PinTLSConfig(tlsConfig, cfg.SPKIPin)
 	}
 
-	return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), nil
+	return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)), false, nil
 }
 
 // authDialOptions returns the dial options that authenticate every RPC: the
@@ -152,42 +233,57 @@ func (t *Transport) authDialOptions() []grpc.DialOption {
 
 // Connect establishes a connection to the xkms server via gRPC.
 func (t *Transport) Connect(ctx context.Context) error {
-	credsOpt, err := t.transportCredentialsOption()
+	// NewWithConfig keeps the caller's *Config, which may have changed since
+	// it passed the guard: read it once, and dial and guard that snapshot.
+	cfg := *t.config
+	credsOpt, plaintext, err := transportCredentialsOption(&cfg)
 	if err != nil {
 		return err
 	}
-	t.credsOpt = credsOpt
-
+	if err := cfg.RequireSecureChannel("grpc", plaintext && !transport.IsUnixEndpoint(cfg.Address)); err != nil {
+		return err
+	}
 	opts := []grpc.DialOption{
 		credsOpt,
 		grpc.WithChainUnaryInterceptor(t.notLeaderInterceptor),
 	}
-	opts = append(opts, t.authDialOptions()...)
+	opts = append(opts, grpcauth.DialOptions(cfg.JWTToken)...)
 
 	// Connect to the server
-	conn, err := grpc.NewClient(t.config.Address, opts...)
+	conn, err := grpc.NewClient(cfg.Address, opts...)
 	if err != nil {
 		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	t.conn = conn
-	t.client = pb.NewKeystoreServiceClient(conn)
-
-	// Test connection with health check
-	_, err = t.Health(ctx)
-	if err != nil {
-		if closeErr := t.conn.Close(); closeErr != nil {
+	// Health-check the candidate before publishing anything: a failed
+	// reconnect leaves the established client, its connection and the
+	// security state that describes it untouched.
+	client := pb.NewKeystoreServiceClient(conn)
+	if _, err := client.Health(ctx, &pb.HealthRequest{}); err != nil {
+		if closeErr := conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
 		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
+	// The client and the security state the guard reads are published as
+	// one snapshot under the write lock.
+	t.mu.Lock()
+	t.credsOpt = credsOpt
+	t.dialed = true
+	t.plaintextChannel = plaintext
+	t.dialedTarget = cfg.Address
+	t.conn = conn
+	t.client = client
 	t.connected = true
+	t.mu.Unlock()
 	return nil
 }
 
 // Close closes the gRPC connection.
 func (t *Transport) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.conn != nil {
 		if err := t.conn.Close(); err != nil {
 			return err
@@ -199,12 +295,14 @@ func (t *Transport) Close() error {
 
 // Conn returns the underlying gRPC connection.
 func (t *Transport) Conn() *grpc.ClientConn {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.conn
 }
 
 // Client returns the gRPC client for direct access.
 func (t *Transport) Client() pb.KeystoreServiceClient {
-	return t.client
+	return t.snapshot().client
 }
 
 // Config returns the transport configuration.

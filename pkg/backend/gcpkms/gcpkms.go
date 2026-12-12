@@ -545,6 +545,7 @@ func (b *Backend) GenerateRSA(ctx context.Context, attrs *types.KeyAttributes) (
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -629,6 +630,7 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -726,6 +728,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	// Store metadata
 	metadata := map[string]interface{}{
+		"tenant_id":     attrs.TenantID,
 		"key_name":      cryptoKey.Name,
 		"algorithm":     cryptoKey.Primary.Algorithm.String(),
 		"purpose":       cryptoKey.Purpose.String(),
@@ -1170,21 +1173,34 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			StoreType: backend.STORE_GCPKMS,
 		}
 
-		// Try to load metadata to get additional attributes
+		// The metadata record is the authoritative owner of the key: a read
+		// or decode failure is an error rather than a key with no owner
+		// (which tenant-scoped resolution would treat as the system
+		// tenant's), and a key with no record is not one this backend
+		// created, so it is not reported.
 		if b.config.KeyStorage != nil {
 			metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-			if err == nil {
-				var metadata map[string]interface{}
-				if err := json.Unmarshal(metadataBytes, &metadata); err == nil {
-					// Extract key type
-					if keyTypeStr, ok := metadata["key_type"].(string); ok {
-						attrs.KeyType = types.ParseKeyType(keyTypeStr)
-					}
-					// Extract key algorithm - stored as x509.PublicKeyAlgorithm int
-					if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
-						attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
-					}
-				}
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to read key metadata for " + attrs.CN, Err: err}
+			}
+			var metadata map[string]interface{}
+			if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+				return nil, &errs.Wrapped{Msg: "failed to decode key metadata for " + attrs.CN, Err: err}
+			}
+			if keyTypeStr, ok := metadata["key_type"].(string); ok {
+				attrs.KeyType = types.ParseKeyType(keyTypeStr)
+			}
+			// The tenant the key was created for: the tenant-scoped view
+			// (xkms.TenantScopedBackend) keeps only the caller tenant's keys.
+			if tenantID, ok := metadata["tenant_id"].(string); ok {
+				attrs.TenantID = tenantID
+			}
+			// Key algorithm, stored as an x509.PublicKeyAlgorithm int.
+			if keyAlgFloat, ok := metadata["key_algorithm"].(float64); ok {
+				attrs.KeyAlgorithm = x509.PublicKeyAlgorithm(keyAlgFloat)
 			}
 		}
 
@@ -1564,6 +1580,37 @@ func (s *kmsSigner) checkHash(opts crypto.SignerOpts) error {
 		}
 	}
 	return nil
+}
+
+// SignatureAlgorithm reports the signature algorithm the key version fixes,
+// padding and digest included: KMS signs with the version's algorithm
+// whatever options a caller passes, so a caller labelling the signature (a
+// COSE header) must take the label from here. An algorithm without an x509
+// equivalent reports x509.UnknownSignatureAlgorithm.
+func (s *kmsSigner) SignatureAlgorithm() x509.SignatureAlgorithm {
+	name := s.algorithm.String()
+	var digest int
+	switch {
+	case strings.HasSuffix(name, "_SHA256"):
+		digest = 256
+	case strings.HasSuffix(name, "_SHA384"):
+		digest = 384
+	case strings.HasSuffix(name, "_SHA512"):
+		digest = 512
+	default:
+		return x509.UnknownSignatureAlgorithm
+	}
+	families := map[string][3]x509.SignatureAlgorithm{
+		"RSA_SIGN_PKCS1_": {x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA},
+		"RSA_SIGN_PSS_":   {x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS},
+		"EC_SIGN_P":       {x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512},
+	}
+	for prefix, algs := range families {
+		if strings.HasPrefix(name, prefix) {
+			return algs[(digest-256)/128]
+		}
+	}
+	return x509.UnknownSignatureAlgorithm
 }
 
 // Public returns the public key for this signer.

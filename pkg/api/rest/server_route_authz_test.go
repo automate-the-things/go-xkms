@@ -147,6 +147,8 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodGet, "/api/v1/attestation/signing-keys/binding?repository=acme/app", "attestation_signing_keys", "get"},
 	{http.MethodDelete, "/api/v1/attestation/signing-keys/binding?repository=acme/app", "attestation_signing_keys", "bind"},
 	{http.MethodGet, "/api/v1/attestation/signing-keys/resolve?repository=acme/app", "attestation_signing_keys", "get"},
+	{http.MethodPost, "/api/v1/attestation/signing-keys/sign-corim", "attestation_signing_keys", "sign"},
+	{http.MethodPost, "/api/v1/attestation/signing-keys/sign-image", "attestation_signing_keys", "sign"},
 	{http.MethodPut, "/api/v1/attestation/endorsements", "attestation_endorsements", "create"},
 	{http.MethodGet, "/api/v1/attestation/endorsements", "attestation_endorsements", "list"},
 	{http.MethodDelete, "/api/v1/attestation/endorsements?name=fleet-root", "attestation_endorsements", "delete"},

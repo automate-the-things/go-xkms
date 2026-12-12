@@ -217,6 +217,7 @@ type Client struct {
 	config    *transport.Config
 	client    *mcpclient.Client
 	connected bool
+	secure    bool
 	classify  ErrorClassifier
 }
 
@@ -294,7 +295,13 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	c.client = mcpClient
 	c.connected = true
+	c.secure = tlsConfig != nil
 	return nil
+}
+
+// SecureChannel reports whether the established connection uses TLS.
+func (c *Client) SecureChannel() bool {
+	return c != nil && c.connected && c.secure
 }
 
 // requestHeaders returns the HTTP headers every MCP request carries: the
