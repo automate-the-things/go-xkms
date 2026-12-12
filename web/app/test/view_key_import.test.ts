@@ -36,10 +36,10 @@ beforeEach(() => {
 });
 
 describe("Import in the Keys place", () => {
-  it("lists Keys, Import, FROST, random and hash, key safety and image signing keys in order", () => {
+  it("lists Keys, Import, FROST, random and hash, key safety, image signing keys and sign server in order", () => {
     const keys = navPlaces.find((p) => p.id === "keys");
     expect(keys?.items.map((i) => i.label)).toEqual([
-      "Keys", "Import", "FROST", "Random and hash", "Key safety", "Image signing keys",
+      "Keys", "Import", "FROST", "Random and hash", "Key safety", "Image signing keys", "Sign server",
     ]);
   });
 
