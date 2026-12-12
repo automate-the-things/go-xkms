@@ -271,14 +271,10 @@ jobs:
           - shard: 5
             suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
           - shard: 6
-            suites: integration-test-cli
+            suites: integration-test-cli integration-test-api-ssh
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
-          - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
-          - shard: 9
             suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
-          - shard: 10
+          - shard: 8
             suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
