@@ -41,6 +41,14 @@ const keyWrapAADPrefix = "go-xkms/keywrap/v1:"
 // key service.
 var ErrKeyWrapUnbound = errors.New("xkms key-wrap provider: no key service bound")
 
+// KeyWrapWrapFailedError is go-qrdb's keywrap.WrapFailedError, re-exported so
+// callers match a KeyWrapProvider wrap failure without importing go-qrdb.
+type KeyWrapWrapFailedError = keywrap.WrapFailedError
+
+// KeyWrapUnwrapFailedError is go-qrdb's keywrap.UnwrapFailedError, the one
+// detail-free error every KeyWrapProvider unwrap failure answers.
+type KeyWrapUnwrapFailedError = keywrap.UnwrapFailedError
+
 // KeyWrapCipher is the part of XKMSService a KeyWrapProvider calls.
 type KeyWrapCipher interface {
 	Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error)

@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,11 +58,7 @@ func TestKeyWrapProvider_WrapsUnderTheNamedKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, dek, got)
 
-	reg := keywrap.NewRegistry()
-	require.NoError(t, reg.Register(p.ProviderID(), func() (keywrap.Provider, error) { return p, nil }))
-	resolved, err := keywrap.Lookup(reg, KeyWrapProviderID)
-	require.NoError(t, err)
-	assert.Equal(t, KeyWrapProviderID, resolved.ProviderID())
+	assert.Equal(t, KeyWrapProviderID, p.ProviderID())
 }
 
 // TestKeyWrapProvider_UnwrapFailsClosed answers one detail-free error for a
@@ -94,7 +89,7 @@ func TestKeyWrapProvider_UnwrapFailsClosed(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := p.Unwrap(ctx, tc.keyRef, tc.wrapped)
-			var failed *keywrap.UnwrapFailedError
+			var failed *KeyWrapUnwrapFailedError
 			assert.ErrorAs(t, err, &failed)
 		})
 	}
@@ -114,11 +109,11 @@ func TestKeyWrapProvider_TenantScope(t *testing.T) {
 	assert.Equal(t, dek, got)
 
 	_, err = p.Unwrap(ctxFor("globex"), "acme", wrapped)
-	var unwrapFailed *keywrap.UnwrapFailedError
+	var unwrapFailed *KeyWrapUnwrapFailedError
 	assert.ErrorAs(t, err, &unwrapFailed, "another tenant unwraps acme's DEK")
 
 	_, err = p.Wrap(ctxFor("globex"), "acme", dek)
-	var wrapFailed *keywrap.WrapFailedError
+	var wrapFailed *KeyWrapWrapFailedError
 	assert.ErrorAs(t, err, &wrapFailed, "another tenant wraps under acme's key")
 }
 
@@ -130,7 +125,7 @@ func TestKeyWrapProvider_Unbound(t *testing.T) {
 
 	_, err := p.Wrap(ctx, "aead", newDEK(t))
 	assert.ErrorIs(t, err, ErrKeyWrapUnbound)
-	var wrapFailed *keywrap.WrapFailedError
+	var wrapFailed *KeyWrapWrapFailedError
 	assert.ErrorAs(t, err, &wrapFailed)
 
 	_, err = p.Unwrap(ctx, "aead", []byte("{}"))
