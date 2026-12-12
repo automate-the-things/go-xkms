@@ -269,6 +269,20 @@ var poolCheckJobs = []string{"integration", "soak"}
 
 const checkRunImagesCall = "make check-run-images"
 
+// unskippedCheckJob is the pool job whose image check runs on every runner
+// kind (#2690); the others keep theirs off hosted runners.
+const unskippedCheckJob = "integration"
+
+// refusesHostedWithoutRefs reports whether s fails the job on a hosted
+// runner when integration-images handed over no image refs.
+func refusesHostedWithoutRefs(s checkStep) bool {
+	cond := strings.ReplaceAll(s.If, " ", "")
+	return strings.Contains(cond, "runner.environment=='github-hosted'") &&
+		strings.Contains(cond, "needs.integration-images.outputs.refs==''") &&
+		!strings.Contains(cond, "||") &&
+		strings.Contains(s.Run, "exit 1")
+}
+
 // checkStep is the part of a workflow step poolCheckProblems reads.
 type checkStep struct {
 	Name string `yaml:"name"`
@@ -307,7 +321,20 @@ func poolCheckProblems(body []byte) []string {
 			continue
 		}
 		s := job.Steps[check]
-		if !strings.Contains(s.If, "runner.environment != 'github-hosted'") || !strings.Contains(s.If, "!cancelled()") {
+		if !strings.Contains(s.If, "!cancelled()") {
+			problems = append(problems, name+": the image check runs under "+s.If+"; want !cancelled()")
+		}
+		if name == unskippedCheckJob {
+			// #2690: an Integration shard may run on a hosted runner. Its
+			// check is never skipped for the runner kind, and a hosted
+			// shard handed no image refs fails before it could rebuild.
+			if strings.Contains(s.If, "runner.environment") {
+				problems = append(problems, name+": the image check runs under "+s.If+"; it may not be skipped for the runner kind")
+			}
+			if !slices.ContainsFunc(job.Steps[:check], refusesHostedWithoutRefs) {
+				problems = append(problems, name+": no step before the image check fails a hosted shard that was handed no image refs")
+			}
+		} else if !strings.Contains(s.If, "runner.environment != 'github-hosted'") {
 			problems = append(problems, name+": the image check runs under "+s.If+"; want !cancelled() and runner.environment != 'github-hosted'")
 		}
 		suite := ""
@@ -344,6 +371,7 @@ func TestPoolBuildsCheckTheirImages(t *testing.T) {
 		t.Error(p)
 	}
 	const cond = "${{ !cancelled() && runner.environment != 'github-hosted' }}"
+	const always = "${{ !cancelled() }}"
 	step := func(name, ifc, run string) string {
 		s := "      - name: " + name + "\n"
 		if ifc != "" {
@@ -351,41 +379,68 @@ func TestPoolBuildsCheckTheirImages(t *testing.T) {
 		}
 		return s + "        run: " + run + "\n"
 	}
-	wf := func(steps ...string) []byte {
+	// wf writes integ into the Integration job and soak into every other
+	// pool job.
+	wf := func(integ, soak []string) []byte {
 		var b strings.Builder
 		b.WriteString("jobs:\n")
 		for _, j := range poolCheckJobs {
+			steps := soak
+			if j == unskippedCheckJob {
+				steps = integ
+			}
 			b.WriteString("  " + j + ":\n    steps:\n" + strings.Join(steps, ""))
 		}
 		return []byte(b.String())
 	}
+	both := func(steps ...string) []byte { return wf(steps, steps) }
+	const noRefsHosted = "${{ needs.integration-images.outputs.refs == '' && runner.environment == 'github-hosted' }}"
+	refuse := step("Refuse a hosted shard without handoff refs", noRefsHosted, "exit 1")
 	suite := step("Suite", "", `make "$SOAK_TARGET" IT_IMAGE="$IT_IMAGE"`)
 	check := step("Check the images", cond, checkRunImagesCall+` IT_IMAGE="$IT_IMAGE"`)
+	checkAll := step("Check the images", always, checkRunImagesCall+` IT_IMAGE="$IT_IMAGE"`)
 	down := step("Tear down", "always()", "docker compose down")
-	if p := poolCheckProblems(wf(suite, check, down)); len(p) != 0 {
+	good := func(integ ...string) []byte { return wf(integ, []string{suite, check, down}) }
+	if p := poolCheckProblems(good(refuse, suite, checkAll, down)); len(p) != 0 {
 		t.Fatalf("a correct workflow fails: %v", p)
 	}
+	if p := poolCheckProblems(good(suite, refuse, checkAll, down)); len(p) != 0 {
+		t.Fatalf("a refusal after the suite fails: %v", p)
+	}
 	for name, bad := range map[string][]byte{
-		"no check":                     wf(suite, down),
-		"the check after teardown":     wf(suite, down, check),
-		"the check before the suite":   wf(check, suite, down),
-		"no suite builds the image":    wf(step("Name", "", "make -s it-image"), check, down),
-		"skipped when the suite fails": wf(suite, step("Check the images", "${{ runner.environment != 'github-hosted' }}", checkRunImagesCall), down),
-		"run on hosted runners":        wf(suite, step("Check the images", "${{ !cancelled() }}", checkRunImagesCall), down),
+		"no check":                     both(suite, down),
+		"the check after teardown":     both(suite, down, check),
+		"the check before the suite":   both(check, suite, down),
+		"no suite builds the image":    both(step("Name", "", "make -s it-image"), check, down),
+		"skipped when the suite fails": both(suite, step("Check the images", "${{ runner.environment != 'github-hosted' }}", checkRunImagesCall), down),
+		// #2690: the Integration shard's check is never skipped on a
+		// hosted runner, and a hosted shard without refs fails.
+		"integration skips hosted runners":         good(refuse, suite, check, down),
+		"integration skipped when the suite fails": good(refuse, suite, step("Check the images", "", checkRunImagesCall), down),
+		"no hosted refusal":                        good(suite, checkAll, down),
+		"the refusal after the check":              good(suite, checkAll, refuse, down),
+		"a refusal that does not fail":             good(step("Refuse", noRefsHosted, "echo no refs"), suite, checkAll, down),
+		"a refusal not on hosted runners":          good(step("Refuse", "${{ needs.integration-images.outputs.refs == '' }}", "exit 1"), suite, checkAll, down),
+		"a refusal whatever the refs":              good(step("Refuse", "${{ runner.environment == 'github-hosted' }}", "exit 1"), suite, checkAll, down),
+		"a refusal widened by an or":               good(step("Refuse", "${{ needs.integration-images.outputs.refs == '' && runner.environment == 'github-hosted' || false }}", "exit 1"), suite, checkAll, down),
 	} {
 		if len(poolCheckProblems(bad)) == 0 {
 			t.Errorf("%s passed", name)
 		}
 	}
+	if len(poolCheckProblems(wf([]string{refuse, suite, checkAll, down}, []string{suite, checkAll, down}))) == 0 {
+		t.Error("soak run on hosted runners passed")
+	}
 	// The soak: one project per iteration, checked per iteration.
 	soak := "      - name: Soak\n        run: |\n          p=\"$IT_PROJECT-$i\"\n          make \"$SOAK_TARGET\" IT_PROJECT=\"$p\" IT_IMAGE=\"$IT_IMAGE\"\n"
 	loop := "      - name: Check the images\n        if: " + cond + "\n        run: |\n          for i in $(seq 1 3); do\n            " + checkRunImagesCall + " IT_IMAGE=\"$IT_IMAGE\" IT_PROJECT=\"$IT_PROJECT-$i\"\n          done\n"
-	if p := poolCheckProblems(wf(soak, loop, down)); len(p) != 0 {
+	integ := []string{refuse, suite, checkAll, down}
+	if p := poolCheckProblems(wf(integ, []string{soak, loop, down})); len(p) != 0 {
 		t.Fatalf("a per-iteration check fails: %v", p)
 	}
 	for name, bad := range map[string][]byte{
-		"the job's project for a per-iteration suite": wf(soak, check, down),
-		"the iteration's project, no loop":            wf(soak, step("Check the images", cond, checkRunImagesCall+` IT_PROJECT="$IT_PROJECT-$i"`), down),
+		"the job's project for a per-iteration suite": wf(integ, []string{soak, check, down}),
+		"the iteration's project, no loop":            wf(integ, []string{soak, step("Check the images", cond, checkRunImagesCall+` IT_PROJECT="$IT_PROJECT-$i"`), down}),
 	} {
 		if len(poolCheckProblems(bad)) == 0 {
 			t.Errorf("%s passed", name)

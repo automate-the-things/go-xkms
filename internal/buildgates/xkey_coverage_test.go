@@ -195,6 +195,11 @@ func xkeyCoverProblems(wf xkeyCoverWorkflow, mk string, readScript func(string) 
 	for i := range gateJob.Steps {
 		s := &gateJob.Steps[i]
 		if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+			// One named artifact and no pattern (the toolchain image
+			// handoff) is not a cover profile download.
+			if str(s.With["name"]) != "" && str(s.With["pattern"]) == "" {
+				continue
+			}
 			downloads++
 			if str(s.With["pattern"]) != artifact+"*" || str(s.With["path"]) != root || str(s.With["merge-multiple"]) != "true" {
 				problems = append(problems, fmt.Sprintf("%s: downloads %q to %q (merge-multiple %q), want %q merged into %q", s.Name, str(s.With["pattern"]), str(s.With["path"]), str(s.With["merge-multiple"]), artifact+"*", root))
@@ -319,6 +324,19 @@ func TestXkeyCoverProblems_CanFail(t *testing.T) {
 	}
 	if p := xkeyCoverProblems(good(), mk, script); len(p) != 0 {
 		t.Fatalf("good fixture flagged: %v", p)
+	}
+	// The gate job also takes the run's toolchain image, a download of one
+	// named artifact (no pattern): it is not a cover profile download.
+	withToolchain := good()
+	gateJob := withToolchain.Jobs[xkeyGateJob]
+	gateJob.Steps = append([]xkeyCoverStep{{
+		Name: "toolchain handoff",
+		Uses: "actions/download-artifact@x",
+		With: map[string]any{"name": "toolchain-abc", "path": "/tmp/handoff-toolchain"},
+	}}, gateJob.Steps...)
+	withToolchain.Jobs[xkeyGateJob] = gateJob
+	if p := xkeyCoverProblems(withToolchain, mk, script); len(p) != 0 {
+		t.Fatalf("toolchain handoff download flagged: %v", p)
 	}
 	leg := func(wf *xkeyCoverWorkflow, i int, old, repl string) {
 		l := wf.Jobs[xkeyLegJob].Strategy.Matrix.Include[i]

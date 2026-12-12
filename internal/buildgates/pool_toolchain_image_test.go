@@ -39,6 +39,53 @@ const (
 // request never takes the pool path (CI_POOL false, ci-images off the
 // self-hosted pool), so it keeps the resolve or local-build fallback that
 // needs no secret.
+// v1.86 (ci-template v1.85 handover): ci-images and its pool registry
+// build/use steps are retired. Preflight resolves the toolchain digest, the
+// hosted-only toolchain job builds once on a miss and hands the image over
+// as an artifact, and every consumer pulls it in its tcache step, falling
+// back to a build that refuses a handed-over image on a hosted runner. A
+// pool runner builds from its host's cache (ruling 862). The pool registry
+// secret is read only by the mask steps, and only off GitHub-hosted runners.
+const (
+	poolTcacheStep    = "- name: Pull the toolchain image from the registry cache"
+	poolFallbackBuild = "- name: Build the toolchain image"
+	poolRegistryRef   = "secrets.CI_IMAGE_REGISTRY"
+	poolSecretGuarded = "CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}"
+	poolImageTarGate  = "needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted'"
+	poolHandedOverEnv = "HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}"
+)
+
+// poolHandoverRefusal is the fallback build's refusal to build a second copy
+// of a handed-over image on a GitHub-hosted runner.
+var poolHandoverRefusal = regexp.MustCompile(`if \[ -n "\$HANDED_OVER" \] && \[ "\$RUNNER_ENVIRONMENT" = github-hosted \]; then\s+echo "::error::[^"\n]*"\s+exit 1`)
+
+// tcacheJobs returns the jobs that pull the toolchain image.
+func tcacheJobs(src string) []string {
+	var out []string
+	for _, name := range workflowJobs(src) {
+		if len(stepBlocks(jobBlock(src, name), poolTcacheStep)) > 0 {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// buildToolchainLines counts the non-comment lines that run make
+// docker-build-toolchain.
+func buildToolchainLines(src string) int {
+	n := 0
+	for _, line := range strings.Split(src, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.Contains(trim, "make docker-build-toolchain") || strings.Contains(trim, "make --no-print-directory docker-build-toolchain") {
+			n++
+		}
+	}
+	return n
+}
+
 func TestDependabotPRsKeepTheSecretFreePath(t *testing.T) {
 	src := readWorkflow(t)
 	poolLine := regexp.MustCompile(`(?m)^  CI_POOL: [^\n]*$`).FindString(src)
@@ -48,25 +95,30 @@ func TestDependabotPRsKeepTheSecretFreePath(t *testing.T) {
 	if !strings.Contains(poolLine, sameRepoPR) || !strings.Contains(poolLine, notDependabot) {
 		t.Errorf("CI_POOL does not exclude Dependabot runs: %s", poolLine)
 	}
-	job := jobBlock(src, "ci-images")
+	// v1.86: the one toolchain build runs on a GitHub-hosted runner, and the
+	// pool registry secret is empty there, so a Dependabot run (hosted)
+	// never needs a secret it does not receive.
+	job := jobBlock(src, "toolchain")
 	if job == "" {
-		t.Fatal("no ci-images job")
+		t.Fatal("no toolchain job")
 	}
-	found := false
-	for _, line := range strings.Split(job, "\n") {
+	runsOn := regexp.MustCompile(`(?m)^    runs-on: ([^#\n]*)`).FindStringSubmatch(job)
+	if runsOn == nil || strings.TrimSpace(runsOn[1]) != "ubuntu-latest" {
+		t.Errorf("the toolchain job does not run on ubuntu-latest: %q", runsOn)
+	}
+	readers := 0
+	for n, line := range strings.Split(src, "\n") {
 		trim := strings.TrimSpace(line)
-		if !strings.HasPrefix(trim, "runs-on:") {
+		if strings.HasPrefix(trim, "#") || !strings.Contains(trim, poolRegistryRef) {
 			continue
 		}
-		found = true
-		pool := strings.Index(trim, poolRunnerLabel)
-		guard := strings.Index(trim, notDependabot)
-		if pool < 0 || guard < 0 || guard > pool {
-			t.Errorf("ci-images takes the self-hosted pool for a Dependabot run: %s", trim)
+		readers++
+		if !strings.HasPrefix(trim, poolSecretGuarded) {
+			t.Errorf("%s:%d reads the pool registry secret on a GitHub-hosted runner too: %s", ciWorkflowFile, n+1, trim)
 		}
 	}
-	if !found {
-		t.Error("ci-images has no runs-on")
+	if readers == 0 {
+		t.Error("no step reads secrets.CI_IMAGE_REGISTRY; the walk missed them")
 	}
 }
 
@@ -238,17 +290,30 @@ func jobBlock(src, job string) string {
 
 func TestTakeToolchainStepsAreBoundedAndPoolAware(t *testing.T) {
 	src := readWorkflow(t)
-	steps := stepBlocks(src, takeToolchain)
-	if len(steps) < 5 {
-		t.Fatalf("found %d %q steps", len(steps), takeToolchain)
+	jobTimeout := regexp.MustCompile(`(?m)^    timeout-minutes: [0-9]+`)
+	found := 0
+	for _, name := range tcacheJobs(src) {
+		block := jobBlock(src, name)
+		if !jobTimeout.MatchString(block) {
+			t.Errorf("job %s pulls the toolchain image without a job timeout-minutes", name)
+		}
+		for _, s := range stepBlocks(block, poolTcacheStep) {
+			found++
+			if !strings.Contains(s, "IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}") {
+				t.Errorf("job %s: %q does not take preflight's toolchain_ref", name, poolTcacheStep)
+			}
+			// Pool-aware: the hand-over artifact is read on a hosted runner
+			// only (ruling 862: no artifact over the WAN).
+			if !strings.Contains(stepExpr(s, "IMAGE_TAR:"), poolImageTarGate) {
+				t.Errorf("job %s: %q may take the hand-over artifact on a pool runner (IMAGE_TAR lacks %s)", name, poolTcacheStep, poolImageTarGate)
+			}
+			if strings.Contains(s, poolRegistryRef) {
+				t.Errorf("job %s: %q reads the pool registry secret", name, poolTcacheStep)
+			}
+		}
 	}
-	for i, s := range steps {
-		if !regexp.MustCompile(`(?m)^\s+timeout-minutes: 30\s*$`).MatchString(s) {
-			t.Errorf("step %d %q has no timeout-minutes: 30", i, takeToolchain)
-		}
-		if !strings.Contains(s, poolSecretEnv) {
-			t.Errorf("step %d %q does not read the pool registry (%s)", i, takeToolchain, poolSecretEnv)
-		}
+	if found < 5 {
+		t.Fatalf("found %d %q steps", found, poolTcacheStep)
 	}
 }
 
@@ -261,25 +326,20 @@ func TestTakeToolchainStepsAreBoundedAndPoolAware(t *testing.T) {
 // failed on exactly this).
 func TestAlwaysHostedConsumersTakeTheHostedToolchainRef(t *testing.T) {
 	src := readWorkflow(t)
-	alwaysHosted := regexp.MustCompile(`(?m)^    runs-on: \$\{\{ github\.server_url == 'https://github\.com' && 'ubuntu-latest' \|\|`)
 	found := 0
-	for _, name := range workflowJobs(src) {
-		block := jobBlock(src, name)
-		if !strings.Contains(block, "needs.ci-images.outputs.toolchain_ref") || !alwaysHosted.MatchString(block) {
-			continue
-		}
-		for _, s := range stepBlocks(block, takeToolchain) {
+	for _, name := range tcacheJobs(src) {
+		for _, s := range stepBlocks(jobBlock(src, name), poolFallbackBuild) {
 			found++
-			if !strings.Contains(s, "HOSTED_TOOLCHAIN_REF: ${{ needs.ci-images.outputs.hosted_toolchain_ref }}") {
-				t.Errorf("job %s: %q does not read needs.ci-images.outputs.hosted_toolchain_ref", name, takeToolchain)
+			if !strings.Contains(s, poolHandedOverEnv) {
+				t.Errorf("job %s: %q does not read the handed-over reference (%s)", name, poolFallbackBuild, poolHandedOverEnv)
 			}
-			if !regexp.MustCompile(`if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = github-hosted \]; then\s+TOOLCHAIN_REF=\$HOSTED_TOOLCHAIN_REF\s+fi`).MatchString(s) {
-				t.Errorf("job %s: %q does not take HOSTED_TOOLCHAIN_REF on a hosted runner", name, takeToolchain)
+			if !poolHandoverRefusal.MatchString(s) {
+				t.Errorf("job %s: %q builds a second copy on a hosted runner instead of taking the handed-over image", name, poolFallbackBuild)
 			}
 		}
 	}
 	if found < 3 {
-		t.Fatalf("found %d take steps in always-hosted toolchain consumers, want at least 3", found)
+		t.Fatalf("found %d fallback build steps in toolchain consumers, want at least 3", found)
 	}
 }
 
@@ -345,28 +405,30 @@ func jobNeeds(block string) []string {
 // without needs: ci-images, would wait unbounded or build on its own runner.
 func TestToolchainConsumersNeedCIImagesAndTakeItBounded(t *testing.T) {
 	src := readWorkflow(t)
-	useLine := regexp.MustCompile(`(?m)^[^#\n]*scripts/ci-registry\.sh use `)
+	pullLine := regexp.MustCompile(`(?m)^[^#\n]*scripts/ci-image-cache\.sh pull`)
 	consumers := 0
 	for _, job := range workflowJobs(src) {
 		block := jobBlock(src, job)
-		uses := len(useLine.FindAllString(block, -1))
+		uses := len(pullLine.FindAllString(block, -1))
 		if uses == 0 {
 			continue
 		}
 		consumers++
-		if !slices.Contains(jobNeeds(block), "ci-images") {
-			t.Errorf("job %s runs ci-registry.sh use but does not need ci-images (needs %v)", job, jobNeeds(block))
+		for _, want := range []string{"preflight", "toolchain"} {
+			if !slices.Contains(jobNeeds(block), want) {
+				t.Errorf("job %s pulls the toolchain image but does not need %s (needs %v)", job, want, jobNeeds(block))
+			}
 		}
 		taken := 0
-		for _, s := range stepBlocks(block, takeToolchain) {
-			taken += len(useLine.FindAllString(s, -1))
+		for _, s := range stepBlocks(block, poolTcacheStep) {
+			taken += len(pullLine.FindAllString(s, -1))
 		}
 		if taken != uses {
-			t.Errorf("job %s runs ci-registry.sh use %d times, %d of them in a %q step", job, uses, taken, takeToolchain)
+			t.Errorf("job %s runs ci-image-cache.sh pull %d times, %d of them in a %q step", job, uses, taken, poolTcacheStep)
 		}
 	}
 	if consumers < 5 {
-		t.Fatalf("found %d jobs that run ci-registry.sh use", consumers)
+		t.Fatalf("found %d jobs that run ci-image-cache.sh pull", consumers)
 	}
 }
 
@@ -375,51 +437,32 @@ func TestCIImagesBuildsOnceOnThePoolForSameRepoPRs(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^  CI_POOL: \$\{\{[^\n]*` + regexp.QuoteMeta(sameRepoPR) + `[^\n]*\}\}$`).MatchString(src) {
 		t.Errorf("workflow env has no CI_POOL for same-repo pull requests")
 	}
-	job := jobBlock(src, "ci-images")
+	job := jobBlock(src, "toolchain")
 	if job == "" {
-		t.Fatal("no ci-images job")
+		t.Fatal("no toolchain job")
 	}
-	for _, line := range strings.Split(job, "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "runs-on:") {
-			if !strings.Contains(trim, sameRepoPR) || !strings.Contains(trim, poolRunnerLabel) {
-				t.Errorf("ci-images does not run on the self-hosted docker pool for same-repo PRs: %s", trim)
+	for _, want := range []string{"artifact: ${{ steps.save.outputs.artifact }}", "id: ${{ steps.save.outputs.id }}"} {
+		if !strings.Contains(job, want) {
+			t.Errorf("the toolchain job does not output %q", want)
+		}
+	}
+	if n := buildToolchainLines(job); n != 1 {
+		t.Errorf("the toolchain job runs make docker-build-toolchain %d times, want 1", n)
+	}
+	// Every other build is a consumer's fallback, which refuses to build a
+	// second copy of a handed-over image on a hosted runner.
+	fallbacks := 0
+	for _, name := range tcacheJobs(src) {
+		for _, s := range stepBlocks(jobBlock(src, name), poolFallbackBuild) {
+			n := buildToolchainLines(s)
+			if n > 0 && !poolHandoverRefusal.MatchString(s) {
+				t.Errorf("job %s: %q builds without the hand-over refusal", name, poolFallbackBuild)
 			}
+			fallbacks += n
 		}
 	}
-	pool := stepBlocks(job, "- name: Build the CI images on the pool")
-	if len(pool) != 1 {
-		t.Fatalf("ci-images has %d pool build steps, want 1", len(pool))
-	}
-	for _, want := range []string{"env.CI_POOL == 'true'", poolSecretEnv, "scripts/ci-registry.sh pool toolchain"} {
-		if !strings.Contains(pool[0], want) {
-			t.Errorf("the pool build step lacks %q", want)
-		}
-	}
-	// No ci.yml job consumes the integration image's reference, so the pool
-	// builds and pushes none (#2302 Codex P2).
-	if strings.Contains(pool[0], "ci-registry.sh pool it") {
-		t.Errorf("the pool build step builds the unconsumed integration image")
-	}
-	if !strings.Contains(job, "steps.pool.outputs.toolchain_ref") {
-		t.Errorf("ci-images does not output steps.pool.outputs.toolchain_ref")
-	}
-	if strings.Contains(job, "steps.pool.outputs.it_ref") {
-		t.Errorf("ci-images references steps.pool.outputs.it_ref")
-	}
-	mask := stepBlocks(job, "- name: Mask the pool registry")
-	if len(mask) != 1 || !strings.Contains(mask[0], "::add-mask::") || !strings.Contains(mask[0], poolSecretEnv) {
-		t.Errorf("ci-images does not mask the pool registry before it prints a reference")
-	}
-	// No consumer step builds the toolchain image itself.
-	for n, line := range strings.Split(src, "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "#") {
-			continue
-		}
-		if strings.Contains(trim, "make docker-build-toolchain") || strings.Contains(trim, "make --no-print-directory docker-build-toolchain") {
-			t.Errorf("%s:%d runs make docker-build-toolchain: %s", ciWorkflowFile, n+1, trim)
-		}
+	if total := buildToolchainLines(src); total != 1+fallbacks {
+		t.Errorf("%s runs make docker-build-toolchain %d times; only the toolchain job (1) and the consumers' fallbacks (%d) may", ciWorkflowFile, total, fallbacks)
 	}
 }
 
@@ -437,80 +480,39 @@ func poolSelected(output string) string {
 // resolved reference (a digest or "", the consumer-local build).
 func TestPoolToolchainHandoffReachesOnlyPoolConsumers(t *testing.T) {
 	src := readWorkflow(t)
-	job := jobBlock(src, "ci-images")
+	job := jobBlock(src, "toolchain")
 	if job == "" {
-		t.Fatal("no ci-images job")
+		t.Fatal("no toolchain job")
 	}
 	if !slices.Contains(jobNeeds(job), "preflight") {
-		t.Errorf("ci-images does not need preflight, so it cannot see the runner selection (needs %v)", jobNeeds(job))
+		t.Errorf("toolchain does not need preflight, so it cannot see the runner selection (needs %v)", jobNeeds(job))
 	}
-	pool := stepBlocks(job, "- name: Build the CI images on the pool")
-	if len(pool) != 1 {
-		t.Fatalf("ci-images has %d pool build steps, want 1", len(pool))
-	}
-	var poolIf string
-	for _, line := range strings.Split(pool[0], "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "if:"); ok {
-			poolIf = strings.TrimSpace(rest)
+	jobIf := stepExpr(job, "if:")
+	for _, want := range []string{
+		"needs.preflight.outputs.verdict == 'run'",
+		"needs.preflight.outputs.toolchain_hit == 'false'",
+		"!contains(needs.preflight.outputs.runner_docker, 'self-hosted')",
+	} {
+		if !strings.Contains(jobIf, want) {
+			t.Errorf("the toolchain job's if: lacks %s: %s", want, jobIf)
 		}
 	}
-	if poolIf == "" {
-		t.Fatal("the pool build step has no if:")
-	}
-	// The outputs every consumer of the ref takes runs-on from; runner and
-	// runner_docker always, as image and lint-gates take the docker one.
-	outputs := map[string]bool{"runner": true, "runner_docker": true}
-	runsOnOutput := regexp.MustCompile(`needs\.preflight\.outputs\.([A-Za-z0-9_]+)`)
+	// The artifact reaches hosted consumers only; a pool consumer builds
+	// from its host's cache.
 	consumers := 0
-	for _, name := range workflowJobs(src) {
-		block := jobBlock(src, name)
-		if !strings.Contains(block, "needs.ci-images.outputs.toolchain_ref") {
-			continue
-		}
+	for _, name := range tcacheJobs(src) {
 		consumers++
-		for _, line := range strings.Split(block, "\n") {
-			trim := strings.TrimSpace(line)
-			if !strings.HasPrefix(trim, "runs-on:") {
-				continue
+		for _, s := range stepBlocks(jobBlock(src, name), poolTcacheStep) {
+			if tar := stepExpr(s, "IMAGE_TAR:"); !strings.Contains(tar, poolImageTarGate) {
+				t.Errorf("job %s: IMAGE_TAR %q reaches a pool runner", name, tar)
 			}
-			for _, m := range runsOnOutput.FindAllStringSubmatch(trim, -1) {
-				outputs[m[1]] = true
+			if !strings.Contains(s, "IMAGE_ID: ${{ needs.toolchain.outputs.id }}") {
+				t.Errorf("job %s: %q does not take the hand-over image id", name, poolTcacheStep)
 			}
 		}
 	}
 	if consumers < 5 {
-		t.Fatalf("found %d consumers of needs.ci-images.outputs.toolchain_ref", consumers)
-	}
-	for out := range outputs {
-		if !strings.Contains(poolIf, poolSelected(out)) {
-			t.Errorf("the pool build step runs although preflight may put a consumer on a hosted runner: its if: %s lacks %s", poolIf, poolSelected(out))
-		}
-	}
-	if !strings.Contains(poolIf, "env.CI_POOL == 'true'") || !strings.Contains(poolIf, "&&") {
-		t.Errorf("the pool build step's if: %s must require CI_POOL and the pool selection together", poolIf)
-	}
-	// Hosted consumers: the resolve step still runs on a pull request and
-	// the output falls through to it.
-	resolve := stepBlocks(job, "- name: Resolve main's CI images")
-	if len(resolve) != 1 || !strings.Contains(resolve[0], "env.CI_PUBLISH != 'true'") {
-		t.Errorf("ci-images has no resolve step for pull requests")
-	}
-	if !regexp.MustCompile(`toolchain_ref: \$\{\{[^\n]*steps\.pool\.outputs\.toolchain_ref \|\| steps\.resolve\.outputs\.toolchain_ref`).MatchString(job) {
-		t.Errorf("ci-images' toolchain_ref does not fall through from the pool step to the resolved reference")
-	}
-	// Validate stays strict on the pool path only: it allows an empty
-	// TOOLCHAIN_REF when the pool step did not run, by the same gate.
-	validate := stepBlocks(job, "- name: Validate the image references")
-	if len(validate) != 1 {
-		t.Fatalf("ci-images has %d validate steps, want 1", len(validate))
-	}
-	for out := range outputs {
-		if !strings.Contains(validate[0], poolSelected(out)) {
-			t.Errorf("the validate step does not apply the pool gate %s to TOOLCHAIN_REF", poolSelected(out))
-		}
-	}
-	if !strings.Contains(validate[0], `"$POOL_HANDOFF" != true`) {
-		t.Errorf("the validate step does not allow an empty TOOLCHAIN_REF by POOL_HANDOFF")
+		t.Fatalf("found %d toolchain consumers", consumers)
 	}
 }
 
@@ -669,56 +671,42 @@ func (e *actionsExpr) primary(t *testing.T) any {
 // builds only when preflight puts both runner outputs on the pool.
 func TestPoolToolchainBuildRunsOnTheSelfHostedForge(t *testing.T) {
 	src := readWorkflow(t)
-	job := jobBlock(src, "ci-images")
-	pool := stepBlocks(job, "- name: Build the CI images on the pool")
-	validate := stepBlocks(job, "- name: Validate the image references")
-	if len(pool) != 1 || len(validate) != 1 {
-		t.Fatalf("ci-images has %d pool build and %d validate steps, want 1 and 1", len(pool), len(validate))
-	}
-	poolIf := stepExpr(pool[0], "if:")
-	handoff := stepExpr(validate[0], "POOL_HANDOFF:")
-	if poolIf == "" || handoff == "" {
-		t.Fatalf("pool step if: %q, POOL_HANDOFF: %q; want both", poolIf, handoff)
-	}
-	if poolIf != handoff {
-		t.Errorf("the pool step's if: and POOL_HANDOFF differ:\n if:           %s\n POOL_HANDOFF: %s", poolIf, handoff)
+	jobIf := stepExpr(jobBlock(src, "toolchain"), "if:")
+	if jobIf == "" {
+		t.Fatal("the toolchain job has no if:")
 	}
 	const hosted = `"ubuntu-latest"`
 	const selfHosted = `["self-hosted","linux","x64","bigdisk"]`
+	const allSkipped = ",lint,image,lint-gates,coverage,coverage-total,static-analysis,build,nested-module-build,nested-module-test,build-raft,tpm2-simulator,"
 	cases := []struct {
-		name, server, pool, runner, docker string
-		want                               bool
+		name, server, verdict, hit, docker, skip string
+		want                                     bool
 	}{
-		{"forge same-repo PR, preflight ubuntu-latest", "https://forge.example", "true", hosted, hosted, true},
-		{"forge without the pool", "https://forge.example", "false", hosted, hosted, false},
-		{"github.com, both outputs on the pool", "https://github.com", "true", selfHosted, selfHosted, true},
-		{"github.com, docker output hosted", "https://github.com", "true", selfHosted, hosted, false},
-		{"github.com, runner output hosted", "https://github.com", "true", hosted, selfHosted, false},
-		{"github.com, both hosted", "https://github.com", "true", hosted, hosted, false},
-		{"github.com without the pool", "https://github.com", "false", selfHosted, selfHosted, false},
+		{"github.com miss, docker hosted", "https://github.com", "run", "false", hosted, "", true},
+		{"github.com hit", "https://github.com", "run", "true", hosted, "", false},
+		{"github.com, docker on the pool", "https://github.com", "run", "false", selfHosted, "", false},
+		{"self-hosted forge", "https://forge.example", "run", "false", hosted, "", false},
+		{"preflight skips the run", "https://github.com", "skip", "false", hosted, "", false},
+		{"merge queue skips every consumer", "https://github.com", "run", "false", hosted, allSkipped, false},
+		{"merge queue skips lint only", "https://github.com", "run", "false", hosted, ",lint,", true},
 	}
 	for _, c := range cases {
 		ctx := map[string]string{
 			"github.server_url":                     c.server,
-			"env.CI_POOL":                           c.pool,
-			"needs.preflight.outputs.runner":        c.runner,
+			"needs.preflight.outputs.verdict":       c.verdict,
+			"needs.preflight.outputs.toolchain_hit": c.hit,
 			"needs.preflight.outputs.runner_docker": c.docker,
+			"needs.preflight.outputs.mq_skip":       c.skip,
 		}
-		for name, expr := range map[string]string{"if:": poolIf, "POOL_HANDOFF": handoff} {
-			if got := evalActionsExpr(t, expr, ctx); got != c.want {
-				t.Errorf("%s: pool step %s %s = %v, want %v", c.name, name, expr, got, c.want)
-			}
+		if got := evalActionsExpr(t, jobIf, ctx); got != c.want {
+			t.Errorf("%s: toolchain if: = %v, want %v", c.name, got, c.want)
 		}
 	}
-	// Off github.com every consumer must run on a fixed self-hosted label,
-	// which is what makes the forge case above true.
+	// Off github.com the toolchain job never runs, so every consumer must
+	// run on a fixed self-hosted label and build from its host's cache.
 	fixed := regexp.MustCompile(`github\.server_url == 'https://github\.com' && .*\|\| '([A-Za-z0-9_-]+)' \}\}`)
-	for _, name := range workflowJobs(src) {
-		block := jobBlock(src, name)
-		if !strings.Contains(block, "needs.ci-images.outputs.toolchain_ref") {
-			continue
-		}
-		for _, line := range strings.Split(block, "\n") {
+	for _, name := range tcacheJobs(src) {
+		for _, line := range strings.Split(jobBlock(src, name), "\n") {
 			trim := strings.TrimSpace(line)
 			if !strings.HasPrefix(trim, "runs-on:") {
 				continue
@@ -738,24 +726,30 @@ func TestPoolToolchainBuildRunsOnTheSelfHostedForge(t *testing.T) {
 // but no pool handoff; without the optional LAN-registry secret it must
 // reach the hosted fallback, not fail ci-images (Codex round 4, P1).
 func TestPoolRegistrySecretRequiredOnlyOnTheHandoff(t *testing.T) {
-	job := jobBlock(readWorkflow(t), "ci-images")
-	pool := stepBlocks(job, "- name: Build the CI images on the pool")
-	mask := stepBlocks(job, "- name: Mask the pool registry")
-	if len(pool) != 1 || len(mask) != 1 {
-		t.Fatalf("ci-images has %d pool build and %d mask steps, want 1 and 1", len(pool), len(mask))
+	src := readWorkflow(t)
+	readers := 0
+	for _, name := range workflowJobs(src) {
+		for _, s := range jobSteps(jobBlock(src, name)) {
+			if !strings.Contains(s, poolRegistryRef) {
+				continue
+			}
+			readers++
+			if !strings.Contains(s, "- name: Mask the LAN addresses") {
+				t.Errorf("job %s: step %s reads the pool registry secret but is not the mask step", name, stepTitle(s))
+			}
+			expr := stepExpr(s, "CI_IMAGE_REGISTRY:")
+			hostedCtx := map[string]string{"runner.environment": "github-hosted", poolRegistryRef: "registry.example:5000"}
+			if evalActionsExpr(t, expr, hostedCtx) {
+				t.Errorf("job %s: a GitHub-hosted runner receives the pool registry secret (%s)", name, expr)
+			}
+			poolCtx := map[string]string{"runner.environment": "self-hosted", poolRegistryRef: "registry.example:5000"}
+			if !evalActionsExpr(t, expr, poolCtx) {
+				t.Errorf("job %s: a pool runner does not receive the pool registry secret to mask (%s)", name, expr)
+			}
+		}
 	}
-	poolIf, maskIf := stepExpr(pool[0], "if:"), stepExpr(mask[0], "if:")
-	if maskIf != poolIf {
-		t.Errorf("the mask step's if: differs from the pool build's:\n mask: %s\n pool: %s", maskIf, poolIf)
-	}
-	ctx := map[string]string{
-		"github.server_url":                     "https://github.com",
-		"env.CI_POOL":                           "true",
-		"needs.preflight.outputs.runner":        `"ubuntu-latest"`,
-		"needs.preflight.outputs.runner_docker": `"ubuntu-latest"`,
-	}
-	if evalActionsExpr(t, maskIf, ctx) {
-		t.Errorf("a hosted same-repo GitHub PR runs the secret-requiring mask step (if: %s)", maskIf)
+	if readers == 0 {
+		t.Fatal("no step reads secrets.CI_IMAGE_REGISTRY")
 	}
 }
 

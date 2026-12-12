@@ -116,6 +116,110 @@ func reportsAfterGate(name string, j job) bool {
 	return name == failureIssueJob && j.Uses == failureIssueWorkflow && slices.Contains(j.Needs, gateJob)
 }
 
+// runsOutsideGate reports the ci-template v1.86 jobs that, like
+// failure-issue, are neither in CI Gate's needs nor checked by it: the
+// queue sweep runs on merge_group alone (it cancels superseded group
+// runs), and the selection audit runs on the nightly schedule alone. Each
+// must keep that event guard in its if:, so a PR or push run never depends
+// on it.
+func runsOutsideGate(name string, j job) bool {
+	terms := andTerms(condition(j.If))
+	switch name {
+	case "queue-sweep":
+		return slices.Contains(terms, "github.event_name == 'merge_group'")
+	case "affected-audit":
+		return slices.Contains(terms, "github.event_name == 'schedule'")
+	}
+	return false
+}
+
+// andTerms splits an expression into its top-level && terms (outside any
+// parentheses or quotes).
+func andTerms(cond string) []string {
+	var terms []string
+	depth, quoted, start := 0, false, 0
+	for i := 0; i < len(cond); i++ {
+		switch c := cond[i]; {
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case depth == 0 && strings.HasPrefix(cond[i:], " && "):
+			terms = append(terms, strings.TrimSpace(cond[start:i]))
+			start = i + len(" && ")
+			i += len(" && ") - 1
+		}
+	}
+	if rest := strings.TrimSpace(cond[start:]); rest != "" {
+		terms = append(terms, rest)
+	}
+	return terms
+}
+
+// toolchainHandover is the v1.85 handover term that lets a consumer run
+// when the toolchain job skipped on a registry hit.
+const toolchainHandover = `contains(fromJSON('["success","skipped"]'), needs.toolchain.result)`
+
+// stripHandover removes the ci-template v1.85 status prefix from a job's
+// if: terms. A job whose if: carries !cancelled() runs after a failed or
+// skipped need unless it names each need's result itself; so the prefix is
+// accepted only when every need has its own result term (preflight and any
+// other need: == 'success'; toolchain: success or skipped). A need without
+// one is a problem: the job would run after that need failed.
+func stripHandover(name string, j job, terms []string) ([]string, []string) {
+	if !slices.Contains(terms, "!cancelled()") {
+		return terms, nil
+	}
+	var problems []string
+	drop := map[string]bool{"!cancelled()": true}
+	for _, need := range j.Needs {
+		want := "needs." + need + ".result == 'success'"
+		if need == "toolchain" {
+			want = toolchainHandover
+		}
+		if !slices.Contains(terms, want) {
+			problems = append(problems, fmt.Sprintf("%s has !cancelled() but no %q term, so it runs after %s fails", name, want, need))
+		}
+		drop[want] = true
+	}
+	var out []string
+	for _, t := range terms {
+		if !drop[t] {
+			out = append(out, t)
+		}
+	}
+	return out, problems
+}
+
+// componentScope matches the v1.86 component scope term of a code-tier Go
+// job: it runs when a Go path changed or one of its components did.
+var componentScope = regexp.MustCompile(`^\(needs\.preflight\.outputs\.go_paths != 'false'( \|\| contains\(needs\.preflight\.outputs\.components, ',[a-z0-9-]+,'\))+\)$`)
+
+// sameTerms reports whether got holds exactly the terms of want plus any of
+// the optional ones, each once, in any order.
+func sameTerms(got []string, want string, optional ...string) bool {
+	need := andTerms(want)
+	seen := map[string]bool{}
+	for _, t := range got {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		if !slices.Contains(need, t) && !slices.Contains(optional, t) {
+			return false
+		}
+	}
+	for _, t := range need {
+		if !seen[t] {
+			return false
+		}
+	}
+	return true
+}
+
 // callsLocalWorkflow reports whether j is a reusable-workflow caller of a
 // workflow in this repository. GitHub refuses timeout-minutes (and runs-on)
 // on a `uses:` job (ci-template v1.81's failure-issue job is one); the bound
@@ -225,8 +329,8 @@ func gateTiers(gate job) (map[string]string, []string) {
 				continue
 			}
 			name, ref, tier := m[1], m[2], m[3]
-			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" {
-				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly or diff", name, tier))
+			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" && tier != "once" {
+				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly, diff or once", name, tier))
 			}
 			if name != ref {
 				problems = append(problems, fmt.Sprintf("CI Gate line for %s reads needs.%s.result", name, ref))
@@ -270,7 +374,7 @@ func tierProblems(wf workflow) []string {
 		// ci-template v1.81: the failure-issue job needs the gate, so it
 		// reports after it and is neither in its needs nor checked by it
 		// (checked below).
-		if name != gateJob && !reportsAfterGate(name, wf.Jobs[name]) {
+		if name != gateJob && !reportsAfterGate(name, wf.Jobs[name]) && !runsOutsideGate(name, wf.Jobs[name]) {
 			names = append(names, name)
 		}
 	}
@@ -295,25 +399,39 @@ func tierProblems(wf workflow) []string {
 			}
 			cond = strings.TrimSuffix(cond, skip)
 		}
+		// ci-template v1.85: a consumer's if: opens with the handover
+		// status prefix; the tier is judged on the terms after it.
+		terms, handover := stripHandover(name, j, andTerms(cond))
+		problems = append(problems, handover...)
 		switch tier {
 		case "diff":
-			if !guarded || cond != diffIf {
+			if !guarded || !sameTerms(terms, diffIf) {
 				problems = append(problems, fmt.Sprintf("%s is tagged diff but its if: is %q, want %q with %s in its needs", name, cond, diffIf, scheduleGuardJob))
 			}
+		case "once":
+			// v1.85: the toolchain job builds the image once, on a
+			// registry miss, for a run that goes ahead; a skip (a hit)
+			// passes the gate.
+			if !guarded || !slices.Contains(terms, verdictRun) || !slices.Contains(terms, "needs.preflight.outputs.toolchain_hit == 'false'") {
+				problems = append(problems, fmt.Sprintf("%s is tagged once but its if: is %q, want %q and a toolchain_hit == 'false' term with %s in its needs", name, cond, verdictRun, scheduleGuardJob))
+			}
 		case "full":
-			if cond != fullTierJobIf && (!guarded || (cond != fullTierJobIf+" && "+verdictRun && cond != fullTierJobIf+" && "+verdictRun+" && "+integrationPaths)) {
+			if !sameTerms(terms, fullTierJobIf) && (!guarded || !sameTerms(terms, fullTierJobIf+" && "+verdictRun, integrationPaths)) {
 				problems = append(problems, fmt.Sprintf("%s is tagged full but its if: is %q, want %q", name, cond, fullTierJobIf))
 			}
 		case "nightly":
-			if cond != nightlyIf && (!guarded || cond != guardedNightlyIf) {
+			if !sameTerms(terms, nightlyIf) && (!guarded || !sameTerms(terms, guardedNightlyIf)) {
 				problems = append(problems, fmt.Sprintf("%s is tagged nightly but its if: is %q, want %q", name, cond, nightlyIf))
 			}
 		case "scoped":
-			if !guarded || cond != scopedIf {
+			if !guarded || !sameTerms(terms, scopedIf) {
 				problems = append(problems, fmt.Sprintf("%s is tagged scoped but its if: is %q, want %q with %s in its needs", name, cond, scopedIf, scheduleGuardJob))
 			}
 		case "code":
-			if !guarded || cond != codeIf {
+			// v1.86: a Go job may also carry the draft term and one
+			// component scope term (go_paths or one of its components).
+			scoped := slices.DeleteFunc(slices.Clone(terms), componentScope.MatchString)
+			if !guarded || len(terms)-len(scoped) > 1 || !sameTerms(scoped, codeIf, draftIf) {
 				problems = append(problems, fmt.Sprintf("%s is tagged code but its if: is %q, want %q with %s in its needs", name, cond, codeIf, scheduleGuardJob))
 			}
 			for _, need := range j.Needs {
@@ -322,13 +440,13 @@ func tierProblems(wf workflow) []string {
 				}
 			}
 		case "pr":
-			guardedPR := guarded && (cond == verdictRun || cond == draftIf+" && "+verdictRun)
+			guardedPR := guarded && sameTerms(terms, verdictRun, draftIf)
 			switch {
 			// v1.67 (DS-11073): preflight has no if:; its hold step holds a
 			// draft (verdict `held`) and every other job skips with it.
-			case cond == "" && len(j.Needs) == 0 && name != scheduleGuardJob:
+			case len(terms) == 0 && len(j.Needs) == 0 && name != scheduleGuardJob:
 				problems = append(problems, fmt.Sprintf("%s is tagged pr but has no if: %q and needs no job, so it runs on a draft", name, draftIf))
-			case cond != "" && cond != draftIf && !guardedPR:
+			case len(terms) != 0 && !sameTerms(terms, draftIf) && !guardedPR:
 				problems = append(problems, fmt.Sprintf("%s is tagged pr but its if: is %q, want %q or none", name, cond, draftIf))
 			}
 			for _, need := range j.Needs {

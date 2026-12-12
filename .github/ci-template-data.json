@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "comment": "go-xkms data for the ci-template v1.86.0 tests (testdata/ci_data.py). The toolchain consumers are the template's lint, image and lint-gates and this repository's Go jobs; the integration family is the repository's own integration-images job (compose images handed over by digest), so no job takes the template's integration-image (it_needs is empty). Three jobs save the hosted Go cache: lint (lint), image (unit), coverage (race). The selector runs in lint and image; image alone skips on go_paths among the template's jobs.",
+  "consumers": ["lint", "image", "lint-gates", "coverage", "coverage-total", "static-analysis", "build", "nested-module-build", "nested-module-test", "build-raft", "tpm2-simulator"],
+  "go_cache_saves": 3,
+  "class_jobs": ["lint", "image", "lint-gates", "coverage", "coverage-total", "static-analysis", "build", "nested-module-build", "nested-module-test", "build-raft", "tpm2-simulator"],
+  "pool_jobs": ["lint", "image", "lint-gates", "coverage", "coverage-total", "static-analysis", "build", "nested-module-build", "nested-module-test", "build-raft", "tpm2-simulator"],
+  "it_needs": {},
+  "selector_jobs": ["lint", "image"],
+  "go_scoped_jobs": ["image"]
+}
