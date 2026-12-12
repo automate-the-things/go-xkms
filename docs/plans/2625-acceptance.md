@@ -1,8 +1,8 @@
 # Acceptance: verifier-appraisal-seam (#2625)
 
-Row: `docs/SPEC.md:152` on main `d6b71cd10`, merged into this branch. Every
+Row: `docs/SPEC.md:152` on main `79833cff9`, merged into this branch. Every
 cited code and test file is identical there and at the earlier main bases
-`641922fa2`, `d4d4ea932` and `dc3d7809b7`. The items are the clauses of the row text. Issue #2625
+`d6b71cd10`, `641922fa2`, `d4d4ea932` and `dc3d7809b7`. The items are the clauses of the row text. Issue #2625
 quotes the same row text and carries no checklist; its one other demand, the
 row plan in `docs/plans/2625.md`, is on this branch. Line numbers are 1-based.
 
