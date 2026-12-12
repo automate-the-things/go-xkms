@@ -250,8 +250,20 @@ func TestGoTestPkgsLintLintsEveryModule(t *testing.T) {
 	if len(want) < 2 {
 		t.Fatalf("LINT_MODULES = %v, want the root and the other modules", want)
 	}
+	// A stub actionlint first on PATH records any call and fails: the dry
+	// run must start no actionlint, whatever the runner has installed.
+	stubDir := t.TempDir()
+	called := filepath.Join(stubDir, "actionlint-called")
+	stub := "#!/bin/sh\necho \"$@\" >> '" + called + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "actionlint"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, sel := range []string{"GO_LINT_PKGS=", "GO_TEST_PKGS="} {
 		out := runGoTestPkgsMake(t, "-n", "lint", sel+goTestPkgsPair)
+		if calls, err := os.ReadFile(called); err == nil {
+			t.Fatalf("make -n lint %s%q ran actionlint:\n%s", sel, goTestPkgsPair, calls)
+		}
 		_, loop, ok := strings.Cut(out, "for m in ")
 		if !ok {
 			t.Fatalf("make -n lint %s%q printed no module loop:\n%s", sel, goTestPkgsPair, out)
