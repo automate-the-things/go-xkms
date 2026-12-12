@@ -23,8 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
-	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 )
 
 // errAuditGrantMissing is the fake RBAC client's denial.
@@ -52,7 +50,7 @@ func (r *auditGrantRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtranspor
 
 // adminServiceFrom wires an AdminService the way app.go does: SetAuthorizer
 // only with a non-nil accessor result.
-func adminServiceFrom(svc *pkgxkms.XKMSService, ctx context.Context) *AdminService {
+func adminServiceFrom(svc *xkmssdk.XKMSService, ctx context.Context) *AdminService {
 	s := NewAdminService()
 	if a := svc.EnabledAuthorizer(); a != nil {
 		s.SetAuthorizer(a)
@@ -69,13 +67,13 @@ func auditReadGrant() string {
 // TestAdminServiceAuthorizer_NoRBACStillRefuses proves a service without
 // go-qrdb RBAC never turns the audit-read refusal into allow-all.
 func TestAdminServiceAuthorizer_NoRBACStillRefuses(t *testing.T) {
-	ctx := xkmssdk.QRDBWithIdentity(context.Background(), &auth.Identity{Subject: "alice"})
+	ctx := xkmssdk.QRDBWithIdentity(context.Background(), &xkmssdk.QRDBIdentity{Subject: "alice"})
 
-	for name, svc := range map[string]*pkgxkms.XKMSService{
+	for name, svc := range map[string]*xkmssdk.XKMSService{
 		"none wired": {},
-		"disabled": func() *pkgxkms.XKMSService {
-			s := &pkgxkms.XKMSService{}
-			s.SetAuthorizer(auth.NewAuthorizer(nil))
+		"disabled": func() *xkmssdk.XKMSService {
+			s := &xkmssdk.XKMSService{}
+			s.SetAuthorizer(xkmssdk.NewServiceAuthorizer(nil))
 			return s
 		}(),
 	} {
@@ -91,17 +89,17 @@ func TestAdminServiceAuthorizer_NoRBACStillRefuses(t *testing.T) {
 // TestAdminServiceAuthorizer_EnforcesAuditRead proves an enabled authorizer
 // admits an identity holding audit:read and refuses one without it.
 func TestAdminServiceAuthorizer_EnforcesAuditRead(t *testing.T) {
-	ctx := xkmssdk.QRDBWithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	ctx := xkmssdk.QRDBWithIdentity(context.Background(), &xkmssdk.QRDBIdentity{Subject: "alice", TenantID: "acme"})
 
 	t.Run("granted", func(t *testing.T) {
-		svc := &pkgxkms.XKMSService{}
-		svc.SetAuthorizer(auth.NewAuthorizer(&auditGrantRBAC{grant: auditReadGrant()}))
+		svc := &xkmssdk.XKMSService{}
+		svc.SetAuthorizer(xkmssdk.NewServiceAuthorizer(&auditGrantRBAC{grant: auditReadGrant()}))
 		require.NoError(t, adminServiceFrom(svc, ctx).authorizeAuditRead())
 	})
 
 	t.Run("not granted", func(t *testing.T) {
-		svc := &pkgxkms.XKMSService{}
-		svc.SetAuthorizer(auth.NewAuthorizer(&auditGrantRBAC{grant: "audit:delete"}))
+		svc := &xkmssdk.XKMSService{}
+		svc.SetAuthorizer(xkmssdk.NewServiceAuthorizer(&auditGrantRBAC{grant: "audit:delete"}))
 		err := adminServiceFrom(svc, ctx).authorizeAuditRead()
 		var denied *AuditReadDeniedError
 		require.ErrorAs(t, err, &denied)
@@ -110,8 +108,8 @@ func TestAdminServiceAuthorizer_EnforcesAuditRead(t *testing.T) {
 	})
 
 	t.Run("no identity", func(t *testing.T) {
-		svc := &pkgxkms.XKMSService{}
-		svc.SetAuthorizer(auth.NewAuthorizer(&auditGrantRBAC{grant: auditReadGrant()}))
+		svc := &xkmssdk.XKMSService{}
+		svc.SetAuthorizer(xkmssdk.NewServiceAuthorizer(&auditGrantRBAC{grant: auditReadGrant()}))
 		err := adminServiceFrom(svc, context.Background()).authorizeAuditRead()
 		var denied *AuditReadDeniedError
 		require.ErrorAs(t, err, &denied)

@@ -26,9 +26,9 @@ const (
 	JSONRPCVersion = pairingproto.JSONRPCVersion
 	MinMTU         = pairingproto.MinMTU
 
-	FragmentHeaderSize = pairingproto.FragmentHeaderSize
 	FlagFirstFragment  = pairingproto.FlagFirstFragment
 	FlagLastFragment   = pairingproto.FlagLastFragment
+	FragmentHeaderSize = pairingproto.FragmentHeaderSize
 
 	PIVSlotAuthentication = pairingproto.PIVSlotAuthentication
 
@@ -55,13 +55,13 @@ const (
 // Live attestation challenge.
 const (
 	AttestChannelBindingDomain       = pairingproto.AttestChannelBindingDomain
+	AttestChannelBindingSize         = pairingproto.AttestChannelBindingSize
 	AttestFingerprintSize            = pairingproto.AttestFingerprintSize
 	AttestGenesisChallenge           = pairingproto.AttestGenesisChallenge
 	AttestNonceSize                  = pairingproto.AttestNonceSize
-	AttestProtocolV2                 = pairingproto.AttestProtocolV2
 	AttestProtocolV1                 = pairingproto.AttestProtocolV1
+	AttestProtocolV2                 = pairingproto.AttestProtocolV2
 	AttestStaticKeySize              = pairingproto.AttestStaticKeySize
-	AttestChannelBindingSize         = pairingproto.AttestChannelBindingSize
 	AttestPurposePair                = pairingproto.AttestPurposePair
 	AttestPurposeReattest            = pairingproto.AttestPurposeReattest
 	AttestPurposeVerifyUser          = pairingproto.AttestPurposeVerifyUser
@@ -298,8 +298,8 @@ type (
 	RemoteImportSharedKeyResult           = pairingproto.RemoteImportSharedKeyResult
 	RemoteKeyInfo                         = pairingproto.RemoteKeyInfo
 	RemoteListBackendsResult              = pairingproto.RemoteListBackendsResult
-	RemoteListKeysParams                  = pairingproto.RemoteListKeysParams
 	RemoteListBackupsParams               = pairingproto.RemoteListBackupsParams
+	RemoteListKeysParams                  = pairingproto.RemoteListKeysParams
 	RemoteListKeysResult                  = pairingproto.RemoteListKeysResult
 	RemoteOATHAddParams                   = pairingproto.RemoteOATHAddParams
 	RemoteOATHAddResult                   = pairingproto.RemoteOATHAddResult
@@ -337,24 +337,23 @@ type (
 
 // Envelope codec, framing, handshake and live attestation functions.
 var (
-	DecodeFragment = pairingproto.DecodeFragment
-
-	ComputeAttestChannelBinding = pairingproto.ComputeAttestChannelBinding
-	IsLocalMethod               = pairingproto.IsLocalMethod
-	DecodeRequest               = pairingproto.DecodeRequest
-	DecodeResponse              = pairingproto.DecodeResponse
-	EncodeErrorResponse         = pairingproto.EncodeErrorResponse
-	EncodeRequest               = pairingproto.EncodeRequest
-	EncodeResponse              = pairingproto.EncodeResponse
-	MapRPCError                 = pairingproto.MapRPCError
-	NewFragmenter               = pairingproto.NewFragmenter
-	NewReassembler              = pairingproto.NewReassembler
-	NewRequest                  = pairingproto.NewRequest
-	PerformHandshake            = pairingproto.PerformHandshake
+	DecodeFragment      = pairingproto.DecodeFragment
+	DecodeRequest       = pairingproto.DecodeRequest
+	DecodeResponse      = pairingproto.DecodeResponse
+	EncodeErrorResponse = pairingproto.EncodeErrorResponse
+	EncodeRequest       = pairingproto.EncodeRequest
+	EncodeResponse      = pairingproto.EncodeResponse
+	IsLocalMethod       = pairingproto.IsLocalMethod
+	MapRPCError         = pairingproto.MapRPCError
+	NewFragmenter       = pairingproto.NewFragmenter
+	NewReassembler      = pairingproto.NewReassembler
+	NewRequest          = pairingproto.NewRequest
+	PerformHandshake    = pairingproto.PerformHandshake
 
 	AttestChannelBinding                   = pairingproto.AttestChannelBinding
 	AttestedKeyFingerprint                 = pairingproto.AttestedKeyFingerprint
 	BuildAttestTranscript                  = pairingproto.BuildAttestTranscript
+	ComputeAttestChannelBinding            = pairingproto.ComputeAttestChannelBinding
 	VerifyAttestChallengeSignature         = pairingproto.VerifyAttestChallengeSignature
 	VerifyGenesisChallenge                 = pairingproto.VerifyGenesisChallenge
 	VerifyUserVerificationGenesisChallenge = pairingproto.VerifyUserVerificationGenesisChallenge
@@ -372,8 +371,8 @@ func DecodeResult[T any](resp *Response) (*T, error) {
 
 // Protocol errors.
 var (
-	ErrAttestProtocolDowngrade          = pairingproto.ErrAttestProtocolDowngrade
 	ErrAttestGenesisChallenge           = pairingproto.ErrAttestGenesisChallenge
+	ErrAttestProtocolDowngrade          = pairingproto.ErrAttestProtocolDowngrade
 	ErrAttestSignatureInvalid           = pairingproto.ErrAttestSignatureInvalid
 	ErrAttestSignatureMissing           = pairingproto.ErrAttestSignatureMissing
 	ErrUserVerificationGenesisChallenge = pairingproto.ErrUserVerificationGenesisChallenge

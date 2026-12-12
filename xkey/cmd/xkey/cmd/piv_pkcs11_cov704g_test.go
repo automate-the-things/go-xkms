@@ -22,8 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	pkcs11backend "github.com/jeremyhahn/go-xkms/sdk/go/backend/pkcs11"
-	"github.com/jeremyhahn/go-xkms/sdk/go/pivcert"
 	"github.com/jeremyhahn/go-xkms/sdk/go/softhsmtest"
 )
 
@@ -78,18 +76,21 @@ func TestEnsurePKCS11Backend_RefusesAWrongPIN(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-wrong-pin")
 	cfg.PKCS11PIN = "0000"
 
-	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), pkcs11backend.ErrSessionPoolLogin)
+	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), xkms.ErrPKCS11SessionPoolLogin)
 }
 
 // TestEnsurePKCS11Backend_RefusesAMissingLibrary proves a library path that
-// does not exist leaves no PKCS#11 backend to log in to, and says so.
+// does not exist leaves no PKCS#11 backend to log in to, and says so: the
+// default backend fails closed and the error carries the missing library.
 func TestEnsurePKCS11Backend_RefusesAMissingLibrary(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-no-lib")
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")
 
 	// The backend registry refuses the default backend with the cause its
 	// factory gave: the library path that does not exist.
-	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), pkcs11backend.ErrLibraryNotFound)
+	err := ensurePKCS11Backend(cfg, discardLogger())
+	require.ErrorIs(t, err, xkms.ServiceErrDefaultBackendNotFound)
+	require.ErrorIs(t, err, xkms.ErrPKCS11LibraryNotFound)
 }
 
 // TestEnsurePKCS11Backend_RequiresThePIVManager proves that a token login
@@ -121,7 +122,7 @@ func TestCreatePKCS11PIVStorage_RefusesAMissingLibrary(t *testing.T) {
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")
 
 	storage, err := createPKCS11PIVStorage(cfg, discardLogger())
-	var storageErr *pivcert.PIVStorageError
+	var storageErr *xkms.PIVStorageError
 	require.ErrorAs(t, err, &storageErr)
 	require.Nil(t, storage)
 }

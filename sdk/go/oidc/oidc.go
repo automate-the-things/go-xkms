@@ -75,15 +75,8 @@ const TokenEncodingForm = pkg.TokenEncodingForm
 // TokenEncodingJSON encodes a token request as application/json.
 const TokenEncodingJSON = pkg.TokenEncodingJSON
 
-// CodexAuthModeChatGPT is the codex auth.json mode of a ChatGPT login.
+// CodexAuthModeChatGPT is codex's own ChatGPT login mode in auth.json.
 const CodexAuthModeChatGPT = pkg.CodexAuthModeChatGPT
-
-type (
-	// RedirectURLError reports a redirect URL the callback cannot serve.
-	RedirectURLError = pkg.RedirectURLError
-	// CallbackHostError reports a callback host that is not loopback.
-	CallbackHostError = pkg.CallbackHostError
-)
 
 var (
 	// NewProvider discovers and builds a Provider from config.
@@ -126,6 +119,10 @@ type (
 	Callback = pkg.Callback
 	// CallbackPage is the page shown to the browser after a redirect.
 	CallbackPage = pkg.CallbackPage
+	// RedirectURLError reports a redirect URL the callback listener cannot serve.
+	RedirectURLError = pkg.RedirectURLError
+	// CallbackHostError reports a callback host that cannot serve the redirect host.
+	CallbackHostError = pkg.CallbackHostError
 )
 
 // AWSRedirectPath is the redirect path the AWS sign-in flow uses.
@@ -168,7 +165,7 @@ var (
 	ErrTokenNotFound = pkg.ErrTokenNotFound
 	// ErrInvalidTokenEncoding reports an unknown token request encoding.
 	ErrInvalidTokenEncoding = pkg.ErrInvalidTokenEncoding
-	// ErrCodexAuthInvalid reports a codex auth.json that does not parse.
+	// ErrCodexAuthInvalid reports a malformed codex auth.json.
 	ErrCodexAuthInvalid = pkg.ErrCodexAuthInvalid
 	// ErrCodexAuthMode reports a codex auth.json that is not a ChatGPT login.
 	ErrCodexAuthMode = pkg.ErrCodexAuthMode

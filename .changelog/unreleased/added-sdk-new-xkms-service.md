@@ -1,0 +1,1 @@
+- **sdk/go re-exports the service constructor `NewXKMSService`.** `xkms.NewXKMSService` (an alias of `pkg/xkms.NewService`) builds an `*XKMSService` over the backends a `ServiceConfig` names, so the xkey device share tests stand up their in-process xkmsd through sdk/go without importing `pkg/xkms`.

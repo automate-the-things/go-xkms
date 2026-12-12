@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
 )
 
@@ -58,7 +58,7 @@ func (p *sessionPhone) Close() error      { return nil }
 func handshakenSessions(t *testing.T) (laptop, phone *bootstrap.NoiseSession, ok bool) {
 	t.Helper()
 	laptop, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{IsInitiator: true})
-	if !fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
+	if !xkmstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
 		return nil, nil, false
 	}
 	require.NoError(t, err)
@@ -190,7 +190,7 @@ func TestDeviceSessionCall_UnencodableParamsNeverReachThePhone(t *testing.T) {
 
 func TestDeviceSessionCall_SessionWithoutHandshakeCannotEncrypt(t *testing.T) {
 	laptop, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{IsInitiator: true})
-	if !fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
+	if !xkmstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
 		return
 	}
 	require.NoError(t, err)

@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
@@ -52,7 +51,7 @@ func withSoftwarePIVKeyStore(t *testing.T) string {
 // xkey process starts without them.
 func newPIVProcess() {
 	xkms.Reset()
-	pkgxkms.ResetPIV()
+	xkms.XKMSResetPIV()
 }
 
 // TestSoftwarePIV_KeyOutlivesTheProcess generates a software PIV key, then,
