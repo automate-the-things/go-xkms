@@ -1159,7 +1159,12 @@ run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]
 stdout_lines_are 2
 stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
 go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
-stderr_has "push of $HANDOFF_T1 failed (attempt 1 of 3); retrying"
+# The pushes run in parallel, so either one may be the one refused once.
+if grep -qE "push of $HANDOFF_REPO:run-42-3-[12] failed \(attempt 1 of 3\); retrying" "$WORK_DIR/stderr"; then
+  pass "one push was refused once and retried"
+else
+  fail "no push was retried"
+fi
 
 start_case "handoff publish: no RepoDigests entry in the handoff repository"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
@@ -1211,6 +1216,37 @@ stdout_is ""
 start_case "handoff use: gives up when the reference keeps disappearing"
 run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always
 stderr_has "cannot pull and tag $HANDOFF_REF"
+
+HANDOFF_REF2="$HANDOFF_REPO@sha256:$(printf '%064d' 8)"
+HANDOFF_NAMES="INTEGRATION_IMAGE_NAMES=go-xkms-ci-it go-xkms-ci-tpm"
+start_case "handoff use: only the images of the shard's suites are pulled"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" INTEGRATION_PULL_IMAGES=go-xkms-ci-tpm
+called "docker pull --quiet $HANDOFF_REF2"
+called "docker tag $HANDOFF_REF2 go-xkms-ci-tpm:ci"
+not_called "docker pull --quiet $HANDOFF_REF"
+not_called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+stderr_has "go-xkms-ci-it: not started by this shard's suites; not pulled"
+stderr_has "handoff use: 1 of 2 handed-over images in"
+
+start_case "handoff use: every image the suites start is pulled, in parallel"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker tag $HANDOFF_REF2 go-xkms-ci-tpm:ci"
+stderr_has "handoff use: 2 of 2 handed-over images in"
+
+start_case "handoff use: a handed-over image INTEGRATION_IMAGE_NAMES does not name fails before any pull"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-new=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" INTEGRATION_PULL_IMAGES=go-xkms-ci-it
+stderr_has "handed over go-xkms-ci-new, which INTEGRATION_IMAGE_NAMES does not name"
+not_called "docker pull"
+
+start_case "handoff use: an image the suites start that was not handed over fails before any pull"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+stderr_has "this shard's suites start go-xkms-ci-tpm, which the integration-images job did not hand over"
+not_called "docker pull"
+
+start_case "handoff use: one failed pull of several fails the shard"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm" FAKE_TAG_GONE=always
+stderr_has "cannot pull and tag"
 
 start_case "an unknown command"
 run_script 1 push toolchain
