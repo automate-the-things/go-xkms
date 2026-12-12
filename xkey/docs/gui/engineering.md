@@ -77,6 +77,7 @@ call — it blocks until the application exits.
 | `PasswordProtectionService` | `passwordProtectionSvc` | UI-level access gating (same pattern as `SealProtectionService`) |
 | `TeamService` | `teamService` | Team management |
 | `CertificateService` | `certificateService` | — |
+| `CAService` | `caService` | Bound to the connected server's client on connect (remote mode) and to the local CA client (`localCAClient`, a root CA in the barrier store) at start without a server (`initLocalCA`) and on disconnect or error (`applyConnectionEvent`) (local mode) |
 | `SecurityFactorService` | `securityFactorService` | Proxies to the connected platform server's REST API |
 
 (Descriptions are each service's own doc comment, condensed; see the cited

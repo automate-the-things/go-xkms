@@ -91,6 +91,9 @@ var reasonCodes = map[string]int{
 // other unknown URL scheme is rejected with ErrXKMSdUnsupportedScheme.
 // Callers own Close on the returned client.
 func getSDKClient(cmd *cobra.Command) (transport.Client, error) {
+	if caLocalMode(cmd) {
+		return connectLocalCA(cmd)
+	}
 	return connectXKMSdClient(cmd)
 }
 
@@ -309,6 +312,10 @@ func init() {
 	// transports (https/grpcs/quic/mcps).
 	caCmd.PersistentFlags().String("tls-ca", "",
 		"TLS CA certificate file used to verify the xkmsd server")
+	caCmd.PersistentFlags().Bool("local", false,
+		"use the local trusted CA, kept behind the xkey barrier, instead of an xkmsd server")
+	// Local mode opens the barrier that holds the local CA root key.
+	addBarrierPasswordPersistentFlags(caCmd)
 
 	// Issue command flags
 	caIssueCmd.Flags().String("profile", "", "certificate profile (server, client)")
