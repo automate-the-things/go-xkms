@@ -1051,9 +1051,10 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 	}
 	// A launch register the measurement log replays from reset is judged by
 	// the launch-log check, not by a fixed cumulative digest. It must be
-	// quoted, and the reference must list one of its logged launches (its
-	// from-reset value, or the register after the launches logged up to
-	// it): log consistency alone does not authorize a launch.
+	// quoted, and the reference must list every one of its logged launches
+	// (its from-reset value, or the register after the launches logged up
+	// to it): log consistency alone does not authorize a launch, and a
+	// multi-workload host lists every co-resident launch.
 	for idx := range exclude {
 		if host == nil {
 			continue
@@ -1064,8 +1065,6 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 		unlisted := fmt.Sprintf("PCR %d launch measurement is not in the signed reference values", idx)
 		listed, named := reference[idx]
 		register := make([]byte, bankHash.Size())
-		var last []byte
-		own := false
 		for i := range host.LaunchLog {
 			e := &host.LaunchLog[i]
 			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != MeasurementLogLaunch {
@@ -1076,14 +1075,10 @@ func (a *Appraiser) appraiseBaseline(ctx context.Context, tenant, name string, q
 			}
 			value := launchFromReset(bankHash, e.Measurement)
 			register = extendRegister(bankHash, register, e.Measurement)
-			last = value
-			if admits(listed, value) || admits(listed, register) {
-				own = true
+			if !admits(listed, value) && !admits(listed, register) {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted},
+					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
 			}
-		}
-		if last != nil && !own {
-			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: unlisted},
-				[]pcrDivergence{{Index: idx, Expected: listed, Quoted: last}}, nil
 		}
 	}
 	if len(exclude) > 0 {
