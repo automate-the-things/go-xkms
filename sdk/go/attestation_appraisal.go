@@ -16,6 +16,7 @@ package xkms
 import (
 	pkgtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 )
 
 // The attestation Verifier: appraisal of TPM evidence against a tenant's
@@ -151,6 +152,24 @@ type (
 // AttestationReleaseSigningKeyID is the key ID of a tenant's release signing
 // key.
 const AttestationReleaseSigningKeyID = appraisal.ReleaseSigningKeyID
+
+// Release signing: XKMSService.SignReleaseCoRIM signs an unsigned CoRIM with
+// a repository's signing key through its backend crypto.Signer.
+type (
+	// SignReleaseCoRIMRequest names the repository and the unsigned CoRIM.
+	SignReleaseCoRIMRequest = appraisal.SignReleaseCoRIMRequest
+	// SignReleaseCoRIMResponse is the signed CoRIM and the key that signed it.
+	SignReleaseCoRIMResponse = appraisal.SignReleaseCoRIMResponse
+)
+
+// A release CoRIM is signed by the server with the repository's key through
+// Client.SignReleaseCoRIM; the SDK exports no local signer.
+var (
+	// ErrCoRIMUnsupportedKey reports a signer key COSE cannot sign with.
+	ErrCoRIMUnsupportedKey = refvalue.ErrUnsupportedKey
+	// ErrCoRIMSign reports a failure of the signer itself.
+	ErrCoRIMSign = refvalue.ErrSign
+)
 
 // Appraisal: evidence in, an attestation result out.
 type (
