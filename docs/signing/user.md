@@ -76,3 +76,22 @@ construct or configure it. If you call `Verify` with `IntegrityCheck: true`
 and never signed anything under that `BlobCN`, you get a typed
 "not found" error (`*store.ErrSignatureNotFound`), not a silent pass and not a
 crash.
+
+## Signing a repository's images and CoRIM reference values
+
+The tenant release key (`ReleaseSigningKeyID`,
+`pkg/attestation/appraisal/signing_keys.go:31`) signs every repository of the
+tenant unless the tenant bound another key to that repository with
+`SetSigningKeyBinding` (`pkg/xkms/servicer_signing_keys.go:75`);
+`ResolveSigningKey` (`:167`) names the key that signs. The service signs, and
+the key never leaves go-xkms:
+
+- a CoRIM: `SignReleaseCoRIM` (`pkg/xkms/release_signing.go:52`) signs it
+  with `refvalue.Sign` (`pkg/attestation/refvalue/sign.go:51`);
+- an image: `RepositorySigner` (`pkg/xkms/release_signing.go:85`) returns the
+  repository's signer, which `image.NewRepositorySigner`
+  (`pkg/image/repository_signer.go:21`) takes, re-exported as
+  `NewRepositoryImageSigner` (`sdk/go/image.go:124`).
+
+Both need `attestation_signing_keys:sign`. The `xkmsctl key signing-key`
+verbs are in [`../attestation-verifier/cli.md`](../attestation-verifier/cli.md).

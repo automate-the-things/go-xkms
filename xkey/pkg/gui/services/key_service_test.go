@@ -52,6 +52,10 @@ type mockClient struct {
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
 
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
+
 	listBackendsFn func(ctx context.Context) (*transport.ListBackendsResponse, error)
 	getBackendFn   func(ctx context.Context, id string) (*transport.BackendInfo, error)
 	listKeysFn     func(ctx context.Context, backend string) (*transport.ListKeysResponse, error)
@@ -481,7 +485,7 @@ func newTestKeyService(mc *mockClient) *KeyService {
 	svc := NewKeyService()
 	svc.SetContext(context.Background())
 	svc.SetClientFunc(func() xkms.Client { return mc })
-	auditStore, err := audit.NewBackendStore(xkms.NewStorageMemory(), 100, nil)
+	auditStore, err := audit.NewQRDBStore(xkms.NewQRDBAuditRingBuffer(100))
 	if err != nil {
 		panic("failed to create audit store: " + err.Error())
 	}
