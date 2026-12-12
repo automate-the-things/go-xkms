@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/encoding"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -84,4 +85,10 @@ func TestJSONCodec_Unmarshal_PlainStruct_InvalidJSON(t *testing.T) {
 
 	err := jsonCodec{}.Unmarshal([]byte(`{not valid json`), &p)
 	assert.Error(t, err)
+}
+
+// TestJSONCodec_ExportedIsTheRegisteredCodec pins that JSONCodec hands out
+// the codec this package registers under "json".
+func TestJSONCodec_ExportedIsTheRegisteredCodec(t *testing.T) {
+	assert.Equal(t, encoding.GetCodec("json"), JSONCodec())
 }
