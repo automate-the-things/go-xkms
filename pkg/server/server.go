@@ -467,6 +467,11 @@ type Server struct {
 	// remote deployments it is the dialed cluster client.
 	qrdbClient *qrdbsdk.Client
 
+	// keyWrap is the KEK go-xkms registers on the embedded qrdb node
+	// (keyWrapServerOption); nil without one. New binds it to the key
+	// service.
+	keyWrap *xkms.KeyWrapProvider
+
 	// qrdbAuditSink is the compliance-grade audit sink supplied to the
 	// embedded qrdb node at construction (sdk.WithAuditLogger). It is the
 	// HMAC-chained file logger when file audit is configured, otherwise an
@@ -1059,6 +1064,8 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			svc.SetEscrowRegistry(s.escrowRegistry)
 		}
 		s.wirePeerEvidenceCollector(svc)
+		s.wireDEKStatus(svc)
+		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
 		// standalone node leaves it nil and has no redirect target. The shard
