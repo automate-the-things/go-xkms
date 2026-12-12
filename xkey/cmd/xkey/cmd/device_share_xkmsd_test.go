@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	software "github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -48,6 +49,7 @@ func startShareXKMSd(t *testing.T) {
 	be, err := pkgxkms.New(&pkgxkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
 	require.NoError(t, err)
 	svc, err := pkgxkms.NewService(&pkgxkms.ServiceConfig{
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity),
 		Backends:       map[string]pkgxkms.Backend{"software": be},
 		DefaultBackend: "software",
 	})
