@@ -128,8 +128,8 @@ Paths: `KD` = `web/app/src/components/KeyDetail.svelte`,
     since the TS SDK has no typed call for them),
     `web/app/src/components/keys/{Hmac,Rewrap,DataKey,Batch}Panel.svelte`.
     Test: `T-KDT`, `web/app/test/comp_key_crypto_ops.test.ts`.
-22. **Keys place lists Keys, Import, FROST, Random and hash, Key safety and
-    Image signing keys.** MET. Code: `web/app/src/lib/nav.ts` (Keys place).
+22. **Keys place lists Keys, Import, FROST, Random and hash, Key safety,
+    Image signing keys and Sign server.** MET. Code: `web/app/src/lib/nav.ts` (Keys place).
     Test: `web/app/test/view_key_import.test.ts` (order).
 23. **Import (incl. FROST) at `#/import`, gated on `keys:import`: opens the
     import wizard and links to the FROST key package import, or says FROST is
@@ -144,10 +144,15 @@ Paths: `KD` = `web/app/src/components/KeyDetail.svelte`,
     `/safety/report` usage report.** MET.
     Code: `web/app/src/views/KeySafetyView.svelte`.
     Test: `web/app/test/view_key_tools.test.ts`.
-26. **Sign server in the Keys place.** NOT MET, blocked. The sign server
-    has no REST route; it serves a unix socket only
-    (`docs/sign-server/api.md`). A console page needs a backend route, which
-    the issue rules out ("no backend change").
+26. **Sign server in the Keys place.** MET, as a page that calls no API.
+    The sign server has no REST route; it serves a unix socket only
+    (`docs/sign-server/api.md`), and the issue rules out a backend change.
+    So `#/sign-server` (gated on `keys:list`, last item of the Keys place)
+    says what the sign server is, that the console cannot reach it, and how
+    a consumer's PKCS#11 module points at its socket.
+    Code: `web/app/src/views/SignServerView.svelte`, `web/app/src/lib/nav.ts`.
+    Test: `web/app/test/view_sign_server.test.ts`,
+    `web/app/test/view_key_import.test.ts` (order).
 27. **Playwright: open a key, switch tabs, run an operation against the mock
     API.** MET in code: `E2E:81` (sign), `E2E:112` (old link). Not run in the
     lane container: Chromium needs `libasound.so.2`, which the container
@@ -155,8 +160,8 @@ Paths: `KD` = `web/app/src/components/KeyDetail.svelte`,
 
 ## Outcome
 
-Items 1 to 25 and 27 are MET on the branch. Item 26 (Sign server) is
-blocked on a backend route that the issue's "no backend change" rules out:
-the owner either drops Sign server from the row or allows a REST route for
-it in another row. The changelog entries under `.changelog/unreleased/`
+Items 1 to 27 are MET on the branch. Item 26 (Sign server) is a page that
+describes the sign server and calls no API, because the sign server has no
+network route and the issue rules out a backend change; a live sign server
+view needs a REST route in another row. The changelog entries under `.changelog/unreleased/`
 are outside web/app; they follow the repo's per-PR changelog rule.
