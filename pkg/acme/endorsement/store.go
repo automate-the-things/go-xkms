@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -46,6 +47,9 @@ type approvalRecord struct {
 	Tenant string `json:"tenant"`
 	// ApprovedAtUnixNano is ApprovedAt in nanoseconds since the Unix epoch.
 	ApprovedAtUnixNano int64 `json:"approved_at_unix_nano"`
+	// Basis is the approval's basis name ("tofu"); empty is endorsed, so a
+	// record stored before the basis existed reads as endorsed.
+	Basis string `json:"basis,omitempty"`
 }
 
 // EntityID returns the record's ID.
@@ -61,7 +65,7 @@ func approvalKey(tenant string, ekSHA256 [sha256.Size]byte) string {
 }
 
 func recordOf(a Approval) *approvalRecord {
-	return &approvalRecord{
+	r := &approvalRecord{
 		Key:                approvalKey(a.Tenant, a.EKSHA256),
 		EKSHA256:           hex.EncodeToString(a.EKSHA256[:]),
 		MAC:                append([]byte(nil), a.MAC...),
@@ -70,6 +74,10 @@ func recordOf(a Approval) *approvalRecord {
 		Tenant:             a.Tenant,
 		ApprovedAtUnixNano: a.ApprovedAt.UnixNano(),
 	}
+	if a.Basis != BasisEndorsed {
+		r.Basis = a.Basis.String()
+	}
+	return r
 }
 
 func (r *approvalRecord) approval() (*Approval, error) {
@@ -77,12 +85,17 @@ func (r *approvalRecord) approval() (*Approval, error) {
 	if err != nil || len(raw) != sha256.Size {
 		return nil, &StoreError{Op: "decode", Key: r.Key, Err: ErrInvalidEK}
 	}
+	basis, err := ParseBasis(r.Basis)
+	if err != nil {
+		return nil, &StoreError{Op: "decode", Key: r.Key, Err: err}
+	}
 	a := &Approval{
 		MAC:        append(net.HardwareAddr(nil), r.MAC...),
 		Nonce:      append([]byte(nil), r.Nonce...),
 		Principal:  r.Principal,
 		Tenant:     r.Tenant,
 		ApprovedAt: time.Unix(0, r.ApprovedAtUnixNano).UTC(),
+		Basis:      basis,
 	}
 	copy(a.EKSHA256[:], raw)
 	return a, nil
@@ -130,6 +143,8 @@ func (s *ApprovalStore) Put(ctx context.Context, a Approval) error {
 		return ErrEmptyPrincipal
 	case a.EKSHA256 == [sha256.Size]byte{}:
 		return ErrInvalidEK
+	case !a.Basis.valid():
+		return fmt.Errorf("%w: %v", ErrUnknownBasis, a.Basis)
 	}
 	r := recordOf(a)
 	stored, err := s.dao.SaveIfAbsent(ctx, r)
