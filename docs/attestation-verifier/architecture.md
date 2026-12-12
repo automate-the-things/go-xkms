@@ -460,7 +460,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:528).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:710).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -494,6 +494,74 @@ is a library call.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
+
+## Signed per-layer attestation results
+
+`pkg/attestation/results` turns an appraisal into signed attestation
+results (RFC 9334 section 8.4), one per attester layer the appraisal
+covered:
+
+| Layer | Checks it rests on | Trust-vector claims |
+|-------|--------------------|---------------------|
+| `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
+| `boot` | `quote`, `event-log`, `baseline` | `instance-identity` (quote), `executables` (event log, baseline), `configuration` (baseline) |
+
+Each result carries:
+
+- **a trust vector** of claims valued by tier: 0 makes no claim, 2
+  affirms (the check passed), 32 warns (the evidence was absent, so the
+  check could not judge), 96 contraindicates (the evidence was present and
+  wrong). A skipped check makes no claim. The result's `status` is the
+  worst tier of its claims;
+- **a class**, the attester class of the evidence format (`tpm2` or
+  `android-key-attestation`);
+- **a basis**: the layer's checks with their outcomes and the
+  endorsements and reference values they used (trust anchor, boot state;
+  reference values name, manifest ID, signer, baseline source).
+
+`results.Issuer` signs each result as a compact JWS of type `ar+jwt`
+with the Verifier's key; the algorithm is a `pkg/cryptoagility` signature
+name mapped to its JOSE `alg` (ES256/384/512, EdDSA, PS/RS256-512; ML-DSA
+is refused until the JWS signer implements it). A result is valid for
+five minutes by default (`WithLifetime`). `results.Verify` checks the
+signature under the expected algorithm, the type, the validity window and
+that `status` matches the vector.
+
+An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
+each `AppraiseQuote` and returns them in `AttestationResult.Results`,
+hardware first. A result it cannot sign fails the appraisal call rather
+than returning an unsigned verdict. Without an issuer no results are
+issued.
+
+xkmsd builds the issuer from the `attestation.results` section of its
+configuration and hands it to the composed appraiser
+(`compose.Deps.ResultIssuer`):
+
+```yaml
+attestation:
+  results:
+    issuer: xkms-verifier            # the "iss" of every result
+    backend: pkcs11                  # optional; the default backend when empty
+    key_id: verifier-results         # the key's name in that backend
+    signature_algorithm: ECDSA-SHA256
+    lifetime: 5m                     # optional; 5m by default
+```
+
+The result-signing key is configured by reference, never as a file: it is
+a system key in one of xkmsd's key store backends, and every result is
+signed through that backend's `crypto.Signer`, so the private key never
+enters xkmsd's memory from a file and a core dump or a readable file cannot
+leak it. Each result signature is admitted as a `Sign` call is: the key is
+resolved again, checked against its key state and its key policy for the
+sign operation, and signed with its current version. A results key that is
+disabled, revoked or outside its policy after startup signs no further
+result.
+`issuer`, `key_id` and `signature_algorithm` are all required once
+the section is present. A key the backend does not hold, or one that does
+not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
+under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
+payload before it returns. Without the section the Verifier appraises as
+before and issues no results.
 
 ## What this feature deliberately does not do
 
