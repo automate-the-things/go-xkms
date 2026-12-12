@@ -41,6 +41,7 @@ export type RouteName =
   | "keyImport"
   | "keyTools"
   | "keySafety"
+  | "signServer"
   | "settings"
   | "not-found";
 
@@ -78,6 +79,7 @@ export const staticRoutes: Record<string, RouteName> = {
   "/import": "keyImport",
   "/key-tools": "keyTools",
   "/key-safety": "keySafety",
+  "/sign-server": "signServer",
   "/settings": "settings",
 };
 

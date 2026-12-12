@@ -80,6 +80,7 @@ export const navPlaces: NavPlace[] = [
       { route: "keyTools", path: "/key-tools", label: "Random and hash", icon: "Sparkles", requires: { resource: "keys", action: "verify" } },
       { route: "keySafety", path: "/key-safety", label: "Key safety", icon: "ShieldCheck", requires: { resource: "keys", action: "get" } },
       { route: "signingKeys", path: "/signing-keys", label: "Image signing keys", icon: "ScrollText", requires: { resource: "attestation_signing_keys", action: "list" } },
+      { route: "signServer", path: "/sign-server", label: "Sign server", icon: "TerminalSquare", requires: { resource: "keys", action: "list" } },
     ],
   },
   {
