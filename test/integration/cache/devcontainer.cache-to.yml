@@ -1,20 +1,27 @@
 # Registry layer cache for `make integration-images` (#2690), write side of
-# the devcontainer project's builds: every stage (mode=max), so the softhsm,
-# libtpms and swtpm source builds are cached too. The Makefile adds this file
-# only with IT_CACHE_WRITE set and a docker-container builder (IMAGES_BUILDER);
-# CI sets IT_CACHE_WRITE on a push to main alone, so merge-group, pull-request
-# and fork runs read the cache and write none. A failed
-# cache export does not fail the build.
+# the devcontainer project's builds. The Makefile loads this file instead of
+# devcontainer.cache-from.yml only with IT_CACHE_WRITE set and a
+# docker-container builder (IMAGES_BUILDER); CI sets IT_CACHE_WRITE on a push
+# to main alone. It reads no cache, so main never builds from layers a
+# branch's run could have pushed, and it exports nothing to a registry: the
+# cache is inline, in each image's own config, and covers the final image's
+# layers alone (no builder stage). The images are pushed as the cache by
+# `scripts/ci-registry.sh cache-save` only after check-run-images passed on
+# them (Ruling 888).
 services:
   softhsm:
     build:
+      args:
+        CACHE_EPOCH: ${IT_CACHE_EPOCH:-}
       cache_to:
-        - type=registry,ref=${IT_CACHE_REPO}:softhsm,mode=max,ignore-error=true
+        - type=inline
   swtpm:
     build:
+      args:
+        CACHE_EPOCH: ${IT_CACHE_EPOCH:-}
       cache_to:
-        - type=registry,ref=${IT_CACHE_REPO}:swtpm,mode=max,ignore-error=true
+        - type=inline
   xkms-server:
     build:
       cache_to:
-        - type=registry,ref=${IT_CACHE_REPO}:server,mode=max,ignore-error=true
+        - type=inline

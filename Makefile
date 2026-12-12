@@ -3207,13 +3207,18 @@ endif
 
 # #2690: a registry layer cache for these builds. IT_CACHE_REPO names the cache
 # repository (CI's integration-images job sets it). With it and a
-# docker-container builder (IMAGES_BUILDER; the docker driver exports no
-# registry cache), each compose project also loads
-# test/integration/cache/<project>.cache-from.yml, which reads one cache tag
-# per Dockerfile, and with IT_CACHE_WRITE set (CI: a push to main alone) <project>.cache-to.yml, which
-# writes every stage (mode=max), so the softhsm, libtpms and swtpm source
-# builds are cached. IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime
-# stages' apk upgrade. Either one empty (a local run, a hosted runner, a
+# docker-container builder (IMAGES_BUILDER), each compose project also loads
+# one file of test/integration/cache/:
+# - IT_CACHE_WRITE empty (every CI run but a push to main): <project>.cache-from.yml,
+#   which reads one cache tag per image family.
+# - IT_CACHE_WRITE set (CI: a push to main alone): <project>.cache-to.yml, if
+#   the project has one, which reads NO cache and embeds the layer cache in
+#   each image (cache_to type=inline: the final image's layers alone). Main
+#   never builds from a cache a branch's run could have written, and the
+#   cache main writes is the images themselves, pushed by `scripts/ci-registry.sh
+#   cache-save` only after check-run-images passed on them (Ruling 888).
+# IT_CACHE_EPOCH re-runs the softhsm and swtpm runtime stages' apk upgrade.
+# IT_CACHE_REPO or IMAGES_BUILDER empty (a local run, a hosted runner, a
 # shard's fallback build) adds no file.
 # $(call it-cache,<project>[,<base compose file>]): the base file is named for
 # a project whose compose finds its file by the working directory.
@@ -3221,7 +3226,8 @@ IT_CACHE_REPO ?=
 IT_CACHE_WRITE ?=
 IT_CACHE_EPOCH ?=
 IT_CACHE_DIR := $(CURDIR)/test/integration/cache
-it-cache = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER)),$(if $(2),-f $(2)) -f $(IT_CACHE_DIR)/$(1).cache-from.yml$(if $(and $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml)), -f $(IT_CACHE_DIR)/$(1).cache-to.yml))
+it-cache-file = $(if $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml),$(IT_CACHE_DIR)/$(1).cache-from.yml)
+it-cache = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER),$(call it-cache-file,$(1))),$(if $(2),-f $(2)) -f $(call it-cache-file,$(1)))
 integration-images: export IT_CACHE_REPO := $(IT_CACHE_REPO)
 integration-images: export IT_CACHE_EPOCH := $(IT_CACHE_EPOCH)
 integration-images: DOCKER_COMPOSE += $(call it-cache,devcontainer)
@@ -3301,33 +3307,27 @@ integration-images:
 	cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator
 	$(API_COMPOSE) build xkms-server integration-tests
 
-# #2690: CI's integration-images job on its docker-container builder builds the
-# same services as integration-images, from the same compose files and cache
-# files, and pushes each straight to the run's handoff repository instead of
-# loading it into the daemon and pushing it from there (no image export). It
-# prints the <image>=<digest ref> lines handoff publish prints; the job then
-# pulls them as a shard does and runs check-run-images on them. A
-# content-named image INTEGRATION_CONTENT_REFS hands over is not built: its
-# pair is printed as it is, and a push to main saves each one it builds
-# under its content (scripts/ci-registry.sh handoff bake).
-# $(call it-bake,<project>,<compose file>,<services>)
-it-cache-files = $(if $(and $(IT_CACHE_REPO),$(IMAGES_BUILDER)),$(comma)$(IT_CACHE_DIR)/$(1).cache-from.yml$(if $(and $(IT_CACHE_WRITE),$(wildcard $(IT_CACHE_DIR)/$(1).cache-to.yml)),$(comma)$(IT_CACHE_DIR)/$(1).cache-to.yml))
-it-bake = scripts/ci-registry.sh handoff bake $(1) $(CURDIR)/$(2)$(call it-cache-files,$(1)) $(3)
-integration-images-push: export BUILDX_BUILDER := $(IMAGES_BUILDER)
-integration-images-push: export IT_CACHE_REPO := $(IT_CACHE_REPO)
-integration-images-push: export IT_CACHE_EPOCH := $(IT_CACHE_EPOCH)
+# #2690: CI's integration-images job hands the images over with this target on
+# its docker-container builder. Ruling 888 holds before anything leaves the
+# host: it builds the integration-images set into the daemon (with the layer
+# cache above), runs check-run-images on it (as the job's own check step does;
+# skipped on a GitHub-hosted runner, as that step is), and only then pushes
+# the images to the run's handoff repository (scripts/ci-registry.sh handoff
+# publish, one push per image). On a push to main (IT_CACHE_WRITE) it then
+# saves the checked images as the layer cache (cache-save). A finding, a
+# failed build or a failed publish fails the target before any later push.
+# stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
+# else; the build and check logs go to stderr.
 integration-images-push: export INTEGRATION_CONTENT_TAGS := $(INTEGRATION_CONTENT_TAGS)
 .PHONY: integration-images-push
-## integration-images-push: CI only: build the integration-images set on IMAGES_BUILDER and push it to the run's handoff repository
+## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
-	@$(MAKE) --no-print-directory stage-gomodauth
-	@$(call it-bake,devcontainer,build/docker/devcontainer/compose.yaml,$(INTEGRATION_CONTENT_BUILD) xkms-server)
-	@$(call it-bake,suite,test/integration/compose.suite.yml,suite suite-softhsm)
-	@$(call it-bake,challenges,test/integration/challenges/docker-compose.yml,acme-server test)
-	@$(call it-bake,bootstrap,test/integration/bootstrap/docker-compose.yml,xkms-server zone-generator)
-	@$(call it-bake,api,test/integration/api/docker-compose.yml,xkms-server integration-tests)
-	@$(foreach r,$(INTEGRATION_CONTENT_REFS),echo '$(r)';)
+	@$(MAKE) --no-print-directory integration-images >&2
+	@if [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then $(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2; fi
+	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
+	scripts/ci-registry.sh handoff publish $$images && \
+	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ] && [ "$${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
