@@ -1,0 +1,124 @@
+<script lang="ts">
+  // Batch panel: encrypt or decrypt many items with this key in one request
+  // (POST /keys/{id}/encrypt-batch, /decrypt-batch). One line is one item;
+  // one failed item fails only itself. An encrypt result prints as
+  // ciphertext.nonce.tag, the same form a decrypt line takes.
+  import { textToB64, isB64, b64ToBytes } from "$lib/b64.ts";
+  import { encryptBatch, decryptBatch, type DecryptItem } from "$lib/keyCrypto.ts";
+  import Alert from "$components/Alert.svelte";
+  import type { KeyInfo } from "@go-xkms/sdk";
+
+  interface Props {
+    keyInfo: KeyInfo;
+  }
+  let { keyInfo }: Props = $props();
+
+  let direction = $state<"encrypt" | "decrypt">("encrypt");
+  let input = $state("");
+
+  let busy = $state(false);
+  let err = $state<string | null>(null);
+  let results = $state<Array<{ ok: boolean; text: string }>>([]);
+
+  function lines(): string[] {
+    return input
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "");
+  }
+
+  // parseDecrypt reads ciphertext.nonce.tag lines; the error names the first
+  // bad line so nothing is sent while any line is malformed.
+  function parseDecrypt(ls: string[]): DecryptItem[] | string {
+    const items: DecryptItem[] = [];
+    for (const [i, l] of ls.entries()) {
+      const [ciphertext, nonce, tag, ...rest] = l.split(".");
+      const ok =
+        rest.length === 0 &&
+        ciphertext !== undefined &&
+        isB64(ciphertext) &&
+        nonce !== undefined &&
+        tag !== undefined &&
+        (nonce === "" || isB64(nonce)) &&
+        (tag === "" || isB64(tag));
+      if (!ok) return `Line ${i + 1}: give ciphertext.nonce.tag, each base64.`;
+      items.push({ ciphertext, ...(nonce !== "" ? { nonce } : {}), ...(tag !== "" ? { tag } : {}) });
+    }
+    return items;
+  }
+
+  // Show text when the plaintext is UTF-8, else its base64.
+  function shown(b64: string): string {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(b64ToBytes(b64));
+    } catch {
+      return `${b64} (base64)`;
+    }
+  }
+
+  async function run(): Promise<void> {
+    err = null;
+    results = [];
+    const ls = lines();
+    if (ls.length === 0) {
+      err = "Give at least one item.";
+      return;
+    }
+    let decryptItems: DecryptItem[] = [];
+    if (direction === "decrypt") {
+      const parsed = parseDecrypt(ls);
+      if (typeof parsed === "string") {
+        err = parsed;
+        return;
+      }
+      decryptItems = parsed;
+    }
+    busy = true;
+    try {
+      if (direction === "encrypt") {
+        const resp = await encryptBatch(keyInfo, ls.map((l) => ({ plaintext: textToB64(l) })));
+        results = resp.results.map((r) =>
+          r.result
+            ? { ok: true, text: [r.result.ciphertext, r.result.nonce ?? "", r.result.tag ?? ""].join(".") }
+            : { ok: false, text: `error: ${r.error ?? "no result"}` },
+        );
+      } else {
+        const resp = await decryptBatch(keyInfo, decryptItems);
+        results = resp.results.map((r) =>
+          r.plaintext !== undefined
+            ? { ok: true, text: shown(r.plaintext) }
+            : { ok: false, text: `error: ${r.error ?? "no result"}` },
+        );
+      }
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="space-y-3">
+  <label class="form-control">
+    <span class="label-text">Direction</span>
+    <select class="select select-bordered select-sm" bind:value={direction}>
+      <option value="encrypt">Encrypt each line of text</option>
+      <option value="decrypt">Decrypt each ciphertext.nonce.tag line</option>
+    </select>
+  </label>
+  <label class="form-control">
+    <span class="label-text">Items, one per line</span>
+    <textarea class="textarea textarea-bordered font-mono text-xs" rows="5" bind:value={input}></textarea>
+  </label>
+  <button class="btn btn-primary btn-sm" onclick={run} disabled={busy}>Run batch</button>
+
+  {#if err}<Alert kind="error"><span>{err}</span></Alert>{/if}
+
+  {#if results.length > 0}
+    <ol class="list-decimal pl-6 space-y-1 text-xs font-mono break-all">
+      {#each results as r, i (i)}
+        <li class:text-wax-text={!r.ok}>{r.text}</li>
+      {/each}
+    </ol>
+  {/if}
+</div>

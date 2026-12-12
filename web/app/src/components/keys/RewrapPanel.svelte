@@ -1,0 +1,127 @@
+<script lang="ts">
+  // Rewrap panel: open a ciphertext sealed under this key and seal it under a
+  // target symmetric key (POST /keys/rewrap), all on the server, so the
+  // plaintext never reaches the browser. The target defaults to this key,
+  // which re-seals under its current version after a rotation.
+  import { isB64 } from "$lib/b64.ts";
+  import { rewrap, type Sealed } from "$lib/keyCrypto.ts";
+  import Alert from "$components/Alert.svelte";
+  import type { KeyInfo } from "@go-xkms/sdk";
+
+  interface Props {
+    keyInfo: KeyInfo;
+    allKeys: KeyInfo[];
+  }
+  let { keyInfo, allKeys }: Props = $props();
+
+  // A symmetric target only: rewrapped output must be something the console
+  // can open again with Decrypt.
+  const targets = $derived([
+    keyInfo,
+    ...allKeys.filter((k) => k.key_type === "symmetric" && k.key_id !== keyInfo.key_id),
+  ]);
+
+  let ciphertext = $state("");
+  let nonce = $state("");
+  let tag = $state("");
+  let aad = $state("");
+  // Undefined until bound: the select then takes its first option, this key.
+  let targetId = $state<string | undefined>(undefined);
+
+  let busy = $state(false);
+  let err = $state<string | null>(null);
+  let result = $state<Sealed | null>(null);
+
+  const outputs = $derived.by((): Array<{ label: string; value: string }> => {
+    if (result === null) return [];
+    const fields: Array<[string, string | undefined]> = [
+      ["Ciphertext", result.ciphertext],
+      ["Nonce", result.nonce],
+      ["Tag", result.tag],
+      ["IV", result.iv],
+    ];
+    return fields
+      .filter((f): f is [string, string] => f[1] !== undefined && f[1] !== "")
+      .map(([label, value]) => ({ label, value }));
+  });
+
+  function invalid(): string | null {
+    if (!isB64(ciphertext)) return "Ciphertext is not valid base64.";
+    if (nonce !== "" && !isB64(nonce)) return "Nonce is not valid base64.";
+    if (tag !== "" && !isB64(tag)) return "Tag is not valid base64.";
+    if (aad !== "" && !isB64(aad)) return "Additional authenticated data is not valid base64.";
+    return null;
+  }
+
+  async function run(): Promise<void> {
+    err = invalid();
+    if (err !== null) return;
+    const target = targets.find((k) => k.key_id === targetId) ?? keyInfo;
+    busy = true;
+    result = null;
+    try {
+      const resp = await rewrap(
+        keyInfo,
+        {
+          ciphertext: ciphertext.trim(),
+          ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
+          ...(tag !== "" ? { tag: tag.trim() } : {}),
+          ...(aad !== "" ? { additional_data: aad.trim() } : {}),
+        },
+        target,
+      );
+      result = resp.wrapped;
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="space-y-3">
+  <p class="text-xs text-base-content/60">
+    Opens a ciphertext sealed under this key and seals it under the target key,
+    on the server. Pick this key to re-seal under its current version.
+  </p>
+  <label class="form-control">
+    <span class="label-text">Ciphertext (base64)</span>
+    <textarea class="textarea textarea-bordered font-mono text-xs" rows="3" bind:value={ciphertext}></textarea>
+  </label>
+  <div class="grid grid-cols-2 gap-3">
+    <label class="form-control">
+      <span class="label-text">Nonce (base64)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" bind:value={nonce} />
+    </label>
+    <label class="form-control">
+      <span class="label-text">Tag (base64)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" bind:value={tag} />
+    </label>
+  </div>
+  <label class="form-control">
+    <span class="label-text">Additional authenticated data (base64, optional)</span>
+    <input class="input input-bordered input-sm font-mono text-xs" bind:value={aad} />
+  </label>
+  <label class="form-control">
+    <span class="label-text">Target key</span>
+    <select class="select select-bordered select-sm" bind:value={targetId}>
+      {#each targets as k (k.key_id)}
+        <option value={k.key_id}>{k.key_id === keyInfo.key_id ? `${k.key_id} (this key)` : k.key_id}</option>
+      {/each}
+    </select>
+  </label>
+  <button class="btn btn-primary btn-sm" onclick={run} disabled={busy}>Rewrap</button>
+
+  {#if err}<Alert kind="error"><span>{err}</span></Alert>{/if}
+
+  {#if result}
+    <div class="space-y-2">
+      {#each outputs as out (out.label)}
+        <div>
+          <div class="text-xs uppercase text-base-content/60">{out.label}</div>
+          <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto break-all whitespace-pre-wrap">{out.value}</pre>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</div>

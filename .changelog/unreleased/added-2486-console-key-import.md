@@ -1,0 +1,1 @@
+- **Import in the console's Keys place.** The Keys place lists Keys, Import, FROST, Random and hash, Key safety and Image signing keys. Import (`#/import`, keys import permission) opens the existing key material import wizard and links to the FROST key package import on the FROST page, or says FROST is not enabled on the server (go-xkms#2486).

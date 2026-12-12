@@ -13,6 +13,10 @@
   import WrapPanel from "$components/keys/WrapPanel.svelte";
   import DerivePanel from "$components/keys/DerivePanel.svelte";
   import TransferPanel from "$components/keys/TransferPanel.svelte";
+  import HmacPanel from "$components/keys/HmacPanel.svelte";
+  import RewrapPanel from "$components/keys/RewrapPanel.svelte";
+  import DataKeyPanel from "$components/keys/DataKeyPanel.svelte";
+  import BatchPanel from "$components/keys/BatchPanel.svelte";
   import {
     KEY_OPERATIONS,
     KEY_TABS,
@@ -509,10 +513,18 @@
         <EncryptPanel {keyInfo} />
       {:else if op === "decrypt"}
         <DecryptPanel {keyInfo} />
+      {:else if op === "hmac"}
+        <HmacPanel {keyInfo} />
       {:else if op === "wrap"}
         <WrapPanel {keyInfo} {allKeys} {onChanged} />
+      {:else if op === "rewrap"}
+        <RewrapPanel {keyInfo} {allKeys} />
       {:else if op === "derive"}
         <DerivePanel {keyInfo} />
+      {:else if op === "data-key"}
+        <DataKeyPanel {keyInfo} />
+      {:else if op === "batch"}
+        <BatchPanel {keyInfo} />
       {:else if op === "transfer"}
         <TransferPanel {keyInfo} {onChanged} />
       {:else if op === "attestation"}
