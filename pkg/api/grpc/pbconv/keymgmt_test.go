@@ -301,3 +301,34 @@ func TestKeyManagementClient(t *testing.T) {
 			func(ctx context.Context) error { _, err := c.SafetyReport(ctx, nil); return err }},
 	})
 }
+
+// TestKeyMetadata_UsageStatsRoundTrip proves a key's usage counters and
+// safety level survive the wire unchanged.
+func TestKeyMetadata_UsageStatsRoundTrip(t *testing.T) {
+	in := &transport.KeyMetadata{
+		KeyID:     "k",
+		Name:      "aead",
+		Algorithm: transport.KeyAlgorithm("AES-256-GCM"),
+		UsageStats: &transport.KeyUsageStats{
+			Uses:             7,
+			Operations:       map[string]uint64{"encrypt": 4, "decrypt": 3},
+			SafetyOperations: 4,
+			Bytes:            4096,
+			SafetyLevel:      "warning",
+			UsagePercent:     81.5,
+		},
+	}
+	wire := KeyMetadataToProto(in)
+	require.NotNil(t, wire.GetUsageStats())
+	assert.Equal(t, uint64(7), wire.GetUsageStats().GetUses())
+	out := KeyMetadataFromProto(wire)
+	assert.Equal(t, in.UsageStats, out.UsageStats)
+}
+
+// TestKeyMetadata_NoUsageStats proves a key without usage counters carries
+// none over the wire.
+func TestKeyMetadata_NoUsageStats(t *testing.T) {
+	wire := KeyMetadataToProto(&transport.KeyMetadata{KeyID: "k"})
+	assert.Nil(t, wire.GetUsageStats())
+	assert.Nil(t, KeyMetadataFromProto(wire).UsageStats)
+}

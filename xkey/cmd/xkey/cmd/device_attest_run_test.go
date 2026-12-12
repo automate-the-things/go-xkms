@@ -147,6 +147,7 @@ func TestRunDeviceAttest_NoVerifyPrintsTheChain(t *testing.T) {
 // root in the local trust store, is reported as FAILED and returns
 // ErrDeviceAttestVerifyFailed.
 func TestRunDeviceAttest_UntrustedChainFailsVerification(t *testing.T) {
+	useEmptyStatusList(t)
 	transport := attestResultTransport(&pairingproto.LocalAttestKeyResult{
 		CertificateChain: [][]byte{generateTestCertDER(t, x509.ECDSA)},
 	})
@@ -200,6 +201,7 @@ func (e *echoNonceTransport) SendRequest(ctx context.Context, req *pairingproto.
 // it live.
 func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 	isolatedBackupHome(t)
+	useEmptyStatusList(t)
 	configureTrustStorePath(t)
 	pairTestDevice(t, "Test Phone")
 

@@ -109,6 +109,24 @@ func (c *compositeBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAt
 	return opaqueKey, nil
 }
 
+// generatedPublicKey returns the public half of a key the provider has just
+// generated. The AWS KMS, Azure Key Vault and GCP KMS providers create the
+// remote key and return none, so the public key is read back through the
+// provider's signer for that key.
+func (c *compositeBackend) generatedPublicKey(ctx context.Context, attrs *types.KeyAttributes, key crypto.PrivateKey) crypto.PublicKey {
+	if pub := publicKey(key); pub != nil {
+		return pub
+	}
+	if key != nil {
+		return nil
+	}
+	signer, err := c.backend.Signer(ctx, attrs)
+	if err != nil || signer == nil {
+		return nil
+	}
+	return signer.Public()
+}
+
 // GenerateEd25519 generates a new Ed25519 key pair with the specified attributes.
 // Ed25519 keys have a fixed size and do not require additional parameters.
 //
@@ -252,24 +270,6 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 // ========================================================================
 
 // publicKey extracts the public key from a private key
-// generatedPublicKey returns the public half of a key the provider just
-// generated. A provider whose private material is non-extractable (AWS KMS,
-// Azure Key Vault, GCP KMS) returns no private key from GenerateKey, so the
-// public key is read from the provider's signer for the same attributes.
-func (c *compositeBackend) generatedPublicKey(ctx context.Context, attrs *types.KeyAttributes, key crypto.PrivateKey) crypto.PublicKey {
-	if pub := publicKey(key); pub != nil {
-		return pub
-	}
-	if key != nil {
-		return nil
-	}
-	signer, err := c.backend.Signer(ctx, attrs)
-	if err != nil || signer == nil {
-		return nil
-	}
-	return signer.Public()
-}
-
 func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
 	if priv == nil {
 		return nil

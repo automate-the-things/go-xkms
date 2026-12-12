@@ -171,6 +171,20 @@ func useAbsentStatusList(t *testing.T) {
 	t.Cleanup(func() { loadedConfig = previous })
 }
 
+// useEmptyStatusList points the phone attestation status list at a readable,
+// empty local file written at test time, so a verification that reaches the
+// revocation check never downloads the live Android status list.
+func useEmptyStatusList(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "status.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"entries":{}}`), 0o600))
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.Phone.AttestationStatusFile = path
+	previous := loadedConfig
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
+}
+
 // TestLoadPairingAttestationTrust_RefusesWithoutAnAllowList pins #1305's fail
 // closed default on the CLI: with no devices.yaml, or one whose
 // attestation_policy lists no application, every pairing and re-attestation

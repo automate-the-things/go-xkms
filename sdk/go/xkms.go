@@ -588,6 +588,7 @@ type (
 	ScheduleKeyDeletionRequest     = transport.ScheduleKeyDeletionRequest
 	KeyDeletionResponse            = transport.KeyDeletionResponse
 	KeyMetadata                    = transport.KeyMetadata
+	KeyUsageStats                  = transport.KeyUsageStats
 	KeyMetadataResponse            = transport.KeyMetadataResponse
 	UpdateKeyMetadataRequest       = transport.UpdateKeyMetadataRequest
 	KeyPolicy                      = transport.KeyPolicy

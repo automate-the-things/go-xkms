@@ -267,6 +267,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
+	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
+	// the same condition as the cluster CA.
+	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
 
 	// The CA transparency log's head signer, over the TrustedCA's key and
 	// bound once initializeCA runs.
@@ -316,7 +319,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
-			s.tenantService = svcNode.Tenant
+			s.adoptTenantService(svcNode.Tenant)
 			s.tenantStores = svcNode.StoreResolver
 		}
 		s.logger.Info("adopted the qrdb node barrier (single barrier; data plane encrypted at rest)")
