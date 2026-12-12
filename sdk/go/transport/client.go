@@ -37,6 +37,7 @@ type SealStoreService = pkgtransport.SealStoreService
 type TPMPolicyService = pkgtransport.TPMPolicyService
 type OIDCCredentialService = pkgtransport.OIDCCredentialService
 type SigningKeyService = pkgtransport.SigningKeyService
+type ReleaseSigningService = pkgtransport.ReleaseSigningService
 type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
 type TrustRootService = pkgtransport.TrustRootService
 type CredentialManagementService = pkgtransport.CredentialManagementService
