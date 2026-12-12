@@ -116,8 +116,8 @@ sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 | Certificates | `FetchCertificate` (`:990`), `RevokeCertificate` (`:977`) |
 | Lifecycle | `Close` (`:1028`) |
 
-Device and cross-sign flows: `EnrollDevice` (`enrollment.go:178`),
-`RequestEndorsementKeyCertificate` (`:550`), `DeviceAttest` (`:862`);
+Device and cross-sign flows: `EnrollDevice` (`enrollment.go:193`),
+`RequestEndorsementKeyCertificate` (`:565`), `DeviceAttest` (`:896`);
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
 (`cross_sign.go:135,197,424`).
 
