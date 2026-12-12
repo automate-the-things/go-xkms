@@ -16,11 +16,17 @@ package loopback
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
+	quser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 func TestLaunch_RequiresConfig(t *testing.T) {
@@ -88,13 +94,55 @@ func TestItoa(t *testing.T) {
 // go-qrdb's Admin@system role ID: Identity.Roles carries IDs, so a bare role
 // name there would resolve to no role at all.
 func TestDesktopOwnerIdentity_HoldsSystemAdminRoleID(t *testing.T) {
+	// The per-launch token binds to the platform administrator first boot
+	// creates in the system tenant: the launcher assigns no role itself,
+	// which go-qrdb refuses to the xkms service principal.
 	id := desktopOwnerIdentity()
-
+	if id.Subject != quser.BootstrapAdminUsername {
+		t.Errorf("Subject = %q, want first boot's admin %q", id.Subject, quser.BootstrapAdminUsername)
+	}
 	if id.TenantID != qrdbsdk.SystemTenantID {
 		t.Errorf("TenantID = %q, want %q", id.TenantID, qrdbsdk.SystemTenantID)
 	}
-	want := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
-	if len(id.Roles) != 1 || id.Roles[0] != want {
-		t.Fatalf("Roles = %v, want [%s]", id.Roles, want)
+	if len(id.Roles) != 0 {
+		t.Fatalf("the binding must carry no roles, got %v", id.Roles)
+	}
+
+	adminRoleID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	binding := desktopOwnerIdentity()
+	binding.Metadata = map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername}
+
+	// No admin user yet: the resolver creates none, so the token is refused.
+	empty := testutil.NewQRDBFakeTransport()
+	resolver := desktopOwnerResolver(context.Background(), server.DecoratorUsers{Users: empty}, slog.Default())
+	if resolver == nil {
+		t.Fatal("resolver is nil with a go-qrdb user client")
+	}
+	if got, err := resolver.ResolveUser(context.Background(), &binding); err == nil && got != nil {
+		t.Fatalf("resolved %v with no first-boot admin; the launcher must create no user", got)
+	}
+
+	// The roles come from the admin user first boot created.
+	fake := testutil.NewQRDBFakeTransport()
+	if _, err := fake.CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
+		Username:             quser.BootstrapAdminUsername,
+		WithoutEmailLoginKey: true,
+		TenantID:             qrdbsdk.SystemTenantID,
+		RoleIDs:              []string{adminRoleID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolver = desktopOwnerResolver(context.Background(), server.DecoratorUsers{Users: fake}, slog.Default())
+	got, err := resolver.ResolveUser(context.Background(), &binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Roles) != 1 || got.Roles[0] != adminRoleID {
+		t.Fatalf("Roles = %v, want [%s]", got.Roles, adminRoleID)
+	}
+
+	// No go-qrdb user client: no resolver, the token authenticates nobody.
+	if r := desktopOwnerResolver(context.Background(), server.DecoratorUsers{}, slog.Default()); r != nil {
+		t.Fatal("resolver must be nil without a go-qrdb user client")
 	}
 }
