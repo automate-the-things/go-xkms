@@ -53,7 +53,19 @@ export function visibleKeyTabs(key: KeyInfo, can: Can): KeyTab[] {
   }).map((t) => t.id);
 }
 
-export type KeyOperation = "sign" | "verify" | "encrypt" | "decrypt" | "wrap" | "derive" | "transfer" | "attestation";
+export type KeyOperation =
+  | "sign"
+  | "verify"
+  | "encrypt"
+  | "decrypt"
+  | "hmac"
+  | "wrap"
+  | "rewrap"
+  | "derive"
+  | "data-key"
+  | "batch"
+  | "transfer"
+  | "attestation";
 
 interface OperationDef {
   id: KeyOperation;
@@ -72,8 +84,14 @@ export const KEY_OPERATIONS: readonly OperationDef[] = [
   { id: "verify", label: "Verify", anyOf: ["verify"], keyTypes: ["rsa", "ecdsa", "ed25519"], needs: "an asymmetric key" },
   { id: "encrypt", label: "Encrypt", anyOf: ["encrypt"], keyTypes: ["symmetric", "rsa"], needs: "a symmetric or RSA key" },
   { id: "decrypt", label: "Decrypt", anyOf: ["decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
+  // The server computes an HMAC from raw symmetric key bytes only.
+  { id: "hmac", label: "HMAC", anyOf: ["sign", "verify"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "wrap", label: "Wrap", anyOf: ["wrap"], keyTypes: [] },
+  // Rewrap decrypts under this key first, so this key must decrypt.
+  { id: "rewrap", label: "Rewrap", anyOf: ["decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "derive", label: "Derive", anyOf: ["derive"], keyTypes: ["ecdsa"], needs: "an ECDSA key" },
+  { id: "data-key", label: "Data keys", anyOf: ["encrypt"], keyTypes: ["symmetric", "rsa"], needs: "a symmetric or RSA key" },
+  { id: "batch", label: "Batch", anyOf: ["encrypt", "decrypt"], keyTypes: ["symmetric"], needs: "a symmetric key" },
   { id: "transfer", label: "Transfer", anyOf: [], keyTypes: [] },
   { id: "attestation", label: "Attestation", anyOf: [], keyTypes: [] },
 ];
