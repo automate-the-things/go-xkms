@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,13 +31,15 @@ import (
 // as its first two arguments, so those two are also this seam's label
 // arguments: the golden table below is keyed by the full route
 // ("METHOD /mounted/path"), not by the enclosing Routes function, because
-// every route in the table is registered from that single function.
+// every route in the table is registered from that single function. The
+// user closure takes one go-qrdb permission constant (qrdbsdk.PermissionUsers*)
+// in place of a resource and an action, so its seam is a permission seam.
 var authzSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "user", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
 	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -323,4 +326,30 @@ func TestRESTPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every permission-gated route must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
+}
+
+// TestRESTPermissions_UserRoutesNameQRDBPermissions pins that every
+// /api/v1/users route gates on a go-qrdb permission constant
+// (qrdbsdk.PermissionUsers*), not a local pkg/auth resource:action pair:
+// only a permission seam over the user closure may find these routes, and
+// it must find exactly the users entries of the wire contract.
+func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the user routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.Contains(route, " /api/v1/users/") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }

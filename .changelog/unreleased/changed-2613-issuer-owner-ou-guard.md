@@ -1,0 +1,1 @@
+- **The canonical issuer refuses a tenant certificate whose finished subject drops the tenant OU (`ErrOwnerOUMissing`).** `Issuer.Template` checks, before signing, that the final subject of an issuance naming a tenant, including a raw subject a profile set, names the tenant as `Subject.OrganizationalUnit[0]`; exempt kinds are unchanged (SPEC `authz-tenant-ou`, #2613).
