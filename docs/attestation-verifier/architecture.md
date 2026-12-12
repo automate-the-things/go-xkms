@@ -343,13 +343,13 @@ requires go-xkms v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:325`, `:420`, `:499`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:510`) stores a
+  (`pkg/attestation/appraisal/verifier.go:347`, `:442`, `:521`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:532`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:654`,
-  `:663`, `:676`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:688`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:676`,
+  `:685`, `:698`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:710`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent.
@@ -399,7 +399,7 @@ certificate chains to.
   (`pkg/attestation/appraisal/store.go:99`). A repository is an OCI
   repository path of at most 255 bytes (`ValidateRepository`,
   `signing_keys.go:123`). Setting a repository again replaces its binding;
-  `DeleteSigningKeyBinding` (`:168`) returns it to the release key.
+  `DeleteSigningKeyBinding` (`:190`) returns it to the release key.
 - **Resolution.** `ResolveSigningKey` (`signing_keys.go:200`) answers with
   the bound key, or with the release key and `Default: true` when no binding
   names the repository. Resolution never fails for an unbound repository.
@@ -411,8 +411,8 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:160`, `:179`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:384`) and again on
-  appraisal (`verifier.go:680`, `host.go:119`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:547`) and again on
+  appraisal (`verifier.go:938`, `host.go:119`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
