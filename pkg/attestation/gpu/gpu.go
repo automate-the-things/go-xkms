@@ -123,8 +123,9 @@ var (
 // Verify verifies ev and its binding to vm, and returns its claims. It
 // refuses, in this order: a report that does not parse as an SPDM 1.1
 // GET_MEASUREMENTS exchange with a signature requested ([ErrMalformed]); a
-// certificate chain that does not reach a root in opts.Roots at
-// opts.CurrentTime ([ErrChain]); a response whose ECDSA signature by the
+// certificate chain whose leaf is a CA or lacks the digitalSignature key
+// usage, or that does not reach a root in opts.Roots at opts.CurrentTime
+// ([ErrChain]); a response whose ECDSA signature by the
 // leaf key, over the request and the unsigned response hashed by the leaf's
 // curve, does not verify ([ErrSignature]); a request nonce that is not
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
