@@ -167,6 +167,10 @@ type Server struct {
 	// does not serve the network (the window then serves no TLS transport).
 	sealedWindowTLS *tls.Config
 
+	// bootCtx, set by WithBootContext, cancels construction (s.ctx) while
+	// New runs; nil when the caller passed none.
+	bootCtx context.Context
+
 	// noiseBootstrapKey is the protected static key the bootstrap server's
 	// handshakes read in place. It lives here, alongside the server it
 	// belongs to, because noiseboot.Server.Start does NOT block — it launches
@@ -613,6 +617,57 @@ func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
 }
 
+// WithBootContext ties server construction to ctx: when ctx is cancelled
+// while New is still running (for example while a sealed node waits for an
+// operator unseal behind the sealed-window listener), construction stops and
+// New returns an error. Once New has returned, ctx no longer affects the
+// server; Shutdown stops it as before.
+func WithBootContext(ctx context.Context) Option {
+	return func(s *Server) { s.bootCtx = ctx }
+}
+
+// ErrBootCancelled reports that the boot context set by WithBootContext
+// ended server construction during the sealed wait (a shutdown signal
+// before an unseal). errors.Is finds it in the error New returns whether or
+// not the release that follows succeeded; BootCancelledCleanly tells the
+// two apart.
+var ErrBootCancelled = errors.New("server: boot cancelled during the sealed wait")
+
+// bootCancelledError is New's error for a construction the boot context
+// ended. It wraps ErrBootCancelled and the construction step's own error.
+type bootCancelledError struct {
+	err error
+}
+
+func (e *bootCancelledError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrBootCancelled, e.err)
+}
+
+func (e *bootCancelledError) Unwrap() []error {
+	return []error{ErrBootCancelled, e.err}
+}
+
+// BootCancelledCleanly reports whether err is New's error for a
+// construction the boot context ended and whose release succeeded: the
+// cancelled-boot error itself, with no release (close or flush) error
+// joined to it. A caller may treat only that case as a clean shutdown.
+func BootCancelledCleanly(err error) bool {
+	var cancelled *bootCancelledError
+	return errors.As(err, &cancelled) && err == error(cancelled)
+}
+
+// releaseOnBootCancel releases what construction built after the boot
+// context ended the sealed wait. A clean release returns the cancelled-boot
+// error alone; a release error is joined to it, so the caller sees a
+// failure and not a clean shutdown.
+func releaseOnBootCancel(err error, closeFn func() error) error {
+	cancelled := &bootCancelledError{err: err}
+	if closeErr := closeFn(); closeErr != nil {
+		return errors.Join(cancelled, fmt.Errorf("server: close storage after a cancelled boot: %w", closeErr))
+	}
+	return cancelled
+}
+
 // New creates a new unified server instance from cfg.
 //
 // New validates cfg before touching the filesystem or any storage backend:
@@ -698,6 +753,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		opt(s)
 	}
 
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
 	// flip), and resolve the auto-unseal material — BEFORE the node is built so
 	// the seal strategy can be injected as a node option and a single TPM open
@@ -729,7 +791,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// node's barrier (s.barrier) is unsealed and adopted.
 	if err := s.initializeQRDBStorage(); err != nil {
 		cancel()
-		return nil, releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: err}, s.closeQRDBStorage)
+		initErr := &ErrServiceInit{Service: "qrdb storage", Err: err}
+		// A boot context that ended the sealed wait is a shutdown, not a
+		// boot failure: release what was built and report it distinctly.
+		// A boot-completion failure keeps its own path (the node is adopted
+		// for the failed-boot listener).
+		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
+			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+		}
+		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
 	}
 
 	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
@@ -1945,10 +2015,34 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -2077,6 +2171,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey   interface{}
 		issuer   string
 		audience []string
+		external bool
 	)
 
 	switch {
@@ -2095,6 +2190,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey = parsed
 		issuer = s.config.Auth.JWT.Issuer
 		audience = s.config.Auth.JWT.Audience
+		external = true
 
 	case s.tokenIssuer != nil:
 		pubKey = s.tokenIssuer.PublicKey()
@@ -2106,10 +2202,11 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	}
 
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
-		PublicKey:  pubKey,
-		Issuer:     issuer,
-		Audience:   audience,
-		HeaderName: "Authorization",
+		PublicKey:      pubKey,
+		Issuer:         issuer,
+		Audience:       audience,
+		HeaderName:     "Authorization",
+		ExternalIssuer: external,
 	})
 }
 
@@ -2700,6 +2797,9 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
 		s.wg.Add(1)
@@ -2745,6 +2845,24 @@ func (s *Server) startWebAuthnSessionSweeper() {
 			return
 		}
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// until Shutdown; each node purges and a purge is idempotent.
+func (s *Server) startKeyPurge() {
+	if s.xkmsService == nil {
+		return
+	}
+	ticker := time.NewTicker(keyPurgeInterval)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
 	}()
 }
 

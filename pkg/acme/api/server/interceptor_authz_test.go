@@ -47,11 +47,17 @@ const unprivilegedRole = "unprivileged"
 // for qrdb's PermissionDeniedError.
 var errTestDenied = errors.New("test: permission denied")
 
-// qrdbRoleRBAC resolves authorization exactly as go-qrdb's canonical built-in
-// roles define it. Using the real role definitions means these tests fail if a
-// grant is ever dropped from qrdb's admin, operator, or auditor role.
+// qrdbRoleRBAC resolves authorization against go-qrdb's canonical built-in
+// roles. Using the real role definitions means these tests fail if a grant is
+// ever dropped from qrdb's admin, operator, or auditor role. A held role
+// matches a built-in role by its ID (qrdbsdk.SystemRoleID for the identity's
+// tenant), as go-qrdb's RBAC resolves Identity.Roles. When idsOnly is false it
+// also matches by role name, for the tests whose identities still carry names.
 type qrdbRoleRBAC struct {
 	requested []string
+	// idsOnly resolves held roles by role ID only, as go-qrdb does: a role
+	// name on the identity then confers nothing.
+	idsOnly bool
 }
 
 func (q *qrdbRoleRBAC) Authorize(_ context.Context, id *qrdbtransport.Identity, resource, action string) error {
@@ -66,7 +72,9 @@ func (q *qrdbRoleRBAC) Authorize(_ context.Context, id *qrdbtransport.Identity, 
 		held[r] = struct{}{}
 	}
 	for _, r := range qrdbsdk.BuiltInRoles(id.TenantID) {
-		if _, ok := held[r.Name]; !ok {
+		_, byID := held[r.ID]
+		_, byName := held[r.Name]
+		if !byID && (q.idsOnly || !byName) {
 			continue
 		}
 		for _, p := range r.Permissions {
@@ -140,6 +148,8 @@ func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 		adminv1.AdminService_ListAccounts_FullMethodName:      "acme_accounts:list",
 		adminv1.AdminService_GetAccount_FullMethodName:        "acme_accounts:read",
 		adminv1.AdminService_DisableAccount_FullMethodName:    "acme_accounts:disable",
+		adminv1.AdminService_ListOrders_FullMethodName:        "acme_orders:list",
+		adminv1.AdminService_GetOrder_FullMethodName:          "acme_orders:read",
 		adminv1.AdminService_GetStatus_FullMethodName:         "admin:status",
 		adminv1.AdminService_GetStats_FullMethodName:          "admin:status",
 	}
@@ -235,6 +245,9 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_ListAccounts_FullMethodName, auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_GetAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_DisableAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+
+	{adminv1.AdminService_ListOrders_FullMethodName, auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_GetOrder_FullMethodName, auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
 	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
