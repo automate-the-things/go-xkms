@@ -26,6 +26,12 @@ const (
 	JSONRPCVersion = pairingproto.JSONRPCVersion
 	MinMTU         = pairingproto.MinMTU
 
+	FragmentHeaderSize = pairingproto.FragmentHeaderSize
+	FlagFirstFragment  = pairingproto.FlagFirstFragment
+	FlagLastFragment   = pairingproto.FlagLastFragment
+
+	PIVSlotAuthentication = pairingproto.PIVSlotAuthentication
+
 	AttestationFormatAndroidKey = pairingproto.AttestationFormatAndroidKey
 
 	SecurityLevelSoftware  = pairingproto.SecurityLevelSoftware
@@ -53,10 +59,14 @@ const (
 	AttestGenesisChallenge           = pairingproto.AttestGenesisChallenge
 	AttestNonceSize                  = pairingproto.AttestNonceSize
 	AttestProtocolV2                 = pairingproto.AttestProtocolV2
+	AttestProtocolV1                 = pairingproto.AttestProtocolV1
+	AttestStaticKeySize              = pairingproto.AttestStaticKeySize
+	AttestChannelBindingSize         = pairingproto.AttestChannelBindingSize
 	AttestPurposePair                = pairingproto.AttestPurposePair
 	AttestPurposeReattest            = pairingproto.AttestPurposeReattest
 	AttestPurposeVerifyUser          = pairingproto.AttestPurposeVerifyUser
 	UserVerificationGenesisChallenge = pairingproto.UserVerificationGenesisChallenge
+	VerifyUserRPNameMaxLen           = pairingproto.VerifyUserRPNameMaxLen
 	AttestSignatureES256             = pairingproto.AttestSignatureES256
 	AttestTranscriptDomain           = pairingproto.AttestTranscriptDomain
 )
@@ -134,40 +144,44 @@ const (
 
 // JSON-RPC error codes.
 const (
-	ErrorCodeAttestFailed         = pairingproto.ErrorCodeAttestFailed
-	ErrorCodeAttestUnsupported    = pairingproto.ErrorCodeAttestUnsupported
-	ErrorCodeBackendDenied        = pairingproto.ErrorCodeBackendDenied
-	ErrorCodeBackupFailed         = pairingproto.ErrorCodeBackupFailed
-	ErrorCodeBackupNotFound       = pairingproto.ErrorCodeBackupNotFound
-	ErrorCodeBackupRestore        = pairingproto.ErrorCodeBackupRestore
-	ErrorCodeFeatureUnavailable   = pairingproto.ErrorCodeFeatureUnavailable
-	ErrorCodeInternalError        = pairingproto.ErrorCodeInternalError
-	ErrorCodeInvalidFormat        = pairingproto.ErrorCodeInvalidFormat
-	ErrorCodeInvalidParams        = pairingproto.ErrorCodeInvalidParams
-	ErrorCodeInvalidPublicKey     = pairingproto.ErrorCodeInvalidPublicKey
-	ErrorCodeInvalidRequest       = pairingproto.ErrorCodeInvalidRequest
-	ErrorCodeKeyExists            = pairingproto.ErrorCodeKeyExists
-	ErrorCodeKeyNotFound          = pairingproto.ErrorCodeKeyNotFound
-	ErrorCodeMethodNotFound       = pairingproto.ErrorCodeMethodNotFound
-	ErrorCodeOATHGenerate         = pairingproto.ErrorCodeOATHGenerate
-	ErrorCodeOATHNotFound         = pairingproto.ErrorCodeOATHNotFound
-	ErrorCodeOATHStore            = pairingproto.ErrorCodeOATHStore
-	ErrorCodeParseError           = pairingproto.ErrorCodeParseError
-	ErrorCodePIVInvalidSlot       = pairingproto.ErrorCodePIVInvalidSlot
-	ErrorCodePIVSignFailed        = pairingproto.ErrorCodePIVSignFailed
-	ErrorCodePIVSlotNotFound      = pairingproto.ErrorCodePIVSlotNotFound
-	ErrorCodePIVSlotOccupied      = pairingproto.ErrorCodePIVSlotOccupied
-	ErrorCodeShareDenied          = pairingproto.ErrorCodeShareDenied
-	ErrorCodeShareNotExportable   = pairingproto.ErrorCodeShareNotExportable
-	ErrorCodeSyncApprovalRequired = pairingproto.ErrorCodeSyncApprovalRequired
-	ErrorCodeSyncConflict         = pairingproto.ErrorCodeSyncConflict
-	ErrorCodeSyncFailed           = pairingproto.ErrorCodeSyncFailed
-	ErrorCodeSyncNoData           = pairingproto.ErrorCodeSyncNoData
-	ErrorCodeSyncNotApproved      = pairingproto.ErrorCodeSyncNotApproved
-	ErrorCodeMessageTooLarge      = pairingproto.ErrorCodeMessageTooLarge
-	ErrorCodeSyncRemoteUnavail    = pairingproto.ErrorCodeSyncRemoteUnavail
-	ErrorCodeSyncVersionMismatch  = pairingproto.ErrorCodeSyncVersionMismatch
-	ErrorCodeUnsupportedAlg       = pairingproto.ErrorCodeUnsupportedAlg
+	ErrorCodeAttestFailed          = pairingproto.ErrorCodeAttestFailed
+	ErrorCodeAttestUnsupported     = pairingproto.ErrorCodeAttestUnsupported
+	ErrorCodeBackendDenied         = pairingproto.ErrorCodeBackendDenied
+	ErrorCodeBackupFailed          = pairingproto.ErrorCodeBackupFailed
+	ErrorCodeBackupNotFound        = pairingproto.ErrorCodeBackupNotFound
+	ErrorCodeBackupRestore         = pairingproto.ErrorCodeBackupRestore
+	ErrorCodeFeatureUnavailable    = pairingproto.ErrorCodeFeatureUnavailable
+	ErrorCodeInternalError         = pairingproto.ErrorCodeInternalError
+	ErrorCodeInvalidFormat         = pairingproto.ErrorCodeInvalidFormat
+	ErrorCodeInvalidParams         = pairingproto.ErrorCodeInvalidParams
+	ErrorCodeInvalidPublicKey      = pairingproto.ErrorCodeInvalidPublicKey
+	ErrorCodeInvalidRequest        = pairingproto.ErrorCodeInvalidRequest
+	ErrorCodeKeyExists             = pairingproto.ErrorCodeKeyExists
+	ErrorCodeKeyNotFound           = pairingproto.ErrorCodeKeyNotFound
+	ErrorCodeMethodNotFound        = pairingproto.ErrorCodeMethodNotFound
+	ErrorCodeOATHGenerate          = pairingproto.ErrorCodeOATHGenerate
+	ErrorCodeOATHNotFound          = pairingproto.ErrorCodeOATHNotFound
+	ErrorCodeOATHStore             = pairingproto.ErrorCodeOATHStore
+	ErrorCodeParseError            = pairingproto.ErrorCodeParseError
+	ErrorCodePIVInvalidSlot        = pairingproto.ErrorCodePIVInvalidSlot
+	ErrorCodePIVSignFailed         = pairingproto.ErrorCodePIVSignFailed
+	ErrorCodePIVSlotNotFound       = pairingproto.ErrorCodePIVSlotNotFound
+	ErrorCodePIVSlotOccupied       = pairingproto.ErrorCodePIVSlotOccupied
+	ErrorCodeShareDenied           = pairingproto.ErrorCodeShareDenied
+	ErrorCodeShareNotExportable    = pairingproto.ErrorCodeShareNotExportable
+	ErrorCodeSyncApprovalRequired  = pairingproto.ErrorCodeSyncApprovalRequired
+	ErrorCodeSyncConflict          = pairingproto.ErrorCodeSyncConflict
+	ErrorCodeSyncFailed            = pairingproto.ErrorCodeSyncFailed
+	ErrorCodeSyncNoData            = pairingproto.ErrorCodeSyncNoData
+	ErrorCodeSyncNotApproved       = pairingproto.ErrorCodeSyncNotApproved
+	ErrorCodeMessageTooLarge       = pairingproto.ErrorCodeMessageTooLarge
+	ErrorCodeVerifyUserNotEnrolled = pairingproto.ErrorCodeVerifyUserNotEnrolled
+	ErrorCodeVerifyUserLockout     = pairingproto.ErrorCodeVerifyUserLockout
+	ErrorCodeNotPaired             = pairingproto.ErrorCodeNotPaired
+	ErrorCodeSyncRemoteUnavail     = pairingproto.ErrorCodeSyncRemoteUnavail
+	ErrorCodeSyncVersionMismatch   = pairingproto.ErrorCodeSyncVersionMismatch
+	ErrorCodeUnsupportedAlg        = pairingproto.ErrorCodeUnsupportedAlg
+	ErrorCodeUserCancelled         = pairingproto.ErrorCodeUserCancelled
 )
 
 // Envelope, transport, framing and error types.
@@ -176,6 +190,7 @@ type (
 	Fragmenter           = pairingproto.Fragmenter
 	HandshakeConfig      = pairingproto.HandshakeConfig
 	LiveAttestFunc       = pairingproto.LiveAttestFunc
+	VerifyUserFunc       = pairingproto.VerifyUserFunc
 	RPCError             = pairingproto.RPCError
 	RPCExchange          = pairingproto.RPCExchange
 	Reassembler          = pairingproto.Reassembler
@@ -284,6 +299,7 @@ type (
 	RemoteKeyInfo                         = pairingproto.RemoteKeyInfo
 	RemoteListBackendsResult              = pairingproto.RemoteListBackendsResult
 	RemoteListKeysParams                  = pairingproto.RemoteListKeysParams
+	RemoteListBackupsParams               = pairingproto.RemoteListBackupsParams
 	RemoteListKeysResult                  = pairingproto.RemoteListKeysResult
 	RemoteOATHAddParams                   = pairingproto.RemoteOATHAddParams
 	RemoteOATHAddResult                   = pairingproto.RemoteOATHAddResult
@@ -321,17 +337,20 @@ type (
 
 // Envelope codec, framing, handshake and live attestation functions.
 var (
-	DecodeFragment      = pairingproto.DecodeFragment
-	DecodeRequest       = pairingproto.DecodeRequest
-	DecodeResponse      = pairingproto.DecodeResponse
-	EncodeErrorResponse = pairingproto.EncodeErrorResponse
-	EncodeRequest       = pairingproto.EncodeRequest
-	EncodeResponse      = pairingproto.EncodeResponse
-	MapRPCError         = pairingproto.MapRPCError
-	NewFragmenter       = pairingproto.NewFragmenter
-	NewReassembler      = pairingproto.NewReassembler
-	NewRequest          = pairingproto.NewRequest
-	PerformHandshake    = pairingproto.PerformHandshake
+	DecodeFragment = pairingproto.DecodeFragment
+
+	ComputeAttestChannelBinding = pairingproto.ComputeAttestChannelBinding
+	IsLocalMethod               = pairingproto.IsLocalMethod
+	DecodeRequest               = pairingproto.DecodeRequest
+	DecodeResponse              = pairingproto.DecodeResponse
+	EncodeErrorResponse         = pairingproto.EncodeErrorResponse
+	EncodeRequest               = pairingproto.EncodeRequest
+	EncodeResponse              = pairingproto.EncodeResponse
+	MapRPCError                 = pairingproto.MapRPCError
+	NewFragmenter               = pairingproto.NewFragmenter
+	NewReassembler              = pairingproto.NewReassembler
+	NewRequest                  = pairingproto.NewRequest
+	PerformHandshake            = pairingproto.PerformHandshake
 
 	AttestChannelBinding                   = pairingproto.AttestChannelBinding
 	AttestedKeyFingerprint                 = pairingproto.AttestedKeyFingerprint
@@ -339,6 +358,9 @@ var (
 	VerifyAttestChallengeSignature         = pairingproto.VerifyAttestChallengeSignature
 	VerifyGenesisChallenge                 = pairingproto.VerifyGenesisChallenge
 	VerifyUserVerificationGenesisChallenge = pairingproto.VerifyUserVerificationGenesisChallenge
+	BuildVerifyUserTranscript              = pairingproto.BuildVerifyUserTranscript
+	ValidateVerifyUserRPName               = pairingproto.ValidateVerifyUserRPName
+	MapVerifyUserRPCError                  = pairingproto.MapVerifyUserRPCError
 )
 
 // DecodeResult decodes the result of a successful response into a T. A
@@ -351,7 +373,14 @@ func DecodeResult[T any](resp *Response) (*T, error) {
 // Protocol errors.
 var (
 	ErrAttestProtocolDowngrade          = pairingproto.ErrAttestProtocolDowngrade
+	ErrAttestGenesisChallenge           = pairingproto.ErrAttestGenesisChallenge
+	ErrAttestSignatureInvalid           = pairingproto.ErrAttestSignatureInvalid
+	ErrAttestSignatureMissing           = pairingproto.ErrAttestSignatureMissing
 	ErrUserVerificationGenesisChallenge = pairingproto.ErrUserVerificationGenesisChallenge
+	ErrVerifyUserRPName                 = pairingproto.ErrVerifyUserRPName
+	ErrUserVerificationNotEnrolled      = pairingproto.ErrUserVerificationNotEnrolled
+	ErrUserVerificationLockout          = pairingproto.ErrUserVerificationLockout
+	ErrNotPaired                        = pairingproto.ErrNotPaired
 	ErrAttestationFailed                = pairingproto.ErrAttestationFailed
 	ErrAttestationNotSupported          = pairingproto.ErrAttestationNotSupported
 	ErrBackendClosed                    = pairingproto.ErrBackendClosed

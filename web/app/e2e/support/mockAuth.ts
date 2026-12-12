@@ -46,6 +46,7 @@ export interface MockAuthMe {
 /** A permission map that grants every resource:action the nav model checks. */
 export const ALL_PERMISSIONS: Record<string, boolean> = {
   'backends:list': true,
+  'backends:read': true,
   'keys:list': true,
   'keys:create': true,
   'keys:import': true,
@@ -61,7 +62,11 @@ export const ALL_PERMISSIONS: Record<string, boolean> = {
   'keys:delete': true,
   'keys:export': true,
   'certs:list': true,
+  'certs:read': true,
+  'certs:issue': true,
+  'certs:revoke': true,
   'pin:read': true,
+  'pin:write': true,
   'piv:read': true,
   'ssh:read': true,
   'ssh:write': true,
