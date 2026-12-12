@@ -1534,3 +1534,7 @@ func TestContinuousAttestation_CallerFetcherAndLister(t *testing.T) {
 		t.Fatal("an engine without a caller-supplied fetcher must be refused")
 	}
 }
+
+func (*mockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}
