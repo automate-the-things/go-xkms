@@ -87,6 +87,7 @@ var aliasTypes = []struct {
 	{"ResultIssuer", typeOf[ResultIssuer](), typeOf[xkmsappraisal.ResultIssuer]()},
 	{"SignReleaseCoRIMRequest", typeOf[SignReleaseCoRIMRequest](), typeOf[xkmsappraisal.SignReleaseCoRIMRequest]()},
 	{"SignReleaseCoRIMResponse", typeOf[SignReleaseCoRIMResponse](), typeOf[xkmsappraisal.SignReleaseCoRIMResponse]()},
+	{"QuoteClock", typeOf[QuoteClock](), typeOf[xkmsappraisal.QuoteClock]()},
 	{"ResultRecord", typeOf[ResultRecord](), typeOf[xkmsappraisal.ResultRecord]()},
 	{"ResultStore", typeOf[ResultStore](), typeOf[xkmsappraisal.ResultStore]()},
 	{"Results", typeOf[Results](), typeOf[xkmsappraisal.Results]()},
