@@ -308,6 +308,10 @@ func formatLUKS(ctx context.Context, partition string, passphrase *secure.Secret
 	return err
 }
 
+// errPassphraseNotFreezable reports a passphrase copy whose allocator cannot
+// make it read-only.
+var errPassphraseNotFreezable = errors.New("usb: passphrase copy cannot be frozen")
+
 // admitPassphraseCopy copies buf into a frozen enclave for go-luks2, admitted
 // against the process locked-memory budget. The copy goes from locked page to
 // locked page; a refusal is returned, never bypassed.
@@ -329,11 +333,12 @@ func admitPassphraseCopy(buf *secure.Buffer) (enclave.ByteAccess, error) {
 		})
 	})
 	if err == nil {
-		var freezer enclave.Freezer
-		if !enclave.As(pass, &freezer) {
-			err = errors.New("usb: passphrase enclave cannot be frozen")
+		// go-enclave v0.11.1: Freeze lives on enclave.Freezer, not on
+		// ByteAccess. A copy that cannot be made read-only is refused.
+		if f, ok := pass.(enclave.Freezer); ok {
+			err = f.Freeze()
 		} else {
-			err = freezer.Freeze()
+			err = errPassphraseNotFreezable
 		}
 	}
 	if err != nil {

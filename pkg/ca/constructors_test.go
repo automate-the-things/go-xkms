@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -163,6 +164,46 @@ func TestNewCA_RootAndIntermediate(t *testing.T) {
 	assert.Equal(t, rootCert.Subject.String(), intCert.Issuer.String())
 	assert.Equal(t, "Root+Int Intermediate", intCert.Subject.CommonName)
 	assert.True(t, intCert.IsCA)
+}
+
+func TestNewCA_KeepsTransparencyLog(t *testing.T) {
+	ctx := context.Background()
+	rec := &tlogRecorder{}
+	params := &Params{
+		Identity: []Identity{
+			rootIdentity("Tlog Ctor Root"),
+			intermediateIdentity("Tlog Ctor Intermediate", "Tlog Ctor Root"),
+		},
+		KeyStore:        newInMemoryBackend(t),
+		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore: storage.NewMemory(),
+		CertStore:       newInMemoryCertStore(t),
+		TransparencyLog: rec,
+	}
+
+	root, intermediate, err := NewCA(ctx, params)
+	require.NoError(t, err)
+	require.NotNil(t, intermediate)
+	assert.Equal(t, []string{tlog.LogIssuance, tlog.LogIssuance}, rec.logs,
+		"root and intermediate issuance are appended")
+
+	rec.logs, rec.entries = nil, nil
+	leaf, err := intermediate.SignCSR(ctx, tlogCSR(t, "ctor.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	require.NoError(t, intermediate.Revoke(ctx, leaf.SerialNumber, 1))
+	assert.Equal(t, []string{tlog.LogIssuance, tlog.LogRevocation}, rec.logs,
+		"leaf issuance and revocation are appended")
+
+	rec.logs, rec.entries = nil, nil
+	parent, err := NewParentCA(params)
+	require.NoError(t, err)
+	require.NotNil(t, root)
+	sub, err := NewIntermediateCA(ctx, params, root)
+	require.NoError(t, err)
+	_, err = sub.SignCSR(ctx, tlogCSR(t, "sub.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	assert.NotNil(t, parent.(*CA).transparencyLog, "NewParentCA keeps the transparency log")
+	assert.Contains(t, rec.logs, tlog.LogIssuance, "NewIntermediateCA keeps the transparency log")
 }
 
 func TestNewCA_NilParams(t *testing.T) {

@@ -165,6 +165,18 @@ func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
 	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
 }
 
+// TestGrant_VlogPermissionsAreTheTransparencyLogSet pins the vlog
+// permissions to the ones the CA transparency log's NodeAppender exercises.
+func TestGrant_VlogPermissionsAreTheTransparencyLogSet(t *testing.T) {
+	var vlog []string
+	for _, p := range Grant() {
+		if strings.HasPrefix(string(p), "vlog:") {
+			vlog = append(vlog, string(p))
+		}
+	}
+	assert.ElementsMatch(t, []string{"vlog:append", "vlog:create"}, vlog)
+}
+
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant
 // reaches the principal: the cert-thumbprint lookup `xkmsd init` makes is
 // authorized, so an unknown thumbprint fails as not-found, never as denied.

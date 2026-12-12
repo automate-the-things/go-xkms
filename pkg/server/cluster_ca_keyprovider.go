@@ -14,8 +14,11 @@
 package server
 
 import (
+	"context"
+
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	clustercapkg "github.com/jeremyhahn/go-xkms/pkg/trust/clusterca"
 )
 
@@ -43,4 +46,49 @@ func (s *Server) clusterCAKeyProviderOptions() []qrdbnode.NodeOption {
 	}
 	s.clusterCAKeyProvider = clustercapkg.NewKeyProvider(s.config.Cluster.RaftEnrollment.ClusterCACN)
 	return []qrdbnode.NodeOption{qrdbnode.WithClusterCAKeyProvider(s.clusterCAKeyProvider)}
+}
+
+// headSignerProviderOptions returns the node option that makes the CA key
+// sign every verifiable log's checkpoints (docs/SPEC.md transparency log):
+// without it go-qrdb falls back to its software head-signing key. The
+// provider is bound to the TrustedCA once the CA is built (initCA).
+func (s *Server) headSignerProviderOptions() []qrdbnode.NodeOption {
+	s.headSignerProvider = tlog.NewHeadSignerProvider()
+	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(s.headSignerProvider)}
+}
+
+// bindCAProviders binds the cluster CA key provider and the
+// transparency-log head signer to the TrustedCA once it is built. The head
+// signer signs with the cluster CA identity (docs/SPEC.md): the same
+// identity-resolving provider as Key A, so IssuerForIdentity(ClusterCACN)
+// when that is set and the selected CA otherwise.
+func (s *Server) bindCAProviders(trustedCA clustercapkg.SigningCA) error {
+	if s.clusterCAKeyProvider != nil {
+		if err := s.clusterCAKeyProvider.Bind(trustedCA); err != nil {
+			return &ErrCAInit{Operation: "bind cluster CA", Err: err}
+		}
+	}
+	if s.headSignerProvider == nil {
+		return nil
+	}
+	identity := s.clusterCAKeyProvider
+	if identity == nil {
+		cn := ""
+		if s.config != nil {
+			cn = s.config.Cluster.RaftEnrollment.ClusterCACN
+		}
+		identity = clustercapkg.NewKeyProvider(cn)
+		if err := identity.Bind(trustedCA); err != nil {
+			return &ErrCAInit{Operation: "bind transparency-log head signer", Err: err}
+		}
+	}
+	if err := s.headSignerProvider.Bind(identity); err != nil {
+		return &ErrCAInit{Operation: "bind transparency-log head signer", Err: err}
+	}
+	// A CA key no log checkpoint can be signed with turns the CA's log off
+	// (tlog.NodeAppender appends nothing); say so once, at startup.
+	if _, err := s.headSignerProvider.KeyType(context.Background()); tlog.IsUnsupportedKey(err) && s.logger != nil {
+		s.logger.Warn("Transparency log off: the CA key cannot sign a log checkpoint; the CA issues without log entries", "error", err)
+	}
+	return nil
 }

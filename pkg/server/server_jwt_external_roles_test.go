@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -73,9 +74,10 @@ func TestServer_CreateJWTAuthenticator_ExternalKeyDropsClaimRoles(t *testing.T) 
 	assert.Empty(t, identity.Roles)
 }
 
-// TestServer_CreateJWTAuthenticator_OwnIssuerKeepsRoles checks that a token
-// minted by the server's own issuer keeps its roles claim.
-func TestServer_CreateJWTAuthenticator_OwnIssuerKeepsRoles(t *testing.T) {
+// TestServer_CreateJWTAuthenticator_OwnIssuerRolesComeFromUserRecord checks
+// that a token minted by the server's own issuer takes its roles from the
+// subject's go-qrdb user record, never from its roles claim.
+func TestServer_CreateJWTAuthenticator_OwnIssuerRolesComeFromUserRecord(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
@@ -89,13 +91,35 @@ func TestServer_CreateJWTAuthenticator_OwnIssuerKeepsRoles(t *testing.T) {
 	jwtAuth, err := server.createJWTAuthenticator()
 	require.NoError(t, err)
 
-	pair, err := server.tokenIssuer.Mint(context.Background(), &auth.Identity{
-		Subject: "local-user",
-		Roles:   []string{"role-admin"},
-	})
+	users := server.UserRecords()
+	require.NotNil(t, users)
+	tenant := qrdbsdk.SystemTenantID
+	rec, err := users.LookupUserRecord(qrdbsdk.ContextWithTenant(context.Background(), tenant), tenant, "admin")
 	require.NoError(t, err)
+	require.NotNil(t, rec)
+	require.NotEmpty(t, rec.RoleIDs)
 
-	identity := bearerIdentity(t, jwtAuth, pair.AccessToken)
-	assert.Equal(t, "local-user", identity.Subject)
-	assert.Equal(t, []string{"role-admin"}, identity.Roles)
+	t.Run("subject with a record gets the record's roles", func(t *testing.T) {
+		pair, err := server.tokenIssuer.Mint(context.Background(), &auth.Identity{
+			Subject: "admin",
+			Roles:   []string{"role-from-claim"},
+		})
+		require.NoError(t, err)
+
+		identity := bearerIdentity(t, jwtAuth, pair.AccessToken)
+		assert.Equal(t, "admin", identity.Subject)
+		assert.ElementsMatch(t, rec.RoleIDs, identity.Roles)
+	})
+
+	t.Run("subject without a record gets no claim roles", func(t *testing.T) {
+		pair, err := server.tokenIssuer.Mint(context.Background(), &auth.Identity{
+			Subject: "local-user",
+			Roles:   []string{"role-admin"},
+		})
+		require.NoError(t, err)
+
+		identity := bearerIdentity(t, jwtAuth, pair.AccessToken)
+		assert.Equal(t, "local-user", identity.Subject)
+		assert.Empty(t, identity.Roles)
+	})
 }

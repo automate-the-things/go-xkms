@@ -42,6 +42,8 @@ type JWTAuthenticator struct {
 	audience []string
 	// headerName is the HTTP header containing the token (default: "Authorization")
 	headerName string
+	// users resolves a subject's go-qrdb user record, the source of its roles
+	users UserRecordLookup
 	// externalIssuer drops the token's role claims.
 	externalIssuer bool
 }
@@ -56,6 +58,9 @@ type JWTConfig struct {
 	Audience []string
 	// HeaderName is the HTTP header name (default: "Authorization")
 	HeaderName string
+	// Users binds each token subject to its go-qrdb user record, the only
+	// source of the identity's roles.
+	Users UserRecordLookup
 	// ExternalIssuer marks tokens from an external issuer: they grant no roles; roles come from the go-qrdb role store.
 	ExternalIssuer bool
 }
@@ -86,6 +91,7 @@ func NewJWTAuthenticator(config *JWTConfig) (*JWTAuthenticator, error) {
 		audience:       config.Audience,
 		headerName:     headerName,
 		externalIssuer: config.ExternalIssuer,
+		users:          config.Users,
 	}, nil
 }
 
@@ -233,12 +239,6 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		Metadata: make(map[string]string),
 	}
 
-	// Extract roles. Prefer the multi-role "roles" claim; fall back to a
-	// single-role "role" claim. An external issuer's role claims grant nothing.
-	if !a.externalIssuer {
-		identity.Roles = extractRolesClaim(claims)
-	}
-
 	// Extract username if present
 	if username, ok := claims["username"].(string); ok {
 		identity.Metadata["username"] = username
@@ -268,7 +268,34 @@ func (a *JWTAuthenticator) validateToken(tokenString string) (*Identity, error) 
 		identity.Metadata["attest_level"] = level
 	}
 
+	// The subject kind decides how bindUserRecord checks the user record's identity.
+	if kind, present := claims[SubjectKindMetadataKey]; present {
+		k, _ := kind.(string)
+		if k != SubjectKindUsername && k != SubjectKindUserHandle {
+			return nil, &errs.Message{Msg: "invalid sub_kind claim"}
+		}
+		identity.Metadata[SubjectKindMetadataKey] = k
+	}
+
+	if err := a.bindUserRecord(identity, claims); err != nil {
+		return nil, err
+	}
 	return identity, nil
+}
+
+// bindUserRecord sets identity's roles from the go-qrdb user record its
+// username (or, without one, its subject) names; no record means no role.
+// An authenticator with no user-record lookup has no user plane to bind
+// to: the roles the issuer signed into the token are kept as they are.
+func (a *JWTAuthenticator) bindUserRecord(identity *Identity, claims jwt.MapClaims) error {
+	if a.users == nil {
+		// An external issuer's role claims grant nothing.
+		if !a.externalIssuer {
+			identity.Roles = extractRolesClaim(claims)
+		}
+		return nil
+	}
+	return bindToUserRecord(context.Background(), a.users, identity)
 }
 
 // extractRolesClaim extracts the role list from a JWT claims map. It supports

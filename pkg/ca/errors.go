@@ -97,6 +97,9 @@ var (
 	// form.
 	ErrAlreadyRevoked = errors.New("ca: certificate already revoked")
 
+	// ErrRevocationLogPending reports a revocation whose transparency-log append another completer still holds; retry later.
+	ErrRevocationLogPending = errors.New("ca: revocation transparency-log append pending")
+
 	// ErrRevocationRecordCorrupt indicates a persisted revocation record
 	// could not be decoded, or decoded to a serial that does not match the
 	// key it is stored under. Every reader of revocation state fails closed

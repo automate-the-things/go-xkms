@@ -403,6 +403,13 @@ var (
 	// during a password change operation.
 	ErrBarrierResealFailed = errors.New("barrier_service: barrier re-seal failed")
 
+	// ErrBarrierCredentialUnverified indicates a credential did not verify
+	// against a barrier that setup bound to the user PIN. go-qrdb reports a
+	// wrong credential and a failure inside the sealing strategy alike (both
+	// as a credential mismatch), so the result is not proof that the
+	// barrier has a password of its own.
+	ErrBarrierCredentialUnverified = errors.New("barrier_service: credential did not verify against the barrier")
+
 	// ErrBarrierPostUnsealFailed reports that the barrier unsealed but the
 	// post-unseal hook failed, so the barrier was sealed and dropped again.
 	ErrBarrierPostUnsealFailed = errors.New("barrier_service: post-unseal initialization failed - barrier sealed again")

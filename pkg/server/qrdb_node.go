@@ -267,6 +267,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 
 	// The TrustedCA as the cluster CA (Key A), bound once initializeCA runs.
 	nodeOpts = append(nodeOpts, s.clusterCAKeyProviderOptions()...)
+	nodeOpts = append(nodeOpts, s.headSignerProviderOptions()...)
 	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
 	// the same condition as the cluster CA.
 	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
