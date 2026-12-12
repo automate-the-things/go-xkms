@@ -81,7 +81,6 @@ func IsValidationError(err error) bool {
 		errors.Is(err, ErrInvalidTenantID) ||
 		errors.Is(err, ErrInvalidEABPurpose) ||
 		errors.Is(err, ErrInvalidKeyAlgorithm) ||
-		errors.Is(err, ErrTenantStatusUnsupported) ||
 		errors.Is(err, ErrTenantStatusInvalid)
 }
 
@@ -404,43 +403,6 @@ type ListTenantsRequest struct {
 	Page    int    `json:"page,omitempty"`
 	PerPage int    `json:"per_page,omitempty"`
 	Status  string `json:"status,omitempty"`
-}
-
-// tenantStatusUnsupportedReason is why an admin client adapter (gRPC, MCP,
-// QUIC, REST) refuses a tenant status: the adapter does not carry the status
-// to the server yet. The admin service itself moves the status through
-// go-qrdb, which owns it (SPEC row tenant-status, #2624).
-const tenantStatusUnsupportedReason = "this admin client does not carry a tenant status yet"
-
-// ProblemTypeTenantStatusUnsupported is the stable problem type an admin
-// client adapter maps back to *UnsupportedFieldError.
-const ProblemTypeTenantStatusUnsupported = "urn:trusted-ca:error:tenant-status-unsupported"
-
-// ErrTenantStatusUnsupported matches (errors.Is) the UnsupportedFieldError
-// an admin client adapter returns for a tenant status, set or used as a list
-// filter, until the adapter carries it.
-var ErrTenantStatusUnsupported = errors.New("admin: tenant status is not supported")
-
-// UnsupportedFieldError refuses a request field go-xkms cannot honour.
-type UnsupportedFieldError struct {
-	Field  string
-	Reason string
-}
-
-// Error names the field and the reason it is refused.
-func (e *UnsupportedFieldError) Error() string {
-	return fmt.Sprintf("admin: unsupported field %q: %s", e.Field, e.Reason)
-}
-
-// Is matches ErrTenantStatusUnsupported for the status field.
-func (e *UnsupportedFieldError) Is(target error) bool {
-	return target == ErrTenantStatusUnsupported && e.Field == "status"
-}
-
-// TenantStatusUnsupported is the refusal for a tenant status, set or used as
-// a filter.
-func TenantStatusUnsupported() *UnsupportedFieldError {
-	return &UnsupportedFieldError{Field: "status", Reason: tenantStatusUnsupportedReason}
 }
 
 // ProblemTypeTenantStatusInvalid is the stable problem type the admin REST
