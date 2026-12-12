@@ -920,6 +920,17 @@ type metaGetFailBackend struct {
 	failOn int32
 }
 
+// PutAllIfAllUnchanged forwards the wrapped backend's guarded batch: the
+// embedded storage.Backend interface hides it, and the barrier refuses a
+// backend without one.
+func (b *metaGetFailBackend) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	gb, ok := b.Backend.(storage.GuardedBatcher)
+	if !ok {
+		return false, fmt.Errorf("wrapped backend %T has no guarded batch", b.Backend)
+	}
+	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
 func (b *metaGetFailBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.armed.Load() && strings.HasSuffix(key, "#meta") && b.calls.Add(1) == b.failOn {
 		return nil, errors.New("transient metadata read failure")
