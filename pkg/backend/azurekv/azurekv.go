@@ -405,7 +405,10 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 }
 
 // Delete removes all data associated with a key identified by its attributes.
-// For Azure Key Vault, this deletes the key and removes metadata.
+// For Azure Key Vault, this deletes the key, then removes its metadata. A key
+// Key Vault no longer has (a 404) counts as deleted, so Delete is
+// idempotent. Any other Key Vault failure is returned and the metadata kept:
+// the key stays discoverable through ListKeys until it is really gone.
 func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Message{Msg: "attributes cannot be nil"}
@@ -416,19 +419,17 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	// Remove metadata. A missing entry is not an error here (Delete is
-	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
-	// like the Key Vault client's DeleteKey error below.
-	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
+	if _, err := b.client.DeleteKey(ctx, attrs.CN, nil); err != nil {
+		var respErr *azcore.ResponseError
+		if !errors.As(err, &respErr) || respErr.StatusCode != http.StatusNotFound {
+			return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+		}
 	}
 
-	// Delete key from Azure Key Vault
-	_, err := b.client.DeleteKey(ctx, attrs.CN, nil)
-	if err != nil {
-		// If key doesn't exist, that's okay (idempotent operation)
-		// We still removed the metadata above
-		return nil
+	// The key is gone: remove its metadata. A missing entry is not an
+	// error here (Delete is idempotent).
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
 	return nil
@@ -701,6 +702,12 @@ func (b *Backend) getKeyParameters(attrs *types.KeyAttributes) (azkeys.CreateKey
 
 // getSigningAlgorithm returns the appropriate Azure Key Vault signing algorithm for the key attributes.
 func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.SignerOpts) (azkeys.SignatureAlgorithm, error) {
+	// The digest's hash is the one opts names (the crypto.Signer contract);
+	// the key's recorded Hash is the fallback, and a listed key carries none.
+	hash := attrs.Hash
+	if opts != nil && opts.HashFunc() != 0 {
+		hash = opts.HashFunc()
+	}
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
 		// Check if PSS options were provided
@@ -717,22 +724,9 @@ func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.Si
 				return azkeys.SignatureAlgorithmPS256, nil // Default to PS256
 			}
 		}
-		// The caller's opts name the hash the digest was made with
-		// (crypto.Signer contract). The signer refuses a hash Key Vault
-		// has no algorithm for (checkSignerHash) before it gets here.
-		if opts != nil {
-			switch opts.HashFunc() {
-			case crypto.SHA256:
-				return azkeys.SignatureAlgorithmRS256, nil
-			case crypto.SHA384:
-				return azkeys.SignatureAlgorithmRS384, nil
-			case crypto.SHA512:
-				return azkeys.SignatureAlgorithmRS512, nil
-			}
-		}
-		// Use PKCS#1 v1.5 signature algorithm based on hash (from attrs or default to SHA256)
-		if attrs.Hash != 0 {
-			switch attrs.Hash {
+		// Use PKCS#1 v1.5 signature algorithm based on hash (from opts, then attrs, or default to SHA256)
+		if hash != 0 {
+			switch hash {
 			case crypto.SHA256:
 				return azkeys.SignatureAlgorithmRS256, nil
 			case crypto.SHA384:
@@ -746,8 +740,8 @@ func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.Si
 		return azkeys.SignatureAlgorithmRS256, nil // Default to RS256
 	case x509.ECDSA:
 		// Use ECDSA signature algorithm based on hash
-		if attrs.Hash != 0 {
-			switch attrs.Hash {
+		if hash != 0 {
+			switch hash {
 			case crypto.SHA256:
 				return azkeys.SignatureAlgorithmES256, nil
 			case crypto.SHA384:
@@ -997,6 +991,11 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			// Convert string to x509.PublicKeyAlgorithm using the types package
 			if algo, exists := types.AvailableKeyAlgorithms()[algorithmStr]; exists {
 				attrs.KeyAlgorithm = algo
+			}
+			// A symmetric key's metadata names its AEAD (GenerateSymmetricKey),
+			// which the service reads to meter the key's encryptions.
+			if symmetric, _ := metadata["symmetric"].(bool); symmetric {
+				attrs.SymmetricAlgorithm = types.SymmetricAlgorithm(algorithmStr)
 			}
 		}
 

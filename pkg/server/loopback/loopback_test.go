@@ -19,7 +19,6 @@ import (
 	"log/slog"
 	"testing"
 
-	quser "github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -90,6 +89,13 @@ func TestItoa(t *testing.T) {
 	}
 }
 
+// firstBootAdminUsername is the username go-qrdb's first boot creates the
+// platform administrator under (go-qrdb's user.BootstrapAdminUsername). The
+// go-qrdb sdk/go surface exports no name for it, and go-xkms tests import
+// go-qrdb through sdk/go only, so the test spells it out on its own, apart
+// from the launcher's desktopOwnerUsername it checks.
+const firstBootAdminUsername = "admin"
+
 // TestDesktopOwnerIdentity_HoldsSystemAdminRoleID pins the token identity to
 // go-qrdb's Admin@system role ID: Identity.Roles carries IDs, so a bare role
 // name there would resolve to no role at all.
@@ -98,8 +104,8 @@ func TestDesktopOwnerIdentity_HoldsSystemAdminRoleID(t *testing.T) {
 	// creates in the system tenant: the launcher assigns no role itself,
 	// which go-qrdb refuses to the xkms service principal.
 	id := desktopOwnerIdentity()
-	if id.Subject != quser.BootstrapAdminUsername {
-		t.Errorf("Subject = %q, want first boot's admin %q", id.Subject, quser.BootstrapAdminUsername)
+	if id.Subject != firstBootAdminUsername {
+		t.Errorf("Subject = %q, want first boot's admin %q", id.Subject, firstBootAdminUsername)
 	}
 	if id.TenantID != qrdbsdk.SystemTenantID {
 		t.Errorf("TenantID = %q, want %q", id.TenantID, qrdbsdk.SystemTenantID)
@@ -125,7 +131,7 @@ func TestDesktopOwnerIdentity_HoldsSystemAdminRoleID(t *testing.T) {
 	// The roles come from the admin user first boot created.
 	fake := testutil.NewQRDBFakeTransport()
 	if _, err := fake.CreateUser(context.Background(), &qrdbtransport.CreateUserRequest{
-		Username:             quser.BootstrapAdminUsername,
+		Username:             firstBootAdminUsername,
 		WithoutEmailLoginKey: true,
 		TenantID:             qrdbsdk.SystemTenantID,
 		RoleIDs:              []string{adminRoleID},

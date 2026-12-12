@@ -183,12 +183,24 @@ while read -r id name project; do
 done < <(dk ps -a --filter "name=^$prefix" \
   --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}')
 
-# Content-addressed integration images (v2, above).
+# Content-addressed integration images (v2, above). CUSTOMIZE (go-xkms): and
+# the content tags of the integration images that read no source tree,
+# <prefix>dev:, <prefix>softhsm: and <prefix>swtpm:<hash>, and a handed-over
+# image's host tag, <prefix>handoff:<digest hex> (all scripts/ci-registry.sh
+# handoff), under the same age rule. A handed-over
+# image also carries the digest reference it was pulled by, which is removed
+# with its host tag so the image itself is reclaimed.
 images=0
-for ref in $(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}'); do
-  case $ref in "${prefix}it:"*) ;; *) continue ;; esac
+for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --filter "reference=${prefix}softhsm" --filter "reference=${prefix}swtpm" --filter "reference=${prefix}handoff" --format '{{.Repository}}:{{.Tag}}'); do
+  case $ref in "${prefix}it:"* | "${prefix}dev:"* | "${prefix}softhsm:"* | "${prefix}swtpm:"* | "${prefix}handoff:"*) ;; *) continue ;; esac
   in_budget || break
-  read -r created tagged < <(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "$ref" 2>/dev/null) || continue
+  # The inspect's own exit status decides: an image whose inspect fails or
+  # does not answer in time is kept, like a container whose inspect fails.
+  if ! info=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "$ref" 2>/dev/null); then
+    echo "warn  image $ref kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r created tagged <<<"$info" || continue
   t=$(date -d "$created" +%s 2>/dev/null) || continue
   # A never-tagged image reports the zero time, a large negative number.
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
@@ -197,8 +209,25 @@ for ref in $(dk images --filter "reference=${prefix}it" --format '{{.Repository}
     continue
   fi
   in_use "$ref" && continue
+  digests=""
+  case $ref in
+    "${prefix}handoff:"*)
+      if ! digests=$(dk image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null); then
+        echo "warn  image $ref kept (its digest references cannot be read)"
+        continue
+      fi
+      ;;
+  esac
   echo "reap  image $ref"
-  if run docker image rm "$ref"; then images=$((images + 1)); else echo "warn  image $ref not removed (in use?)"; fi
+  if run docker image rm "$ref"; then
+    images=$((images + 1))
+    for d in $digests; do
+      in_budget || break
+      run docker image rm "$d" || echo "warn  image $d not removed (in use?)"
+    done
+  else
+    echo "warn  image $ref not removed (in use?)"
+  fi
 done
 
 # v4, CUSTOMIZE (go-xkms, ruling 169; the go-qrdb #1135 pattern): the CI
@@ -241,7 +270,11 @@ while read -r repo tag digest; do
   [ "$digest" = '<none>' ] || refs+=("$repo@$digest")
   [ "${#refs[@]}" -gt 0 ] || continue
   in_budget || break
-  read -r created tagged < <(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "${refs[0]}" 2>/dev/null) || continue
+  if ! info=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "${refs[0]}" 2>/dev/null); then
+    echo "warn  image ${refs[0]} kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r created tagged <<<"$info" || continue
   t=$(date -d "$created" +%s 2>/dev/null) || continue
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then

@@ -25,8 +25,10 @@ import (
 // authzSeams are the authorization gates this package exposes.
 //
 //   - (*Service).authorize(ctx, resource, action, resourceID)
+//   - (*Service).authorizePermission(ctx, qrdbsdk.Permission*, resourceID)
 var authzSeams = []authzscan.Seam{
 	{Method: "authorize", Args: 4, ResourceArg: 1, ActionArg: 2},
+	{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 }
 
 // goldenRPCPermissions is the complete, literal resource:action pair every
@@ -60,55 +62,60 @@ var goldenRPCPermissions = map[string]string{
 	"EncryptAsym":           "keys:encrypt",
 
 	// Crypto utility operations
-	"Rewrap":                     "keys:decrypt",
-	"EncryptBatch":               "keys:encrypt",
-	"DecryptBatch":               "keys:decrypt",
-	"GenerateDataKey":            "keys:encrypt",
-	"GenerateWrappedDataKey":     "keys:encrypt",
-	"GenerateHMAC":               "keys:sign",
-	"VerifyHMAC":                 "keys:verify",
-	"GenerateRandom":             "keys:verify",
-	"Hash":                       "keys:verify",
-	"GetPublicKey":               "keys:get",
-	"RevokeKey":                  "keys:delete",
-	"UpdateKeyStatus":            "keys:rotate",
-	"GetKeyMetadata":             "keys:get",
-	"UpdateKeyMetadata":          "keys:rotate",
-	"SetKeyPolicy":               "keys:rotate",
-	"GetKeyPolicy":               "keys:get",
-	"DeleteKeyPolicy":            "keys:delete",
-	"SetKeyRotationPolicy":       "keys:rotate",
-	"GetKeyRotationPolicy":       "keys:get",
-	"DeleteKeyRotationPolicy":    "keys:delete",
-	"GetSupportedAlgorithms":     "keys:list",
-	"BackendStatus":              "backends:read",
-	"BackendTest":                "backends:read",
-	"SetKeySafety":               "keys:rotate",
-	"ClearKeySafety":             "keys:rotate",
-	"SafetyCheck":                "keys:get",
-	"SafetyReport":               "keys:get",
-	"EnrollDevice":               "certs:issue",
-	"ExportKey":                  "keys:export",
-	"ExportKeyMaterial":          "keys:export",
-	"ExportPIVCertificate":       "piv:read",
-	"FrostAggregate":             "keys:sign",
-	"FrostDeleteKey":             "keys:delete",
-	"FrostGenerateKey":           "keys:create",
-	"FrostGenerateNonces":        "keys:sign",
-	"FrostGetKey":                "keys:get",
-	"FrostImportKey":             "keys:import",
-	"FrostListKeys":              "keys:list",
-	"FrostSignRound":             "keys:sign",
-	"FrostVerify":                "keys:verify",
-	"GenerateCRL":                "certs:read",
-	"GenerateKey":                "keys:create",
-	"GeneratePIVCSR":             "piv:use",
-	"GeneratePIVKey":             "piv:write",
-	"GetBackendInfo":             "backends:read",
-	"GetCABundle":                "certs:read",
-	"GetCACertificate":           "certs:read",
-	"GetCert":                    "certs:read",
-	"GetCertChain":               "certs:read",
+	"Rewrap":                  "keys:decrypt",
+	"EncryptBatch":            "keys:encrypt",
+	"DecryptBatch":            "keys:decrypt",
+	"GenerateDataKey":         "keys:encrypt",
+	"GenerateWrappedDataKey":  "keys:encrypt",
+	"GenerateHMAC":            "keys:sign",
+	"VerifyHMAC":              "keys:verify",
+	"GenerateRandom":          "keys:verify",
+	"Hash":                    "keys:verify",
+	"GetPublicKey":            "keys:get",
+	"RevokeKey":               "keys:delete",
+	"UpdateKeyStatus":         "keys:rotate",
+	"ScheduleKeyDeletion":     "keys:delete",
+	"CancelKeyDeletion":       "keys:delete",
+	"GetKeyMetadata":          "keys:get",
+	"UpdateKeyMetadata":       "keys:rotate",
+	"SetKeyPolicy":            "keys:rotate",
+	"GetKeyPolicy":            "keys:get",
+	"DeleteKeyPolicy":         "keys:delete",
+	"SetKeyRotationPolicy":    "keys:rotate",
+	"GetKeyRotationPolicy":    "keys:get",
+	"DeleteKeyRotationPolicy": "keys:delete",
+	"GetSupportedAlgorithms":  "keys:list",
+	"BackendStatus":           "backends:read",
+	"BackendTest":             "backends:read",
+	"SetKeySafety":            "keys:rotate",
+	"ClearKeySafety":          "keys:rotate",
+	"SafetyCheck":             "keys:get",
+	"SafetyReport":            "keys:get",
+	"EnrollDevice":            "certs:issue",
+	"ExportKey":               "keys:export",
+	"ExportKeyMaterial":       "keys:export",
+	"ExportPIVCertificate":    "piv:read",
+	"FrostAggregate":          "keys:sign",
+	"FrostDeleteKey":          "keys:delete",
+	"FrostGenerateKey":        "keys:create",
+	"FrostGenerateNonces":     "keys:sign",
+	"FrostGetKey":             "keys:get",
+	"FrostImportKey":          "keys:import",
+	"FrostListKeys":           "keys:list",
+	"FrostSignRound":          "keys:sign",
+	"FrostVerify":             "keys:verify",
+	"GenerateCRL":             "certs:read",
+	"GenerateKey":             "keys:create",
+	"GeneratePIVCSR":          "piv:use",
+	"GeneratePIVKey":          "piv:write",
+	"GetBackendInfo":          "backends:read",
+	"GetCABundle":             "certs:read",
+	"GetCACertificate":        "certs:read",
+	"GetCert":                 "certs:read",
+	"GetCertChain":            "certs:read",
+	// The credential strategy status (#2262), the same credentials:strategy
+	// pair REST's GET /api/v1/credentials/strategy route carries.
+	"GetCredentialStrategy":      "credentials:strategy",
 	"GetImportParameters":        "keys:import",
 	"GetKey":                     "keys:get",
 	"GetLockoutStatus":           "pin:read",
@@ -184,6 +191,7 @@ var goldenRPCPermissions = map[string]string{
 	"ListSigningKeyBindings":  "attestation_signing_keys:list",
 	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
 	"ResolveSigningKey":       "attestation_signing_keys:get",
+	"SignReleaseCoRIM":        "attestation_signing_keys:sign",
 
 	// The attestation Verifier's appraisal verbs (go-xkms#1660), the pairs
 	// of their REST and MCP routes.
@@ -337,4 +345,31 @@ func TestRPCPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every gate must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
+}
+
+// TestRPCPermissions_UserGatesNameQRDBPermissions pins that every user RPC
+// gates on a go-qrdb permission constant (qrdbsdk.PermissionUsers*) through
+// authorizePermission, not a local pkg/auth resource:action pair, with the
+// wire pairs of the contract unchanged.
+func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the user RPCs for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for _, rpc := range []string{
+		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
+		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
+	} {
+		pair, ok := goldenRPCPermissions[rpc]
+		require.True(t, ok, "wire contract has no entry for %s", rpc)
+		want[rpc] = pair
+	}
+	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
 }
