@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-xkms
 
-go 1.27.5
+go 1.27.4
 
 require (
 	cloud.google.com/go/kms v1.37.0
