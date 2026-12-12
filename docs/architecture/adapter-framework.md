@@ -25,8 +25,9 @@ Never decide authorization from the identity's role strings. `Roles` holds
 qrdb role identifiers, so comparing it with a role name matches nothing real
 (go-xkms#1074). Use `(*auth.Authorizer).Authorize(ctx, identity, resource,
 action)` (`pkg/auth/authorize.go:60`) for a resource:action decision, or
-`auth.HoldsSystemRole` (`pkg/auth/rolemembership.go:75`) where the decision
-really is role membership.
+go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
+(`pkg/auth/rolemembership.go:62`) where the decision really is role
+membership.
 
 ## Authenticators
 

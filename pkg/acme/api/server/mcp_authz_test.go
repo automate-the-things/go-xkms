@@ -52,7 +52,10 @@ func mcpAuthenticatedRequest(req *http.Request) *http.Request {
 	return req.WithContext(auth.WithIdentity(req.Context(), &auth.Identity{
 		Subject:  "mcp-test-admin",
 		TenantID: "",
-		Roles:    []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO},
+		Roles: []string{
+			qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin),
+			qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameSO),
+		},
 	}))
 }
 
@@ -127,7 +130,7 @@ func TestAuthorizeMCPMethod_RequestsExactPermission(t *testing.T) {
 			s, client := newAuthzTestServer(t)
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.allowedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.allowedRole)},
 			})
 
 			require.NoError(t, s.authorizeMCPMethod(ctx, tc.method))
@@ -144,7 +147,7 @@ func TestAuthorizeMCPMethod_DeniesWithoutGrant(t *testing.T) {
 			s, _ := newAuthzTestServer(t)
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.deniedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.deniedRole)},
 			})
 
 			require.Error(t, s.authorizeMCPMethod(ctx, tc.method))
@@ -192,7 +195,7 @@ func TestAuthorizeMCPMethod_DispatchableButUnmappedIsDenied(t *testing.T) {
 	}
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	err := s.authorizeMCPMethod(ctx, "admin.unmappedFuture")
@@ -207,7 +210,7 @@ func TestAuthorizeMCPMethod_NilGateDenies(t *testing.T) {
 	s.gate = nil
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	require.ErrorIs(t, s.authorizeMCPMethod(ctx, "admin.listTenants"), admin.ErrGateNotConfigured)
@@ -230,7 +233,7 @@ func TestAuthorizeMCPMethod_QRDBAdminReachesMCPSurface(t *testing.T) {
 			s, _ := newAuthzTestServer(t)
 
 			granted := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 			})
 			require.NoError(t, s.authorizeMCPMethod(granted, method))
 
