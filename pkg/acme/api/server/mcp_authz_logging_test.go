@@ -56,7 +56,7 @@ func TestAuthorizeMCPMethod_LogsDenialCause(t *testing.T) {
 	s, _ := newBufferedAuthzTestServer(t, &buf)
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAuditor},
+		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAuditor)},
 	})
 
 	err := s.authorizeMCPMethod(ctx, "admin.revokeCertificate")
@@ -80,7 +80,7 @@ func TestAuthorizeMCPMethod_AllowedDoesNotLogDenial(t *testing.T) {
 	s, _ := newBufferedAuthzTestServer(t, &buf)
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 	})
 
 	require.NoError(t, s.authorizeMCPMethod(ctx, "admin.revokeCertificate"))

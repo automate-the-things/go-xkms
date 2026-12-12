@@ -79,4 +79,14 @@ type DeviceAttestation struct {
 	// Zero (dice.RootTypeUnreported) when the chain declares nothing and for
 	// "tpm".
 	RootType dice.RootType `yaml:"root-type,omitempty" json:"root_type,omitempty"`
+
+	// ClaimsProfile is, for "dice", the eat_profile of the verified alias's
+	// version-2 claims set (dice.ProfileAliasClaimsSetV2). Empty for a
+	// version-1 set and for "tpm".
+	ClaimsProfile string `yaml:"claims-profile,omitempty" json:"claims_profile,omitempty"`
+
+	// SecurityEventDigest is, for "dice", the security-event record's
+	// Detached Submodule Digest the verified version-2 claims set carries,
+	// the CBOR array [alg, digest]. Nil for a version-1 set and for "tpm".
+	SecurityEventDigest []byte `yaml:"security-event-digest,omitempty" json:"security_event_digest,omitempty"`
 }
