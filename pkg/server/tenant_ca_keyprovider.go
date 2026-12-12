@@ -13,13 +13,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -27,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -59,41 +58,18 @@ const tenantLoginCAIntentID = tenantLoginCAKeyCN + ":intent"
 // node's provisioning pass to record the provenance of a key it just made.
 const tenantLoginCAProvenanceWait = 2 * time.Second
 
-// tenantLoginCATeardownWait bounds how long teardown waits for a generate in
-// flight on a live holder to return before it reports the claim held.
-const tenantLoginCATeardownWait = 2 * time.Second
+// tenantLoginCALockPrefix prefixes the go-qrdb lease key of a tenant's
+// provisioning lock.
+const tenantLoginCALockPrefix = "xkms/tenant-login-ca/lock/"
 
-// tenantLoginCAClaimLease is how long a provisioning claim with no key behind
-// it is honoured before another pass may take it over. A claim marked
-// generating is never taken over on time: an unchanged claim does not prove
-// its holder's generate stopped (a backend may ignore the generate's context,
-// and a live holder may lose claim storage). Only proof that the holder's
-// process ended lets a pass take it over (see tenantLoginCAHolderStopped).
-const tenantLoginCAClaimLease = 30 * time.Second
-
-// tenantLoginCAProcess names this process in the claims its passes take:
-// a claim another process on this host left is that process's, and the
-// process is gone once its PID no longer runs or is this process's own.
-var tenantLoginCAProcess = func() string {
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", nonce)
-}()
-
-// tenantLoginCALiveOwners holds the claim owners of this process's passes
-// that are still running, so a claim of this process is known to be live.
-var tenantLoginCALiveOwners sync.Map
+// tenantLoginCALockTTL is the provisioning lock's lease TTL: how long after
+// its holder stopped another node may take the lock.
+const tenantLoginCALockTTL = 30 * time.Second
 
 // errTenantLoginCAKeyCollision is returned when a tenant holds a login CA key
 // that the provisioning path did not make. Such a key is never adopted; an
 // existing one needs an explicit migration.
 var errTenantLoginCAKeyCollision = errors.New("tenant login CA key factory: key collision: a " + tenantLoginCAKeyCN + " key exists without provisioning provenance")
-
-// errTenantLoginCAClaimHeld reports that another pass holds the tenant's
-// provisioning claim and its key did not appear in time; a later pass retries.
-var errTenantLoginCAClaimHeld = errors.New("tenant login CA key factory: another pass holds the provisioning claim")
 
 // errTenantCAKeyFactoryUnbound is returned while no backend is bound.
 var errTenantCAKeyFactoryUnbound = errors.New("tenant login CA key factory: no backend bound")
@@ -104,15 +80,17 @@ var errTenantCAKeyFactoryUnbound = errors.New("tenant login CA key factory: no b
 type tenantCAKeyFactory struct {
 	mu   sync.RWMutex
 	base xkms.Backend
-	// claims holds one provisioning claim per tenant. It must be the
-	// storage every node shares: a PKCS#11 token does not refuse a second
-	// key with the same label, so only a claim taken with PutIfAbsent
-	// before generation keeps concurrent passes from each making a key.
+	// claims holds each tenant's provisioning state (its tombstone,
+	// generation, intent and retirement records). It must be the storage
+	// every node shares.
 	claims  storage.Backend
 	tenants tenantLookup
-	// fenced holds the claim owners whose hosts the operator fenced (see
-	// FenceHolders).
-	fenced map[string]struct{}
+	// locks serializes provisioning, teardown and revive of a tenant across
+	// the cluster: a go-qrdb lease per tenant, renewed while its holder runs
+	// (see internal/leaselock). A PKCS#11 token does not refuse a second key
+	// with the same label, so only the lock keeps two passes from each
+	// making a key.
+	locks *leaselock.Locker
 }
 
 // tenantLookup is the part of go-qrdb's tenant service the factory uses to
@@ -173,7 +151,7 @@ func newTenantCAKeyFactory() *tenantCAKeyFactory {
 }
 
 // Bind makes base the backend that holds every tenant's login CA key.
-func (f *tenantCAKeyFactory) Bind(base xkms.Backend, claims storage.Backend) error {
+func (f *tenantCAKeyFactory) Bind(base xkms.Backend, claims storage.Backend, leases leaselock.Leases) error {
 	if base == nil {
 		return errors.New("tenant login CA key factory: nil backend")
 	}
@@ -183,8 +161,29 @@ func (f *tenantCAKeyFactory) Bind(base xkms.Backend, claims storage.Backend) err
 	f.mu.Lock()
 	f.base = base
 	f.claims = claims
+	if f.locks == nil {
+		// Bound once: a second Bind keeps the lock table its passes queue on.
+		f.locks = leaselock.New(leases, tenantLoginCALockPrefix, tenantLoginCALockTTL)
+	}
 	f.mu.Unlock()
 	return nil
+}
+
+// lockTenant holds tenantID's provisioning lock until the returned Held is
+// unlocked. A holder that stops renewing (its process ended, its host was
+// lost) loses it when its lease expires, with no operator step.
+func (f *tenantCAKeyFactory) lockTenant(ctx context.Context, tenantID string) (*leaselock.Held, error) {
+	f.mu.RLock()
+	locks := f.locks
+	f.mu.RUnlock()
+	if locks == nil {
+		return nil, errTenantCAKeyFactoryUnbound
+	}
+	held, err := locks.Lock(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("tenant login CA key factory: provisioning lock of tenant %q: %w", tenantID, err)
+	}
+	return held, nil
 }
 
 // backend is the bound backend. The read takes only the factory's own lock,
@@ -521,13 +520,6 @@ func (f *tenantCAKeyFactory) EnsureTenant(ctx context.Context, tenantID string) 
 		}
 		return errors.Join(errs...)
 	}
-	if errors.Is(ensureErr, errTenantLoginCAClaimHeld) {
-		// Name the holder: a holder on a lost host is released only when the
-		// operator fences it (withTenantLoginCAFencedHolders).
-		if holder := f.tenantLoginCAClaimHolder(ctx, tenantID); holder != "" {
-			ensureErr = fmt.Errorf("%w (claim holder %s)", ensureErr, holder)
-		}
-	}
 	return ensureErr
 }
 
@@ -847,56 +839,51 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 	case !errors.Is(err, errTenantLoginCAKeyNotFound):
 		return err
 	}
-	owner, err := f.claimTenantLoginCAKey(ctx, base, tenantID)
+	// One pass at a time makes a tenant's key, cluster-wide, and teardown
+	// waits for it: the lock is a go-qrdb lease its holder renews while it
+	// runs, so a holder that stopped lets the next pass in once the lease
+	// expires.
+	held, err := f.lockTenant(ctx, tenantID)
 	if err != nil {
 		return err
 	}
-	if owner == "" {
-		// Another pass holds the claim and makes the key: adopt it.
-		return adoptOtherTenantLoginCAKey(ctx, f.boundClaims(), base, scoped, tenantID)
+	defer func() { _ = held.Unlock(ctx) }()
+	if removed, err := f.tenantLoginCARemoved(ctx, tenantID); err != nil || removed {
+		return errors.Join(fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCARemoved), err)
 	}
-	defer tenantLoginCALiveOwners.Delete(owner)
+	// The pass that held the lock before this one may have made the key.
+	existing, err = liveTenantLoginCAKeyAttrs(ctx, f.boundClaims(), base, tenantID)
+	switch {
+	case err == nil:
+		return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
+	case !errors.Is(err, errTenantLoginCAKeyNotFound):
+		return err
+	}
 	attrs := tenantLoginCAKeyGenAttrs(tenantID)
 	if err := recordTenantLoginCAIntent(ctx, scoped, tenantID); err != nil {
 		return err
 	}
-	generating, held, err := f.fenceTenantLoginCAClaim(ctx, tenantID, owner)
-	if err != nil {
-		return err
-	}
-	if !held {
-		// The pass was delayed past its lease and another pass took the
-		// claim over: that pass makes the key.
-		return adoptOtherTenantLoginCAKey(ctx, f.boundClaims(), base, scoped, tenantID)
-	}
-	// The claim now says a generate is in flight, and no pass takes it
-	// over while this pass runs: a backend may ignore the context (PKCS#11
-	// waits on the token's mutex without a deadline), so no lease bounds
-	// when this pass can still make its key.
 	tenantLoginCAGenerateHook(tenantID)
-	// Teardown may have replaced the claim since (it fences a holder the
-	// operator named, or one whose process ended): re-check it is still
-	// this pass's generating claim, so a fenced pass makes no key.
-	if err := f.checkTenantLoginCAGenerating(ctx, tenantID, generating); err != nil {
-		return err
+	if err := held.Check(); err != nil {
+		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	err = f.generateTenantLoginCAKey(ctx, base, scoped, tenantID, attrs)
-	// The generate returned, so it makes no key any more: put back a plain
-	// claim, which teardown may replace and a later pass may take over once
-	// its lease runs out and no key is behind it. Writes this pass still
-	// makes are fenced by EnsureTenant's tombstone check.
-	f.releaseTenantLoginCAGenerating(ctx, tenantID, owner, generating)
 	if err != nil {
 		if !errors.Is(err, backend.ErrKeyAlreadyExists) {
 			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, err)
 		}
-		// Another node provisioned the key between the lookup and the
-		// generate: converge on the persisted key.
+		// A pass that lost the lock while its generate ran made the key:
+		// converge on the persisted key.
 		existing, lookupErr := liveTenantLoginCAKeyAttrs(ctx, f.boundClaims(), base, tenantID)
 		if lookupErr != nil {
 			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, errors.Join(err, lookupErr))
 		}
 		return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
+	}
+	if err := held.Check(); err != nil {
+		// The lease expired while the generate ran: another pass may hold
+		// the lock now, and it adopts the key this pass made.
+		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	signer, err := scoped.Signer(ctx, attrs)
 	if err != nil {
@@ -947,136 +934,6 @@ func tenantLoginCAClaimKey(tenantID string) string {
 	return "tenant-login-ca/claims/" + tenantLoginCAKeyName(tenantID)
 }
 
-// claimTenantLoginCAKey takes the tenant's provisioning claim with an atomic
-// PutIfAbsent, so across nodes and concurrent requests one pass generates the
-// key. It returns the pass's owner token, or "" when another pass holds the
-// claim. A claim older than tenantLoginCAClaimLease with no key behind it may
-// be left by a pass that stopped before generating; unless it is marked
-// generating (see fenceTenantLoginCAClaim) and still renewed by a live
-// owner, it is taken over with a
-// compare-and-swap, so again only one pass wins it, and the earlier owner is
-// fenced by fenceTenantLoginCAClaim. A storage or key lookup error fails
-// closed.
-func (f *tenantCAKeyFactory) claimTenantLoginCAKey(ctx context.Context, base xkms.Backend, tenantID string) (string, error) {
-	claims, err := f.claimStorage()
-	if err != nil {
-		return "", err
-	}
-	owner, err := newTenantLoginCAClaimOwner()
-	if err != nil {
-		return "", err
-	}
-	// The owner is live before its claim is written; a pass that wins the
-	// claim keeps it live until EnsureTenant returns.
-	tenantLoginCALiveOwners.Store(owner, struct{}{})
-	won := false
-	defer func() {
-		if !won {
-			tenantLoginCALiveOwners.Delete(owner)
-		}
-	}()
-	key := tenantLoginCAClaimKey(tenantID)
-	claim := tenantLoginCAClaim(owner, time.Now())
-	stored, err := claims.PutIfAbsent(ctx, key, claim)
-	if err != nil {
-		return "", fmt.Errorf("tenant login CA key factory: claim tenant %q: %w", tenantID, err)
-	}
-	if stored {
-		won = true
-		return owner, nil
-	}
-	held, err := claims.Get(ctx, key)
-	if err != nil {
-		return "", fmt.Errorf("tenant login CA key factory: read claim of tenant %q: %w", tenantID, err)
-	}
-	if tenantLoginCAClaimIsRemoved(held) {
-		return "", fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCARemoved)
-	}
-	if at, _, parseErr := parseTenantLoginCAClaim(held); parseErr == nil && time.Since(at) < tenantLoginCAClaimLease {
-		return "", nil
-	}
-	if tenantLoginCAClaimGenerating(held) {
-		// Its owner may still be inside a generate that no lease bounds,
-		// and an unchanged claim does not prove it stopped: taking over
-		// could make a second key beside the one it makes. Take it over
-		// only on proof that its owner's process ended, or once the
-		// operator fenced its host and named it a fenced holder.
-		if _, heldOwner, _ := parseTenantLoginCAClaim(held); !tenantLoginCAHolderStopped(heldOwner) && !f.fencedHolder(heldOwner) {
-			return "", nil
-		}
-	}
-	if _, lookupErr := liveTenantLoginCAKeyAttrs(ctx, claims, base, tenantID); lookupErr == nil {
-		return "", nil
-	} else if !errors.Is(lookupErr, errTenantLoginCAKeyNotFound) {
-		return "", lookupErr
-	}
-	swapper, ok := claims.(storage.CompareAndSwapper)
-	if !ok {
-		return "", nil
-	}
-	swapped, _, err := swapper.CompareAndSwap(ctx, key, held, claim)
-	if err != nil {
-		return "", fmt.Errorf("tenant login CA key factory: take over claim of tenant %q: %w", tenantID, err)
-	}
-	if !swapped {
-		return "", nil
-	}
-	won = true
-	return owner, nil
-}
-
-// fenceTenantLoginCAClaim is the last step before generation: it confirms
-// the pass still owns the tenant's claim and marks the claim generating, and
-// returns the claim it wrote. A claim older than the lease does not prove
-// its owner stopped: a pass delayed past the lease may have lost the claim
-// to a takeover, and it must not generate beside the new owner's key. The
-// mark is a compare-and-swap on the owner's own claim, so a takeover and the
-// mark never both succeed; a generating claim is taken over only once its
-// owner provably stopped (see tenantLoginCAHolderStopped).
-func (f *tenantCAKeyFactory) fenceTenantLoginCAClaim(ctx context.Context, tenantID, owner string) ([]byte, bool, error) {
-	claims, err := f.claimStorage()
-	if err != nil {
-		return nil, false, err
-	}
-	key := tenantLoginCAClaimKey(tenantID)
-	held, err := claims.Get(ctx, key)
-	if errors.Is(err, storage.ErrNotFound) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("tenant login CA key factory: read claim of tenant %q: %w", tenantID, err)
-	}
-	if _, heldOwner, parseErr := parseTenantLoginCAClaim(held); parseErr != nil || heldOwner != owner {
-		return nil, false, nil
-	}
-	swapper, ok := claims.(storage.CompareAndSwapper)
-	if !ok {
-		// Without compare-and-swap no pass takes a claim over, so the
-		// owner still holding it is the whole fence.
-		return held, true, nil
-	}
-	generating := tenantLoginCAGeneratingClaim(owner, time.Now())
-	swapped, _, err := swapper.CompareAndSwap(ctx, key, held, generating)
-	if err != nil {
-		return nil, false, fmt.Errorf("tenant login CA key factory: mark claim of tenant %q generating: %w", tenantID, err)
-	}
-	return generating, swapped, nil
-}
-
-// releaseTenantLoginCAGenerating turns the pass's generating claim back
-// into a plain one after a generate that failed, so a later pass may take it
-// over once the lease runs out. A failed write leaves the claim generating,
-// no longer renewed: a later pass takes it over once its lease runs out.
-func (f *tenantCAKeyFactory) releaseTenantLoginCAGenerating(ctx context.Context, tenantID, owner string, generating []byte) {
-	claims, err := f.claimStorage()
-	if err != nil {
-		return
-	}
-	if swapper, ok := claims.(storage.CompareAndSwapper); ok {
-		_, _, _ = swapper.CompareAndSwap(ctx, tenantLoginCAClaimKey(tenantID), generating, tenantLoginCAClaim(owner, time.Now()))
-	}
-}
-
 // claimStorage returns the bound claim storage.
 func (f *tenantCAKeyFactory) claimStorage() (storage.Backend, error) {
 	f.mu.RLock()
@@ -1086,176 +943,6 @@ func (f *tenantCAKeyFactory) claimStorage() (storage.Backend, error) {
 		return nil, errTenantCAKeyFactoryUnbound
 	}
 	return claims, nil
-}
-
-// newTenantLoginCAClaimOwner returns a random token that names one
-// provisioning pass as a claim's owner.
-func newTenantLoginCAClaimOwner() (string, error) {
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return "", fmt.Errorf("tenant login CA key factory: claim owner token: %w", err)
-	}
-	host, _ := os.Hostname()
-	return tenantLoginCAClaimOwner(fmt.Sprintf("%x", token), tenantLoginCAProcess, os.Getpid(), tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace)), nil
-}
-
-// tenantLoginCAClaimOwner is a claim owner: the pass's token, then the
-// process, PID and host it runs in, so a later pass can tell whether the
-// holder's process ended. No part holds a space or a "/".
-func tenantLoginCAClaimOwner(token, process string, pid int, host string) string {
-	return fmt.Sprintf("%s/%s/%d/%s", token, process, pid, tenantLoginCAClaimHost(host))
-}
-
-// tenantLoginCAClaimHost is host as a claim owner carries it.
-func tenantLoginCAClaimHost(host string) string {
-	return strings.NewReplacer(" ", "_", "/", "_").Replace(host)
-}
-
-// tenantLoginCAHolderStopped reports whether the pass that wrote a generating
-// claim as owner provably stopped, so its generate can make no key any more.
-// Only the holder's own host can prove it: a pass of this process is stopped
-// once it returned; a pass of another process is stopped once that process's
-// PID no longer runs, or is this process's own (a restart that reused it),
-// but only when it recorded this hostname, this kernel's boot ID and this PID
-// namespace (tenantLoginCAProcessSpace). Anything else, a holder on another
-// host or in another container that shares the hostname included, is not
-// proof, and its claim stays held until fenced.
-func tenantLoginCAHolderStopped(owner string) bool {
-	parts := strings.SplitN(owner, "/", 4)
-	if len(parts) != 4 {
-		return false
-	}
-	process, host := parts[1], parts[3]
-	pid, err := strconv.Atoi(parts[2])
-	if err != nil || pid <= 0 || process == "" || tenantLoginCAProcess == "" {
-		return false
-	}
-	thisHost, err := os.Hostname()
-	if err != nil || thisHost == "" {
-		return false
-	}
-	if process == tenantLoginCAProcess {
-		// This process's own pass: its random nonce names it alone.
-		if tenantLoginCAClaimHost(tenantLoginCAClaimPlace(thisHost, tenantLoginCAProcessSpace)) != host &&
-			tenantLoginCAClaimHost(thisHost) != host {
-			return false
-		}
-		_, live := tenantLoginCALiveOwners.Load(owner)
-		return !live
-	}
-	// Another process: a hostname is configuration, and a PID is only
-	// meaningful inside one PID namespace of one running kernel. Two
-	// containers can share a hostname and each run xkms as the same PID, so
-	// the PID is probed only when the holder recorded this kernel's boot ID
-	// and this PID namespace; otherwise the claim is kept until fenced.
-	if tenantLoginCAProcessSpace == "" ||
-		tenantLoginCAClaimHost(tenantLoginCAClaimPlace(thisHost, tenantLoginCAProcessSpace)) != host {
-		return false
-	}
-	if pid == os.Getpid() {
-		return true
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return errors.Is(proc.Signal(syscall.Signal(0)), os.ErrProcessDone)
-}
-
-// tenantLoginCAClaimPlace joins a hostname and a process space
-// (tenantLoginCAProcessSpace) into the host field of a claim owner. An empty
-// space leaves the bare hostname, which never proves another process stopped.
-func tenantLoginCAClaimPlace(hostname, space string) string {
-	if space == "" {
-		return hostname
-	}
-	return hostname + "@" + space
-}
-
-// tenantLoginCAProcessSpace names the PID space this process runs in: the
-// running kernel's boot ID and this process's PID namespace. Two processes
-// with the same value see the same PIDs, so one can probe the other's PID.
-// It is empty when either cannot be read (no procfs), and then no other
-// process's claim is ever judged stopped by PID.
-var tenantLoginCAProcessSpace = func() string {
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	ns, err := os.Readlink("/proc/self/ns/pid")
-	if err != nil {
-		return ""
-	}
-	bootID, nsID := strings.TrimSpace(string(boot)), strings.TrimSpace(ns)
-	if bootID == "" || nsID == "" {
-		return ""
-	}
-	return bootID + "~" + nsID
-}()
-
-// tenantLoginCAClaim is a claim value: the time it was taken or last
-// renewed, then its owner's token.
-func tenantLoginCAClaim(owner string, at time.Time) []byte {
-	return []byte(at.UTC().Format(time.RFC3339Nano) + " " + owner)
-}
-
-// tenantLoginCAClaimGeneratingMark ends the claim of a pass that is about to
-// generate, or is generating, the tenant's key.
-const tenantLoginCAClaimGeneratingMark = "generating"
-
-// tenantLoginCAGeneratingClaim is the claim of a pass with a generate in
-// flight.
-func tenantLoginCAGeneratingClaim(owner string, at time.Time) []byte {
-	return append(tenantLoginCAClaim(owner, at), " "+tenantLoginCAClaimGeneratingMark...)
-}
-
-// tenantLoginCAClaimGenerating reports whether claim marks a generate in
-// flight.
-func tenantLoginCAClaimGenerating(claim []byte) bool {
-	_, rest, _ := strings.Cut(string(claim), " ")
-	_, mark, _ := strings.Cut(rest, " ")
-	return mark == tenantLoginCAClaimGeneratingMark
-}
-
-// parseTenantLoginCAClaim splits a claim value into its time and owner.
-func parseTenantLoginCAClaim(claim []byte) (time.Time, string, error) {
-	stamp, rest, _ := strings.Cut(string(claim), " ")
-	owner, _, _ := strings.Cut(rest, " ")
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	return at, owner, err
-}
-
-// waitTenantLoginCAKey waits for the pass holding the tenant's claim to make
-// the key, and returns it.
-// adoptOtherTenantLoginCAKey waits for the key the claim's owner makes and
-// adopts it.
-func adoptOtherTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xkms.Backend, scoped *xkms.TenantScopedBackend, tenantID string) error {
-	existing, err := waitTenantLoginCAKey(ctx, claims, base, tenantID)
-	if err != nil {
-		return err
-	}
-	return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
-}
-
-func waitTenantLoginCAKey(ctx context.Context, claims storage.Backend, base xkms.Backend, tenantID string) (*types.KeyAttributes, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, tenantLoginCAProvenanceWait)
-	defer cancel()
-	ticker := time.NewTicker(tenantLoginCAProvenanceWait / 40)
-	defer ticker.Stop()
-	for {
-		attrs, err := liveTenantLoginCAKeyAttrs(ctx, claims, base, tenantID)
-		if err == nil {
-			return attrs, nil
-		}
-		if !errors.Is(err, errTenantLoginCAKeyNotFound) {
-			return nil, err
-		}
-		select {
-		case <-waitCtx.Done():
-			return nil, fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCAClaimHeld)
-		case <-ticker.C:
-		}
-	}
 }
 
 // finishTenantLoginCAKey records that this path made the key before anything
@@ -1371,36 +1058,23 @@ func (f *tenantCAKeyFactory) RemoveTenant(ctx context.Context, tenantID string) 
 	if err != nil {
 		return err
 	}
-	// The tombstone goes first, through the same claim every pass takes: no
-	// pass claims or generates after it, and a pass already running sees it
-	// after its last write and undoes that write (see EnsureTenant).
-	if err := f.tombstoneTenantLoginCAClaim(ctx, claims, tenantID); err != nil {
-		return fmt.Errorf("tenant login CA key factory: remove tenant %q: tombstone claim: %w", tenantID, err)
+	// Teardown holds the tenant's provisioning lock: a generate in flight
+	// returns first (or its holder stops and its lease expires), and no
+	// pass provisions until the tombstone is down.
+	held, err := f.lockTenant(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("tenant login CA key factory: remove tenant %q: %w", tenantID, err)
 	}
-	for {
-		cleaned, errs := f.cleanTenantLoginCAMaterial(ctx, claims, base, tenantID)
-		if len(errs) > 0 {
-			return fmt.Errorf("tenant login CA key factory: remove tenant %q: %w", tenantID, errors.Join(errs...))
-		}
-		if cleaned {
-			return nil
-		}
-		// Another cleanup holds the lease, or the tenant was created again
-		// after the tombstone: wait for the lease, and leave a revived
-		// tenant's material alone.
-		removed, err := f.tenantLoginCARemoved(ctx, tenantID)
-		if err != nil {
-			return fmt.Errorf("tenant login CA key factory: remove tenant %q: %w", tenantID, err)
-		}
-		if !removed {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("tenant login CA key factory: remove tenant %q: wait for cleanup lease: %w", tenantID, ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
+	defer func() { _ = held.Unlock(ctx) }()
+	// The tombstone goes first: a pass that adopted the key outside the lock
+	// sees it after its last write and undoes that write (see EnsureTenant).
+	if err := claims.Put(ctx, tenantLoginCAClaimKey(tenantID), []byte(tenantLoginCAClaimRemovedValue)); err != nil {
+		return fmt.Errorf("tenant login CA key factory: remove tenant %q: tombstone: %w", tenantID, err)
 	}
+	if errs := deleteTenantLoginCAMaterial(ctx, claims, base, tenantID); len(errs) > 0 {
+		return fmt.Errorf("tenant login CA key factory: remove tenant %q: %w", tenantID, errors.Join(errs...))
+	}
+	return nil
 }
 
 // ReviveTenant clears the teardown tombstone of a tenant created again under
@@ -1412,12 +1086,20 @@ func (f *tenantCAKeyFactory) ReviveTenant(ctx context.Context, tenantID string) 
 	if tenantID == "" {
 		return errors.New("tenant login CA key factory: empty tenant ID")
 	}
-	removed, err := f.tenantLoginCARemoved(ctx, tenantID)
-	if err != nil || !removed {
-		return err
-	}
 	claims, err := f.claimStorage()
 	if err != nil {
+		return err
+	}
+	// Revive waits for a teardown or cleanup in flight: it deletes the
+	// removed generation's material by tenant and name, and a fresh key
+	// provisioned beside it would go with it.
+	held, err := f.lockTenant(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w", tenantID, err)
+	}
+	defer func() { _ = held.Unlock(ctx) }()
+	removed, err := f.tenantLoginCARemoved(ctx, tenantID)
+	if err != nil || !removed {
 		return err
 	}
 	// The generation moves before the tombstone goes: a pass of the removed
@@ -1425,39 +1107,10 @@ func (f *tenantCAKeyFactory) ReviveTenant(ctx context.Context, tenantID string) 
 	if err := bumpTenantLoginCAGeneration(ctx, claims, tenantID); err != nil {
 		return fmt.Errorf("tenant login CA key factory: revive tenant %q: bump generation: %w", tenantID, err)
 	}
-	key := tenantLoginCAClaimKey(tenantID)
-	deleter, ok := claims.(storage.CompareAndDeleter)
-	if !ok {
-		if err := claims.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w", tenantID, err)
-		}
-		return nil
+	if err := claims.Delete(ctx, tenantLoginCAClaimKey(tenantID)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w", tenantID, err)
 	}
-	// Only a plain tombstone, or the lease of a cleanup that stopped, goes:
-	// a live cleanup deletes the removed generation's material by tenant and
-	// name, and a fresh key provisioned beside it would go with it.
-	for {
-		held, err := claims.Get(ctx, key)
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w", tenantID, err)
-		}
-		if !tenantLoginCAClaimIsRemoved(held) {
-			return nil
-		}
-		if holder := tenantLoginCAClaimCleanupOwner(held); holder != "" && !tenantLoginCAHolderStopped(holder) && !f.fencedHolder(holder) {
-			return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w (cleanup holder %s)", tenantID, errTenantLoginCAClaimHeld, holder)
-		}
-		deleted, err := deleter.CompareAndDelete(ctx, key, held)
-		if err != nil {
-			return fmt.Errorf("tenant login CA key factory: revive tenant %q: %w", tenantID, err)
-		}
-		if deleted {
-			return nil
-		}
-	}
+	return nil
 }
 
 // errTenantLoginCARemoved reports a tenant whose login CA RemoveTenant tore
@@ -1470,23 +1123,7 @@ const tenantLoginCAClaimRemovedValue = "removed"
 
 // tenantLoginCAClaimIsRemoved reports whether claim is a teardown tombstone.
 func tenantLoginCAClaimIsRemoved(claim []byte) bool {
-	return string(claim) == tenantLoginCAClaimRemovedValue || strings.HasPrefix(string(claim), tenantLoginCAClaimCleanupPrefix)
-}
-
-// tenantLoginCAClaimCleanupPrefix marks a tombstone a cleanup holds as its
-// lease: "removed cleanup <owner>". The tenant stays removed while it is held,
-// and ReviveTenant refuses to clear it, so no new generation provisions while
-// the cleanup deletes the removed one's material.
-const tenantLoginCAClaimCleanupPrefix = tenantLoginCAClaimRemovedValue + " cleanup "
-
-// tenantLoginCAClaimCleanupOwner returns the owner of a cleanup lease, or ""
-// when claim is not one.
-func tenantLoginCAClaimCleanupOwner(claim []byte) string {
-	owner, ok := strings.CutPrefix(string(claim), tenantLoginCAClaimCleanupPrefix)
-	if !ok {
-		return ""
-	}
-	return owner
+	return string(claim) == tenantLoginCAClaimRemovedValue
 }
 
 // cleanTenantLoginCAMaterial deletes a removed tenant's login CA material
@@ -1497,103 +1134,21 @@ func tenantLoginCAClaimCleanupOwner(claim []byte) string {
 // the tombstone was no longer plain: the tenant was revived (its material
 // belongs to the new generation) or another cleanup holds the lease.
 func (f *tenantCAKeyFactory) cleanTenantLoginCAMaterial(ctx context.Context, claims storage.Backend, base xkms.Backend, tenantID string) (cleaned bool, errs []error) {
-	swapper, ok := claims.(storage.CompareAndSwapper)
-	if !ok {
-		// Claim storage without a guarded swap cannot hold a lease; it
-		// cannot fence a revive either (see ReviveTenant).
-		return true, deleteTenantLoginCAMaterial(ctx, claims, base, tenantID)
-	}
-	owner, err := newTenantLoginCAClaimOwner()
+	held, err := f.lockTenant(ctx, tenantID)
 	if err != nil {
 		return false, []error{err}
 	}
-	key := tenantLoginCAClaimKey(tenantID)
-	removed := []byte(tenantLoginCAClaimRemovedValue)
-	lease := []byte(tenantLoginCAClaimCleanupPrefix + owner)
-	tenantLoginCALiveOwners.Store(owner, struct{}{})
-	defer tenantLoginCALiveOwners.Delete(owner)
-	expected := removed
-	if held, getErr := claims.Get(ctx, key); getErr == nil {
-		// The lease of a cleanup that stopped before it put the plain
-		// tombstone back is taken over.
-		if holder := tenantLoginCAClaimCleanupOwner(held); holder != "" && (tenantLoginCAHolderStopped(holder) || f.fencedHolder(holder)) {
-			expected = held
-		}
-	}
-	swapped, _, err := swapper.CompareAndSwap(ctx, key, expected, lease)
+	defer func() { _ = held.Unlock(ctx) }()
+	// Under the lock no revive runs: a tenant still removed has no fresh
+	// key beside the removed generation's material.
+	removed, err := f.tenantLoginCARemoved(ctx, tenantID)
 	if err != nil {
-		return false, []error{fmt.Errorf("tenant login CA key factory: lease cleanup of tenant %q: %w", tenantID, err)}
+		return false, []error{err}
 	}
-	if !swapped {
+	if !removed {
 		return false, nil
 	}
-	errs = deleteTenantLoginCAMaterial(ctx, claims, base, tenantID)
-	if _, _, err := swapper.CompareAndSwap(context.WithoutCancel(ctx), key, lease, removed); err != nil {
-		// The lease stays; once this pass returns its holder is stopped,
-		// and ReviveTenant clears it then.
-		errs = append(errs, fmt.Errorf("tenant login CA key factory: release cleanup lease of tenant %q: %w", tenantID, err))
-	}
-	return true, errs
-}
-
-// tombstoneTenantLoginCAClaim replaces the tenant's claim with the teardown
-// tombstone: written with PutIfAbsent or compare-and-swap, so a claim or
-// takeover racing it either lands first and is replaced, or finds the
-// tombstone. A claim marked generating by a holder that may still run is not
-// replaced: errTenantLoginCAClaimHeld, and teardown retries.
-func (f *tenantCAKeyFactory) tombstoneTenantLoginCAClaim(ctx context.Context, claims storage.Backend, tenantID string) error {
-	key := tenantLoginCAClaimKey(tenantID)
-	removed := []byte(tenantLoginCAClaimRemovedValue)
-	waitUntil := time.Now().Add(tenantLoginCATeardownWait)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		stored, err := claims.PutIfAbsent(ctx, key, removed)
-		if err != nil {
-			return err
-		}
-		if stored {
-			return nil
-		}
-		held, err := claims.Get(ctx, key)
-		if errors.Is(err, storage.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if tenantLoginCAClaimIsRemoved(held) {
-			return nil
-		}
-		if tenantLoginCAClaimGenerating(held) {
-			// A generate may be in flight, and a key it makes after the
-			// deletes would outlive teardown: wait for it to return, or for
-			// proof (or the operator's fence) that its holder stopped.
-			if _, heldOwner, _ := parseTenantLoginCAClaim(held); !tenantLoginCAHolderStopped(heldOwner) && !f.fencedHolder(heldOwner) {
-				if time.Now().After(waitUntil) {
-					return fmt.Errorf("%w (claim holder %s)", errTenantLoginCAClaimHeld, heldOwner)
-				}
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(20 * time.Millisecond):
-				}
-				continue
-			}
-		}
-		swapper, ok := claims.(storage.CompareAndSwapper)
-		if !ok {
-			return claims.Put(ctx, key, removed)
-		}
-		swapped, _, err := swapper.CompareAndSwap(ctx, key, held, removed)
-		if err != nil {
-			return err
-		}
-		if swapped {
-			return nil
-		}
-	}
+	return true, deleteTenantLoginCAMaterial(ctx, claims, base, tenantID)
 }
 
 // tenantLoginCARemoved reports whether the tenant's claim is a teardown
@@ -1611,48 +1166,6 @@ func (f *tenantCAKeyFactory) tenantLoginCARemoved(ctx context.Context, tenantID 
 		return false, fmt.Errorf("tenant login CA key factory: read claim of tenant %q: %w", tenantID, err)
 	}
 	return tenantLoginCAClaimIsRemoved(held), nil
-}
-
-// tenantLoginCAClaimHolder is the owner named by the tenant's claim, or "".
-func (f *tenantCAKeyFactory) tenantLoginCAClaimHolder(ctx context.Context, tenantID string) string {
-	claims, err := f.claimStorage()
-	if err != nil {
-		return ""
-	}
-	held, err := claims.Get(ctx, tenantLoginCAClaimKey(tenantID))
-	if err != nil {
-		return ""
-	}
-	_, owner, parseErr := parseTenantLoginCAClaim(held)
-	if parseErr != nil {
-		return ""
-	}
-	return owner
-}
-
-// FenceHolders names the claim holders whose hosts the operator fenced: each
-// is a claim owner a lost host left marked generating (EnsureTenant's
-// "claim holder" error names it). A pass takes such a claim over as if its
-// holder had provably stopped. Naming a holder whose host may still run is
-// unsafe: its generate could make a second key.
-func (f *tenantCAKeyFactory) FenceHolders(owners []string) {
-	fenced := make(map[string]struct{}, len(owners))
-	for _, owner := range owners {
-		if owner = strings.TrimSpace(owner); owner != "" {
-			fenced[owner] = struct{}{}
-		}
-	}
-	f.mu.Lock()
-	f.fenced = fenced
-	f.mu.Unlock()
-}
-
-// fencedHolder reports whether the operator fenced owner's host.
-func (f *tenantCAKeyFactory) fencedHolder(owner string) bool {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	_, ok := f.fenced[owner]
-	return ok
 }
 
 // deleteTenantLoginCAMaterial deletes the tenant's login CA certificate,
@@ -1716,24 +1229,6 @@ var tenantLoginCACertPublishHook = func(string) {}
 // before it generates the key. Tests set it to interleave teardown; it is a
 // no-op otherwise.
 var tenantLoginCAGenerateHook = func(string) {}
-
-// checkTenantLoginCAGenerating fails unless the tenant's claim is still
-// exactly the generating claim this pass put, so a pass whose claim teardown
-// tombstoned or recovery fenced makes no key.
-func (f *tenantCAKeyFactory) checkTenantLoginCAGenerating(ctx context.Context, tenantID string, generating []byte) error {
-	claims, err := f.claimStorage()
-	if err != nil {
-		return err
-	}
-	held, err := claims.Get(ctx, tenantLoginCAClaimKey(tenantID))
-	if err != nil {
-		return fmt.Errorf("tenant login CA key factory: re-check claim of tenant %q: %w", tenantID, err)
-	}
-	if !bytes.Equal(held, generating) {
-		return fmt.Errorf("tenant %q: claim replaced before generate: %w", tenantID, errTenantLoginCARemoved)
-	}
-	return nil
-}
 
 func ensureTenantLoginCACert(ctx context.Context, scoped *xkms.TenantScopedBackend, tenantID string, signer crypto.Signer) error {
 	if tenantLoginCACertValid(ctx, scoped, signer.Public()) {
@@ -2074,20 +1569,6 @@ func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
 	// The login CA key names are the factory's, reserved and tenant-scoped, while it runs.
 	s.releaseLoginCAKeyNames = loginca.Own()
 	return []qrdbnode.NodeOption{qrdbnode.WithCertKeyProviderFactory(f)}
-}
-
-// withTenantLoginCAFencedHolders is the recovery for a tenant login CA
-// provisioning claim a lost host left marked generating: no other host can
-// prove that host's generate stopped, so the claim is held and the boot pass
-// fails with an error naming the "claim holder". After fencing that host
-// (powered off, or its HSM session revoked) the named holder is passed
-// here; the boot pass then takes the claim over. Passing a holder whose
-// host may still run is unsafe: its generate could leave a second key. The
-// option is not exported, so it is not part of the embedder API.
-func withTenantLoginCAFencedHolders(holders ...string) Option {
-	return func(s *Server) {
-		s.tenantLoginCAFencedHolders = append(s.tenantLoginCAFencedHolders, holders...)
-	}
 }
 
 // tenantCAKeyBackend is the server's default backend, the one that holds the

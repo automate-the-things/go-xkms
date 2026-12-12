@@ -495,10 +495,6 @@ type Server struct {
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
 
-	// tenantLoginCAFencedHolders is set only by the construction option
-	// withTenantLoginCAFencedHolders (tenant_ca_keyprovider.go); there is
-	// no config setting for it.
-	tenantLoginCAFencedHolders []string
 	// releaseLoginCAKeyNames ends this server's hold on the login CA key names.
 	releaseLoginCAKeyNames func()
 
