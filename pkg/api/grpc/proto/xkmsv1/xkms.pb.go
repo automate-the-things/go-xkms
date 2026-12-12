@@ -26196,7 +26196,11 @@ type AttestationResult struct {
 	// boot_state is the verified boot state an Android key attestation claims.
 	BootState string `protobuf:"bytes,10,opt,name=boot_state,json=bootState,proto3" json:"boot_state,omitempty"`
 	// key_origin is where an Android attested key was created.
-	KeyOrigin     string `protobuf:"bytes,11,opt,name=key_origin,json=keyOrigin,proto3" json:"key_origin,omitempty"`
+	KeyOrigin string `protobuf:"bytes,11,opt,name=key_origin,json=keyOrigin,proto3" json:"key_origin,omitempty"`
+	// results are the Verifier's signed per-layer attestation results for
+	// this appraisal, one compact JWS (typ "ar+jwt") per layer, when the
+	// Verifier is configured to issue them (attestation.results).
+	Results       []string `protobuf:"bytes,12,rep,name=results,proto3" json:"results,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -26306,6 +26310,13 @@ func (x *AttestationResult) GetKeyOrigin() string {
 		return x.KeyOrigin
 	}
 	return ""
+}
+
+func (x *AttestationResult) GetResults() []string {
+	if x != nil {
+		return x.Results
+	}
+	return nil
 }
 
 // BeginRegistrationRequest begins a WebAuthn registration ceremony.
@@ -30587,7 +30598,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xcd\x03\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xe7\x03\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -30603,7 +30614,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"boot_state\x18\n" +
 	" \x01(\tR\tbootState\x12\x1d\n" +
 	"\n" +
-	"key_origin\x18\v \x01(\tR\tkeyOrigin\"S\n" +
+	"key_origin\x18\v \x01(\tR\tkeyOrigin\x12\x18\n" +
+	"\aresults\x18\f \x03(\tR\aresults\"S\n" +
 	"\x18BeginRegistrationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\"]\n" +
