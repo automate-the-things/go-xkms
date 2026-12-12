@@ -3042,6 +3042,16 @@ endef
 # compose environment, which carries PINs (scripts/xkms-server-diagnostics.sh).
 xkms_server_diagnostics = DOCKER_COMPOSE="$(DOCKER_COMPOSE)" bash scripts/xkms-server-diagnostics.sh $(XKMS_UNIX_SOCKET)
 
+# One id per top-level make invocation, inherited by its sub-makes: every
+# run_with_server suite of one make (a CI shard runs ten) builds the PKCS#11
+# library once with it and reuses that build (scripts/pkcs11-lib-once.sh),
+# where each suite used to build the same binary again. A new invocation
+# builds afresh.
+ifndef PKCS11_LIB_ONCE_ID
+PKCS11_LIB_ONCE_ID := $(shell od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+endif
+export PKCS11_LIB_ONCE_ID
+
 # Helper to run command in devcontainer with xkms-server running
 # Usage: $(call run_with_server,command,description)
 #
@@ -3062,14 +3072,14 @@ define run_with_server
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
 		$(ci_sync_devcontainer_workspace) && \
 		echo "$(CYAN)$(BOLD)→ Building PKCS#11 shared library in devcontainer...$(RESET)" && \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && mkdir -p build/lib && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))' -buildmode=c-shared -o build/lib/libxkms_pkcs11.so ./cmd/pkcs11-module" && \
+		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 bash scripts/pkcs11-lib-once.sh '$(PKCS11_LIB_ONCE_ID)' -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))'" && \
 		echo "$(GREEN)✓ PKCS#11 module built in devcontainer$(RESET)" || \
 		{ echo "$(RED)✗ Could not build the PKCS#11 module; the suite would run against a stale .so$(RESET)"; exit 1; }; \
 	fi
 	$(call compose_up_xkms_server)
 	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Building PKCS#11 shared library...$(RESET)"; \
-		mkdir -p build/lib && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 go build $(TAG_FLAGS) -buildmode=c-shared -o build/lib/libxkms_pkcs11.so ./cmd/pkcs11-module || \
+		GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 bash scripts/pkcs11-lib-once.sh '$(PKCS11_LIB_ONCE_ID)' $(TAG_FLAGS) || \
 			{ echo "$(RED)✗ Could not build the PKCS#11 module; the suite would run against a stale .so$(RESET)"; exit 1; }; \
 		echo "$(GREEN)✓ PKCS#11 module built: build/lib/libxkms_pkcs11.so$(RESET)"; \
 		echo "$(CYAN)$(BOLD)→ Ensuring an xkms server is listening...$(RESET)"; \
