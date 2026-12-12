@@ -38,6 +38,7 @@ type Event struct {
 	ResourceID string            `json:"resource_id"` // Specific resource identifier
 	Outcome    string            `json:"outcome"`     // OutcomeAllow or OutcomeDeny
 	Details    map[string]string `json:"details,omitempty"`
+	TenantID   string            `json:"tenant_id,omitempty"` // Overrides the caller identity's tenant when set
 }
 
 // Emit records event on sink, go-qrdb's audit logger. A nil sink means audit
@@ -81,8 +82,8 @@ func toNodeEvent(ctx context.Context, event *Event) qrdbsdk.NodeAuditEvent {
 		attributes["resource_id"] = event.ResourceID
 	}
 
-	var tenantID string
-	if id := auth.GetIdentity(ctx); id != nil {
+	tenantID := event.TenantID
+	if id := auth.GetIdentity(ctx); tenantID == "" && id != nil {
 		tenantID = id.TenantID
 	}
 

@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -54,7 +55,7 @@ func newKeyVersionRESTFixture(t *testing.T) *keyVersionRESTFixture {
 	require.NoError(t, err)
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
 	require.NoError(t, err)
-	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": ks}, DefaultBackend: "software"}))
+	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]xkms.Backend{"software": ks}, DefaultBackend: "software"}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

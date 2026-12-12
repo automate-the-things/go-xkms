@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -52,6 +53,7 @@ func setupRealSoftwareKID(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": b},
 		DefaultBackend: "software",
 	}))
@@ -253,4 +255,29 @@ func TestCopyKeyByKID_UnknownSourceKID_NotFound(t *testing.T) {
 	require.True(t, errors.As(err, &copyErr))
 	assert.Equal(t, "source", copyErr.Role)
 	assert.ErrorIs(t, err, backend.ErrKeyNotFound)
+}
+
+// TestCopyKeyByKID_AfterRotationCopiesUnderTheLogicalName proves a copy with
+// no destination attributes is named for the source's logical key, not for
+// the backend key of the version it copied: after a rotation the copy is
+// "<key>", never "<key>--v2".
+func TestCopyKeyByKID_AfterRotationCopiesUnderTheLogicalName(t *testing.T) {
+	setupRealSoftwareKID(t)
+	generateKIDTestECDSAKey(t, "kid-copy-rotated", true)
+	registerSecondSoftwareBackend(t, "software2")
+	_, err := RotateKey(context.Background(), "software:signing:ecdsa-p256:kid-copy-rotated")
+	require.NoError(t, err)
+
+	require.NoError(t, CopyKey(context.Background(), "software:signing:ecdsa-p256:kid-copy-rotated", "software2", nil))
+
+	destB, err := GetBackend("software2")
+	require.NoError(t, err)
+	_, err = destB.GetKey(context.Background(), &types.KeyAttributes{
+		CN:            "kid-copy-rotated",
+		KeyType:       types.KeyTypeSigning,
+		StoreType:     types.StoreSoftware,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	})
+	assert.NoError(t, err, "the copy must resolve under the source's logical name")
 }

@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -43,6 +44,7 @@ func setupTwoImportExportBackends(t *testing.T, first, second string) (*mockKeyS
 
 	xkms.Reset()
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			first:  firstKS,
 			second: secondKS,
@@ -340,6 +342,7 @@ func TestWrapUnwrapKeyHandler_BackendResolutionErrors(t *testing.T) {
 
 		xkms.Reset()
 		err := xkms.Initialize(&xkms.ServiceConfig{
+			KeyUseAudit: audittest.Discard{},
 			Backends: map[string]xkms.Backend{
 				"capable": capable,
 				"plain":   xkmsmocks.NewMockKeyStore(),

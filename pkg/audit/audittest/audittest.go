@@ -118,7 +118,23 @@ func (f *Failing) Query(context.Context, qrdbsdk.NodeAuditFilter) (*qrdbsdk.Node
 // Close returns CloseErr.
 func (f *Failing) Close() error { return f.CloseErr }
 
+// Discard is an in-memory audit sink that accepts every event and keeps
+// none, for test binaries that need a sink configured but never read it.
+type Discard struct{}
+
+// Emit accepts the event and drops it.
+func (Discard) Emit(context.Context, qrdbsdk.NodeAuditEvent) error { return nil }
+
+// Query returns an empty page.
+func (Discard) Query(context.Context, qrdbsdk.NodeAuditFilter) (*qrdbsdk.NodeAuditPage, error) {
+	return &qrdbsdk.NodeAuditPage{}, nil
+}
+
+// Close releases nothing.
+func (Discard) Close() error { return nil }
+
 var (
 	_ qrdbsdk.NodeAuditLogger = (*Recorder)(nil)
 	_ qrdbsdk.NodeAuditLogger = (*Failing)(nil)
+	_ qrdbsdk.NodeAuditLogger = Discard{}
 )

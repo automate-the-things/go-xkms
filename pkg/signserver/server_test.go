@@ -35,6 +35,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -82,6 +83,7 @@ func newTestServer(t *testing.T, uids []uint32) *Server {
 		DefaultBackend: "software",
 		StateDAOs:      testutil.NewMemoryDAOFactory(),
 		Slots:          []Slot{{Token: testToken, Keys: []string{testLabel, testLabel2}}},
+		KeyUseAudit:    audittest.Discard{},
 	})
 	require.NoError(t, err)
 	return srv
@@ -353,6 +355,7 @@ func TestNewValidatesConfig(t *testing.T) {
 			Backends:    backends,
 			StateDAOs:   testutil.NewMemoryDAOFactory(),
 			Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+			KeyUseAudit: audittest.Discard{},
 		}
 	}
 	tests := map[string]struct {
@@ -369,6 +372,9 @@ func TestNewValidatesConfig(t *testing.T) {
 		"empty label":   {func(c *Config) { c.Slots = []Slot{{Token: "t", Keys: []string{""}}} }, ErrSlotKeysRequired},
 		"duplicate":     {func(c *Config) { c.Slots = append(c.Slots, c.Slots[0]) }, ErrSlotDuplicate},
 		"default unset": {func(c *Config) { c.DefaultBackend = "tpm2" }, xkms.ErrDefaultBackendNotFound},
+		// A sign server with no host key-use audit sink is refused rather
+		// than given a private sink the host cannot read.
+		"key-use audit": {func(c *Config) { c.KeyUseAudit = nil }, xkms.ErrKeyUseAuditNotConfigured},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -394,6 +400,7 @@ func TestNewRefusesAStateFactoryWithoutTheDatabase(t *testing.T) {
 		Backends:    map[string]xkms.Backend{"software": newSoftwareBackend(t)},
 		StateDAOs:   dao.NewStoreFactory(nil),
 		Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	var serr *Error
 	require.ErrorAs(t, err, &serr)
@@ -457,6 +464,7 @@ func TestServeReportsBindFailure(t *testing.T) {
 		Backends:    map[string]xkms.Backend{"software": newSoftwareBackend(t)},
 		StateDAOs:   testutil.NewMemoryDAOFactory(),
 		Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	require.NoError(t, err)
 

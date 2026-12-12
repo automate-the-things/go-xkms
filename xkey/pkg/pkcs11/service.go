@@ -80,7 +80,9 @@ func callService[Req, Resp any](
 		notInitialized := &SentinelCauseError{Sentinel: ErrServiceNotInitialized, Cause: err}
 		return nil, &SentinelCauseError{Sentinel: operation, Cause: notInitialized}
 	}
-	resp, err := op(svc, ctx, req)
+	// The module is a trusted in-process caller: mark it so the use's audit
+	// event names the local service principal rather than an empty one.
+	resp, err := op(svc, xkms.WithLocalCaller(ctx), req)
 	if err != nil {
 		return nil, serviceError(operation, err)
 	}

@@ -114,6 +114,7 @@ func setupAuthzServiceTest(t *testing.T, authorizer *auth.Authorizer, auditLogge
 	}
 
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": ks,
 		},
