@@ -49,6 +49,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // Seam describes one authorize helper: the method name callers invoke, how many
@@ -205,6 +206,29 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionCertsRevoke":        qrdbsdk.PermissionCertsRevoke,
 		"PermissionCertsList":          qrdbsdk.PermissionCertsList,
 		"PermissionCertsRead":          qrdbsdk.PermissionCertsRead,
+		"PermissionKeysSign":           qrdbsdk.PermissionKeysSign,
+		"PermissionKeysVerify":         qrdbsdk.PermissionKeysVerify,
+		"PermissionKeysEncrypt":        qrdbsdk.PermissionKeysEncrypt,
+		"PermissionKeysDecrypt":        qrdbsdk.PermissionKeysDecrypt,
+		"PermissionKeysWrap":           qrdbsdk.PermissionKeysWrap,
+		"PermissionKeysUnwrap":         qrdbsdk.PermissionKeysUnwrap,
+		"PermissionKeysCreate":         qrdbsdk.PermissionKeysCreate,
+		"PermissionKeysRotate":         qrdbsdk.PermissionKeysRotate,
+		"PermissionKeysDelete":         qrdbsdk.PermissionKeysDelete,
+		"PermissionKeysList":           qrdbsdk.PermissionKeysList,
+		"PermissionKeysGet":            qrdbsdk.PermissionKeysGet,
+		"PermissionKeysImport":         qrdbsdk.PermissionKeysImport,
+		"PermissionKeysExport":         qrdbsdk.PermissionKeysExport,
+		"PermissionKeysDerive":         qrdbsdk.PermissionKeysDerive,
+	}
+}
+
+// XKMSPermissions maps the whole permissions pkg/xkms declares (pairs
+// go-qrdb's registry lacks) by name, so a gate may name them as
+// `xkms.<Name>`. A fresh map is returned on every call.
+func XKMSPermissions() map[string]qrdbsdk.Permission {
+	return map[string]qrdbsdk.Permission{
+		"PermissionKeysUpdate": xkms.PermissionKeysUpdate,
 	}
 }
 
@@ -213,7 +237,6 @@ func Permissions() map[string]qrdbsdk.Permission {
 // pin the constant a call site names *and* the string that constant carries.
 func Constants() map[string]string {
 	return map[string]string{
-		"ResourceKeys":            auth.ResourceKeys,
 		"ResourceBackends":        auth.ResourceBackends,
 		"ResourceTenants":         auth.ResourceTenants,
 		"ResourceAudit":           auth.ResourceAudit,
@@ -463,8 +486,15 @@ func resolvePermission(fset *token.FileSet, arg ast.Expr) (string, string, error
 	case *ast.BasicLit:
 		return "", "", &RawLiteralError{Pos: pos, Literal: expr.Value}
 	case *ast.SelectorExpr:
-		if ident, ok := expr.X.(*ast.Ident); ok && ident.Name == "qrdbsdk" {
-			if p, known := Permissions()[expr.Sel.Name]; known {
+		if ident, ok := expr.X.(*ast.Ident); ok {
+			table := map[string]qrdbsdk.Permission(nil)
+			switch ident.Name {
+			case "qrdbsdk":
+				table = Permissions()
+			case "xkms":
+				table = XKMSPermissions()
+			}
+			if p, known := table[expr.Sel.Name]; known {
 				return qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p), nil
 			}
 		}

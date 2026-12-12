@@ -64,7 +64,7 @@ func deriveKeyRequest(t *testing.T, params interface{}) *JSONRPCRequest {
 func TestDeriveKeyMethod_Dispatchable(t *testing.T) {
 	entry, ok := rpcMethods["xkms.deriveKey"]
 	require.True(t, ok, "xkms.deriveKey must be dispatchable")
-	assert.Equal(t, auth.ResourceKeys, qrdbsdk.PermissionResource(entry.perm))
+	assert.Equal(t, "keys", qrdbsdk.PermissionResource(entry.perm))
 	assert.Equal(t, auth.ActionDerive, qrdbsdk.PermissionAction(entry.perm))
 }
 

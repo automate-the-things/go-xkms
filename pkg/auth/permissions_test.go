@@ -52,6 +52,7 @@ func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
 		qrdbsdk.PermissionResource(qrdbsdk.PermissionSSHRead):       true,
 		qrdbsdk.PermissionResource(qrdbsdk.PermissionPasswordsRead): true,
 		qrdbsdk.PermissionResource(qrdbsdk.PermissionCertsRead):     true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionKeysGet):       true,
 	}
 
 	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)
