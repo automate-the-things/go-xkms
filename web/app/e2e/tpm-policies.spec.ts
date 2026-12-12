@@ -13,7 +13,8 @@
 
 /**
  * The TPM policies screen in a real browser, against the mock API: open a
- * policy's detail, create a policy and delete one behind its typed confirmation.
+ * policy's detail, create a policy, bind a new key to one and delete one behind
+ * its typed confirmation.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -114,6 +115,51 @@ test.describe('TPM policies', () => {
     await submit.click();
     await expect.poll(() => deleted).toEqual(['stale']);
     await expect(page.getByRole('button', { name: 'Open stale' })).toHaveCount(0);
+  });
+
+  test('binds a new TPM key to a policy and lists it among the objects that use it', async ({ page }) => {
+    await installDefaultApiMocks(page);
+    await seedAuthenticated(
+      page,
+      defaultAuthMe({ permissions: { ...ALL_PERMISSIONS, ...TPM_POLICY_PERMISSIONS, 'keys:create': true } }),
+    );
+    await serveStore(page, [policy('kernel')], [], []);
+    const generated: Array<Record<string, unknown>> = [];
+    const bound: string[] = [];
+    await page.route(/\/api\/v1\/keys(\?.*)?$/, async (route) => {
+      const req = route.request();
+      if (req.method() !== 'POST') {
+        await route.fallback();
+        return;
+      }
+      const body = req.postDataJSON() as Record<string, unknown>;
+      generated.push(body);
+      bound.push(`key/${String(body.key_id)}`);
+      await json(route, { key_id: body.key_id, backend: body.backend, key_type: body.key_type }, 201);
+    });
+    // Registered last, so it answers before serveStore's objects route.
+    await page.route(/\/api\/v1\/tpm\/policies\/kernel\/objects(\?.*)?$/, async (route) => {
+      await json(route, { name: 'kernel', objects: bound });
+    });
+
+    await page.goto('/#/tpm/policies');
+    await expect(page.getByRole('button', { name: 'Objects bound to kernel' })).toHaveText('0');
+
+    await page.getByRole('button', { name: 'Bind a key to kernel' }).click();
+    const bindDialog = page.getByRole('dialog');
+    await expect(bindDialog.getByRole('heading', { name: 'Bind a key to "kernel"' })).toBeVisible();
+    const submit = bindDialog.getByRole('button', { name: 'Bind key' });
+    await expect(submit).toBeDisabled();
+    await bindDialog.getByLabel('Key ID').fill('kernel-key');
+    await submit.click();
+
+    await expect.poll(() => generated.length).toBe(1);
+    expect(generated[0]).toMatchObject({ key_id: 'kernel-key', backend: 'tpm2', tpm_policy: 'kernel' });
+    await expect(page.getByRole('heading', { name: 'Bind a key to "kernel"' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Objects bound to kernel' })).toHaveText('1');
+
+    await page.getByRole('button', { name: 'Open kernel' }).click();
+    await expect(page.getByText('key/kernel-key')).toBeVisible();
   });
 
   test('keeps the delete dialog open on Escape while the delete is in flight', async ({ page }) => {
