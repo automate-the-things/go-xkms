@@ -229,7 +229,22 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 //   - AK certificates include TPM-specific policy OIDs
 //   - NotAfter SHOULD use 99991231235959Z for indefinite validity
 //   - Key usage is limited to digital signature (attestation, quotes)
+//
+// The tcg-ak profile asserts TPM residency (§8.2 verifiedTPMResidency and
+// verifiedTPMRestricted), which a bare public key cannot prove (§4). This
+// one-shot path therefore never signs: it returns ErrTCGAKResidencyUnverified.
+// Use ChallengeAKCertificate then ActivateAKCertificate.
 func (ca *CA) IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
+	}
+	return nil, ErrTCGAKResidencyUnverified
+}
+
+// issueAKCertificate signs and stores an AK certificate under the tcg-ak
+// profile. Its only caller is ActivateAKCertificate, after the activated
+// credential secret verified.
+func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
