@@ -73,7 +73,7 @@ func TestVerifyPossessionCSRHoldsTheAliasEvidence(t *testing.T) {
 		claims := vectorClaimsWith(t, func(other map[int64][]byte) {
 			other[dice.ClaimMeasurements] = measurementsWithEvidence(t, evidenceA)
 		})
-		require.NoError(t, verified.VerifyPossessionCSR(possessionRequest(t, key, claims, diceKeyAuth), order))
+		require.NoError(t, verified.VerifyPossessionCSR(possessionRequest(t, key, claims, diceKeyAuth), order, evidenceA))
 	})
 	t.Run("other measurements under the same key, nonce and identifier are refused", func(t *testing.T) {
 		claims := vectorClaimsWith(t, func(other map[int64][]byte) {
@@ -81,7 +81,7 @@ func TestVerifyPossessionCSRHoldsTheAliasEvidence(t *testing.T) {
 		})
 		csr := possessionRequest(t, key, claims, diceKeyAuth)
 		require.NoError(t, csr.CheckSignature())
-		assert.ErrorIs(t, verified.VerifyPossessionCSR(csr, order), errPossessionEvidenceMismatch)
+		assert.ErrorIs(t, verified.VerifyPossessionCSR(csr, order, evidenceA), errPossessionEvidenceMismatch)
 	})
 	t.Run("an alias whose measurements are not the shape is refused", func(t *testing.T) {
 		bad := vectorClaimsSet(t)
@@ -90,7 +90,7 @@ func TestVerifyPossessionCSRHoldsTheAliasEvidence(t *testing.T) {
 		malformed := *verified
 		malformed.LeafDER = aliasWithClaims(t, key, bad)
 		csr := possessionRequest(t, key, vectorClaimsSet(t), diceKeyAuth)
-		assert.ErrorIs(t, malformed.VerifyPossessionCSR(csr, order), errPossessionEvidenceMismatch)
+		assert.ErrorIs(t, malformed.VerifyPossessionCSR(csr, order, evidenceA), errPossessionEvidenceMismatch)
 	})
 	t.Run("an alias without measurements is refused", func(t *testing.T) {
 		bare := vectorClaimsSet(t)
@@ -103,6 +103,6 @@ func TestVerifyPossessionCSRHoldsTheAliasEvidence(t *testing.T) {
 		})
 		csr := possessionRequest(t, key, claims, diceKeyAuth)
 		require.NoError(t, csr.CheckSignature())
-		assert.ErrorIs(t, unmeasured.VerifyPossessionCSR(csr, order), errPossessionEvidenceMismatch)
+		assert.ErrorIs(t, unmeasured.VerifyPossessionCSR(csr, order, evidenceA), errPossessionEvidenceMismatch)
 	})
 }
