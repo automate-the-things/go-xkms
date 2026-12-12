@@ -50,7 +50,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | timeout 300 bash - && \
     timeout 300 apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
 
-# Install golangci-lint from source (must be built with Go 1.27.4+ to support go 1.27.4 projects)
+# Install golangci-lint from source (must be built with Go 1.27.5+ to support go 1.27.5 toolchains)
 RUN go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest && \
     mv /go/bin/golangci-lint /usr/local/bin/
 
