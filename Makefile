@@ -2080,7 +2080,15 @@ coverage-xkmsctl:
 # softhsm, swtpm and xkms-server compose images once for the run, and the
 # target-specific XKMS_SERVER_UP_BUILD below makes every PKCS#11 suite start
 # those prebuilt tags instead of rebuilding all three (7-14 min each).
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-all integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+#
+# integration-test-cli runs every test under ./test/integration/api/..., the
+# unix, rest, grpc and quic packages included, with the tags and against the
+# compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
+# run takes only integration-test-api-ssh from integration-test-api-all: its
+# xkey binary (built with the three codec tags) and its backend set
+# (XKMS_SSH_TEST_BACKENDS) differ from the cli run's. integration-test-api-all
+# stays a target of its own.
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2097,7 +2105,7 @@ INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-all
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-ssh
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
