@@ -3215,17 +3215,75 @@ integration-images:
 integration-images-list:
 	@$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done
 
+# The images integration-images builds, by repository name. The integration
+# CI job hands every one of them over; `ci-registry.sh handoff use` fails on
+# a handed-over image that is not on this list, so an image added to
+# integration-images cannot reach the shards without a suite declaration
+# below naming it.
+INTEGRATION_IMAGE_NAMES := go-xkms-dev go-xkms-server go-xkms-softhsm go-xkms-swtpm go-xkms-integration-suite go-xkms-integration-suite-softhsm go-xkms-integration-acme-server go-xkms-integration-test go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-xkms-server go-xkms-integration-integration-tests
+
+# The images each suite of a CI integration group starts (IT_IMAGES.<suite>):
+# a shard pulls only the images of its own suites, not every handed-over
+# image (each shard spent 7.7 to 12.3 min pulling all twelve). Each list is
+# derived from the compose files the suite's recipe uses, and
+# internal/buildgates/integration_pull_images_test.go fails when a suite's
+# compose files name one of INTEGRATION_IMAGE_NAMES its list lacks.
+IT_IMAGES_DEVCONTAINER := go-xkms-dev go-xkms-server go-xkms-softhsm go-xkms-swtpm
+IT_IMAGES_API := go-xkms-integration-xkms-server go-xkms-integration-integration-tests go-xkms-softhsm go-xkms-swtpm
+IT_IMAGES.integration-test-bootstrap := go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-suite
+IT_IMAGES.integration-test-software := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs8 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11-barrier := go-xkms-integration-suite
+IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
+IT_IMAGES.integration-test-frost := go-xkms-integration-suite
+IT_IMAGES.integration-test-awskms := go-xkms-integration-suite
+IT_IMAGES.integration-test-gcpkms := go-xkms-integration-suite
+IT_IMAGES.integration-test-azurekv := go-xkms-integration-suite
+IT_IMAGES.integration-test-vault := go-xkms-integration-suite
+IT_IMAGES.integration-test-storage := go-xkms-integration-suite go-xkms-integration-suite-softhsm
+IT_IMAGES.integration-test-cli := $(IT_IMAGES_DEVCONTAINER) $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-kill := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-unix := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-rest := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-grpc := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-quic := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-ssh := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
+IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
+
+# The images integration-images-pull takes: those of the integration-test-*
+# goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
+# (integration-test, a shard target) takes every image, as before.
+IT_PULL_SUITES = $(filter integration-test-%,$(MAKECMDGOALS))
+IT_PULL_UNDECLARED = $(strip $(foreach s,$(IT_PULL_SUITES),$(if $(filter undefined,$(origin IT_IMAGES.$(s))),$(s))))
+IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(sort $(foreach s,$(IT_PULL_SUITES),$(IT_IMAGES.$(s)))),$(INTEGRATION_IMAGE_NAMES))
+
 # A shard loads the images the integration-images CI job handed over: each
-# <image>=<digest ref> of INTEGRATION_IMAGE_REFS is pulled and tagged with this
-# run's XKMS_IMAGE_TAG. With none (a local run, or a run that could not
-# publish), it builds them itself, as integration-test does.
+# <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# none (a local run, or a run that could not publish), it builds them itself,
+# as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
 .PHONY: integration-images-pull
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
-		if ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
+		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		if [ -n "$(filter go-xkms-dev,$(IT_PULL_IMAGES))" ] && ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
 			$(MAKE) --no-print-directory integration-dev-image; \
 		fi; \
