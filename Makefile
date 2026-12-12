@@ -470,7 +470,7 @@ GOFIPS140_FIPS ?= latest
 # took 485s at normal load (run 72047 attempt 1) and more than 600s at
 # loadavg 498 on 80 CPUs (attempt 2, fsync-bound in ModuleStorage.SaveObject).
 # 20m is about 2.5x the normal-load time, which covers the loaded-runner
-# slowdown (go-xkms#1763).
+# slowdown (go-xkms#1815).
 PKCS11_TEST_TIMEOUT ?= 20m
 # The PKCS#11 suites' file token store. It lives on the devcontainer's tmpfs
 # (build/docker/devcontainer/compose.yaml), never on the runner's disk: the

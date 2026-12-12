@@ -159,13 +159,14 @@ in_volume() {
 # hold <mount> <flock mode>: prints locked (then holds until stdin closes),
 # held, or nothing when no lock can be taken. Same script in
 # scripts/in-toolchain-image.sh.
+# Any job in the same trust class can replace .ci-cache.lock: the lock only orders cooperating jobs.
 # shellcheck disable=SC2016
 hold='command -v flock >/dev/null || exit 0
 { exec 3>>"$1/.ci-cache.lock"; } 2>/dev/null || exit 0
 flock "$2" 3 || { echo held; exit 0; }
 echo locked
 read -r _ || :'
-lockfifo=$(mktemp -d)
+lockfifo=$(mktemp -d 2>/dev/null) || lockfifo=
 lockin='' lockpid='' lockstate=''
 unlock() {
   if [ -n "$lockin" ]; then
@@ -182,6 +183,7 @@ trap 'unlock; rm -rf "$list" "$inuse" "$lockfifo"' EXIT
 # sets lockstate to locked, held or none. unlock releases it.
 lock_volume() {
   lockstate=none
+  [ -n "$lockfifo" ] || return 0
   rm -f "$lockfifo/in" "$lockfifo/out"
   mkfifo "$lockfifo/in" "$lockfifo/out" 2>/dev/null || return 0
   docker run -i --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
