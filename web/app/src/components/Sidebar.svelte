@@ -24,6 +24,7 @@
     ScrollText,
     LogIn,
     Cpu,
+    Upload,
     ChevronDown,
   } from "lucide-svelte";
   import { visiblePlaces, expandedPlace, type PlaceId } from "$lib/nav.ts";
@@ -43,7 +44,7 @@
     LayoutDashboard, Server, Key, ShieldCheck, FileBadge, Landmark, Lock,
     KeyRound, CreditCard, TerminalSquare, Vault, FolderLock, Sparkles,
     Users, Building2, UsersRound, Split, Network, Settings,
-    Fingerprint, Snowflake, ScrollText, LogIn, Cpu,
+    Fingerprint, Snowflake, ScrollText, LogIn, Cpu, Upload,
   };
 
   // Items whose gates fail are hidden, not disabled; the route guard and the
