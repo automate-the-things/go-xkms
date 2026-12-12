@@ -34,6 +34,8 @@ import (
 // attribute, and so no key material, may appear.
 var keyUseAuditDetails = []string{"tenant", "backend", "key_id", "version", "operation", "reason"}
 
+// auditedWrap wraps with AES-GCM, the one wrap mechanism the AEAD safety
+// limit counts, so a safety limit on the wrapping key can deny the use.
 func auditedWrap(t *testing.T, sink qrdbsdk.NodeAuditLogger) (*XKMSService, func() error) {
 	t.Helper()
 	svc := admissionService(t)
@@ -43,7 +45,7 @@ func auditedWrap(t *testing.T, sink qrdbsdk.NodeAuditLogger) (*XKMSService, func
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice"})
 	return svc, func() error {
 		_, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
-			WrappingKeyID: "kek", WrappingKeyBackend: "software", TargetKeyID: "target", TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
+			WrappingKeyID: "kek", WrappingKeyBackend: "software", TargetKeyID: "target", TargetKeyBackend: "software", Algorithm: string(types.WrapAESGCM),
 		})
 		return err
 	}
