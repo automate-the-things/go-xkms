@@ -1,33 +1,33 @@
 # Acceptance: verifier-appraisal-seam (#2625)
 
-Row: `docs/SPEC.md:149`, judged against main at `641922fa2`. One item per
-clause of the row text. Issue #2625 could not be read from the lane (no forge
-credentials), so its checklist is not itemised here; the row text is the
-acceptance. Merged slices: #2694 (sdk/go re-exports every appraisal symbol).
+Row: `docs/SPEC.md:150` on main `dc3d7809b7` (`:149` at this branch's main
+base `641922fa2`). Every cited code and test file is identical at both, and
+at main `d4d4ea932`. The items are the clauses of the row text. Issue #2625
+quotes the same row text and carries no checklist; its one other demand, the
+row plan in `docs/plans/2625.md`, is on this branch. Line numbers are 1-based.
 
-| # | Item (row clause) | Status | Code | Test |
-|---|---|---|---|---|
-| 1 | The go-quicbaas appraisal code and reference-values store live in go-xkms `pkg/attestation/appraisal` | MET | `pkg/attestation/appraisal/verifier.go:278`, `store.go:87`; `docs/attestation-verifier/architecture.md:333` | items 2-6 |
-| 2 | Moved with their history: the go-quicbaas lineage enters at merge `9a146f6d7`, oldest carried-over appraisal commit `3a7666548` | MET | both commits are ancestors of main (`git merge-base --is-ancestor`); `3a7666548` already carries `pkg/attestation/appraisal/` | git history (no code test) |
-| 3 | The `Appraiser` with `NewAppraiser` and `PutReferenceValues` | MET | `pkg/attestation/appraisal/verifier.go:278`, `:313`, `:510` | `TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues` (`verifier_test.go:125`), `TestVerifier_RefusesTrustOnFirstUse` (`:233`) |
-| 4 | `AppraiseQuote` | MET | `verifier.go:688` | `TestVerifier_AppraiseQuoteBoundsPCRSet` (`verifier_test.go:520`), `TestVerifier_WrongNonceIsForged` (`:269`) |
-| 5 | `AppraiseHost` | MET | `pkg/attestation/appraisal/host.go:146` | `TestAppraiser_AppraiseHost` (`host_test.go:170`) |
-| 6 | `AppraiseContainer` | MET | `pkg/attestation/appraisal/container.go:74` | `TestAppraiser_AppraiseContainer` (`container_test.go:410`) |
-| 7 | The tenant-scoped endorsement and reference-values store `NewStore` | MET | `pkg/attestation/appraisal/store.go:87` | `TestNewStore` (`store_test.go:113`), `TestStore_TenantIsolation` (`:260`), `TestVerifier_RecordsListGetDeleteAndTenancy` (`verifier_test.go:580`) |
-| 8 | `XKMSService` serves it (`SetAttestationAppraiser`) | MET | `pkg/xkms/servicer_attestation.go:33` | `TestXKMSService_AttestationVerifier_Lifecycle` (`pkg/xkms/servicer_attestation_test.go:93`), `TestXKMSService_AttestationVerifier_TenantIsolation` (`:133`) |
-| 9 | `sdk/go` re-exports it (`NewAttestationAppraiser`, `NewAttestationAppraisalStore`) | MET | `sdk/go/attestation_appraisal.go:46`, `:70` | `TestAttestationAppraiser_BuiltFromTheSDK` (`sdk/go/attestation_appraisal_test.go:28`), `TestAttestationAppraisalExportsAreReexported` (`sdk/go/attestation_appraisal_exports_test.go:60`) |
-| 10 | go-quicbaas re-exports them, in a tagged go-quicbaas release ("the row ships when a tagged go-quicbaas re-exports the moved code") | UNMET | outside go-xkms: go-quicbaas v0.16.1-alpha requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal` | none possible in this repository |
+| # | Item | Status | Evidence (code) | Evidence (test) |
+|---|------|--------|-----------------|-----------------|
+| 1 | The go-quicbaas appraisal code moved into `pkg/attestation/appraisal` with its history: the lineage enters at merge `9a146f6d7`, oldest carried-over commit `3a7666548`. | MET | `9a146f6d70` is a two-parent merge on main's history; `3a76665489` is an ancestor of its second parent and of `HEAD` (`git merge-base --is-ancestor`). | history itself |
+| 2 | `Appraiser` type with `NewAppraiser` and `PutReferenceValues`. | MET | `pkg/attestation/appraisal/verifier.go:278`, `:313`, `:510` | `TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues` `verifier_test.go:125`; `TestVerifier_RecordsListGetDeleteAndTenancy` `verifier_test.go:580` |
+| 3 | `AppraiseQuote`. | MET | `verifier.go:688` | `TestVerifier_AppraiseQuoteBoundsPCRSet` `verifier_test.go:520`; `TestVerifier_WrongNonceIsForged` `verifier_test.go:269` |
+| 4 | `AppraiseHost`. | MET | `host.go:146` | `TestAppraiser_AppraiseHost` `host_test.go:170` |
+| 5 | `AppraiseContainer`. | MET | `container.go:74` | `TestAppraiser_AppraiseContainer` `container_test.go:410` |
+| 6 | Tenant-scoped endorsement and reference-values store `NewStore`. | MET | `store.go:87` | `TestNewStore` `store_test.go:113`; `TestStore_TenantIsolation` `store_test.go:260` |
+| 7 | `XKMSService` serves it (`SetAttestationAppraiser`). | MET | `pkg/xkms/servicer_attestation.go:33` | `TestXKMSService_AttestationVerifier_Lifecycle` `pkg/xkms/servicer_attestation_test.go:93`; `..._TenantIsolation` `:133` |
+| 8 | `sdk/go` re-exports it (`NewAttestationAppraiser`, `NewAttestationAppraisalStore`), every exported symbol aliased (plan). | MET | `sdk/go/attestation_appraisal.go:47`, `:71` | `TestAttestationAppraiser_BuiltFromTheSDK` `sdk/go/attestation_appraisal_test.go:28`; `TestAttestationAppraisalExportsAreReexported` `sdk/go/attestation_appraisal_exports_test.go:60` |
+| 9 | Architecture doc records the move and the downstream re-export. | MET | `docs/attestation-verifier/architecture.md:333-337` | doc |
+| 10 | A tagged go-quicbaas release re-exports the moved code ("the row ships when a tagged go-quicbaas re-exports the moved code"). | UNMET | go-quicbaas v0.16.1-alpha requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal` (`architecture.md:335-337`). | none possible here: the work and the tag are in the go-quicbaas repository, which a go-xkms lane does not edit (no cross-repo changes). |
 
-## Result
-
-Items 1-9 are MET on main; this branch adds no code. Item 10 is a release
-of the go-quicbaas repository, which a go-xkms lane cannot make, so the row
-stays `in progress`.
-
-## Stale citations in the row text (not edited: the lane may change only the status cell)
+## Stale citations in the row text (not edited: the lane may touch only the status cell)
 
 - `store.go:84` is now `store.go:87` (`NewStore`).
-- `sdk/go/attestation_appraisal.go:47`, `:71` are now `:46`, `:70`.
-- `docs/attestation-verifier/architecture.md:319`, `:320` no longer describe
-  the move; the paragraph is now `:333`-`:337`.
-- `docs/plans/2625.md:3` cites the row as `docs/SPEC.md:148`; it is `:149`.
+- `architecture.md:319` / `:320` are now `docs/attestation-verifier/architecture.md:333-337`.
+- `docs/plans/2625.md:3` cites the row as `docs/SPEC.md:148`; it is `:150` on main.
+
+Merged slices: #2694 (`sdk/go` re-exports every appraisal symbol, item 8).
+
+## Outcome
+
+Items 1-9 are MET on main. Item 10 is UNMET and cannot be met from this
+repository, so the row stays `in progress`.
