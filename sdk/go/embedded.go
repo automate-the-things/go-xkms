@@ -60,6 +60,11 @@ type EmbeddedServiceConfig struct {
 	// authorization decisions the service makes itself, such as users:invite
 	// on CreateUser). Nil leaves auditing off. The service never closes it.
 	AuditLogger QRDBNodeAuditLogger
+
+	// DEKs is the go-qrdb tenant DEK keyring client SafetyReport counts the
+	// caller's live DEK versions through (a go-qrdb Client's DEK()). Nil
+	// reports no DEKs.
+	DEKs DEKClient
 }
 
 // embeddedPublished runs the moment NewEmbeddedService has published the
@@ -143,6 +148,9 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	}
 	if cfg.AuditLogger != nil {
 		svc.SetAuditLogger(cfg.AuditLogger)
+	}
+	if cfg.DEKs != nil {
+		svc.SetDEKStatusSource(cfg.DEKs)
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
