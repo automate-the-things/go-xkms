@@ -91,6 +91,22 @@
   let deleteBusy = $state(false);
   let deleteErr = $state<string | null>(null);
 
+  // The bind dialog: generates a new TPM2 key bound to bindName.
+  let bindName = $state<string | null>(null);
+  let bKeyId = $state("");
+  let bKeyType = $state<"ecdsa" | "rsa">("ecdsa");
+  let bBusy = $state(false);
+  let bErr = $state<string | null>(null);
+
+  const BIND_DENY =
+    "Your role cannot create keys. Ask an administrator for the keys:create permission to bind keys to a policy.";
+
+  /** bindGate disables the bind control when the role lacks keys:create. */
+  function bindGate(): Record<string, string | boolean> {
+    if (can("keys", "create")) return {};
+    return { disabled: true, title: BIND_DENY, "aria-describedby": "tpm-deny-bind" };
+  }
+
   let showRotateConfirm = $state(false);
   let rotateBusy = $state(false);
 
@@ -308,6 +324,40 @@
     }
   }
 
+  function openBind(name: string): void {
+    if (!can("keys", "create")) return;
+    bindName = name;
+    bKeyId = "";
+    bKeyType = "ecdsa";
+    bErr = null;
+  }
+
+  /** bind generates a new TPM2 key bound to the policy, then refreshes its bound objects. */
+  async function bind(): Promise<void> {
+    if (!can("keys", "create") || bindName === null || bKeyId === "") return;
+    const name = bindName;
+    const keyId = bKeyId;
+    bBusy = true;
+    bErr = null;
+    try {
+      await getSDKClient().keys.generate({
+        key_id: keyId,
+        backend: "tpm2",
+        key_type: bKeyType,
+        algorithm: bKeyType,
+        ...(bKeyType === "rsa" ? { key_size: 2048 } : { curve: "P-256" }),
+        tpm_policy: name,
+      });
+      showToast("success", `Key "${keyId}" bound to policy "${name}".`);
+      bindName = null;
+      await load();
+    } catch (e) {
+      bErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      bBusy = false;
+    }
+  }
+
   async function confirmRotate(): Promise<void> {
     if (!allowed("rotate")) return;
     rotateBusy = true;
@@ -344,6 +394,7 @@
   {#each GATED_ACTIONS as a (a)}
     {#if !allowed(a)}<span id={`tpm-deny-${a}`}>{denyReason(a)}</span>{/if}
   {/each}
+  {#if !can("keys", "create")}<span id="tpm-deny-bind">{BIND_DENY}</span>{/if}
 </div>
 
 {#if loading}
@@ -436,6 +487,7 @@
             <td class="text-right whitespace-nowrap">
               <button class="btn btn-ghost btn-xs" aria-label={`Verify ${p.name}`} {...gate("verify")} onclick={() => verify(p.name)}>Verify</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Update ${p.name}`} {...gate("update")} onclick={() => update(p.name)}>Update</button>
+              <button class="btn btn-ghost btn-xs" aria-label={`Bind a key to ${p.name}`} {...bindGate()} onclick={() => openBind(p.name)}>Bind key</button>
               <button class="btn btn-ghost btn-xs" aria-label={`Revoke ${p.name}`} {...gate("revoke")} onclick={() => revoke(p.name)}>Revoke</button>
               <button class="btn btn-ghost btn-xs text-wax-text" aria-label={`Delete ${p.name}`} {...gate("delete")} onclick={() => openDelete(p.name)}>Delete</button>
             </td>
@@ -704,6 +756,44 @@
         >
           {#if deleteBusy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
           Delete policy
+        </button>
+      </div>
+  </Modal>
+{/if}
+
+{#if bindName !== null}
+  <Modal
+    open={bindName !== null}
+    onClose={() => {
+      if (!bBusy) bindName = null;
+    }}
+    labelledby="bind-policy-title">
+      <h3 id="bind-policy-title" class="text-lg font-semibold mb-4">Bind a key to "{bindName}"</h3>
+      {#if bErr}
+        <Alert kind="error" class="mb-3">
+          <div>
+            <p class="font-semibold">Could not bind a key to "{bindName}".</p>
+            <p class="text-sm"><span>{bErr}</span></p>
+            <p class="text-sm">Check the key ID is unused and the policy is approved, then select Bind key again.</p>
+          </div>
+        </Alert>
+      {/if}
+      <p class="text-sm text-base-content/80 mb-3">
+        Generates a new TPM key that can be used only while this policy holds.
+      </p>
+      <div class="space-y-3">
+        <input class="input input-bordered w-full" aria-label="Key ID" placeholder="Key ID" bind:value={bKeyId} />
+        <select class="select select-bordered w-full" aria-label="Key type" bind:value={bKeyType}>
+          <option value="ecdsa">ECDSA P-256</option>
+          <option value="rsa">RSA 2048</option>
+        </select>
+      </div>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => (bindName = null)} disabled={bBusy}>Cancel</button>
+        {#if bBusy}<span role="status" class="self-center text-sm text-base-content/80">Binding…</span>{/if}
+        <button class="btn btn-primary" aria-label="Bind key" onclick={bind} disabled={bBusy || bKeyId === ""}>
+          {#if bBusy}<span class="loading loading-spinner loading-xs motion-reduce:animate-none" aria-hidden="true"></span>{/if}
+          Bind key
         </button>
       </div>
   </Modal>
