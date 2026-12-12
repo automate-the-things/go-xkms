@@ -815,15 +815,24 @@ func TestAdapterTenantOperations(t *testing.T) {
 		}
 	})
 
-	t.Run("ListTenants status filter refused", func(t *testing.T) {
+	t.Run("ListTenants status filter sent", func(t *testing.T) {
 		handler := newMockMCPHandler(t)
-		handler.validateParams = func(method string, _ json.RawMessage) error {
+		var gotStatus string
+		handler.validateParams = func(method string, params json.RawMessage) error {
 			if method == "admin.listTenants" {
-				t.Error("admin.listTenants must not be sent for a status filter")
+				var p struct {
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(params, &p); err != nil {
+					return err
+				}
+				gotStatus = p.Status
 			}
 			return nil
 		}
-		handler.errors["admin.listTenants"] = &JSONRPCError{Code: -32603, Message: "unexpected call"}
+		handler.responses["admin.listTenants"] = map[string]interface{}{
+			"tenants": []map[string]interface{}{{"id": "tenant-1"}},
+		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
 
@@ -835,16 +844,15 @@ func TestAdapterTenantOperations(t *testing.T) {
 		defer adapter.Close()
 
 		req := &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "suspended"}
-		tenants, pagination, err := adapter.ListTenants(context.Background(), req)
-		if !errors.Is(err, admin.ErrTenantStatusUnsupported) {
-			t.Fatalf("ListTenants() err = %v, want %v", err, admin.ErrTenantStatusUnsupported)
+		tenants, _, err := adapter.ListTenants(context.Background(), req)
+		if err != nil {
+			t.Fatalf("ListTenants() err = %v", err)
 		}
-		var ufe *admin.UnsupportedFieldError
-		if !errors.As(err, &ufe) || ufe.Field != "status" {
-			t.Fatalf("ListTenants() err = %v is not an UnsupportedFieldError for status", err)
+		if gotStatus != "suspended" {
+			t.Fatalf("admin.listTenants status = %q, want %q", gotStatus, "suspended")
 		}
-		if tenants != nil || pagination != nil {
-			t.Fatal("ListTenants() must return nil results alongside the refusal")
+		if len(tenants) != 1 || tenants[0].ID != "tenant-1" {
+			t.Fatalf("ListTenants() tenants = %v, want tenant-1", tenants)
 		}
 	})
 
@@ -2308,8 +2316,7 @@ func TestAdapterAccountOperations(t *testing.T) {
 // which are intentionally REST-only per RFC 8555 (ACME is HTTP-based) and
 // tenant CA hierarchy management. Each must refuse with admin.ErrRESTOnly
 // without making any network call, so the adapter under test never needs a
-// server. A tenant status set is refused as unsupported
-// (admin.ErrTenantStatusUnsupported) until go-qrdb carries the field.
+// server.
 func TestAdapterRESTOnlyOperations(t *testing.T) {
 	adapter := &Adapter{}
 	ctx := context.Background()
@@ -2331,17 +2338,6 @@ func TestAdapterRESTOnlyOperations(t *testing.T) {
 		}
 		if order != nil {
 			t.Fatal("GetOrder() must return a nil result alongside ErrRESTOnly")
-		}
-	})
-
-	t.Run("UpdateTenantStatus", func(t *testing.T) {
-		err := adapter.UpdateTenantStatus(ctx, "tenant-1", "disabled")
-		if !errors.Is(err, admin.ErrTenantStatusUnsupported) {
-			t.Fatalf("UpdateTenantStatus() err = %v, want %v", err, admin.ErrTenantStatusUnsupported)
-		}
-		var ufe *admin.UnsupportedFieldError
-		if !errors.As(err, &ufe) || ufe.Field != "status" {
-			t.Fatalf("UpdateTenantStatus() err = %v is not an UnsupportedFieldError for status", err)
 		}
 	})
 
@@ -2399,6 +2395,81 @@ func TestAdapterRESTOnlyOperations(t *testing.T) {
 		err := adapter.UpdateTenantIntermediateCAStatus(ctx, "tenant-1", "ca-1", "revoked")
 		if !errors.Is(err, admin.ErrRESTOnly) {
 			t.Fatalf("UpdateTenantIntermediateCAStatus() err = %v, want %v", err, admin.ErrRESTOnly)
+		}
+	})
+}
+
+// TestAdapterUpdateTenantStatus checks a tenant status set goes to
+// admin.updateTenantStatus with the tenant ID and the status, and that the
+// server's tenant status refusals come back typed from the error data.
+func TestAdapterUpdateTenantStatus(t *testing.T) {
+	newAdapter := func(t *testing.T, handler *mockMCPHandler) *Adapter {
+		t.Helper()
+		server := httptest.NewServer(handler)
+		t.Cleanup(server.Close)
+		adapter, err := NewAdapter(&api.AdapterConfig{MCPAddr: strings.TrimPrefix(server.URL, "http://")})
+		if err != nil {
+			t.Fatalf("NewAdapter() failed: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+		return adapter
+	}
+
+	t.Run("request sent", func(t *testing.T) {
+		handler := newMockMCPHandler(t)
+		var got struct {
+			TenantID string `json:"tenantId"`
+			Status   string `json:"status"`
+		}
+		var called bool
+		handler.validateParams = func(method string, params json.RawMessage) error {
+			if method == "admin.updateTenantStatus" {
+				called = true
+				return json.Unmarshal(params, &got)
+			}
+			return nil
+		}
+		handler.responses["admin.updateTenantStatus"] = nil
+		adapter := newAdapter(t, handler)
+
+		if err := adapter.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"); err != nil {
+			t.Fatalf("UpdateTenantStatus() err = %v", err)
+		}
+		if !called || got.TenantID != "tenant-1" || got.Status != "suspended" {
+			t.Fatalf("admin.updateTenantStatus params = %+v (called %v), want tenant-1/suspended", got, called)
+		}
+	})
+
+	t.Run("invalid status typed", func(t *testing.T) {
+		handler := newMockMCPHandler(t)
+		handler.errors["admin.updateTenantStatus"] = &JSONRPCError{
+			Code: -32602, Message: "Invalid params",
+			Data: (&admin.InvalidTenantStatusError{Value: "deleted"}).Error(),
+		}
+		err := newAdapter(t, handler).UpdateTenantStatus(context.Background(), "tenant-1", "deleted")
+		var ise *admin.InvalidTenantStatusError
+		if !errors.As(err, &ise) || ise.Value != "deleted" {
+			t.Fatalf("UpdateTenantStatus() err = %v, want *InvalidTenantStatusError for \"deleted\"", err)
+		}
+	})
+
+	t.Run("refused transition typed", func(t *testing.T) {
+		want := admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+		handler := newMockMCPHandler(t)
+		handler.errors["admin.updateTenantStatus"] = &JSONRPCError{Code: -32004, Message: "Conflict", Data: want.Error()}
+		err := newAdapter(t, handler).UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+		var tte *admin.TenantStatusTransitionError
+		if !errors.As(err, &tte) || *tte != want {
+			t.Fatalf("UpdateTenantStatus() err = %v, want %v", err, want)
+		}
+	})
+
+	t.Run("other error unchanged", func(t *testing.T) {
+		handler := newMockMCPHandler(t)
+		handler.errors["admin.updateTenantStatus"] = &JSONRPCError{Code: -32001, Message: "Not found", Data: "tenant not found"}
+		err := newAdapter(t, handler).UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+		if err == nil || errors.Is(err, admin.ErrTenantStatusInvalid) || errors.Is(err, admin.ErrTenantStatusTransition) {
+			t.Fatalf("UpdateTenantStatus() err = %v, want an untyped RPC error", err)
 		}
 	})
 }
