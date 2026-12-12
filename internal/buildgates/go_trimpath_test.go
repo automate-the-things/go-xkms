@@ -250,7 +250,7 @@ func TestCIFullTierOnBuildFiles(t *testing.T) {
 
 	ifRe := regexp.MustCompile(`(?m)^    if:\s*(.*)$`)
 	needsRe := regexp.MustCompile(`(?m)^    needs:\s*(.*)$`)
-	fullJobs := []string{"integration-images", "integration", "nested-module-test", "build-raft", "hsm-device", "race", "tpm2-simulator", "enclaveprovider-swtpm"}
+	fullJobs := []string{"integration-images", "integration", "nested-module-test", "build-raft", "hsm-device", "race", "tpm2-simulator", "enclaveprovider-swtpm", "xkey-coverage"}
 	listed := map[string]bool{}
 	for _, id := range fullJobs {
 		listed[id] = true
