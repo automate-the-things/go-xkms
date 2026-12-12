@@ -38,6 +38,8 @@ export type RouteName =
   | "users"
   | "frost"
   | "signingKeys"
+  | "keyTools"
+  | "keySafety"
   | "settings"
   | "not-found";
 
@@ -72,6 +74,8 @@ export const staticRoutes: Record<string, RouteName> = {
   "/users": "users",
   "/frost": "frost",
   "/signing-keys": "signingKeys",
+  "/key-tools": "keyTools",
+  "/key-safety": "keySafety",
   "/settings": "settings",
 };
 

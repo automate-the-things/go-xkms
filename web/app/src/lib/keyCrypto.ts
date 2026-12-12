@@ -12,7 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Key operations the TypeScript SDK has no typed call for yet: HMAC, rewrap,
-// data keys and batch encrypt/decrypt. Each one drives the existing REST
+// data keys, batch encrypt/decrypt, random bytes, hashing and the key
+// safety report. Each one drives the existing REST
 // route (pkg/api/rest/routes.go) through the SDK's own HTTP core, so auth,
 // base URL and error mapping stay the SDK's. Wire shapes follow
 // pkg/api/transport/types_cryptoutil.go; byte fields are base64.
@@ -116,6 +117,47 @@ export function encryptBatch(
   items: EncryptItem[],
 ): Promise<{ results: Array<{ result?: Sealed; error?: string }> }> {
   return post(keyPath(key.key_id, "/encrypt-batch"), { backend: key.backend, key_id: key.key_id, items });
+}
+
+/** The server's ceiling on one random request (transport.MaxRandomBytes). */
+export const MAX_RANDOM_BYTES = 1024;
+
+/** random asks the server's CSPRNG for length bytes, base64. */
+export function random(length: number): Promise<{ random: string }> {
+  return post("/api/v1/random", { length });
+}
+
+/** hash digests data (base64) on the server. */
+export function digest(data: string, hash: string): Promise<{ digest: string; hash: string }> {
+  return post("/api/v1/hash", { data, hash });
+}
+
+/** One key or data key the server tracks against a usage limit. */
+export interface SafetyItem {
+  type: string;
+  path: string;
+  usage_percent: number;
+  status: string;
+  operations_used: number;
+  bytes_used: number;
+  max_operations?: number;
+  max_bytes?: number;
+}
+
+export interface SafetyReport {
+  all_items: SafetyItem[] | null;
+  total_keys: number;
+  total_deks: number;
+  keys_at_warning: number;
+  keys_at_critical: number;
+  deks_at_warning: number;
+  deks_at_critical: number;
+  timestamp: number;
+}
+
+/** safetyReport reads the usage of every key and data key with a limit. */
+export function safetyReport(): Promise<SafetyReport> {
+  return getSDKClient().http.request<SafetyReport>("GET", "/api/v1/safety/report");
 }
 
 /** decryptBatch opens each item under key; one failed item fails only itself. */
