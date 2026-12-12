@@ -82,6 +82,11 @@ type (
 	// envelopes.
 	ImageTimestamper = image.Timestamper
 
+	// ImageTransparencyLog receives every signed attestation before its
+	// push (ImageSignerConfig.TransparencyLog; nil means no append). No
+	// appender ships yet: it waits for SPEC row transparency-log (#1601).
+	ImageTransparencyLog = image.TransparencyLog
+
 	// ImageTimestampInfo is a verified RFC 3161 timestamp.
 	ImageTimestampInfo = image.TimestampInfo
 
@@ -141,6 +146,7 @@ var (
 	ErrImageInvalidDigest             = image.ErrInvalidDigest
 	ErrImageDigestRequired            = image.ErrDigestRequired
 	ErrImageSignerRequired            = image.ErrSignerRequired
+	ErrImageSoftwareKey               = image.ErrSoftwareKey
 	ErrImageCertificateRequired       = image.ErrCertificateRequired
 	ErrImageRegistryRequired          = image.ErrRegistryRequired
 	ErrImageIssuerRequired            = image.ErrIssuerRequired
@@ -152,6 +158,7 @@ var (
 	ErrImageCSRFailed                 = image.ErrCSRFailed
 	ErrImageCertificateRequestFailed  = image.ErrCertificateRequestFailed
 	ErrImageSigningFailed             = image.ErrSigningFailed
+	ErrImageTransparencyLogFailed     = image.ErrTransparencyLogFailed
 	ErrImageEncodingFailed            = image.ErrEncodingFailed
 	ErrImageRegistryRequest           = image.ErrRegistryRequest
 	ErrImageRegistryUnavailable       = image.ErrRegistryUnavailable

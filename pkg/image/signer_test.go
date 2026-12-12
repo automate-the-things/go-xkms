@@ -14,6 +14,7 @@
 package image
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -62,7 +63,7 @@ func newSignerFixture(t *testing.T, config registryConfig) *signerFixture {
 func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Timestamper) *Signer {
 	t.Helper()
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
@@ -100,7 +101,7 @@ func (p *testPKI) codeSigningBetween(t *testing.T, key crypto.PublicKey, notBefo
 
 func TestNewSigner(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 
 	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
@@ -126,7 +127,7 @@ func TestNewSigner(t *testing.T) {
 
 func TestNewSigner_Errors(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 	// An ECDH key agreement key: no signature algorithm accepts it.
 	exchange, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -177,6 +178,27 @@ func TestNewSigner_Errors(t *testing.T) {
 			signer, err := NewSigner(tt.cfg)
 			require.ErrorIs(t, err, tt.want)
 			assert.Nil(t, signer)
+		})
+	}
+}
+
+// TestNewSigner_RefusesSoftwareKey checks the row's "never a key file": an
+// in-memory private key, which is what a parsed key file is, is refused
+// even with a valid code-signing certificate, and the same key behind an
+// opaque KMS signer is accepted.
+func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			certificate := f.pki.codeSigning(t, key.Public())
+
+			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, signer)
+
+			signer, err = NewSigner(&SignerConfig{Signer: kms(key), Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.NotNil(t, signer)
 		})
 	}
 }
@@ -257,6 +279,75 @@ func TestSigner_SignImage_Timestamp(t *testing.T) {
 	require.NotNil(t, verified.Timestamp)
 	assert.Equal(t, info.SerialNumber, verified.Timestamp.SerialNumber)
 	assert.Equal(t, info.Time, verified.Timestamp.Time)
+}
+
+var errTestLog = errors.New("test transparency log refuses")
+
+// recordingLog is a TransparencyLog that records every append and answers
+// with err.
+type recordingLog struct {
+	err     error
+	digests []string
+	entries []*Attestation
+}
+
+func (l *recordingLog) Append(_ context.Context, digest string, attestation *Attestation) error {
+	l.digests = append(l.digests, digest)
+	l.entries = append(l.entries, attestation)
+	return l.err
+}
+
+// TestSigner_SignImage_TransparencyLog checks the transparency-log seam:
+// the caller's log receives every signed attestation once, and an append
+// that fails stops the push. The appender itself waits for #1601.
+func TestSigner_SignImage_TransparencyLog(t *testing.T) {
+	newSigner := func(t *testing.T, f *signerFixture, log TransparencyLog) *Signer {
+		t.Helper()
+		key := newECDSAKey(t)
+		signer, err := NewSigner(&SignerConfig{
+			Signer:          kms(key),
+			Certificate:     f.pki.codeSigning(t, key.Public()),
+			Registry:        f.client,
+			TransparencyLog: log,
+		})
+		require.NoError(t, err)
+		return signer
+	}
+	attestations := func(t *testing.T, f *signerFixture) ([]*Attestation, error) {
+		t.Helper()
+		reference, err := ParseReference(f.ref)
+		require.NoError(t, err)
+		pinned, err := reference.WithDigest(f.digest)
+		require.NoError(t, err)
+		return f.client.Attestations(t.Context(), pinned)
+	}
+
+	t.Run("appended", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.NoError(t, err)
+		require.Len(t, log.entries, 1, "one append per signature")
+		assert.Equal(t, []string{f.digest}, log.digests)
+		assert.Equal(t, result.Envelope, log.entries[0].Envelope)
+		assert.NotEmpty(t, log.entries[0].Certificate)
+		pushed, err := attestations(t, f)
+		require.NoError(t, err)
+		assert.Len(t, pushed, 1)
+	})
+
+	t.Run("append fails", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{err: errTestLog}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.ErrorIs(t, err, ErrTransparencyLogFailed)
+		require.ErrorIs(t, err, errTestLog)
+		assert.Nil(t, result)
+		assert.Len(t, log.entries, 1)
+		pushed, err := attestations(t, f)
+		require.ErrorIs(t, err, ErrNoAttestation, "an attestation the log refused is never pushed")
+		assert.Empty(t, pushed)
+	})
 }
 
 func TestSigner_SignImage_Errors(t *testing.T) {
@@ -340,7 +431,8 @@ func TestSignOptions_Predicate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	for name, key := range signerKeys(t) {
+	for name, software := range signerKeys(t) {
+		key := kms(software)
 		t.Run(name, func(t *testing.T) {
 			issuer := &testIssuer{t: t, pki: f.pki}
 			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
@@ -360,7 +452,7 @@ func TestRequestCodeSigningCertificate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 	pki := newTestPKI(t)
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 
 	issuer := func(edit func(*x509.Certificate), err error) func(t *testing.T) CertificateIssuer {
 		return func(t *testing.T) CertificateIssuer {
@@ -419,6 +511,22 @@ func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 				require.ErrorIs(t, err, tt.cause)
 			}
 			assert.Nil(t, certificate)
+		})
+	}
+}
+
+// TestRequestCodeSigningCertificate_RefusesSoftwareKey checks that a
+// software private key is never certified for code signing: the request
+// is refused before any CSR reaches the issuer.
+func TestRequestCodeSigningCertificate_RefusesSoftwareKey(t *testing.T) {
+	pki := newTestPKI(t)
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			issuer := &testIssuer{t: t, pki: pki}
+			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, certificate)
+			assert.Empty(t, issuer.profile, "no CSR reached the issuer")
 		})
 	}
 }
