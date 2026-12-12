@@ -1,0 +1,1 @@
+- **The TPM policy dialog shows only the policy it names.** A policy whose dialog was closed while it loaded no longer overwrites the next policy's approval state, conditions or auto-unseal setting when its response arrives late, and `make test-noui` no longer fails on the embedded-bundle check (go-xkms#2501).

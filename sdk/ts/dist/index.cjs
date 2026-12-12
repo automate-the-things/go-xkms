@@ -22,6 +22,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/index.ts
 var index_exports = {};
 __export(index_exports, {
+  AttestationAppraisalClient: () => AttestationAppraisalClient,
   AuthClient: () => AuthClient,
   BackendsClient: () => BackendsClient,
   CaClient: () => CaClient,
@@ -33,6 +34,7 @@ __export(index_exports, {
   HEADER_SESSION_ID: () => HEADER_SESSION_ID,
   HealthClient: () => HealthClient,
   HttpCore: () => HttpCore,
+  InvitesClient: () => InvitesClient,
   KeyVersionsClient: () => KeyVersionsClient,
   KeysClient: () => KeysClient,
   OIDCDeviceLoginError: () => OIDCDeviceLoginError,
@@ -46,6 +48,7 @@ __export(index_exports, {
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError: () => VaultPasskeyPrfUnsupportedError,
@@ -146,6 +149,16 @@ var XkmsNetworkError = class extends Error {
     __publicField(this, "cause2");
     this.name = "XkmsNetworkError";
     this.cause2 = cause;
+  }
+};
+var UnsupportedSignatureAlgorithmError = class extends Error {
+  constructor(algorithm, format) {
+    super(`ssh: signature format ${JSON.stringify(format)} does not match the requested algorithm ${JSON.stringify(algorithm)}`);
+    __publicField(this, "algorithm");
+    __publicField(this, "format");
+    this.name = "UnsupportedSignatureAlgorithmError";
+    this.algorithm = algorithm;
+    this.format = format;
   }
 };
 function parseErrorEnvelope(status, statusText, bodyText, correlationId) {
@@ -272,6 +285,48 @@ function isWailsRuntime() {
   const w = globalThis;
   return w["go"] !== void 0 || w["runtime"] !== void 0;
 }
+
+// src/clients/attestationAppraisal.ts
+var ENDORSEMENTS = "/api/v1/attestation/endorsements";
+var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var APPRAISE = "/api/v1/attestation/appraise";
+var AttestationAppraisalClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+  putEndorsement(req) {
+    return this.http.request("PUT", ENDORSEMENTS, { body: req });
+  }
+  /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+  listEndorsements(kind) {
+    return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
+  }
+  /** DELETE /api/v1/attestation/endorsements/{name} (204). */
+  async deleteEndorsement(name) {
+    await this.http.request("DELETE", `${ENDORSEMENTS}/${encodePathSegment(name)}`);
+  }
+  /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+  putReferenceValues(req) {
+    return this.http.request("PUT", REFERENCE_VALUES, { body: req });
+  }
+  /** GET /api/v1/attestation/reference-values/{name}. */
+  getReferenceValues(name) {
+    return this.http.request("GET", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+  listReferenceValues() {
+    return this.http.request("GET", REFERENCE_VALUES);
+  }
+  /** DELETE /api/v1/attestation/reference-values/{name} (204). */
+  async deleteReferenceValues(name) {
+    await this.http.request("DELETE", `${REFERENCE_VALUES}/${encodePathSegment(name)}`);
+  }
+  /** POST /api/v1/attestation/appraise — appraises a TPM quote against stored reference values. */
+  appraiseQuote(req) {
+    return this.http.request("POST", APPRAISE, { body: req });
+  }
+};
 
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
@@ -485,6 +540,41 @@ var CapabilitiesClient = class {
   /** GET {authPaths.capabilities} -> { "<capability>": boolean, ... } */
   get() {
     return this.http.request("GET", this.paths.capabilities);
+  }
+};
+
+// src/clients/invites.ts
+var INVITES_BASE = "/api/v1/invites";
+var InvitesClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  path(tenant, token, suffix = "") {
+    return `${INVITES_BASE}/${encodeURIComponent(tenant)}/${encodeURIComponent(token)}${suffix}`;
+  }
+  /** GET /api/v1/invites/{tenant}/{token} */
+  get(tenant, token) {
+    return this.http.request("GET", this.path(tenant, token), { auth: false });
+  }
+  /**
+   * POST /api/v1/invites/{tenant}/{token}/fido2/begin. Returns the creation
+   * options envelope (the same shape the self-service registration begin
+   * returns) for a CredentialProvider.createCredential call.
+   */
+  async beginRegistration(tenant, token) {
+    const resp = await this.http.request(
+      "POST",
+      this.path(tenant, token, "/fido2/begin"),
+      { auth: false, body: {} }
+    );
+    return { sessionId: resp.session_id, options: JSON.parse(resp.options_json) };
+  }
+  /** POST /api/v1/invites/{tenant}/{token}/fido2/finish */
+  finishRegistration(tenant, token, sessionId, credential) {
+    return this.http.request("POST", this.path(tenant, token, "/fido2/finish"), {
+      auth: false,
+      body: { session_id: sessionId, attestation_json: JSON.stringify(credential) }
+    });
   }
 };
 
@@ -1217,8 +1307,14 @@ var SshClient = class {
     return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
-  sign(scope, owner, name, req) {
-    return this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), { body: req });
+  async sign(scope, owner, name, req) {
+    const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
+      body: req
+    });
+    if (req.algorithm && res.format !== req.algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    }
+    return res;
   }
   // ------------------------------------------------------------------
   // Known hosts
@@ -1486,6 +1582,7 @@ var XkmsClient = class {
     __publicField(this, "authPaths");
     __publicField(this, "health");
     __publicField(this, "capabilities");
+    __publicField(this, "invites");
     __publicField(this, "auth");
     __publicField(this, "backends");
     __publicField(this, "keys");
@@ -1499,6 +1596,7 @@ var XkmsClient = class {
     __publicField(this, "passwords");
     __publicField(this, "oidcCredentials");
     __publicField(this, "signingKeys");
+    __publicField(this, "attestation");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1508,6 +1606,7 @@ var XkmsClient = class {
     this.authPaths = resolveAuthPaths(config.authPaths);
     this.health = new HealthClient(this.http);
     this.capabilities = new CapabilitiesClient(this.http, this.authPaths);
+    this.invites = new InvitesClient(this.http);
     this.auth = new AuthClient(this.http, this.authPaths);
     this.backends = new BackendsClient(this.http);
     this.keys = new KeysClient(this.http);
@@ -1521,6 +1620,7 @@ var XkmsClient = class {
     this.passwords = new PasswordsClient(this.http);
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
+    this.attestation = new AttestationAppraisalClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1852,6 +1952,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  AttestationAppraisalClient,
   AuthClient,
   BackendsClient,
   CaClient,
@@ -1863,6 +1964,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   HEADER_SESSION_ID,
   HealthClient,
   HttpCore,
+  InvitesClient,
   KeyVersionsClient,
   KeysClient,
   OIDCDeviceLoginError,
@@ -1876,6 +1978,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   SshClient,
   TenantsClient,
   TpmPolicyClient,
+  UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,
   VaultPasskeyPrfUnsupportedError,

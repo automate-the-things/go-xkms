@@ -45,13 +45,18 @@ test.describe('Passkey registration and login', () => {
   });
 
   test('rejects a login for an unregistered email without revealing account existence', async ({ page }) => {
+    // The server answers an unknown email with ordinary login options (it
+    // never reveals whether the account exists), so the virtual authenticator
+    // holds no matching credential and the browser only gives up when the
+    // ceremony's 60 s timeout (webauthn.Config.Timeout default) runs out.
+    test.setTimeout(120_000);
     await installVirtualAuthenticator(page);
 
     await page.goto('/ui/#/login');
     await page.getByLabel('Email').fill(`nobody-${Date.now()}@example.com`);
     await page.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
 
-    await expect(page.getByText('Sign-in failed. Check your details and try again.')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('Sign-in failed. Check your details and try again.')).toBeVisible({ timeout: 90_000 });
     // Still on the signed-out screen — no dashboard, no shell.
     await expect(page.locator('aside')).toHaveCount(0);
   });

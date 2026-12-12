@@ -331,13 +331,13 @@ func TestBeginInviteRegistration_PendingAccountEnrols(t *testing.T) {
 	f := newEnrollFixture(t, false)
 	ctx := context.Background()
 	const email = "provisioned@example.com"
-	_, err := f.users.Create(ctx, email, "Provisioned")
+	provisioned, err := f.users.Create(ctx, email, "Provisioned")
 	require.NoError(t, err)
 	f.setStanding(t, email, qrdbsdk.LifecyclePending, nil)
 
 	options, sessionID, err := f.svc.BeginInviteRegistration(ctx, email)
 	require.NoError(t, err)
-	_, err = f.attestInvite(t, options, sessionID, newEC2Credential(t))
+	_, err = f.attestInvite(t, options, sessionID, provisioned.WebAuthnID(), newEC2Credential(t))
 	require.NoError(t, err)
 }
 
@@ -357,7 +357,7 @@ func TestFinishInviteRegistration_RefusesAccountDeactivatedMidCeremony(t *testin
 	require.NoError(t, err)
 	f.setStanding(t, email, qrdbsdk.LifecycleSuspended, nil)
 
-	_, err = f.attestInvite(t, options, sessionID, newEC2Credential(t))
+	_, err = f.attestInvite(t, options, sessionID, user.WebAuthnID(), newEC2Credential(t))
 	require.ErrorIs(t, err, ErrRegistrationRefused)
 	creds, err := f.creds.GetByUserID(ctx, user.WebAuthnID())
 	require.NoError(t, err)

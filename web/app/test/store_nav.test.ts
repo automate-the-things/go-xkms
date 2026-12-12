@@ -17,7 +17,7 @@
 // ownership note for this task.
 
 import { describe, it, expect } from "vitest";
-import { navPlaces, type NavItem } from "../src/lib/nav.ts";
+import { navItems, navPlaces, type NavItem } from "../src/lib/nav.ts";
 
 function findItem(route: string): NavItem | undefined {
   for (const section of navPlaces) {
@@ -42,6 +42,11 @@ describe("navPlaces", () => {
     expect(item).toBeDefined();
     expect(item!.path).toBe("/keys");
     expect(item!.requires).toEqual({ resource: "keys", action: "list" });
+  });
+
+  it("has no FROST signing entry: signing rounds run through xkmsctl frost", () => {
+    const all = navItems;
+    expect(all.some((i) => i.path === "/frost/sign" || String(i.route) === "frostSigning")).toBe(false);
   });
 
   it("maps the dashboard route to /dashboard with no RBAC or capability gate", () => {

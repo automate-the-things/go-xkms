@@ -54,6 +54,7 @@ const Name = "xkms"
 //     before serving (Server.waitForClusterLeader); the leader query is a
 //     shard-state read.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
+//   - users:add_cert_binding -- invite redemption binds the invitee's enrolled certificate.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -72,6 +73,7 @@ var grant = []qrdbsdk.Permission{
 	"users:create",
 	"users:read",
 	"users:update",
+	"users:add_cert_binding",
 }
 
 var registerOnce sync.Once

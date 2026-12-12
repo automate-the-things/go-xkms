@@ -14,6 +14,7 @@
 package webauthn
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -255,6 +256,27 @@ func (s *Service) BeginInviteRegistration(ctx context.Context, email string) (*p
 		}
 		return nil, "", WrapError("get user by email", err)
 	}
+	return s.beginInviteFor(ctx, user)
+}
+
+// BeginInviteRegistrationForUser starts the invite ceremony for the account
+// with the given user handle, independent of the store's tenant.
+func (s *Service) BeginInviteRegistrationForUser(ctx context.Context, userHandle []byte) (*protocol.CredentialCreation, string, error) {
+	if !s.configured {
+		return nil, "", ErrNotConfigured
+	}
+	user, err := s.users.GetByID(ctx, userHandle)
+	if err != nil {
+		if IsUserNotFound(err) {
+			return nil, "", ErrRegistrationRefused
+		}
+		return nil, "", WrapError("get user by id", err)
+	}
+	return s.beginInviteFor(ctx, user)
+}
+
+// beginInviteFor refuses an account that is not pending or already holds a credential.
+func (s *Service) beginInviteFor(ctx context.Context, user User) (*protocol.CredentialCreation, string, error) {
 	if user.Lifecycle() != qrdbsdk.LifecyclePending {
 		return nil, "", ErrRegistrationRefused
 	}
@@ -397,7 +419,8 @@ func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, 
 
 // FinishInviteRegistration completes an invite-authorized WebAuthn
 // registration ceremony. It binds the credential to the account the
-// ceremony's session names, which must still be LifecyclePending: an
+// ceremony's session names, which must be subject (the user handle of the
+// invitation being redeemed) and must still be LifecyclePending: an
 // invitation authorizes enrolling the FIRST credential of a pending account,
 // nothing else, so a session whose account already activated or left
 // pending some other way is refused exactly like any other invalid
@@ -409,8 +432,11 @@ func (s *Service) finishRegistrationUser(ctx context.Context, sessionID string, 
 // FinishInviteRegistration) leaves the invitation intact and the token
 // retryable rather than a redeemed invite pointing at a still-pending
 // account with no way back in.
-func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error) {
+func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, subject []byte, response *protocol.ParsedCredentialCreationData) (User, error) {
 	return s.runFinishRegistration(ctx, sessionID, response, func(user User) error {
+		if len(subject) == 0 || !bytes.Equal(user.WebAuthnID(), subject) {
+			return ErrRegistrationRefused
+		}
 		if user.Lifecycle() != qrdbsdk.LifecyclePending {
 			return ErrRegistrationRefused
 		}
