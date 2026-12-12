@@ -121,15 +121,22 @@ Device and cross-sign flows: `EnrollDevice` (`enrollment.go:178`),
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
 (`cross_sign.go:135,197,424`).
 
-**Renewal information (ARI, RFC 9773) — client only.** `ari.go`:
-`SupportsARI` (`:350`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:97`), `GetCertificateID` /
+**Renewal information (ARI, RFC 9773) — client and server.** `ari.go`:
+`SupportsARI` (`:335`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:98`), `GetCertificateID` /
 `GetCertificateIDFromHash` / `ParseCertificateID` / `ValidateCertificateID` /
-`BuildRenewalInfoURL` (`:300,330,472,497,504`), and on `RenewalInfo`
+`BuildRenewalInfoURL` (`:302,315,457,472,479`), and on `RenewalInfo`
 `ShouldRenewNow`, `ShouldRenewSoon`, `RandomRenewalTime`, `HasExplanation`
-(`:412,423,440,465`). The go-xkms server publishes no `renewalInfo` endpoint,
-so against it `SupportsARI` is false. `CreateOrderWithReplaces` (`:194`)
+(`:397,408,425,450`). The go-xkms server lists `renewalInfo` in its
+directory (`pkg/acme/server/handlers/directory.go:48`) and serves
+`GET /acme/renewal-info/{certID}` (`renewal_info.go:57`), so against it
+`SupportsARI` is true. The handler parses the identifier with
+`common.ParseCertID`, looks the certificate up by serial, and answers one
+identical 404 when the serial is unknown or the stored certificate's AKI
+differs. An issued certificate's window spans two thirds to five sixths of
+its validity; a revoked certificate's window is already open; every answer
+carries `Retry-After: 21600`. `CreateOrderWithReplaces` (`:195`)
 does **not** send the `replaces` field: it logs a warning and opens an
-ordinary order (`:259-286`).
+ordinary order (`:260-287`).
 
 Without ARI, the local helpers decide renewal: `ShouldRenewAt(cert, threshold)`
 (`:543`) returns `NotAfter − validity × threshold`, where `threshold` is the
@@ -836,7 +843,7 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 `bindDeviceAttestationKey` runs `VerifyPossessionCSR` for every `dice` record
 before `BindCSRKey` (`pkg/acme/server/handlers/device_attest.go:228-235`).
 `ParsePossessionCSR` (`possession.go:318`) refuses anything the template would
-not have written, then four checks run, each its own `badCSR` cause:
+not have written, then five checks run, each its own `badCSR` cause:
 
 | Check | Error | Where |
 |---|---|---|
@@ -844,6 +851,20 @@ not have written, then four checks run, each its own `badCSR` cause:
 | the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:389` |
 | the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:392` |
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
+| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:756` |
+
+The reference is the provisioning record's `ApplicationReference`
+(`anchors.go:114`), 32 bytes when set; a record carrying any other length is
+`ErrProvisioningRecordInvalid` (`registry.go:178`). The handler re-reads it from
+the registry before the checks (`VerifiedAttestation.ApplicationReference`,
+`registry.go:353`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:205`; called at `handlers/device_attest.go:229`). The reference
+is mandatory: a device registered without one is refused at finalize as badCSR
+with `ErrPossessionApplicationEvidenceMismatch`, returned by
+`TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
+reference. There is no option to admit such a device. Tests:
+`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and
+`TestApplicationReference` (`registry_test.go:73`).
 
 `BindCSRKey` (`binding.go:153`) then refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
@@ -852,9 +873,12 @@ request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 `binding.go:184`).
 
 A request that passes is then **re-confirmed against the device registry**
-(`ConfirmRegistration`, `registry.go:298`, called from
-`bindDeviceAttestationKey`, `handlers/device_attest.go:238`). The server looks
-the device's UEID up again and refuses, as `unauthorized`, a device whose
+(`ConfirmRegistration`, `registry.go:389`, called from
+`bindDeviceAttestationKey`, `handlers/device_attest.go:261`). The confirmation
+goes through the injected verifier's `RegisteredDeviceVerifier`
+`ConfirmRegisteredDevice`, handed the provisioning record the finalization
+read once, so a verifier that overrides it to deny a device is honoured on the
+same snapshot the possession request was checked against. It refuses, as `unauthorized`, a device whose
 provisioning record was deleted or whose provisioned key is no longer
 `AttestedSPKI`. The CSR is judged first, so a request for the wrong key is
 `badCSR` whatever the registry says. The registry's error can name internal
@@ -908,8 +932,9 @@ type DeviceResolver interface {
 }
 
 type ProvisionedDevice struct {
-    DeviceIDKey         []byte // DER SubjectPublicKeyInfo: the raw-key path
-    DeviceIDCertificate []byte // DER DeviceID certificate: the endorsement path
+    DeviceIDKey          []byte // DER SubjectPublicKeyInfo: the raw-key path
+    DeviceIDCertificate  []byte // DER DeviceID certificate: the endorsement path
+    ApplicationReference []byte // 32 bytes: the registered application reference
 }
 ```
 
@@ -919,9 +944,20 @@ type ProvisionedDevice struct {
   `ErrDeviceNotProvisioned`. Any other failure is any other error. Both refuse
   the device; the sentinel only lets a caller tell an unprovisioned device from
   a registry that is down.
-- Exactly one field of the record is set. Neither or both is
-  `ErrProvisioningRecordInvalid`, as is a key that is not an ECDSA P-256
-  SubjectPublicKeyInfo or a certificate that does not parse.
+- Issuance needs the 32-byte `ApplicationReference`
+  (`ApplicationReferenceSize`, `anchors.go:125`) plus exactly one of
+  `DeviceIDKey` or `DeviceIDCertificate`. Neither or both credentials is
+  `ErrProvisioningRecordInvalid`, as is a reference of any other length, a key
+  that is not an ECDSA P-256 SubjectPublicKeyInfo or a certificate that does
+  not parse. A record with no reference is refused at finalization
+  (`ErrPossessionApplicationEvidenceMismatch`): the possession request's
+  measurements are matched against the registered reference, always.
+- At finalization the verifier selects the reference through
+  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:118`),
+  where `record` is the finalization's one registry snapshot
+  (`RegistrySnapshot`); a nil `record` means the registry is queried again for
+  `ueid`. A verifier that overrides it can refuse the device, and finalization
+  honours that refusal.
 
 **The two paths.** `VerifyRegisteredDevice` (`registry.go:116`) reads the UEID
 from the alias leaf only as the lookup key, then anchors the leaf along the path
@@ -1604,7 +1640,7 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 
 | Type | Fields that matter |
 |---|---|
-| `Tenant` | `ID`, `Name`, `Status` (internal `deleted` marker only: a caller cannot set a status or filter by one; `UpdateTenantStatus` and a `ListTenants` status filter return `*UnsupportedFieldError{Field: "status"}` (`errors.Is` `ErrTenantStatusUnsupported`), answered REST 400 `urn:trusted-ca:error:tenant-status-unsupported`, gRPC InvalidArgument and admin GUI API 400 `TENANT_STATUS_UNSUPPORTED`; the REST, gRPC, MCP and QUIC client adapters return the same error without sending a request, until go-qrdb carries a tenant status), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
+| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets and filters on is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST client adapter sends both and maps the two problem types back to those typed errors, while the gRPC, MCP and QUIC client adapters still refuse with `*UnsupportedFieldError{Field: "status"}` (`ErrTenantStatusUnsupported`) without sending a request, and the admin GUI API, through the sdk/go admin client, answers 400 `TENANT_STATUS_UNSUPPORTED`), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
 | `TenantRootCA` (`:67-95`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
 | `TenantIntermediateCA` (`:100-145`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
 | `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |
@@ -1842,7 +1878,7 @@ enrollment challenge's (`enroll-01`/`endorse-01`)
 permanent-identifier is the literal `127.0.0.1`, the handler can validate
 against the request's client IP (or the first `X-Forwarded-For` entry)
 instead of the identifier, so a device that registered with a loopback
-identifier is still reachable at its real address. Off by default
+identifier is still reachable at its real address. Disabled by default
 (`XKMS_ACME_ENROLLMENT_ALLOW_LOOPBACK_IDENTIFIER`): with the key false, a
 loopback identifier is refused with `ErrLoopbackIdentifierNotAllowed` before
 the challenge verifier runs, rather than being silently substituted (#140).
@@ -1850,7 +1886,7 @@ the challenge verifier runs, rather than being silently substituted (#140).
 `acme.challenges.allow_private_targets` (`ACMEChallengesConfig`,
 `pkg/config/acme.go:756`; `XKMS_ACME_CHALLENGES_ALLOW_PRIVATE_TARGETS`)
 lets the challenge validation client connect to reserved addresses --
-loopback, private, link-local, metadata. Off by default, which is the
+loopback, private, link-local, metadata. Disabled by default, which is the
 production setting. It exists for the test lanes, whose challenge targets
 are loopback or container-network addresses, and for lab deployments whose
 devices sit on a private network. With `allow_loopback_identifier` on, the
@@ -1877,7 +1913,12 @@ acme:
 attestation CA, a privacy CA, or this deployment's own CA); `dice_roots` are the
 anchors of DICE alias chains. A certificate listed in `tpm_roots` anchors a
 chain whether or not it is self-signed, so when an AIK is issued by an
-intermediate, list that intermediate.
+intermediate, list that intermediate. Every DICE device's provisioning record
+must register a 32-byte application reference: finalize refuses a device
+without one as badCSR, and compares a registered reference against the
+possession request's 32-byte application evidence
+(`TrustAnchorVerifier.RegisteredApplicationReference`,
+pkg/acme/challenges/device-attest-01/registry.go). No config key relaxes this.
 
 The xkmsd ACME listener (`acme.tls`, `ACMEConfig` / `ACMETLSConfig`,
 `pkg/config/acme.go`) always uses its own dedicated TLS certificate/key pair;

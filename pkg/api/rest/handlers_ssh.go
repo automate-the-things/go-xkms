@@ -89,6 +89,10 @@ func (h *SSHHandlers) Register(r chi.Router) {
 		r.Delete("/keys/{scope}/{owner}/{name}", h.handleDeleteKey)
 		r.Get("/keys/{scope}/{owner}/{name}/public", h.handleExportPublic)
 		r.Post("/keys/{scope}/{owner}/{name}/sign", h.handleSign)
+		// An omitted owner: a route shape no owner segment can produce.
+		r.Get("/caller/keys/{scope}/{name}", h.handleGetKey)
+		r.Get("/caller/keys/{scope}/{name}/public", h.handleExportPublic)
+		r.Post("/caller/keys/{scope}/{name}/sign", h.handleSign)
 
 		r.Post("/known-hosts", h.handleAddKnownHost)
 		r.Get("/known-hosts", h.handleListKnownHosts)
@@ -176,7 +180,7 @@ func (h *SSHHandlers) handleListKeys(w http.ResponseWriter, r *http.Request) {
 func (h *SSHHandlers) handleGetKey(w http.ResponseWriter, r *http.Request) {
 	out, err := h.client.Keys().Get(r.Context(), sdkssh.GetKeyRequest{
 		Scope: chi.URLParam(r, "scope"),
-		Owner: chi.URLParam(r, "owner"),
+		Owner: keyLookupOwner(r),
 		Name:  chi.URLParam(r, "name"),
 	})
 	if err != nil {
@@ -202,7 +206,7 @@ func (h *SSHHandlers) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 func (h *SSHHandlers) handleExportPublic(w http.ResponseWriter, r *http.Request) {
 	out, err := h.client.Keys().ExportPublic(r.Context(), sdkssh.ExportRequest{
 		Scope: chi.URLParam(r, "scope"),
-		Owner: chi.URLParam(r, "owner"),
+		Owner: keyLookupOwner(r),
 		Name:  chi.URLParam(r, "name"),
 	})
 	if err != nil {
@@ -232,7 +236,7 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 	// currently expose a closer, so we open the key directly via the
 	// store pathway.
 	signer, closer, err := h.openPersistentSigner(r.Context(), chi.URLParam(r, "scope"),
-		chi.URLParam(r, "owner"), chi.URLParam(r, "name"))
+		keyLookupOwner(r), chi.URLParam(r, "name"))
 	if err != nil {
 		writeSSHError(w, err)
 		return
@@ -249,6 +253,14 @@ func (h *SSHHandlers) handleSign(w http.ResponseWriter, r *http.Request) {
 		Blob:   sig.Blob,
 		Rest:   sig.Rest,
 	}, http.StatusOK)
+}
+
+// keyLookupOwner returns the owner of a key lookup, export or sign route.
+// The caller routes (/caller/keys/...) carry no owner segment: the owner
+// is omitted and the client below resolves it to the caller. Every owner
+// segment, "~" included, is an explicit owner.
+func keyLookupOwner(r *http.Request) string {
+	return chi.URLParam(r, "owner")
 }
 
 // openPersistentSigner loads the key from the SDK client and returns
