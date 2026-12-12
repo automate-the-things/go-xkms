@@ -207,6 +207,10 @@ func TestVerifyRegisteredDeviceRawKey(t *testing.T) {
 		_, err := verifier.VerifyRegisteredDevice(ctx, leaf, diceKeyAuth)
 		assert.ErrorIs(t, err, ErrDeviceNotAuthorized)
 		assert.ErrorIs(t, err, ErrAliasSignatureInvalid)
+		// One implementation: the refusal is dice.VerifyLeafSignature's,
+		// the check dice.Verify runs for LeafSignerKey.
+		assert.ErrorIs(t, err, dice.ErrChainVerificationFailed)
+		assert.NotErrorIs(t, err, ErrCertificateChainInvalid, "refused before dice.Verify, not as a DICE policy failure")
 	})
 
 	t.Run("an alias signed with anything but ECDSA with SHA-256 is refused", func(t *testing.T) {

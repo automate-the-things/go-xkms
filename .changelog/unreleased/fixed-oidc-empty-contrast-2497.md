@@ -1,0 +1,1 @@
+- **The empty OIDC credentials list now meets WCAG AA contrast in the light theme.** Its message was 4.28:1 on the light background and is now 5.93:1. A unit test now checks that every translucent text colour on the password vault, platform secrets, SSH keys and OIDC credentials screens reaches 4.5:1 on each base surface of both themes (go-xkms#2497).

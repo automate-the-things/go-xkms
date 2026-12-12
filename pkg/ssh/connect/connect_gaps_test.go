@@ -207,6 +207,49 @@ func TestMirrorKnownHosts_MissingSource(t *testing.T) {
 	}
 }
 
+// TestWriteIdentityFile writes the public half the IdentityFile names under
+// the session's WorkDir, owner-only, and nowhere else.
+func TestWriteIdentityFile(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("ssh-ed25519 AAAA test\n")
+	path, err := writeIdentityFile(dir, data)
+	if err != nil {
+		t.Fatalf("writeIdentityFile: %v", err)
+	}
+	if want := filepath.Join(dir, identityFileName); path != want {
+		t.Fatalf("path = %q, want %q", path, want)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read identity: %v", err)
+	}
+	if string(got) != string(data) {
+		t.Fatalf("identity = %q, want %q", got, data)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat identity: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("identity mode = %o, want 600", perm)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read workdir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("workdir holds %d entries, want only the identity file", len(entries))
+	}
+}
+
+// TestWriteIdentityFile_MissingWorkDir fails rather than creating a WorkDir
+// that does not exist.
+func TestWriteIdentityFile_MissingWorkDir(t *testing.T) {
+	if _, err := writeIdentityFile(filepath.Join(t.TempDir(), "gone"), []byte("k")); err == nil {
+		t.Fatalf("expected error for a missing WorkDir")
+	}
+}
+
 // TestStart_ExtraFilesAndOptions exercises the ExtraKnownHosts / ExtraOptions /
 // SkipStore branches in Start plus KnownHostsFile(), and drives Sync's
 // extraFiles mirror loop.
