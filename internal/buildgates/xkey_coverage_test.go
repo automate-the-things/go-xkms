@@ -195,6 +195,11 @@ func xkeyCoverProblems(wf xkeyCoverWorkflow, mk string, readScript func(string) 
 	for i := range gateJob.Steps {
 		s := &gateJob.Steps[i]
 		if strings.HasPrefix(s.Uses, "actions/download-artifact@") {
+			// One named artifact and no pattern (the toolchain image
+			// handoff) is not a cover profile download.
+			if str(s.With["name"]) != "" && str(s.With["pattern"]) == "" {
+				continue
+			}
 			downloads++
 			if str(s.With["pattern"]) != artifact+"*" || str(s.With["path"]) != root || str(s.With["merge-multiple"]) != "true" {
 				problems = append(problems, fmt.Sprintf("%s: downloads %q to %q (merge-multiple %q), want %q merged into %q", s.Name, str(s.With["pattern"]), str(s.With["path"]), str(s.With["merge-multiple"]), artifact+"*", root))
