@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -289,6 +290,11 @@ func (s *XKMSService) resolveKeyOf(ctx context.Context, b Backend, backendName, 
 // for one version are refused with an AmbiguousKeyError rather than
 // resolved to either.
 func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backendName, keyID, tenant string, sel *types.KeyAttributes) (*versionedKey, error) {
+	// Every key operation a caller addresses by name resolves here, so a
+	// reserved key is refused for all of them at once.
+	if err := refuseReservedKey(keyID); err != nil {
+		return nil, err
+	}
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
@@ -330,6 +336,10 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 		}
 		if k.present, err = versionsSelected(keys, keyID, k.tenant, sel); err != nil {
 			return nil, err
+		}
+		// The key was deleted between the two listings.
+		if len(k.present) == 0 {
+			return nil, ErrKeyNotFound
 		}
 	}
 	return k, nil
@@ -505,7 +515,12 @@ func (s *XKMSService) requireVersionStore() (*keyversion.Store, error) {
 // and a new key would take over the rotated key's name -- its version 1 may
 // have been retired, leaving the name free in the backend. A key that was
 // never rotated needs no check here; the backend refuses a name it holds.
+// A reserved name is refused too, so no caller can create it ahead of the
+// node and have the node adopt that key.
 func (s *XKMSService) refuseRotatedKeyID(ctx context.Context, tenant, backendName, keyID string) error {
+	if err := refuseReservedKey(keyID); err != nil {
+		return err
+	}
 	store := s.keyVersions.load()
 	if store == nil {
 		return nil
@@ -662,8 +677,12 @@ func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, key
 		}
 		return nil, release(err)
 	}
+	// The new version is committed: the rotation has happened whatever
+	// follows. A failure to move the usage counters to it is logged, not
+	// returned, and the next admission of the key moves them (admitKey).
 	if err := s.keyRotated(ctx, k); err != nil {
-		return nil, err
+		slog.Warn("key rotated; usage reconciliation deferred to the next use",
+			"backend", k.backendName, "key_id", k.keyID, "version", next, "error", err)
 	}
 	return &rotation{version: next, attrs: attrs, key: priv}, nil
 }
