@@ -34,6 +34,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
 // This file extends #822's router/spec parity test with response-body
@@ -618,6 +620,30 @@ func TestOpenAPIResponses_EAB(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 		requireResponseMatchesSpec(t, router, http.MethodGet, "/api/v1/tenants/acme-corp/eab", w)
 	})
+}
+
+func TestOpenAPIResponses_Endorsements(t *testing.T) {
+	_, router := loadAdminAPISpecRouter(t)
+	_, encoded := shownEndorsementRequest(t)
+	const path = "/api/v1/tenants/acme-corp/endorsements"
+
+	for _, tc := range []struct {
+		name  string
+		store EndorsementApprovalStore
+		body  string
+		want  int
+	}{
+		{"approve_success", &recordingApprovals{}, approveBody(t, encoded), http.StatusCreated},
+		{"approve_malformed", &recordingApprovals{}, approveBody(t, "xkms-endorse:1:@"), http.StatusBadRequest},
+		{"approve_conflict", &recordingApprovals{err: endorsement.ErrApprovalExists}, approveBody(t, encoded), http.StatusConflict},
+		{"approve_not_configured", nil, approveBody(t, encoded), http.StatusNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := approveEndorsement(endorsementHandlers(tc.store), "acme-corp", tc.body, createAdminUser("acme-corp"))
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+			requireResponseMatchesSpec(t, router, http.MethodPost, path, w)
+		})
+	}
 }
 
 func TestOpenAPIResponses_Roles(t *testing.T) {

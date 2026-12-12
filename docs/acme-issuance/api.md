@@ -161,6 +161,27 @@ usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:510,590`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
 (`pkg/ca/tcg.go:140`).
 
+A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
+backed by `endorsement.ApprovalStore`; xkmsd does not wire one yet, #2616)
+also requires an admin's approval. The device shows its endorsement request
+(EK, MAC, nonce; `endorsement.Request.Encode`) as a QR code, an admin of the
+account's tenant approves it through `POST /api/v1/tenants/{id}/endorsements`
+([Admin API tenant routes](#admin-api-tenant-routes)), and the finalize payload
+carries the same request as `endorsementRequest`. Finalize takes the approval
+once and records the approving admin on the EK certificate
+(`endorsement.OIDEndorser`). `acmeclient.RequestEndorsementKeyCertificate`
+sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
+(`malformed`, no order opened) one that does not parse or names another EK
+than the TPM's; without one it sends only the CSR.
+
+| Condition | Problem |
+|---|---|
+| no `endorsementRequest`, one that does not parse, or one for another EK | `malformed` (400) |
+| no approval of the account's tenant for the order's EK | `unauthorized` (401) |
+| the approval is for another MAC or nonce | `unauthorized` (401); the approval stays |
+
+Each is refused before the CA is called, so the order stays `ready`.
+
 ### enroll-01 finalize
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
@@ -495,6 +516,7 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/ca-status` | `GET` | `ca:read` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
+| `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_eab:create` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
@@ -512,6 +534,7 @@ Request bodies (`pkg/acme/admin/types.go`):
 | `CreateTenantRootCARequest` (`:426`) | `common_name`, `key_algorithm`, `validity_years` |
 | `CreateTenantIntermediateCARequest` (`:433`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
 | `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:649-658`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:661-663`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
+| `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows. The caller is recorded as the endorser of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `approved_at`. A request that does not parse is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 
 ```bash
 curl --cert admin.pem --key admin.key \
