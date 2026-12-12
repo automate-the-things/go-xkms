@@ -22,19 +22,15 @@ package credentials
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -115,9 +111,6 @@ type credentialStore interface {
 type Service struct {
 	store    credentialStore
 	strategy string
-	// barrier is set under the barrier strategy: DeleteCredential reads the
-	// version metadata from it so a delete never leaves history behind.
-	barrier *seal.Barrier
 	// submitGuard, when set, may refuse an operator submission by name.
 	submitGuard atomic.Pointer[func(name string) error]
 }
@@ -131,14 +124,6 @@ func (s *Service) SetSubmitGuard(guard func(name string) error) {
 	}
 	s.submitGuard.Store(&guard)
 }
-
-// go-qrdb's barrier credential key layout: the current value at
-// credentials/<name>, the version metadata at <that>#meta and each
-// historical version at <that>#v<n>.
-const (
-	barrierMetaSuffix    = "#meta"
-	barrierVersionPrefix = "#v"
-)
 
 // New creates a credential service for cfg.Strategy (default "manual").
 // The barrier strategy requires barrier; the platform strategies require
@@ -186,11 +171,7 @@ func New(cfg *Config, platformStore seal.PlatformStore, barrier *seal.Barrier, l
 	if err != nil {
 		return nil, err
 	}
-	svc := &Service{store: store, strategy: strategy}
-	if strategy == StrategyBarrier {
-		svc.barrier = barrier
-	}
-	return svc, nil
+	return &Service{store: store, strategy: strategy}, nil
 }
 
 // NewNodeBacked returns a barrier-strategy Service over the embedded go-qrdb
@@ -291,74 +272,11 @@ func (s *Service) DeleteCredential(ctx context.Context, name string) error {
 	if strings.TrimSpace(name) == "" {
 		return ErrEmptyCredentialName
 	}
-	if s.barrier == nil {
-		return s.store.DeleteCredential(ctx, name)
-	}
-	// The store treats any metadata read error as absent metadata and would
-	// then keep the history: read it here first and fail closed instead.
-	history, err := s.barrierHistory(ctx, name)
-	if err != nil {
-		return err
-	}
-	// Delete the historical versions while their index (the metadata and
-	// the current value) still exists: an interruption then leaves the
-	// credential present, so a retry or restart re-reads the same history
-	// instead of finding the credential absent with versions orphaned.
-	for _, version := range history {
-		key := credentialPrefix + name + barrierVersionPrefix + strconv.FormatUint(version, 10)
-		if err := s.barrier.Delete(ctx, key); err != nil && !barrierNotFound(err) {
-			return fmt.Errorf("credentials: delete version %d of %q: %w", version, name, err)
-		}
-	}
-	if err := s.store.DeleteCredential(ctx, name); err != nil {
-		if !barrierNotFound(err) {
-			return err
-		}
-		// The store stops at a key the backend reports absent: finish here.
-		current := credentialPrefix + name
-		for _, key := range []string{current + barrierMetaSuffix, current} {
-			if err := s.barrier.Delete(ctx, key); err != nil {
-				if !barrierNotFound(err) {
-					return fmt.Errorf("credentials: delete %q: %w", name, err)
-				}
-				if key == current && history == nil {
-					return fmt.Errorf("credentials: delete %q: %w", name, ErrCredentialNotFound)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// barrierNotFound reports a barrier or storage error for an absent key.
-func barrierNotFound(err error) bool {
-	return errors.Is(err, seal.ErrSecretNotFound) || errors.Is(err, storage.ErrNotFound)
-}
-
-// barrierHistory returns the historical versions recorded in name's
-// barrier metadata, nil when there is no metadata; any read error other
-// than not-found is returned.
-func (s *Service) barrierHistory(ctx context.Context, name string) ([]uint64, error) {
-	raw, err := s.barrier.Get(ctx, credentialPrefix+name+barrierMetaSuffix)
-	if barrierNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("credentials: read version metadata of %q: %w", name, err)
-	}
-	var meta struct {
-		History []struct {
-			Version uint64 `json:"version"`
-		} `json:"history"`
-	}
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return nil, fmt.Errorf("credentials: decode version metadata of %q: %w", name, err)
-	}
-	versions := make([]uint64, 0, len(meta.History))
-	for _, h := range meta.History {
-		versions = append(versions, h.Version)
-	}
-	return versions, nil
+	// Under the barrier strategy go-qrdb removes the current value, its
+	// metadata and every historical version in one batch guarded on the
+	// metadata as read, and fails closed when that read fails, so a delete
+	// never leaves history behind and an interruption deletes nothing.
+	return s.store.DeleteCredential(ctx, name)
 }
 
 // ListCredentials returns the names of the stored credentials, sorted.
