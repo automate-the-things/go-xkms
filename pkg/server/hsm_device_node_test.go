@@ -64,7 +64,7 @@ type hsmDeviceNode struct {
 	clientCACert *x509.Certificate
 }
 
-func startHSMDeviceNode(t *testing.T) *hsmDeviceNode {
+func startHSMDeviceNode(t *testing.T, opts ...func(*config.Config)) *hsmDeviceNode {
 	t.Helper()
 	dataDir := t.TempDir()
 	ports := reserveLoopbackPorts(t, 4)
@@ -111,6 +111,9 @@ func startHSMDeviceNode(t *testing.T) *hsmDeviceNode {
 				},
 			}},
 		},
+	}
+	for _, opt := range opts {
+		opt(cfg)
 	}
 
 	ports.Release(t)
