@@ -233,9 +233,9 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_GetTenantUser_FullMethodName, "users", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenantUsers_FullMethodName, "users", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_RevokeCertificate_FullMethodName, auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{adminv1.AdminService_GetCertificate_FullMethodName, auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListCertificates_FullMethodName, auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_RevokeCertificate_FullMethodName, "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_GetCertificate_FullMethodName, "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_ListCertificates_FullMethodName, "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
 	{adminv1.AdminService_ListAccounts_FullMethodName, auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_GetAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},

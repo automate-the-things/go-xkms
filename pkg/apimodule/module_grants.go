@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -120,8 +121,8 @@ func RegisterRoleGrants() {
 // peer_attestation pair, peerAttestationPermissions.
 func userPermissions() []qrdbsdk.Permission {
 	perms := []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionWrite),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionDelete),
+		qrdbsdk.PermissionPasswordsWrite,
+		qrdbsdk.PermissionPasswordsDelete,
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
@@ -208,7 +209,7 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}, devicePermissions()...)
 }
 
@@ -223,7 +224,7 @@ func governancePermissions() []qrdbsdk.Permission {
 func belowGatePermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		sshtenancy.PermissionService,
-		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
+		xkms.PermissionCertsIssueService,
 	}
 }
 
@@ -262,7 +263,7 @@ func devicePermissions() []qrdbsdk.Permission {
 // it. It is granted to Admin and SO, the tenant administrators of the vault.
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}
 }
 

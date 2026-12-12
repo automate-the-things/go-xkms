@@ -19,10 +19,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // The personal-vault RPCs. Every one acts on the caller's own vault -- the
@@ -38,7 +38,7 @@ const vaultResource = "vault"
 // PasswordVaultStatus describes the caller's personal vault and its enrolled
 // factors.
 func (s *Service) PasswordVaultStatus(ctx context.Context, _ *pb.PasswordVaultStatusRequest) (*pb.PasswordVaultStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionRead, vaultResource); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsRead, vaultResource); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -59,7 +59,7 @@ func (s *Service) PasswordVaultEnroll(ctx context.Context, req *pb.PasswordVault
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionUnlock, vaultResource); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsUnlock, vaultResource); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -84,7 +84,7 @@ func (s *Service) PasswordVaultRotate(ctx context.Context, req *pb.PasswordVault
 	if req.GetFactorId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "factor_id is required")
 	}
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionUnlock, vaultResource); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsUnlock, vaultResource); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -109,7 +109,7 @@ func (s *Service) PasswordVaultRemoveFactor(ctx context.Context, req *pb.Passwor
 	if req.GetFactorId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "factor_id is required")
 	}
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionUnlock, vaultResource); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsUnlock, vaultResource); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService
@@ -128,7 +128,7 @@ func (s *Service) PasswordVaultRecover(ctx context.Context, req *pb.PasswordVaul
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if err := s.authorize(ctx, auth.ResourcePasswords, auth.ActionUnlock, vaultResource); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPasswordsUnlock, vaultResource); err != nil {
 		return nil, err
 	}
 	svc := s.xkmsService

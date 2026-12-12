@@ -60,7 +60,7 @@ func TestPermissionGate_DeniesMissingGrant(t *testing.T) {
 func TestPermissionGate_DeniesWithoutIdentity(t *testing.T) {
 	gate, client := newQRDBGate()
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionList)
+	err := gate.Authorize(context.Background(), "certs", auth.ActionList)
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 	assert.Empty(t, client.requests(), "no identity must short-circuit before the RBAC call")
 }
@@ -70,7 +70,7 @@ func TestPermissionGate_DeniesWithoutIdentity(t *testing.T) {
 func TestPermissionGate_NilGateDenies(t *testing.T) {
 	var gate *PermissionGate
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionList)
+	err := gate.Authorize(context.Background(), "certs", auth.ActionList)
 	require.ErrorIs(t, err, ErrGateNotConfigured)
 	assert.False(t, gate.Enforcing())
 }
@@ -81,7 +81,7 @@ func TestPermissionGate_NilGateWrapDenies(t *testing.T) {
 	var gate *PermissionGate
 	served := false
 
-	h := gate.Wrap(auth.ResourceCerts, auth.ActionList, func(w http.ResponseWriter, r *http.Request) {
+	h := gate.Wrap("certs", auth.ActionList, func(w http.ResponseWriter, r *http.Request) {
 		served = true
 	})
 
@@ -101,7 +101,7 @@ func TestPermissionGate_DisabledAuthorizerAllowsAuthenticated(t *testing.T) {
 	ctx := auth.WithIdentity(context.Background(), identityWithRoles("tenant-a"))
 
 	assert.False(t, gate.Enforcing())
-	require.NoError(t, gate.Authorize(ctx, auth.ResourceCerts, auth.ActionRevoke))
+	require.NoError(t, gate.Authorize(ctx, "certs", auth.ActionRevoke))
 }
 
 // TestPermissionGate_DisabledAuthorizerStillNeedsIdentity verifies that
@@ -109,7 +109,7 @@ func TestPermissionGate_DisabledAuthorizerAllowsAuthenticated(t *testing.T) {
 func TestPermissionGate_DisabledAuthorizerStillNeedsIdentity(t *testing.T) {
 	gate := NewPermissionGate(auth.NewAuthorizer(nil), discardLogger())
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionRevoke)
+	err := gate.Authorize(context.Background(), "certs", auth.ActionRevoke)
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
@@ -171,7 +171,7 @@ func TestPermissionGate_NilLoggerIsReplaced(t *testing.T) {
 	gate := NewPermissionGate(auth.NewAuthorizer(&qrdbRoleRBAC{}), nil)
 	require.NotNil(t, gate.logger)
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionList)
+	err := gate.Authorize(context.Background(), "certs", auth.ActionList)
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 

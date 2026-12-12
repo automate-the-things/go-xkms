@@ -18,6 +18,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // ---------------------------------------------------------------------------
@@ -137,7 +138,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// request to the caller's own tenant, so a tenant identity mints svc
 		// identities only in its own trust domain. qrdb does not declare
 		// this name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
+		xkms.PermissionCertsIssueService,
 
 		// attestation_signing_keys:bind changes which key signs one of a
 		// tenant's repositories (pkg/xkms SetSigningKeyBinding,
@@ -180,7 +181,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
 		// like qrdb's own passwords:* verbs. qrdb does not declare this
 		// name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
+		xkms.PermissionPasswordsAdministerShared,
 	}
 }
 

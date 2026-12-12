@@ -779,7 +779,7 @@ func (s *Service) SaveCert(ctx context.Context, req *pb.SaveCertRequest) (*pb.Sa
 		return nil, status.Error(codes.InvalidArgument, "cert_pem is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionEnroll, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsEnroll, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -807,7 +807,7 @@ func (s *Service) GetCert(ctx context.Context, req *pb.GetCertRequest) (*pb.GetC
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -831,7 +831,7 @@ func (s *Service) DeleteCert(ctx context.Context, req *pb.DeleteCertRequest) (*p
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRevoke, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRevoke, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -851,7 +851,7 @@ func (s *Service) DeleteCert(ctx context.Context, req *pb.DeleteCertRequest) (*p
 
 // ListCerts lists all certificates
 func (s *Service) ListCerts(ctx context.Context, req *pb.ListCertsRequest) (*pb.ListCertsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsList, ""); err != nil {
 		return nil, err
 	}
 
@@ -881,7 +881,7 @@ func (s *Service) CertExists(ctx context.Context, req *pb.CertExistsRequest) (*p
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -908,7 +908,7 @@ func (s *Service) SaveCertChain(ctx context.Context, req *pb.SaveCertChainReques
 		return nil, status.Error(codes.InvalidArgument, "cert_chain_pem is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionEnroll, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsEnroll, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -936,7 +936,7 @@ func (s *Service) GetCertChain(ctx context.Context, req *pb.GetCertChainRequest)
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -965,7 +965,7 @@ func (s *Service) GetTLSCertificate(ctx context.Context, req *pb.GetTLSCertifica
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 

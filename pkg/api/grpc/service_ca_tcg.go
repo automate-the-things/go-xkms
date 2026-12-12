@@ -16,12 +16,12 @@ package grpc
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // grpcCAMethodIssueEK issues an Endorsement Key certificate.
@@ -56,7 +56,7 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -96,7 +96,7 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -136,7 +136,7 @@ func (s *Service) SignTCGCSR(ctx context.Context, req *pb.SignTCGCSRRequest) (*p
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -175,7 +175,7 @@ func (s *Service) EnrollDevice(ctx context.Context, req *pb.EnrollDeviceRequest)
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -218,7 +218,7 @@ func (s *Service) IssueLAKCertificate(ctx context.Context, req *pb.IssueLAKCerti
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 

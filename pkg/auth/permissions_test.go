@@ -39,17 +39,19 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 
 // TestVocabulary_NoResourceGoQRDBReExports proves permissions.go declares no
 // Resource* name for a family go-qrdb's SDK re-exports whole (row #2610):
-// every users:* and roles:* gate names a qrdbsdk.PermissionUsers*/
-// PermissionRoles* constant, so a local "users" or "roles" resource could
-// only drift from go-qrdb's own vocabulary. The check reads the source, so a
+// every users:*, roles:*, pin:*, piv:*, ssh:*, passwords:* and certs:* gate names a
+// qrdbsdk.Permission* constant, so a local resource for one of those
+// families could only drift from go-qrdb's own vocabulary. The check reads the source, so a
 // re-added constant fails here even before any gate uses it.
 func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
 	reExported := map[string]bool{
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersList): true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionRolesList): true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionPINRead):   true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionPIVRead):   true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionSSHRead):   true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersList):     true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionRolesList):     true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionPINRead):       true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionPIVRead):       true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionSSHRead):       true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionPasswordsRead): true,
+		qrdbsdk.PermissionResource(qrdbsdk.PermissionCertsRead):     true,
 	}
 
 	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)

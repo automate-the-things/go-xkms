@@ -44,6 +44,7 @@ import (
 // into one "adminRoutes#N" series.
 var authzSeams = []authzscan.Seam{
 	{Method: "adminRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
+	{Method: "adminPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
 	{Method: "tenantRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
 	{Method: "tenantPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
 	{Method: "tenantReachRoute", Args: 6, ResourceArg: 4, Permission: true, Bare: true, LabelArgs: []int{5}},
@@ -169,4 +170,32 @@ func TestAdminPermissions_TenantUserRoleRoutesNameQRDBPermissions(t *testing.T) 
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the tenant users and roles routes must name a qrdbsdk.PermissionUsers*/PermissionRoles* constant")
+}
+
+// TestAdminPermissions_CertificateRoutesNameQRDBPermissions requires the
+// /admin/certificates routes to name go-qrdb's own qrdbsdk.PermissionCerts*
+// constants through the adminPermissionRoute seam, with their wire pairs
+// unchanged (row #2610). A certificate route left on adminRoute with a
+// certs resource/action pair drops out of got and fails here.
+func TestAdminPermissions_CertificateRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "adminPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the admin routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string)
+	for _, site := range sites {
+		if pair := site.Pair(); strings.HasPrefix(pair, "certs:") {
+			got[site.Key] = pair
+		}
+	}
+	want := make(map[string]string)
+	for handler, pair := range goldenAdminPermissions {
+		if strings.HasPrefix(pair, "certs:") {
+			want[handler] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the admin certificate routes must name a qrdbsdk.PermissionCerts* constant")
 }

@@ -41,13 +41,15 @@ package auth
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
 // is go-qrdb's own. Every users:* and roles:* gate (REST, gRPC, MCP and the
 // ACME admin tenant routes) names qrdbsdk.PermissionUsers*/PermissionRoles*,
-// and every pin:*, piv:* and ssh:* gate (REST, gRPC and MCP) names
-// qrdbsdk.PermissionPIN*/PermissionPIV*/PermissionSSH*, so this file
-// declares no users, roles, pin, piv or ssh resource.
+// every pin:*, piv:*, ssh:* and passwords:* gate (REST, gRPC and MCP)
+// names qrdbsdk.PermissionPIN*/PermissionPIV*/PermissionSSH*/
+// PermissionPasswords*, and every certs:* gate (REST, gRPC, MCP and the ACME
+// admin certificate routes) names qrdbsdk.PermissionCerts*, so this file
+// declares no users, roles, pin, piv, ssh, passwords or certs resource.
+// pkg/xkms declares the xkms-owned certs:issue_service.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
-	ResourceCerts    = "certs"
 	ResourceBackends = "backends"
 	ResourceTenants  = "tenants"
 	ResourceAudit    = "audit"
@@ -72,13 +74,13 @@ const (
 	// (pkg/apimodule/module_scopes.go).
 	ResourceOIDCCredentials = "oidc_credentials"
 
-	// Vault resources. Each is its own qrdb resource family so a
-	// deployment can mint a role that reaches, for example, the SSH vault
-	// without also reaching the password vault. The pin:*, piv:* and ssh:*
-	// gates name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV*/
-	// PermissionSSH* constants, so this file declares no pin, piv or ssh
-	// resource; pkg/ssh/tenancy declares the xkms-owned ssh:service.
-	ResourcePasswords = "passwords"
+	// The vault families (pin, piv, ssh, passwords) are each their own
+	// qrdb resource family, so a deployment can mint a role that reaches,
+	// for example, the SSH vault without also reaching the password vault.
+	// Their gates name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV*/
+	// PermissionSSH*/PermissionPasswords* constants, so this file declares
+	// no vault resource; pkg/ssh/tenancy declares the xkms-owned
+	// ssh:service and pkg/xkms the xkms-owned passwords:administer_shared.
 
 	// ResourceTenantBarrier is a single tenant's own barrier, distinct from
 	// the system barrier (seal:*). Mirrors the qrdb
@@ -120,7 +122,7 @@ const (
 	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
 	// root or intermediate CA, reading and listing the hierarchy, changing a
 	// CA's status, and selecting the default issuing CA. It is deliberately
-	// distinct from ResourceCerts, which is *leaf* certificate lifecycle —
+	// distinct from go-qrdb's certs:*, which is *leaf* certificate lifecycle —
 	// holding certs:issue must not imply authority to mint a signing CA.
 	ResourceCA = "ca"
 
@@ -255,15 +257,6 @@ const (
 	// do not model create/update separately (passwords:write).
 	ActionWrite = "write"
 
-	// ActionIssueService is the explicit permission to issue a certificate
-	// whose SPIFFE URI SAN names the svc (service) kind (certs:issue_service,
-	// go-xkms#1659). A svc identity is a workload credential other services
-	// trust as a node or agent, so it is a privilege beyond certs:issue. It
-	// is checked below the transport gate, in addition to certs:issue, when a
-	// SignCSR request asks for the svc kind. qrdb does not know the name;
-	// xkms owns it and declares its scope (pkg/apimodule/module_scopes.go).
-	ActionIssueService = "issue_service"
-
 	// ActionBind changes which key signs a repository: setting or removing a
 	// per-repository signing-key binding (attestation_signing_keys:bind,
 	// go-xkms#1697). A binding redirects every image and CoRIM verification
@@ -334,13 +327,6 @@ const (
 	// Password vault actions.
 	ActionLock   = "lock"
 	ActionUnlock = "unlock"
-
-	// ActionAdministerShared (passwords:administer_shared) lets its holder
-	// update or delete a shared password-vault entry it does not own.
-	// passwords:write and passwords:delete, which User and Operator hold,
-	// never imply it. qrdb does not declare this name: xkms owns it and
-	// registers its scope, duty and grants (pkg/apimodule).
-	ActionAdministerShared = "administer_shared"
 
 	// ActionRestore overwrites live state from a backup (backup:restore). It
 	// is the most destructive backup action, so qrdb grants it separately

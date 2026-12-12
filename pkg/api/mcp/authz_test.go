@@ -866,10 +866,10 @@ func registeredPermissions() map[string]string {
 // as consumed by the other xkms transports.
 func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 	resources := map[string]struct{}{
-		auth.ResourceKeys: {}, auth.ResourceCerts: {}, auth.ResourceBackends: {},
+		auth.ResourceKeys: {}, "certs": {}, auth.ResourceBackends: {},
 		"piv": {}, "ssh": {}, auth.ResourceSeal: {},
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
-		auth.ResourceCredentials: {}, auth.ResourcePasswords: {},
+		auth.ResourceCredentials: {}, "passwords": {},
 		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
 		auth.ResourceTPMPolicy:                  {},
 		auth.ResourceOIDCCredentials:            {},

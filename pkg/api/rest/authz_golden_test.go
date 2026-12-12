@@ -40,7 +40,9 @@ var authzSeams = []authzscan.Seam{
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBIf", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
+	{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "ssh", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
@@ -361,6 +363,32 @@ func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
 }
 
+// TestRESTPermissions_PasswordRoutesNameQRDBPermissions scans routes.go for
+// the password permission seam, whose argument must be a go-qrdb
+// qrdbsdk.PermissionPasswords* constant (authzscan resolves nothing else),
+// and requires it to find exactly the /passwords and /password-vault
+// entries of the wire contract.
+func TestRESTPermissions_PasswordRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "password", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the password routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.Contains(route, " /api/v1/password") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the password routes must name a qrdbsdk.PermissionPasswords* constant")
+}
+
 // TestRESTPermissions_PINAndPIVRoutesNameQRDBPermissions pins the pin:* and
 // piv:* routes to go-qrdb's own permissions (row #2610): scanning only the
 // permQRDB registrations, which name a qrdbsdk.Permission* constant, must
@@ -414,4 +442,34 @@ func TestRESTPermissions_SSHRoutesNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the ssh:* routes must name a qrdbsdk.PermissionSSH* constant")
+}
+
+// TestRESTPermissions_CertRoutesNameQRDBPermissions requires every certs:*
+// route (the /certs and /tls data plane through permQRDB, the /ca routes
+// through permQRDBIf with their CA-enabled guard) to name a go-qrdb
+// qrdbsdk.PermissionCerts* constant with its wire pair unchanged. The scan
+// reads only the two permission seams, so a certs route left on perm or
+// permIf with an xkms resource/action pair drops out of got and fails here.
+func TestRESTPermissions_CertRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+		{Method: "permQRDBIf", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the certs routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "certs:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.HasPrefix(pair, "certs:") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the certs:* routes must name a qrdbsdk.PermissionCerts* constant")
 }

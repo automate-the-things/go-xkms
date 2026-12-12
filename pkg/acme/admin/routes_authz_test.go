@@ -47,10 +47,10 @@ type routeCase struct {
 
 // adminRouteCases covers every route registered by Handlers.RegisterRoutes.
 var adminRouteCases = []routeCase{
-	{"list certificates", http.MethodGet, "/admin/certificates", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"get certificate", http.MethodGet, "/admin/certificates/abc123", auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"list certificates", http.MethodGet, "/admin/certificates", "certs", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"get certificate", http.MethodGet, "/admin/certificates/abc123", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"list accounts", http.MethodGet, "/admin/accounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"get account", http.MethodGet, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"disable account", http.MethodDelete, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},

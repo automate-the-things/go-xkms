@@ -194,6 +194,17 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionSSHRead":            qrdbsdk.PermissionSSHRead,
 		"PermissionSSHWrite":           qrdbsdk.PermissionSSHWrite,
 		"PermissionSSHDelete":          qrdbsdk.PermissionSSHDelete,
+		"PermissionPasswordsRead":      qrdbsdk.PermissionPasswordsRead,
+		"PermissionPasswordsWrite":     qrdbsdk.PermissionPasswordsWrite,
+		"PermissionPasswordsDelete":    qrdbsdk.PermissionPasswordsDelete,
+		"PermissionPasswordsGenerate":  qrdbsdk.PermissionPasswordsGenerate,
+		"PermissionPasswordsLock":      qrdbsdk.PermissionPasswordsLock,
+		"PermissionPasswordsUnlock":    qrdbsdk.PermissionPasswordsUnlock,
+		"PermissionCertsIssue":         qrdbsdk.PermissionCertsIssue,
+		"PermissionCertsEnroll":        qrdbsdk.PermissionCertsEnroll,
+		"PermissionCertsRevoke":        qrdbsdk.PermissionCertsRevoke,
+		"PermissionCertsList":          qrdbsdk.PermissionCertsList,
+		"PermissionCertsRead":          qrdbsdk.PermissionCertsRead,
 	}
 }
 
@@ -203,14 +214,12 @@ func Permissions() map[string]qrdbsdk.Permission {
 func Constants() map[string]string {
 	return map[string]string{
 		"ResourceKeys":            auth.ResourceKeys,
-		"ResourceCerts":           auth.ResourceCerts,
 		"ResourceBackends":        auth.ResourceBackends,
 		"ResourceTenants":         auth.ResourceTenants,
 		"ResourceAudit":           auth.ResourceAudit,
 		"ResourceAdmin":           auth.ResourceAdmin,
 		"ResourceSeal":            auth.ResourceSeal,
 		"ResourceBarrier":         auth.ResourceBarrier,
-		"ResourcePasswords":       auth.ResourcePasswords,
 		"ResourceTenantBarrier":   auth.ResourceTenantBarrier,
 		"ResourceCeremony":        auth.ResourceCeremony,
 		"ResourceCredentials":     auth.ResourceCredentials,
@@ -274,7 +283,6 @@ func Constants() map[string]string {
 		"ActionClaimShareBegin":    auth.ActionClaimShareBegin,
 		"ActionClaimShareComplete": auth.ActionClaimShareComplete,
 		"ActionSignCSR":            auth.ActionSignCSR,
-		"ActionIssueService":       auth.ActionIssueService,
 		"ActionBind":               auth.ActionBind,
 		"ActionEnrollCustodian":    auth.ActionEnrollCustodian,
 		"ActionRevokeCustodian":    auth.ActionRevokeCustodian,

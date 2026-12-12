@@ -96,7 +96,7 @@ func TestCrossSurface_SameOperationSamePermission(t *testing.T) {
 // exact failure mode this unification removed.
 func TestCrossSurface_UsesCanonicalVocabulary(t *testing.T) {
 	canonicalResources := map[string]bool{
-		auth.ResourceCerts:        true,
+		"certs":                   true,
 		auth.ResourceTenants:      true,
 		"roles":                   true,
 		"users":                   true,

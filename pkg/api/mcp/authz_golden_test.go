@@ -87,6 +87,29 @@ func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the user.* methods must name a qrdbsdk.PermissionUsers* constant")
 }
 
+// TestMethodPermissions_PasswordMethodsNameQRDBPermissions requires every
+// password.* method to register through handlePermission with a go-qrdb
+// qrdbsdk.PermissionPasswords* constant, its wire pair unchanged.
+func TestMethodPermissions_PasswordMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the password methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Key, "password.") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(method, "password.") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the password.* methods must name a qrdbsdk.PermissionPasswords* constant")
+}
+
 // TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions pins the pin:*
 // and piv:* methods to go-qrdb's own permissions (row #2610): scanning only
 // the handlePermission registrations must find every pin:* and piv:* method
@@ -134,6 +157,31 @@ func TestMethodPermissions_SSHMethodsNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the ssh.* methods must name a qrdbsdk.PermissionSSH* constant")
+}
+
+// TestMethodPermissions_CertMethodsNameQRDBPermissions requires every certs:*
+// method (the xkms certificate store and the xkms.ca.* methods) to register
+// through handlePermission with a go-qrdb qrdbsdk.PermissionCerts* constant,
+// with its wire pair unchanged. The scan reads only handlePermission, so a
+// certs method left on handle drops out of got and fails here.
+func TestMethodPermissions_CertMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "certs:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(pair, "certs:") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the certs:* methods must name a qrdbsdk.PermissionCerts* constant")
 }
 
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in

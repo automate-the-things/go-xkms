@@ -108,6 +108,14 @@ func adminRoute(method, path, resource, action string, serve func(*Handlers, htt
 	}
 }
 
+// adminPermissionRoute declares a route under /admin gated on one whole qrdb
+// permission: a go-qrdb constant such as qrdbsdk.PermissionCertsList, so the
+// gate names go-qrdb's own vocabulary rather than an xkms resource/action
+// pair (row #2610).
+func adminPermissionRoute(method, path string, perm qrdbsdk.Permission, serve func(*Handlers, http.ResponseWriter, *http.Request)) route[*Handlers] {
+	return route[*Handlers]{method: method, path: path, grant: grant{perm: perm}, serve: serve}
+}
+
 // tenantRoute declares a route under /api/v1/tenants gated on
 // resource:action.
 func tenantRoute(method, path, resource, action string, serve func(*TenantHandlers, http.ResponseWriter, *http.Request)) route[*TenantHandlers] {
@@ -140,10 +148,10 @@ func adminRoutes() []route[*Handlers] {
 		// Certificate management. /certificates/expiring must precede
 		// /certificates/{serial}, or gorilla/mux matches "expiring" as a
 		// serial number.
-		adminRoute("GET", "/certificates", auth.ResourceCerts, auth.ActionList, (*Handlers).ListCertificates),
-		adminRoute("GET", "/certificates/expiring", auth.ResourceCerts, auth.ActionList, (*Handlers).ListExpiringCertificates),
-		adminRoute("GET", "/certificates/{serial}", auth.ResourceCerts, auth.ActionRead, (*Handlers).GetCertificate),
-		adminRoute("POST", "/certificates/{serial}/revoke", auth.ResourceCerts, auth.ActionRevoke, (*Handlers).RevokeCertificate),
+		adminPermissionRoute("GET", "/certificates", qrdbsdk.PermissionCertsList, (*Handlers).ListCertificates),
+		adminPermissionRoute("GET", "/certificates/expiring", qrdbsdk.PermissionCertsList, (*Handlers).ListExpiringCertificates),
+		adminPermissionRoute("GET", "/certificates/{serial}", qrdbsdk.PermissionCertsRead, (*Handlers).GetCertificate),
+		adminPermissionRoute("POST", "/certificates/{serial}/revoke", qrdbsdk.PermissionCertsRevoke, (*Handlers).RevokeCertificate),
 
 		// ACME account management.
 		adminRoute("GET", "/accounts", auth.ResourceACMEAccounts, auth.ActionList, (*Handlers).ListAccounts),

@@ -351,14 +351,14 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.unwrapKeyByID":     handle(auth.ResourceKeys, auth.ActionUnwrap, (*Server).handleUnwrapKeyByID),
 
 	// Certificate storage.
-	"xkms.saveCert":          handle(auth.ResourceCerts, auth.ActionEnroll, (*Server).handleSaveCert),
-	"xkms.getCert":           handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCert),
-	"xkms.deleteCert":        handle(auth.ResourceCerts, auth.ActionRevoke, (*Server).handleDeleteCert),
-	"xkms.listCerts":         handle(auth.ResourceCerts, auth.ActionList, (*Server).handleListCerts),
-	"xkms.certExists":        handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleCertExists),
-	"xkms.saveCertChain":     handle(auth.ResourceCerts, auth.ActionEnroll, (*Server).handleSaveCertChain),
-	"xkms.getCertChain":      handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCertChain),
-	"xkms.getTLSCertificate": handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetTLSCertificate),
+	"xkms.saveCert":          handlePermission(qrdbsdk.PermissionCertsEnroll, (*Server).handleSaveCert),
+	"xkms.getCert":           handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCert),
+	"xkms.deleteCert":        handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleDeleteCert),
+	"xkms.listCerts":         handlePermission(qrdbsdk.PermissionCertsList, (*Server).handleListCerts),
+	"xkms.certExists":        handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleCertExists),
+	"xkms.saveCertChain":     handlePermission(qrdbsdk.PermissionCertsEnroll, (*Server).handleSaveCertChain),
+	"xkms.getCertChain":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCertChain),
+	"xkms.getTLSCertificate": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetTLSCertificate),
 
 	// Hardware sealing -- gRPC's Seal/Unseal/CanSeal RPCs, identical to the
 	// REST /seal, /unseal, /seal/capability decorators.
@@ -377,20 +377,20 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.generatePIVCSR":       handlePermission(qrdbsdk.PermissionPIVUse, (*Server).handleGeneratePIVCSR),
 
 	// Certificate authority -- pkg/api/grpc/service_ca.go.
-	"xkms.ca.bundle":      handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCABundle),
-	"xkms.ca.certificate": handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCACertificate),
-	"xkms.ca.sign-csr":    handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleSignCSR),
-	"xkms.ca.issue":       handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueCertificate),
-	"xkms.ca.revoke":      handle(auth.ResourceCerts, auth.ActionRevoke, (*Server).handleRevokeCertificate),
-	"xkms.ca.crl":         handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGenerateCRL),
-	"xkms.ca.is-revoked":  handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleIsRevoked),
+	"xkms.ca.bundle":      handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCABundle),
+	"xkms.ca.certificate": handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGetCACertificate),
+	"xkms.ca.sign-csr":    handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignCSR),
+	"xkms.ca.issue":       handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueCertificate),
+	"xkms.ca.revoke":      handlePermission(qrdbsdk.PermissionCertsRevoke, (*Server).handleRevokeCertificate),
+	"xkms.ca.crl":         handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleGenerateCRL),
+	"xkms.ca.is-revoked":  handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueEKCertificate),
-	"xkms.ca.tcg.issue-ak":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueAKCertificate),
-	"xkms.ca.tcg.sign-csr":  handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleSignTCGCSR),
-	"xkms.ca.tcg.enroll":    handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleEnrollDevice),
-	"xkms.ca.tcg.issue-lak": handle(auth.ResourceCerts, auth.ActionIssue, (*Server).handleIssueLAKCertificate),
+	"xkms.ca.tcg.issue-ek":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
+	"xkms.ca.tcg.issue-ak":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueAKCertificate),
+	"xkms.ca.tcg.sign-csr":  handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignTCGCSR),
+	"xkms.ca.tcg.enroll":    handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleEnrollDevice),
+	"xkms.ca.tcg.issue-lak": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueLAKCertificate),
 
 	// Trust bootstrap listener (go-xkms#632).
 	"bootstrap.showKeys": handle(auth.ResourceBootstrap, auth.ActionRead, (*Server).handleBootstrapShowKeys),
@@ -460,21 +460,21 @@ var rpcMethods = map[string]rpcMethod{
 	// pkg/api/rest/routes.go /passwords decorators. The caller's personal
 	// vault: reading it is passwords:read, managing one's own factors is
 	// gated with the session verb, passwords:unlock.
-	"password.add":                handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordAdd),
-	"password.get":                handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordGet),
-	"password.list":               handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordList),
-	"password.update":             handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordUpdate),
-	"password.delete":             handle(auth.ResourcePasswords, auth.ActionDelete, (*Server).handlePasswordDelete),
-	"password.unlock":             handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordUnlock),
-	"password.lock":               handle(auth.ResourcePasswords, auth.ActionLock, (*Server).handlePasswordLock),
-	"password.status":             handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordStatus),
-	"password.generate":           handle(auth.ResourcePasswords, auth.ActionGenerate, (*Server).handlePasswordGenerate),
-	"password.setAccessMode":      handle(auth.ResourcePasswords, auth.ActionWrite, (*Server).handlePasswordSetAccessMode),
-	"password.vault.status":       handle(auth.ResourcePasswords, auth.ActionRead, (*Server).handlePasswordVaultStatus),
-	"password.vault.enroll":       handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultEnroll),
-	"password.vault.rotate":       handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRotate),
-	"password.vault.removeFactor": handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRemoveFactor),
-	"password.vault.recover":      handle(auth.ResourcePasswords, auth.ActionUnlock, (*Server).handlePasswordVaultRecover),
+	"password.add":                handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordAdd),
+	"password.get":                handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordGet),
+	"password.list":               handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordList),
+	"password.update":             handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordUpdate),
+	"password.delete":             handlePermission(qrdbsdk.PermissionPasswordsDelete, (*Server).handlePasswordDelete),
+	"password.unlock":             handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordUnlock),
+	"password.lock":               handlePermission(qrdbsdk.PermissionPasswordsLock, (*Server).handlePasswordLock),
+	"password.status":             handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordStatus),
+	"password.generate":           handlePermission(qrdbsdk.PermissionPasswordsGenerate, (*Server).handlePasswordGenerate),
+	"password.setAccessMode":      handlePermission(qrdbsdk.PermissionPasswordsWrite, (*Server).handlePasswordSetAccessMode),
+	"password.vault.status":       handlePermission(qrdbsdk.PermissionPasswordsRead, (*Server).handlePasswordVaultStatus),
+	"password.vault.enroll":       handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultEnroll),
+	"password.vault.rotate":       handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRotate),
+	"password.vault.removeFactor": handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRemoveFactor),
+	"password.vault.recover":      handlePermission(qrdbsdk.PermissionPasswordsUnlock, (*Server).handlePasswordVaultRecover),
 
 	// Platform-sealed store (machine-local sealed credential store). Secrets
 	// sealed here are key-protection material, so the actions mirror the
