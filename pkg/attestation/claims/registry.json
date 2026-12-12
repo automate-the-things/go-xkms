@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "layers": ["hardware", "firmware", "boot", "os", "node", "vm", "unit", "application", "properties", "declarations"],
+  "claims": [
+    {"name": "ek_certificate", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "ak_certificate", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": true},
+    {"name": "key_origin", "type": "string", "layer": "hardware", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "quote", "type": "bytes", "layer": "firmware", "classes": ["measured", "verified"], "default": "customer", "floor": "member", "mandatory": true},
+    {"name": "pcrs", "type": "digest", "layer": "firmware", "classes": ["measured"], "default": "customer", "floor": "member", "mandatory": true},
+    {"name": "event_log", "type": "bytes", "layer": "boot", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "boot_state", "type": "string", "layer": "boot", "classes": ["measured", "verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "security_events", "type": "bytes", "layer": "os", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
+    {"name": "nonce", "type": "bytes", "layer": "node", "classes": ["measured"], "default": "customer", "floor": "member", "mandatory": true},
+    {"name": "verified", "type": "bool", "layer": "node", "classes": ["verified"], "default": "public", "floor": "public", "mandatory": true},
+    {"name": "appraised_at", "type": "time", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": true},
+    {"name": "trust_anchor", "type": "string", "layer": "node", "classes": ["endorsed", "verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "reference_values", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "manifest_id", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "signer", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
+  ]
+}
