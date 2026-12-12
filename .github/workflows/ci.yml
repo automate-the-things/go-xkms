@@ -2132,6 +2132,7 @@ jobs:
             race=Race Detector (
             tpm2-simulator=TPM2 Simulator Tests
             enclaveprovider-swtpm=Enclave Provider TPM Tests (swtpm)
+            hsm-device=HSM device node (
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -2469,7 +2470,17 @@ jobs:
   # the v1.48 runner_docker routing and needs image-build, so a failed build
   # skips it (#2240). Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
-    name: Devcontainer lint [lint, checks]
+    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Devcontainer lint [" prefix
+    # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
+    # in series for 23 to 32 min, the pull request run's longest path
+    # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
+    # passes in two halves (LINT_PART, Makefile) and the go-xkms checks.
+    # Together the parts run every command the one job ran, once.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint-1, lint-2, checks]
+    # <<< CUSTOMIZE
     # Hosted on github.com: lint needs no 24 GB container, so it never
     # takes a self-hosted runner, a fork's pull request included.
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
@@ -2582,8 +2593,10 @@ jobs:
       # `make lint-gates` runs in the lint-gates job beside this one, never
       # here and never as a prerequisite of lint.
       - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
+        env:
+          PART: ${{ matrix.part }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
       # >>> CUSTOMIZE (go-xkms)
       # The checks go-xkms's Lint job ran beside make lint.
       # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434);
@@ -2596,7 +2609,7 @@ jobs:
       # ran twice per change. make vet stays: `make lint` runs golangci-lint,
       # not make vet's per-module tag rungs.
       - name: go-xkms checks (vet, script tests, skill reference)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' }}
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
@@ -2620,7 +2633,7 @@ jobs:
       # it runs the releasability test alone; any other run gets it from make
       # coverage. v1.84.0: so does a PR whose diff misses CODE_PATTERN.
       - name: Releasability test (docs-only PR)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') && matrix.part == 'checks' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags '$GO_BUILD_TAGS' $RELEASABILITY_TEST"
 
       - name: Tear down
@@ -2810,7 +2823,7 @@ jobs:
   # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
   # matrix's one result as before, and coverage-total's.
   coverage:
-    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || format('unit tests, race, shard {0}/4', matrix.part) }}]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -2826,7 +2839,7 @@ jobs:
     strategy:                 # CUSTOMIZE (go-xkms coverage split)
       fail-fast: false
       matrix:
-        part: ['1', '2', '3', '4', extras]   # the shards: COVERAGE_SHARDS (4) in the Makefile
+        part: ['1', '2', '3', '4', extras, lanes]   # the shards: COVERAGE_SHARDS (4) in the Makefile
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -2938,14 +2951,21 @@ jobs:
           IN_IMAGE_NETWORK: bridge
           PART: ${{ matrix.part }}   # go-xkms coverage split
           # The container works on a copy of the checkout: copy the shard's
-          # profile and package lists back for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ matrix.part != 'extras' && 'build/coverage/shards' || '' }}
+          # profile and package lists (the lanes part: its two profiles) back
+          # for the upload step.
+          IN_IMAGE_COPY_OUT: ${{ matrix.part == 'lanes' && 'build/coverage' || matrix.part != 'extras' && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
-        # suite, or its other lanes; the threshold is coverage-total's.
+        # suite, or its other lanes; the threshold is coverage-total's. The
+        # lanes part runs the tpm2 simulator and pkcs11-tagged suites with
+        # coverage (make coverage-lanes) for coverage-total's per-package
+        # report, which coverage-total ran itself, on the coverage chain,
+        # after the shards.
         run: |
           if [ "$PART" = extras ]; then
             scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          elif [ "$PART" = lanes ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-lanes GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -2953,7 +2973,7 @@ jobs:
       # CUSTOMIZE (go-xkms coverage split): the shard's profile and package
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
-        if: ${{ !cancelled() && matrix.part != 'extras' && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && matrix.part != 'extras' && matrix.part != 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: coverage-shard-${{ matrix.part }}
@@ -2961,6 +2981,19 @@ jobs:
             build/coverage/shards/shard-${{ matrix.part }}.out
             build/coverage/shards/shard-${{ matrix.part }}.pkgs
             build/coverage/shards/all-${{ matrix.part }}.pkgs
+          if-no-files-found: error
+          retention-days: 3
+
+      # CUSTOMIZE (go-xkms): the lanes part's two profiles (COVERAGE_LANE_OUTS
+      # in the Makefile), for coverage-total's per-package report.
+      - name: Upload the coverage lanes' profiles
+        if: ${{ !cancelled() && matrix.part == 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: coverage-lanes
+          path: |
+            build/coverage/tpm2-simulator.out
+            build/coverage/pkcs11-tagged.out
           if-no-files-found: error
           retention-days: 3
 
@@ -2989,6 +3022,10 @@ jobs:
   # GitHub-hosted, as image-build does: the shard profiles come back through
   # actions/download-artifact, which a pool job may not run (ruling 862, the
   # LAN-proxy build gate). On Gitea its artifacts are served on the LAN.
+  # The per-package report's tpm2 simulator and pkcs11-tagged profiles come
+  # from coverage's lanes part (make coverage-lanes), downloaded by name so a
+  # missing one fails the step, and checked by coverage-lanes-given
+  # (COVERAGE_LANE_PROFILES=given): coverage-total runs no test.
   coverage-total:
     name: Devcontainer coverage total [merge, threshold]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
@@ -3063,9 +3100,23 @@ jobs:
           merge-multiple: true
           path: build/coverage/shards
 
+      - name: Download the coverage lanes' profiles (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: coverage-lanes
+          path: build/coverage
+
+      - name: Download the coverage lanes' profiles (Gitea, LAN)
+        if: github.server_url != 'https://github.com'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: coverage-lanes
+          path: build/coverage
+
       - name: make coverage-total (merge and the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given"
 
       - name: Tear down
         if: always()
@@ -3386,8 +3437,17 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
     steps:
+      # CUSTOMIZE (go-xkms): the depth-1 fetch is the whole tree, and docs/
+      # (dockerignored, read by no step here) is a third of its bytes: a
+      # sparse checkout without it, whose blob:none fetch takes only the
+      # checked-out files' blobs.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 10
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/
 
       - name: Mask the forge credentials
         timeout-minutes: 2
@@ -3474,6 +3534,22 @@ jobs:
           cleanup: false
       # <<< CUSTOMIZE
 
+      # >>> CUSTOMIZE (go-xkms): the xkms-server image's Go build cache and
+      # module download (the root Dockerfile's cache mounts) come from the
+      # handoff repository's gocache-<key>-main into this job's builder, and
+      # go back there after the build from a push to main alone; pull request
+      # and merge_group runs read them only. A miss or a failed read is
+      # a cold build (scripts/ci-registry.sh buildcache).
+      - name: Restore the Go build cache
+        timeout-minutes: 10
+        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh buildcache restore "$IT_BUILDER"
+      # <<< CUSTOMIZE
+
       - name: make integration-images
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
@@ -3531,6 +3607,16 @@ jobs:
             exit 1
           fi
           echo "refs=$refs" >> "$GITHUB_OUTPUT"
+
+      # CUSTOMIZE (go-xkms): see Restore the Go build cache.
+      - name: Save the Go build cache
+        timeout-minutes: 15
+        if: ${{ github.server_url == 'https://github.com' && steps.buildx.outputs.name != '' && github.event_name == 'push' }}
+        env:
+          IT_BUILDER: ${{ steps.buildx.outputs.name }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh buildcache save "$IT_BUILDER"
 
       - name: Tear down
         timeout-minutes: 15
@@ -4752,6 +4838,54 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: scripts/ci-registry.sh release "${TOOLCHAIN_HOLD:-}" # CUSTOMIZE (go-xkms, ruling 169)
 
+  # hsm-device: SPEC row hsm-device-protocol (#1573). The HSM device node is
+  # the headless xkmsd for linux/arm64 (NXP FRDM-IMX95-PRO). The job
+  # cross-compiles it with `make build-hsm-device`, which has no `|| echo`
+  # fallback, so a failed cross-compile fails the job. It then runs the
+  # pkg/server TestHSMDeviceNode tests as arm64 binaries under qemu user-mode
+  # emulation. Full tier, as build-raft. Routing as lint: ubuntu-latest on
+  # GitHub, where the job installs the cross compiler and qemu with apt; a
+  # bigdisk runner must already carry them.
+  hsm-device:
+    name: HSM device node (linux/arm64)
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',hsm-device,') }}
+    timeout-minutes: 30
+    needs: [preflight]
+    permissions:
+      contents: read
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install the arm64 cross compiler and qemu
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+
+      - name: Build the HSM device node (make build-hsm-device)
+        run: make build-hsm-device
+
+      - name: Test the HSM device node under arm64 emulation
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: '1'
+          CC: aarch64-linux-gnu-gcc
+        run: go test -exec 'qemu-aarch64 -L /usr/aarch64-linux-gnu' -timeout 20m -count=1 -run 'TestHSMDeviceNode' ./pkg/server/
+
   # race: the race detector over every backend, FROST included, on SoftHSM
   # with a token at slot 0. -p 2 because under -race the
   # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
@@ -5231,7 +5365,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
+    needs: [preflight, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, enclaveprovider-swtpm, hsm-device, ci-images, gitleaks, integration-images] # CUSTOMIZE (go-xkms, ruling 169): ci-images; v1.80 gitleaks; #2525: integration-images; #2775: enclaveprovider-swtpm
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5367,6 +5501,7 @@ jobs:
           check race               "${{ needs.race.result }}" full
           check tpm2-simulator     "${{ needs.tpm2-simulator.result }}" full
           check enclaveprovider-swtpm "${{ needs.enclaveprovider-swtpm.result }}" full   # #2775
+          check hsm-device         "${{ needs.hsm-device.result }}" full
           check ci-images          "${{ needs.ci-images.result }}" pr
           # <<< CUSTOMIZE
           exit $BAD
@@ -5381,7 +5516,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, gitleaks, ci-gate]
+    needs: [preflight, ci-images, lint, image-build, coverage, coverage-total, lint-gates, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, tpm2-simulator, hsm-device, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
