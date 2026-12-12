@@ -1,0 +1,353 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package gpu
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"errors"
+	"math/big"
+	"testing"
+	"time"
+)
+
+// The reports below are made at test time (Tenant 06:15Z 12-07): a vendor
+// root, an intermediate and a GPU leaf on P-384, an SPDM 1.1
+// GET_MEASUREMENTS exchange signed by the leaf, and the VM's SNP report or
+// TD quote carrying the requester nonce in its report data.
+
+type chain struct {
+	roots   *x509.CertPool
+	certs   [][]byte // leaf first
+	leafKey *ecdsa.PrivateKey
+}
+
+func newCert(t *testing.T, name string, ca bool, key *ecdsa.PrivateKey, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, []byte) {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  ca,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+	}
+	if ca {
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
+	}
+	if parent == nil {
+		parent, parentKey = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse %s: %v", name, err)
+	}
+	return cert, der
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func newChain(t *testing.T) chain {
+	t.Helper()
+	rootKey, interKey, leafKey := newKey(t), newKey(t), newKey(t)
+	root, _ := newCert(t, "GPU vendor root", true, rootKey, nil, nil)
+	inter, interDER := newCert(t, "GPU vendor intermediate", true, interKey, root, rootKey)
+	_, leafDER := newCert(t, "GPU device", false, leafKey, inter, interKey)
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	return chain{roots: pool, certs: [][]byte{leafDER, interDER}, leafKey: leafKey}
+}
+
+type block struct {
+	index     uint8
+	valueType uint8
+	value     []byte
+}
+
+func request(nonce [NonceSize]byte) []byte {
+	req := []byte{0x11, 0xE0, 0x01, 0xFF}
+	req = append(req, nonce[:]...)
+	return append(req, 0x00)
+}
+
+// response is the MEASUREMENTS response to req, signed by key over
+// SHA-384(req || response without signature), r || s.
+func response(t *testing.T, key *ecdsa.PrivateKey, req []byte, blocks []block, opaque []byte) []byte {
+	t.Helper()
+	var record []byte
+	for _, b := range blocks {
+		record = append(record, b.index, 0x01)
+		record = binary.LittleEndian.AppendUint16(record, uint16(3+len(b.value)))
+		record = append(record, b.valueType)
+		record = binary.LittleEndian.AppendUint16(record, uint16(len(b.value)))
+		record = append(record, b.value...)
+	}
+	body := []byte{0x11, 0x60, 0x00, 0x00, byte(len(blocks))}
+	body = append(body, byte(len(record)), byte(len(record)>>8), byte(len(record)>>16))
+	body = append(body, record...)
+	body = append(body, bytes.Repeat([]byte{0x5A}, NonceSize)...)
+	body = binary.LittleEndian.AppendUint16(body, uint16(len(opaque)))
+	body = append(body, opaque...)
+	return append(body, sign(t, key, req, body)...)
+}
+
+func sign(t *testing.T, key *ecdsa.PrivateKey, req, body []byte) []byte {
+	t.Helper()
+	digest := sha512.Sum384(append(append([]byte{}, req...), body...))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]byte, 96)
+	r.FillBytes(sig[:48])
+	s.FillBytes(sig[48:])
+	return sig
+}
+
+func snpReport(reportData []byte) []byte {
+	b := make([]byte, 0x4A0)
+	binary.LittleEndian.PutUint32(b, 2)
+	copy(b[0x50:0x90], reportData)
+	return b
+}
+
+func tdxQuote(reportData []byte) []byte {
+	b := make([]byte, 48+584+4)
+	binary.LittleEndian.PutUint16(b, 4)
+	binary.LittleEndian.PutUint16(b[2:], 2)
+	binary.LittleEndian.PutUint32(b[4:], 0x81)
+	copy(b[568:632], reportData)
+	return b
+}
+
+func testBlocks() []block {
+	return []block{
+		{index: 1, valueType: 0x01, value: bytes.Repeat([]byte{0x11}, 48)},
+		{index: 2, valueType: 0x01, value: bytes.Repeat([]byte{0x22}, 48)},
+	}
+}
+
+func testNonce() [NonceSize]byte {
+	var n [NonceSize]byte
+	for i := range n {
+		n[i] = byte(i + 1)
+	}
+	return n
+}
+
+// fixture is a bound report: evidence, its VM reports and the roots.
+func fixture(t *testing.T) (Evidence, [NonceSize]byte, chain) {
+	t.Helper()
+	c := newChain(t)
+	nonce := testNonce()
+	req := request(nonce)
+	resp := response(t, c.leafKey, req, testBlocks(), []byte{0x03, 0x00, 0x02, 0x00, 'v', '1'})
+	return Evidence{Request: req, Response: resp, CertChain: c.certs}, nonce, c
+}
+
+func vmReports(nonce [NonceSize]byte) map[string]VMReport {
+	return map[string]VMReport{
+		VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(nonce[:])},
+		VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(nonce[:])},
+	}
+}
+
+func TestVerifyBoundReportYieldsGPUConfidentialClaims(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	for name, vm := range vmReports(nonce) {
+		t.Run(name, func(t *testing.T) {
+			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if claims.Profile != ClaimsProfile {
+				t.Errorf("Profile %q, want %q", claims.Profile, ClaimsProfile)
+			}
+			if claims.Nonce != nonce {
+				t.Errorf("Nonce %x, want %x", claims.Nonce, nonce)
+			}
+			want := testBlocks()
+			if len(claims.Measurements) != len(want) {
+				t.Fatalf("%d measurements, want %d", len(claims.Measurements), len(want))
+			}
+			for i, m := range claims.Measurements {
+				if m.Index != want[i].index || m.ValueType != want[i].valueType ||
+					!bytes.Equal(m.Value, want[i].value) || m.Class != ClassMeasured {
+					t.Errorf("measurement %d = %+v, want %+v class %q", i, m, want[i], ClassMeasured)
+				}
+			}
+			if !bytes.Equal(claims.OpaqueData, []byte{0x03, 0x00, 0x02, 0x00, 'v', '1'}) {
+				t.Errorf("OpaqueData %x", claims.OpaqueData)
+			}
+			if claims.Device == nil || claims.Device.Subject.CommonName != "GPU device" {
+				t.Errorf("Device %v, want the GPU leaf", claims.Device)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesUnboundReport(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	other := nonce
+	other[0] ^= 0xFF
+	for name, vm := range vmReports(other) {
+		t.Run(name, func(t *testing.T) {
+			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			if !errors.Is(err, ErrUnbound) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesBrokenChain(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	otherRoots := newChain(t).roots
+	cases := map[string]struct {
+		ev    Evidence
+		roots *x509.CertPool
+	}{
+		"another vendor root":  {ev: ev, roots: otherRoots},
+		"no roots":             {ev: ev, roots: nil},
+		"missing intermediate": {ev: Evidence{Request: ev.Request, Response: ev.Response, CertChain: c.certs[:1]}, roots: c.roots},
+		"no chain":             {ev: Evidence{Request: ev.Request, Response: ev.Response}, roots: c.roots},
+		"expired":              {ev: ev, roots: c.roots},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := Options{Roots: tc.roots}
+			if name == "expired" {
+				opts.CurrentTime = time.Now().Add(48 * time.Hour)
+			}
+			claims, err := Verify(tc.ev, vm, opts)
+			if !errors.Is(err, ErrChain) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, ErrChain", claims, err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesForgedReport(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	otherKey := newChain(t).leafKey
+	cases := map[string]Evidence{
+		"measurement changed": func() Evidence {
+			e := ev
+			e.Response = append([]byte{}, ev.Response...)
+			e.Response[16] ^= 0x01
+			return e
+		}(),
+		"request nonce changed": func() Evidence {
+			e := ev
+			e.Request = append([]byte{}, ev.Request...)
+			e.Request[4] ^= 0x01
+			return e
+		}(),
+		"signed by another key": {
+			Request:   ev.Request,
+			Response:  response(t, otherKey, ev.Request, testBlocks(), nil),
+			CertChain: ev.CertChain,
+		},
+	}
+	for name, e := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := vm
+			if name == "request nonce changed" {
+				v = vmReports([NonceSize]byte(e.Request[4:36]))[VMFormatSEVSNPReport]
+			}
+			claims, err := Verify(e, v, Options{Roots: c.roots})
+			if !errors.Is(err, ErrSignature) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, ErrSignature", claims, err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesMalformedReport(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	vm := vmReports(nonce)[VMFormatSEVSNPReport]
+	resign := func(req, body []byte) []byte {
+		return append(append([]byte{}, body...), sign(t, c.leafKey, req, body)...)
+	}
+	body := ev.Response[:len(ev.Response)-96]
+	withByte := func(b []byte, i int, v byte) []byte {
+		out := append([]byte{}, b...)
+		out[i] = v
+		return out
+	}
+	unsigned := withByte(ev.Request, 2, 0x00)
+	cases := map[string]Evidence{
+		"empty response":       {Request: ev.Request, CertChain: ev.CertChain},
+		"short request":        {Request: ev.Request[:20], Response: ev.Response, CertChain: ev.CertChain},
+		"request not GET_MEAS": {Request: withByte(ev.Request, 1, 0xE1), Response: ev.Response, CertChain: ev.CertChain},
+		"signature not asked":  {Request: unsigned, Response: resign(unsigned, body), CertChain: ev.CertChain},
+		"SPDM 1.2":             {Request: withByte(ev.Request, 0, 0x12), Response: resign(withByte(ev.Request, 0, 0x12), withByte(body, 0, 0x12)), CertChain: ev.CertChain},
+		"response code":        {Request: ev.Request, Response: resign(ev.Request, withByte(body, 1, 0x61)), CertChain: ev.CertChain},
+		"block count":          {Request: ev.Request, Response: resign(ev.Request, withByte(body, 4, 3)), CertChain: ev.CertChain},
+		"record length":        {Request: ev.Request, Response: resign(ev.Request, withByte(body, 5, body[5]+1)), CertChain: ev.CertChain},
+		"not DMTF block":       {Request: ev.Request, Response: resign(ev.Request, withByte(body, 9, 0x02)), CertChain: ev.CertChain},
+		"truncated signature":  {Request: ev.Request, Response: ev.Response[:len(ev.Response)-1], CertChain: ev.CertChain},
+		"garbage certificate":  {Request: ev.Request, Response: ev.Response, CertChain: [][]byte{{0x30, 0x00}}},
+	}
+	for name, e := range cases {
+		t.Run(name, func(t *testing.T) {
+			claims, err := Verify(e, vm, Options{Roots: c.roots})
+			if err == nil || claims != nil {
+				t.Fatalf("Verify = %v, %v; want a refusal", claims, err)
+			}
+			if !errors.Is(err, ErrMalformed) && !errors.Is(err, ErrSignature) && !errors.Is(err, ErrChain) {
+				t.Fatalf("Verify error %v matches no refusal", err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesUnusableVMReport(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	cases := map[string]VMReport{
+		"unknown format":   {Format: "cca-token", Data: snpReport(nonce[:])},
+		"short SNP report": {Format: VMFormatSEVSNPReport, Data: snpReport(nonce[:])[:0x8F]},
+		"short TD quote":   {Format: VMFormatTDXQuote, Data: tdxQuote(nonce[:])[:600]},
+		"TD quote v5":      {Format: VMFormatTDXQuote, Data: append([]byte{5, 0}, tdxQuote(nonce[:])[2:]...)},
+		"not a TDX quote":  {Format: VMFormatTDXQuote, Data: append(append([]byte{}, tdxQuote(nonce[:])[:4]...), append([]byte{0, 0, 0, 0}, tdxQuote(nonce[:])[8:]...)...)},
+	}
+	for name, vm := range cases {
+		t.Run(name, func(t *testing.T) {
+			claims, err := Verify(ev, vm, Options{Roots: c.roots})
+			if !errors.Is(err, ErrVMReport) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, ErrVMReport", claims, err)
+			}
+		})
+	}
+}
