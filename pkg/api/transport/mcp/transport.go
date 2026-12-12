@@ -656,11 +656,20 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		Algorithm: req.Algorithm,
 	}
 
-	var result transport.ExportKeyResponse
+	// The handler answers with xkmsmcp.ExportKeyResult ("wrapped_key"); the
+	// transport field is "wrapped_key_material", so the result is mapped by
+	// name. Decoding one into the other succeeds with empty material.
+	var result xkmsmcp.ExportKeyResult
 	if err := t.rpcCall(ctx, "xkms.exportKey", params, &result); err != nil {
 		return nil, err
 	}
-	return &result, nil
+	return &transport.ExportKeyResponse{
+		KeyID:              req.KeyID,
+		WrappedKeyMaterial: result.WrappedKey,
+		Algorithm:          result.Algorithm,
+		ImportToken:        result.ImportToken,
+		Metadata:           result.Metadata,
+	}, nil
 }
 
 // RotateKey rotates a key.
@@ -830,11 +839,18 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		KeySpec:              req.KeySpec,
 	}
 
-	var result transport.WrapKeyResponse
+	// The handler answers with xkmsmcp.WrapKeyResult ("wrapped_key"); mapped
+	// by name for the reason ExportKey gives.
+	var result xkmsmcp.WrapKeyResult
 	if err := t.rpcCall(ctx, "xkms.wrapKey", params, &result); err != nil {
 		return nil, err
 	}
-	return &result, nil
+	return &transport.WrapKeyResponse{
+		WrappedKeyMaterial: result.WrappedKey,
+		Algorithm:          result.Algorithm,
+		ImportToken:        result.ImportToken,
+		Metadata:           result.Metadata,
+	}, nil
 }
 
 // UnwrapKey unwraps key material.

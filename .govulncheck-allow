@@ -1,0 +1,4 @@
+# govulncheck allowlist, read by scripts/govulncheck-allow.sh (make vuln).
+# One entry per line: <OSV id> <expiry YYYY-MM-DD, UTC, inclusive> <tracking issue URL>
+# Every entry needs a tracking issue and an expiry; the gate fails once an
+# entry expires or is no longer reached.
