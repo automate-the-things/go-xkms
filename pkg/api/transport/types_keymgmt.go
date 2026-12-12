@@ -128,6 +128,23 @@ type UpdateKeyStatusResponse struct {
 	Timestamp int64     `json:"timestamp"`
 }
 
+// ScheduleKeyDeletionRequest schedules a key for deletion after
+// WindowSeconds; 0 takes the default window.
+type ScheduleKeyDeletionRequest struct {
+	Backend       string `json:"backend"`
+	KeyID         string `json:"key_id"`
+	WindowSeconds int64  `json:"window_seconds,omitempty"`
+}
+
+// KeyDeletionResponse reports a key's status and its deletion date (Unix
+// seconds, 0 when none is set) after a schedule or cancel.
+type KeyDeletionResponse struct {
+	KeyID        string    `json:"key_id"`
+	Status       KeyStatus `json:"status"`
+	DeletionDate int64     `json:"deletion_date,omitempty"`
+	Timestamp    int64     `json:"timestamp"`
+}
+
 // KeyMetadata is the non-secret description of a key.
 type KeyMetadata struct {
 	KeyID              string            `json:"key_id"`
@@ -142,9 +159,21 @@ type KeyMetadata struct {
 	CreatedAt          int64             `json:"created_at,omitempty"`
 	UpdatedAt          int64             `json:"updated_at,omitempty"`
 	LastUsedAt         int64             `json:"last_used_at,omitempty"`
+	DeletionDate       int64             `json:"deletion_date,omitempty"`
 	RotationPolicy     *RotationPolicy   `json:"rotation_policy,omitempty"`
 	Tags               map[string]string `json:"tags,omitempty"`
 	Owner              string            `json:"owner,omitempty"`
+	UsageStats         *KeyUsageStats    `json:"usage_stats,omitempty"`
+}
+
+// KeyUsageStats reports a key's usage counters and its safety level.
+type KeyUsageStats struct {
+	Uses             uint64            `json:"uses"`
+	Operations       map[string]uint64 `json:"operations,omitempty"`
+	SafetyOperations uint64            `json:"safety_operations,omitempty"`
+	Bytes            uint64            `json:"bytes,omitempty"`
+	SafetyLevel      string            `json:"safety_level,omitempty"`
+	UsagePercent     float64           `json:"usage_percent,omitempty"`
 }
 
 // KeyMetadataResponse carries a key's metadata: GetKeyMetadata and
@@ -164,6 +193,9 @@ type UpdateKeyMetadataRequest struct {
 	Description string            `json:"description,omitempty"`
 	Tags        map[string]string `json:"tags,omitempty"`
 	RemoveTags  []string          `json:"remove_tags,omitempty"`
+	// DeletionProtection sets (true) or clears (false) the key's deletion
+	// protection; nil leaves it unchanged.
+	DeletionProtection *bool `json:"deletion_protection,omitempty"`
 }
 
 // KeyPolicy is a key's access policy. It narrows what RBAC grants and never

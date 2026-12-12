@@ -114,12 +114,16 @@ type XKMSService struct {
 	// users and roles are the embedded qrdb node's identity clients. xkms
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
-	users           qrdbtransport.UserClient
-	roles           qrdbtransport.RoleClient
-	platformStore   subsystem[seal.PlatformStore]
-	tpmPolicies     subsystem[*tpmpolicy.Service]
-	keyVersions     subsystem[*keyversion.Store]
-	keyPolicies     subsystem[*keypolicy.Store]
+	users         qrdbtransport.UserClient
+	roles         qrdbtransport.RoleClient
+	platformStore subsystem[seal.PlatformStore]
+	tpmPolicies   subsystem[*tpmpolicy.Service]
+	keyVersions   subsystem[*keyversion.Store]
+	keyPolicies   subsystem[*keypolicy.Store]
+	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
+	purgeListedHook func(keyID string)
+	// purgeDueHook, when set by a test, runs once the purge has found a record due.
+	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	peerEvidence    subsystem[*peergate.Collector]
@@ -263,6 +267,11 @@ type ServiceConfig struct {
 	// DefaultBackend is the name of the default backend to use
 	// when no backend is specified in the key ID
 	DefaultBackend string
+
+	// Authorizer is the qrdb-backed authorizer the service decides with,
+	// the same one the transports gate on. NewService wires it as
+	// SetAuthorizer does; nil leaves RBAC off, as SetAuthorizer(nil) does.
+	Authorizer *auth.Authorizer
 }
 
 // Get returns the initialized XKMSService singleton.
@@ -346,6 +355,17 @@ func (s *XKMSService) SetInviteConfig(cfg InviteConfig) { s.inviteConfig = cfg }
 // Pass the same Authorizer the transports use; nil means RBAC is disabled.
 func (s *XKMSService) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
+}
+
+// EnabledAuthorizer returns the service's qrdb-backed Authorizer for
+// embedders, or the nil interface when none is wired or RBAC is disabled. A
+// disabled *auth.Authorizer allows every request, so it is never returned: a
+// caller that refuses when the result is nil keeps refusing.
+func (s *XKMSService) EnabledAuthorizer() qrdbsdk.Authorizer {
+	if s == nil || !s.authorizer.Enabled() {
+		return nil
+	}
+	return s.authorizer
 }
 
 // Authorizer returns the authorizer SetAuthorizer set, nil when none was.
@@ -712,11 +732,13 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 		}
 	}
 
-	return &XKMSService{
+	svc := &XKMSService{
 		backends:       config.Backends,
 		keyProviders:   config.KeyProviders,
 		defaultBackend: defaultBackend,
-	}, nil
+	}
+	svc.SetAuthorizer(config.Authorizer)
+	return svc, nil
 }
 
 // Release clears the process-wide service when it is svc, so the next
@@ -1128,7 +1150,7 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // Certificate retrieves a certificate by key attributes.
@@ -1301,7 +1323,7 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // ListKeys lists all keys across all backends or from a specific backend

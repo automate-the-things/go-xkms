@@ -24,6 +24,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
 
@@ -138,6 +139,28 @@ func (s *XKMSService) CreateUser(ctx context.Context, req *transport.CreateUserR
 	// misconfiguration that happens to be true at the same time.
 	if !req.WithoutEmailLoginKey && s.inviteStore == nil {
 		return nil, ErrNotConfigured
+	}
+	// Creating a user in a tenant is go-qrdb's decision on that tenant. The
+	// transports gate users:create on the caller's own tenant; a request
+	// naming another tenant is decided by go-qrdb on the named tenant
+	// through the host's target-aware authorizer (users:* is ScopeSelf, so
+	// go-qrdb's system-tenant rule decides; refused when none is wired).
+	// Asked before anything is created, on every path including the
+	// certificate-only one that mints no invitation, and returned unchanged
+	// so the transports map go-qrdb's denial as they do their own. Audited;
+	// the caller's own tenant adds no second decision and no second event.
+	if req.TenantID != "" {
+		own := qrdbsdk.SystemTenantID
+		if identity := auth.GetIdentity(ctx); identity != nil && identity.TenantID != "" {
+			own = identity.TenantID
+		}
+		if qrdbsdk.NormalizeTenantID(req.TenantID) != own {
+			if err := s.authorizeAudited(ctx, req.TenantID,
+				qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersCreate),
+				qrdbsdk.PermissionAction(qrdbsdk.PermissionUsersCreate)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Minting the invitation is inviting a user into the requested tenant,
 	// which go-qrdb decides under users:invite, not users:create (the
