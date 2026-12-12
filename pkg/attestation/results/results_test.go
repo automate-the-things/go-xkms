@@ -269,3 +269,29 @@ func TestNewIssuer_Refusals(t *testing.T) {
 		t.Fatalf("Verify unknown alg: %v, want ErrAlgorithm", err)
 	}
 }
+
+// A key that does not fit the algorithm is refused when the issuer is
+// built, never on the first appraisal.
+func TestNewIssuer_RefusesKeyThatMisfitsAlgorithm(t *testing.T) {
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewIssuer("v", ed, es256); !errors.Is(err, ErrInvalidIssuer) {
+		t.Fatalf("Ed25519 key under ES256: %v, want ErrInvalidIssuer", err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewIssuer("v", p384, es256); !errors.Is(err, ErrInvalidIssuer) {
+		t.Fatalf("P-384 key under ES256: %v, want ErrInvalidIssuer", err)
+	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewIssuer("v", p256, eddsa); !errors.Is(err, ErrInvalidIssuer) {
+		t.Fatalf("P-256 key under EdDSA: %v, want ErrInvalidIssuer", err)
+	}
+}
