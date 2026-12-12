@@ -265,6 +265,17 @@ type AttestationResult struct {
 
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
+
+	// Results are the signed per-layer attestation results the Verifier
+	// issued for this appraisal (one compact JWS per layer), when the
+	// Appraiser has a ResultIssuer.
+	Results []string `json:"results,omitempty"`
+}
+
+// ResultIssuer signs the per-layer attestation results of an appraisal
+// (pkg/attestation/results.Issuer).
+type ResultIssuer interface {
+	IssueResults(tenant string, result *AttestationResult) ([]string, error)
 }
 
 // =============================================================================
@@ -283,6 +294,17 @@ type Appraiser struct {
 	// in quarantine or has removed anchors no attestation key. Nil
 	// consults no store.
 	platformRoots truststore.PlatformRootLister
+	// issuer signs the per-layer results of each appraisal; nil issues
+	// none.
+	issuer ResultIssuer
+}
+
+// WithResultIssuer makes the Appraiser issue signed per-layer attestation
+// results after each quote appraisal.
+func WithResultIssuer(issuer ResultIssuer) Option {
+	return func(a *Appraiser) {
+		a.issuer = issuer
+	}
 }
 
 // Option configures an Appraiser.
@@ -687,7 +709,14 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 // Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	result, _, err := a.appraiseQuote(ctx, tenant, req, nil)
-	return result, err
+	if err != nil || a.issuer == nil {
+		return result, err
+	}
+	// A result the Verifier cannot sign is not handed out unsigned.
+	if result.Results, err = a.issuer.IssueResults(tenant, result); err != nil {
+		return nil, fmt.Errorf("attestation result: %w", err)
+	}
+	return result, nil
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found

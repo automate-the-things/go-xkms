@@ -304,6 +304,8 @@ var rpcMethods = map[string]rpcMethod{
 	// keys:rotate; backend probes are backends:read.
 	"xkms.getPublicKey":            handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleGetPublicKey),
 	"xkms.revokeKey":               handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleRevokeKey),
+	"xkms.scheduleKeyDeletion":     handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleScheduleKeyDeletion),
+	"xkms.cancelKeyDeletion":       handle(auth.ResourceKeys, auth.ActionDelete, (*Server).handleCancelKeyDeletion),
 	"xkms.updateKeyStatus":         handle(auth.ResourceKeys, auth.ActionRotate, (*Server).handleUpdateKeyStatus),
 	"xkms.getKeyMetadata":          handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleGetKeyMetadata),
 	"xkms.updateKeyMetadata":       handle(auth.ResourceKeys, auth.ActionRotate, (*Server).handleUpdateKeyMetadata),
@@ -542,6 +544,7 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.signing_key.list":    handle(auth.ResourceAttestationSigningKeys, auth.ActionList, (*Server).handleSigningKeyList),
 	"attestation.signing_key.delete":  handle(auth.ResourceAttestationSigningKeys, auth.ActionBind, (*Server).handleSigningKeyDelete),
 	"attestation.signing_key.resolve": handle(auth.ResourceAttestationSigningKeys, auth.ActionGet, (*Server).handleSigningKeyResolve),
+	"attestation.signing_key.sign":    handle(auth.ResourceAttestationSigningKeys, auth.ActionSign, (*Server).handleSigningKeySign),
 
 	// Attestation Verifier appraisal (row 1660): the same resource:action
 	// pairs as the /api/v1/attestation/ REST routes.

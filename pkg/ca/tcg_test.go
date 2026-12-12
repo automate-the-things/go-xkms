@@ -397,6 +397,75 @@ func TestIssueEKCertificate_WithExtensions(t *testing.T) {
 	}
 }
 
+// testRequestExtensionOID is an arbitrary OID outside every arc the CA
+// writes, standing in for an extension a caller hands the CA.
+var testRequestExtensionOID = asn1.ObjectIdentifier{1, 2, 3, 4, 5, 6}
+
+func countExtensionOID(cert *x509.Certificate, oid asn1.ObjectIdentifier) int {
+	n := 0
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oid) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestIssueEKCertificate_CarriesRequestExtraExtensions(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	issuerCert := createSelfSignedCACert(t, signerKey)
+
+	ekKey := generateTestECDSAKey(t)
+
+	request := createTestCertRequest(t, signerKey, issuerCert)
+	request.Subject.CommonName = "EK With Request Extension"
+	request.ExtraExtensions = []pkix.Extension{{
+		Id:    testRequestExtensionOID,
+		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
+	}}
+
+	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	if err != nil {
+		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
+	}
+
+	if n := countExtensionOID(cert, testRequestExtensionOID); n != 1 {
+		t.Fatalf("request extension appears %d times, want 1", n)
+	}
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(testRequestExtensionOID) && ext.Critical {
+			t.Error("request extension must stay non-critical")
+		}
+	}
+	if !hasExtensionOID(cert, OIDTCGAttributeTPMSpecification) {
+		t.Error("certificate missing TPM Specification extension")
+	}
+	if !hasExtensionOID(cert, OIDTPKeyStore) {
+		t.Error("certificate missing TP KeyStore extension")
+	}
+}
+
+func TestIssueEKCertificate_RefusesDuplicateRequestExtension(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	issuerCert := createSelfSignedCACert(t, signerKey)
+
+	ekKey := generateTestECDSAKey(t)
+
+	request := createTestCertRequest(t, signerKey, issuerCert)
+	request.Subject.CommonName = "EK With Duplicate Extension"
+	request.ExtraExtensions = []pkix.Extension{{
+		Id:    OIDTPKeyStore,
+		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
+	}}
+
+	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	if !errors.Is(err, ErrTCGDuplicateExtension) {
+		t.Fatalf("IssueEKCertificate() err = %v, want ErrTCGDuplicateExtension", err)
+	}
+}
+
 func TestIssueEKCertificate_WithSANs(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
