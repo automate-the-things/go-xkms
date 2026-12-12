@@ -3,7 +3,7 @@
 # Production-ready with security best practices
 
 # Stage 1: Builder
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 
 # Allow Go to automatically download the required toolchain version
 ENV GOTOOLCHAIN=auto
@@ -72,7 +72,7 @@ RUN CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build \
 RUN test -f /build/xkmsd || (echo "ERROR: Server binary not built" && exit 1)
 
 # Stage 2: Runtime
-# debian:bookworm-slim rather than alpine: the builder is golang:1.27.4-bookworm
+# debian:bookworm-slim rather than alpine: the builder is golang:1.27.5-bookworm
 # with CGO_ENABLED=1 (required for PKCS#11), so the binary is glibc-linked and
 # cannot exec at all on musl. This is the runtime Dockerfile.cli and the image
 # release.yml builds and scans already use. The tag follows bookworm point
