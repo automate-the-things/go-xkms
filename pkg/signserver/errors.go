@@ -20,8 +20,13 @@ var (
 	// ErrSocketPathRequired reports a Config with no socket path.
 	ErrSocketPathRequired = errors.New("signserver: socket path is required")
 
-	// ErrNoAllowedPeers reports a Config that admits no uid or gid.
+	// ErrNoAllowedPeers reports a Config with no PeerAdmission that admits
+	// no uid or gid.
 	ErrNoAllowedPeers = errors.New("signserver: at least one allowed uid or gid is required")
+
+	// ErrPeerAdmissionConflict reports a Config naming both a PeerAdmission
+	// Authorizer and a uid/gid allowlist: admission is decided in one place.
+	ErrPeerAdmissionConflict = errors.New("signserver: peer admission authorizer set alongside allowed uids or gids")
 
 	// ErrBackendsRequired reports a Config with no key backend.
 	ErrBackendsRequired = errors.New("signserver: at least one key backend is required")
