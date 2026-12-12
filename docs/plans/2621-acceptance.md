@@ -8,7 +8,11 @@ Merged slices: #2665, #2709.
 Evidence lines are 1-based, on main dc3d7809b7. Rechecked on the row
 branch after main 90a622da4 merged in (2df773386, 2026-12-12): the cited
 lines are unchanged, docs/SPEC.md still has no `kms-key-use-audit` row,
-and neither pkg/ nor sdk/go has a key-use audit sink.
+and neither pkg/ nor sdk/go has a key-use audit sink. Rechecked again
+against main e24fd9111 (2026-12-12, not merged in): main's diff since
+90a622da4 adds no `kms-key-use-audit` row to docs/SPEC.md and no audit
+emission to pkg/xkms or sdk/go (its audit changes are in xkey and the
+changelog only), so item 6 is still blocked.
 
 | # | Item (row clause) | Status | Code | Test |
 |---|---|---|---|---|
