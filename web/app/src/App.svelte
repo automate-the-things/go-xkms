@@ -19,6 +19,8 @@
   import PasswordsView from "$views/PasswordsView.svelte";
   import OidcCredentialsView from "$views/OidcCredentialsView.svelte";
   import SigningKeysView from "$views/SigningKeysView.svelte";
+  import KeyToolsView from "$views/KeyToolsView.svelte";
+  import KeySafetyView from "$views/KeySafetyView.svelte";
   import PlatformView from "$views/PlatformView.svelte";
   import PivView from "$views/PivView.svelte";
   import CaView from "$views/CaView.svelte";
@@ -65,6 +67,10 @@
       <TpmPoliciesView />
     {:else if routerStore.name === "signingKeys"}
       <SigningKeysView />
+    {:else if routerStore.name === "keyTools"}
+      <KeyToolsView />
+    {:else if routerStore.name === "keySafety"}
+      <KeySafetyView />
     {:else if routerStore.name === "users"}
       <UsersView />
     {:else if routerStore.name === "frost"}

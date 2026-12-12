@@ -76,6 +76,8 @@ export const navPlaces: NavPlace[] = [
     items: [
       { route: "keys", path: "/keys", label: "Keys", icon: "Key", requires: { resource: "keys", action: "list" } },
       { route: "frost", path: "/frost", label: "FROST", icon: "Snowflake", capability: "frost", requires: { resource: "keys", action: "list" } },
+      { route: "keyTools", path: "/key-tools", label: "Random and hash", icon: "Sparkles", requires: { resource: "keys", action: "verify" } },
+      { route: "keySafety", path: "/key-safety", label: "Key safety", icon: "ShieldCheck", requires: { resource: "keys", action: "get" } },
       { route: "signingKeys", path: "/signing-keys", label: "Image signing keys", icon: "ScrollText", requires: { resource: "attestation_signing_keys", action: "list" } },
     ],
   },
