@@ -359,14 +359,19 @@ func TestAppraiseHost_LaunchOnlyReferenceAdmitsSecondIdenticalLaunch(t *testing.
 	}
 }
 
-func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T) {
+func TestAppraiseHost_LaunchLogNeedsEveryCoResidentLaunchInTheReference(t *testing.T) {
 	w := newHostWorld(t)
 	a := workloadLaunch("0a", "tenant-a")
 	b := workloadLaunch("0b", "tenant-b")
-	// Disjoint signed baselines: each lists only its own launch.
+	// Disjoint signed baselines list only their own launch; the host
+	// baseline lists every launch co-resident on the register.
 	w.putReferenceValues(t, "workload-a", map[uint32][]byte{16: fromReset(a)})
 	w.putReferenceValues(t, "workload-b", map[uint32][]byte{16: fromReset(b)})
 	w.putReferenceValues(t, "workload-c", map[uint32][]byte{16: bytes.Repeat([]byte{0x44}, sha256.Size)})
+	w.putReferenceDigests(t, "host-ab", []appraisaltest.PCRDigest{
+		{Index: 16, Hash: crypto.SHA256, Value: fromReset(a)},
+		{Index: 16, Hash: crypto.SHA256, Value: fromReset(b)},
+	})
 
 	log := chainedLog(t, []MeasurementLogEntry{
 		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
@@ -378,28 +383,60 @@ func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T)
 		register = appraisaltest.ExtendSHA256(register, h[:])
 	}
 
-	for _, name := range []string{"workload-a", "workload-b"} {
-		if appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: register}, name, log); !appraisal.Verified {
-			t.Fatalf("%s: appraisal = %+v: another workload's approved launch must not refuse this one", name, appraisal)
-		}
+	if appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: register}, "host-ab", log); !appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a reference listing every co-resident launch must verify", appraisal)
 	}
 
-	t.Run("WorkloadWithNoLaunchIsRefused", func(t *testing.T) {
-		appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: register}, "workload-c", log)
-		if appraisal.Verified || failureOf(appraisal, AppraisalCheckBaseline) == nil {
-			t.Fatalf("appraisal = %+v: a register holding none of the workload's launches must fail the baseline", appraisal)
-		}
-	})
+	for _, name := range []string{"workload-a", "workload-b", "workload-c"} {
+		t.Run("ReferenceMissingALaunchIsRefused/"+name, func(t *testing.T) {
+			appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: register}, name, log)
+			if appraisal.Verified || failureOf(appraisal, AppraisalCheckBaseline) == nil {
+				t.Fatalf("appraisal = %+v: a launch the reference does not list must fail the baseline", appraisal)
+			}
+		})
+	}
 
 	t.Run("ForgedExtraExtendIsRefused", func(t *testing.T) {
 		forged := appraisaltest.ExtendSHA256(register, bytes.Repeat([]byte{0x55}, sha256.Size))
-		for _, name := range []string{"workload-a", "workload-b"} {
-			appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: forged}, name, log)
-			if appraisal.Verified || failureOf(appraisal, AppraisalCheckLaunchLog) == nil {
-				t.Fatalf("%s: appraisal = %+v: an extend the log does not record must fail the launch-log check", name, appraisal)
-			}
+		appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: forged}, "host-ab", log)
+		if appraisal.Verified || failureOf(appraisal, AppraisalCheckLaunchLog) == nil {
+			t.Fatalf("appraisal = %+v: an extend the log does not record must fail the launch-log check", appraisal)
 		}
 	})
+}
+
+// TestAppraiseHost_LaunchLogRefusesAnUnlistedLaunch proves a well-formed
+// launch that no signed reference value lists fails the baseline wherever
+// it sits in the log, beside an approved launch: log consistency alone
+// does not authorize a launch.
+func TestAppraiseHost_LaunchLogRefusesAnUnlistedLaunch(t *testing.T) {
+	w := newHostWorld(t)
+	approved := workloadLaunch("0a", "tenant-a")
+	unlisted := workloadLaunch("0f", "tenant-x")
+	w.putReferenceValues(t, "workload-a", map[uint32][]byte{16: fromReset(approved)})
+
+	for name, launches := range map[string][]MeasurementLogEntry{
+		"ApprovedThenUnlisted": {approved, unlisted},
+		"UnlistedThenApproved": {unlisted, approved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := chainedLog(t, append([]MeasurementLogEntry{
+				{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+			}, launches...))
+			register := make([]byte, sha256.Size)
+			for _, e := range launches {
+				h := sha256.Sum256(e.Measurement)
+				register = appraisaltest.ExtendSHA256(register, h[:])
+			}
+			appraisal := w.appraiseLaunched(t, map[uint32][]byte{16: register}, "workload-a", log)
+			if appraisal.Verified {
+				t.Fatalf("appraisal = %+v: an unlisted launch beside an approved one must not verify", appraisal)
+			}
+			if failure := failureOf(appraisal, AppraisalCheckBaseline); failure == nil || failure.Outcome != string(AppraisalForged) {
+				t.Fatalf("appraisal = %+v: the baseline must refuse the unlisted launch as forged", appraisal)
+			}
+		})
+	}
 }
 
 func TestAppraiseQuote_LaunchLogMatchesAppraiseHost(t *testing.T) {
