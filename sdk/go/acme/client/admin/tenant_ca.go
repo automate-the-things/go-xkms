@@ -42,8 +42,10 @@ type TenantCAClient interface {
 	// UpdateIntermediateCAStatus updates an intermediate CA's status.
 	UpdateIntermediateCAStatus(ctx context.Context, tenantID string, caID string, status string) error
 
-	// UpdateTenantStatus is refused with ErrTenantStatusUnsupported, and sends
-	// no request, until go-qrdb carries a tenant status (SPEC.md:129).
+	// UpdateTenantStatus moves a tenant to a go-qrdb tenant status (active,
+	// suspended or disabled) through admin.tenant updateStatus. The server
+	// refuses an unknown status (invalid input), a move go-qrdb does not
+	// allow (conflict) and a tenant-scoped caller (forbidden).
 	UpdateTenantStatus(ctx context.Context, tenantID string, status string) error
 }
 
@@ -89,6 +91,13 @@ type intermediateCARequest struct {
 type updateIntermediateCAStatusTransportRequest struct {
 	TenantID string `json:"tenantId"`
 	CAID     string `json:"caId"`
+	Status   string `json:"status"`
+}
+
+// updateTenantStatusTransportRequest wraps the tenant ID and the go-qrdb
+// tenant status to move it to.
+type updateTenantStatusTransportRequest struct {
+	TenantID string `json:"tenantId"`
 	Status   string `json:"status"`
 }
 
@@ -225,9 +234,17 @@ func (c *tenantCAClient) UpdateIntermediateCAStatus(ctx context.Context, tenantI
 	return err
 }
 
-func (c *tenantCAClient) UpdateTenantStatus(_ context.Context, tenantID string, _ string) error {
+func (c *tenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
 	if tenantID == "" {
 		return errors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", "tenant ID cannot be empty")
 	}
-	return NewTenantStatusUnsupported("admin.tenant.ca.UpdateTenantStatus")
+	if status == "" {
+		return errors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", "status cannot be empty")
+	}
+
+	_, err := c.transport.Request(ctx, tenantService, "updateStatus", &updateTenantStatusTransportRequest{
+		TenantID: tenantID,
+		Status:   status,
+	})
+	return err
 }
