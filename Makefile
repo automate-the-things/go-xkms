@@ -458,6 +458,15 @@ GOFIPS140_FIPS ?= latest
 
 # Test timeout
 PKCS11_TEST_TIMEOUT ?= 10m
+# The PKCS#11 suites' file token store. It lives on the devcontainer's tmpfs
+# (build/docker/devcontainer/compose.yaml), never on the runner's disk: the
+# suites assert PKCS#11 behaviour, and every store write is fsync'd, so on a
+# shared CI disk their run time tracked the host's write latency rather than
+# the code (go-xkms pkcs11/module at 600 s against 110-250 s on a quiet host).
+# Crash durability is pkg/storage's sigkill_durability_test.go, on a real disk.
+# isolateTokenStorage puts each test's store beside this path, so the tmpfs is
+# mounted on its parent.
+PKCS11_STORAGE_PATH := /var/lib/xkms-pkcs11/store
 # Backends the OpenSSL matrix exercises. Naming a backend asserts it is
 # compiled in; the matrix fails rather than skips if it is not.
 XKMS_PKCS11_BACKENDS ?= software
@@ -720,7 +729,7 @@ build-desktop: build-web
 		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth, and SPA
+## test-web: Type-check and unit-test the SDK, svelte-auth, SPA, and xKey GUI frontend
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -734,7 +743,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
 	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing the xKey GUI frontend...$(RESET)"
-	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm test
+	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -1060,6 +1069,19 @@ release-server-noui:
 	@GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for linux/arm64 requires aarch64-linux-gnu-gcc$(RESET)"
 	@echo "$(GREEN)✓ headless xkmsd binaries built$(RESET)"
 
+# HSM device node (SPEC row hsm-device-protocol, #1573): the headless xkmsd for
+# linux/arm64 (NXP FRDM-IMX95-PRO). Unlike release-server-noui's arm64 leg it
+# has no fallback: a missing cross compiler or a failed compile fails the target.
+HSM_DEVICE_CC ?= aarch64-linux-gnu-gcc
+
+.PHONY: build-hsm-device
+## build-hsm-device: Build the headless xkmsd (noui) for linux/arm64 HSM device nodes; fails on any cross-compile error
+build-hsm-device:
+	@command -v $(HSM_DEVICE_CC) >/dev/null 2>&1 || { echo "build-hsm-device: cross compiler $(HSM_DEVICE_CC) not found (install gcc-aarch64-linux-gnu or set HSM_DEVICE_CC)" >&2; exit 1; }
+	@mkdir -p $(BIN_DIR)/release
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(HSM_DEVICE_CC) $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/
+	@echo "$(GREEN)✓ $(BIN_DIR)/release/xkmsd-noui-linux-arm64 built$(RESET)"
+
 .PHONY: lib
 ## lib: Build shared library (libxkms-VERSION.so) using Docker for CGO deps
 lib: $(CGO_BUILDER_DEP)
@@ -1147,7 +1169,8 @@ test-buildgates:
 #                            this job's environment doesn't install
 #                            libssl-dev, only the dedicated tpm2-simulator job
 #                            does. Measured by `make coverage-tpm2-simulator`
-#                            and merged into the report by `coverage-packages`.
+#                            (coverage-lanes) and merged into the report by
+#                            `coverage-packages`.
 #   /mocks, /testutil       - generated/hand-written test doubles, not
 #   pkcs11test, /proto        production code; excluded from the per-package
 #                              threshold report in scripts/check-coverage.sh
@@ -1269,8 +1292,8 @@ COVERAGE_SHARD ?= 1
 COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
 
 coverage-unit-shard coverage-extras: export XKMS_DENY_HARDWARE_TPM := 1
-coverage-unit-shard coverage-extras coverage-total: export GOMEMLIMIT := 10GiB
-coverage-unit-shard coverage-extras coverage-total: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOMEMLIMIT := 10GiB
+coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
@@ -1354,6 +1377,7 @@ coverage-total:
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-total left the tree dirty (#454)"; exit 1; \
 	fi
+	$(if $(filter given,$(COVERAGE_LANE_PROFILES)),@$(MAKE) --no-print-directory coverage-lanes-given)
 	@$(MAKE) --no-print-directory coverage-threshold-report || echo "per-package report is non-blocking (#704)"
 
 .PHONY: coverage-full
@@ -1772,7 +1796,8 @@ test-rand-all: test-rand test-rand-tpm2
 # package -- the TCG specification vectors, the CSR structure test, the
 # provisioning fail-closed tests -- runs under `make test`. These targets are
 # the single entry point for the suite, and the CI job `tpm2-simulator` calls
-# the first one. The simulator is cgo (go-tpm-tools links -lcrypto), so the
+# the first one. CI's coverage job runs the second (through coverage-lanes)
+# for coverage-total's per-package report. The simulator is cgo (go-tpm-tools links -lcrypto), so the
 # suite runs without -race: measured at ~90 s on a workstation without it, and
 # the 20-minute timeout bounds a loaded runner rather than a healthy run.
 TPM2_SIMULATOR_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator
@@ -1802,6 +1827,35 @@ coverage-tpm2-simulator:
 bench-tpm2-simulator:
 	@echo "$(CYAN)→ Running tpm2 simulator benchmarks...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" -bench=. -benchmem -run=^$$ ./pkg/tpm2/...
+
+# pkg/enclaveprovider/tpm on a real TPM 2.0 (swtpm).
+#
+# The `swtpm` build tag guards the conformance tests that the fake device
+# cannot prove: the label binding, the sealed blob length and the handle
+# reclaim on a TPM without a resource manager. The target starts swtpm in
+# socket mode on a temporary state directory, points GO_ENCLAVE_SWTPM at its
+# command socket and stops it on exit, pass or fail. The CI job
+# `enclaveprovider-swtpm` calls it.
+SWTPM ?= swtpm
+ENCLAVEPROVIDER_SWTPM_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-swtpm
+## test-enclaveprovider-swtpm: Run the pkg/enclaveprovider/tpm conformance tests against swtpm
+test-enclaveprovider-swtpm:
+	@echo "$(CYAN)→ Testing enclaveprovider/tpm on swtpm...$(RESET)"
+	@command -v $(SWTPM) >/dev/null 2>&1 || { echo "$(SWTPM) not found: install swtpm (Ubuntu/Debian: swtpm swtpm-tools)"; exit 1; }
+	@state=$$(mktemp -d); pid=; \
+	trap 'if [ -n "$$pid" ]; then kill $$pid 2>/dev/null; wait $$pid 2>/dev/null; fi; rm -rf "$$state"' EXIT; \
+	$(SWTPM) socket --tpm2 --tpmstate dir="$$state" \
+		--server type=unixio,path="$$state/tpm.sock" \
+		--ctrl type=unixio,path="$$state/ctrl.sock" \
+		--flags not-need-init,startup-clear --log file="$$state/swtpm.log" & pid=$$!; \
+	i=0; while [ ! -S "$$state/tpm.sock" ] && [ $$i -lt 100 ]; do sleep 0.1; i=$$((i+1)); done; \
+	[ -S "$$state/tpm.sock" ] || { echo "swtpm did not open its command socket"; exit 1; }; \
+	GO_ENCLAVE_SWTPM="unix:$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_SWTPM_TIMEOUT) \
+		-tags="$(call go_tags,swtpm)" ./pkg/enclaveprovider/tpm/; \
+	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
+	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
@@ -1839,12 +1893,38 @@ coverage-pkcs11-tagged:
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/pkcs11-tagged.out | tail -1
 	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_DIR)/pkcs11-tagged.html$(RESET)"
 
+# Two coverage lanes test-go cannot reach: the pkg/tpm2 simulator suite and
+# the pkcs11-tagged suite. CI's coverage job runs `make coverage-lanes` as its
+# lanes part, beside the unit shards, and uploads COVERAGE_LANE_OUTS;
+# coverage-total merges them with COVERAGE_LANE_PROFILES=given instead of
+# running the two suites after the shards; coverage-lanes-given fails when
+# either profile is missing, empty or not mode: atomic. Empty (a local run)
+# runs the lanes in coverage-packages, as before. coverage-lanes takes
+# coverage-total's GOMEMLIMIT and -p=2, under which the lanes ran there.
+COVERAGE_LANES := coverage-tpm2-simulator coverage-pkcs11-tagged
+COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-tagged.out
+COVERAGE_LANE_PROFILES ?=
+
+.PHONY: coverage-lanes
+## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS)
+coverage-lanes: $(COVERAGE_LANES)
+
+.PHONY: coverage-lanes-given
+## coverage-lanes-given: Fail unless COVERAGE_LANE_OUTS hold the profiles another job's coverage-lanes wrote
+coverage-lanes-given:
+	@for f in $(COVERAGE_LANE_OUTS); do \
+		if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
+			echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_LANE_PROFILES=given)$(RESET)"; exit 1; \
+		fi; \
+		echo "$(GREEN)✓ $$f: $$(($$(wc -l < "$$f") - 1)) blocks from the coverage-lanes run$(RESET)"; \
+	done
+
 .PHONY: coverage-packages
 ## coverage-packages: Merge every per-package coverage lane (main unit lane,
 ## tpm2 simulator, pkcs11-tagged, GODEBUG=fips140=on for pkg/crypto/fips) into one profile (issue #703). Requires
 ## $(COVERAGE_FILE) to already exist -- run `make coverage` (or `test-go`)
 ## first; this target only runs the lanes `test-go` cannot reach itself.
-coverage-packages: coverage-tpm2-simulator coverage-pkcs11-tagged coverage-fips
+coverage-packages: $(if $(filter given,$(COVERAGE_LANE_PROFILES)),coverage-lanes-given,$(COVERAGE_LANES)) coverage-fips
 	@if [ ! -f "$(COVERAGE_FILE)" ]; then \
 		echo "$(RED)✗ $(COVERAGE_FILE) not found -- run 'make coverage' first$(RESET)"; \
 		exit 1; \
@@ -2000,7 +2080,15 @@ coverage-xkmsctl:
 # softhsm, swtpm and xkms-server compose images once for the run, and the
 # target-specific XKMS_SERVER_UP_BUILD below makes every PKCS#11 suite start
 # those prebuilt tags instead of rebuilding all three (7-14 min each).
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-all integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+#
+# integration-test-cli runs every test under ./test/integration/api/..., the
+# unix, rest, grpc and quic packages included, with the tags and against the
+# compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
+# run takes only integration-test-api-ssh from integration-test-api-all: its
+# xkey binary (built with the three codec tags) and its backend set
+# (XKMS_SSH_TEST_BACKENDS) differ from the cli run's. integration-test-api-all
+# stays a target of its own.
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2017,7 +2105,7 @@ INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-all
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-ssh
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
@@ -2356,7 +2444,7 @@ integration-test-pkcs11-barrier: integration-gocache
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
 integration-test-pkcs11-module:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-module)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-module)
 
 .PHONY: integration-test-logins
 ## integration-test-logins: Run the login-plane verification matrix (mTLS, PIV, FIDO2) against a real xkmsd (runs in devcontainer with xkms-server)
@@ -2416,7 +2504,7 @@ integration-test-logins-quicbaas:
 # start-test-xkmsd.sh. Production defaults to off (secure); the FIPS conformance
 # lane deliberately omits it, and FIPS withholds SHA-1 signing regardless.
 integration-test-pkcs11-conformance:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-conformance)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING=true XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-conformance)
 
 .PHONY: integration-test-pkcs11-cabi
 ## integration-test-pkcs11-cabi: Drive the built .so through its C ABI, proving mechanism parameters survive the cgo boundary (runs in devcontainer with xkms-server)
@@ -2436,7 +2524,7 @@ integration-test-pkcs11-cabi:
 		&& printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' $(SOFTHSM_CABI_DIR) > $(SOFTHSM_CABI_DIR)/softhsm2.conf \
 		&& SOFTHSM2_CONF=$(SOFTHSM_CABI_DIR)/softhsm2.conf softhsm2-util --show-slots 2>/dev/null | grep -q 'Label:.*cabi-ref' \
 		|| SOFTHSM2_CONF=$(SOFTHSM_CABI_DIR)/softhsm2.conf softhsm2-util --init-token --slot 0 --label cabi-ref --so-pin $(PKCS11_SO_PIN) --pin $(PKCS11_PIN) >/dev/null; \
-		PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) SOFTHSM2_CONF=$(SOFTHSM_CABI_DIR)/softhsm2.conf REFERENCE_PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so REFERENCE_PKCS11_PIN=$(PKCS11_PIN) CGO_ENABLED=1 $(GO) test -v -count=1 -tags='$(call go_tags,integration$(comma)pkcs11_cabi)' ./test/integration/pkcs11/module/cabi/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-cabi)
+		PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) SOFTHSM2_CONF=$(SOFTHSM_CABI_DIR)/softhsm2.conf REFERENCE_PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so REFERENCE_PKCS11_PIN=$(PKCS11_PIN) CGO_ENABLED=1 $(GO) test -v -count=1 -tags='$(call go_tags,integration$(comma)pkcs11_cabi)' ./test/integration/pkcs11/module/cabi/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-cabi)
 
 .PHONY: integration-test-pkcs11-module-external
 ## integration-test-pkcs11-module-external: Run the external-view PKCS#11 module checks (shared-library shape, ldd deps, server reachability) via the pkcs11_external tag
@@ -2446,29 +2534,29 @@ integration-test-pkcs11-module-external:
 .PHONY: integration-test-pkcs11-module-unix
 ## integration-test-pkcs11-module-unix: Run PKCS#11 multi-protocol tests with Unix socket target (runs in devcontainer with xkms-server)
 integration-test-pkcs11-module-unix:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_TARGET=unix://$(XKMS_UNIX_SOCKET) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestMultiProtocol',integration-test-pkcs11-module-unix)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_TARGET=unix://$(XKMS_UNIX_SOCKET) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestMultiProtocol',integration-test-pkcs11-module-unix)
 
 .PHONY: integration-test-pkcs11-module-grpc
 ## integration-test-pkcs11-module-grpc: Run PKCS#11 multi-protocol tests with gRPC target (runs in devcontainer with xkms-server)
 integration-test-pkcs11-module-grpc:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_TARGET=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestMultiProtocol',integration-test-pkcs11-module-grpc)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_TARGET=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestMultiProtocol',integration-test-pkcs11-module-grpc)
 
 .PHONY: integration-test-pkcs11-module-compat
 ## integration-test-pkcs11-module-compat: Run PKCS#11 module compatibility tests with pkcs11-tool (runs in devcontainer with xkms-server)
 integration-test-pkcs11-module-compat:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11Tool',integration-test-pkcs11-module-compat)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11Tool',integration-test-pkcs11-module-compat)
 
 .PHONY: integration-test-pkcs11-tool
 ## integration-test-pkcs11-tool: Run comprehensive pkcs11-tool integration tests (runs in devcontainer with xkms-server)
 integration-test-pkcs11-tool:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11Tool',integration-test-pkcs11-tool)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11Tool',integration-test-pkcs11-tool)
 
 .PHONY: integration-test-pkcs11-openssl-provider
 ## integration-test-pkcs11-openssl-provider: Drive the module through OpenSSL 3's pkcs11-provider (runs in devcontainer with xkms-server)
 # OpenSSL 3 replaced ENGINEs with providers, so this covers the interface a
 # modern caller actually uses. It issues a different C_* sequence than libp11.
 integration-test-pkcs11-openssl-provider:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider',integration-test-pkcs11-openssl-provider)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider',integration-test-pkcs11-openssl-provider)
 
 .PHONY: integration-test-pkcs11-openssl-schemes
 ## integration-test-pkcs11-openssl-schemes: Test RSA-PSS, OAEP and TLS handshake through OpenSSL (runs in devcontainer with xkms-server)
@@ -2476,7 +2564,7 @@ integration-test-pkcs11-openssl-provider:
 # suite does not: a PSS request silently answered with PKCS#1 v1.5 is a defect
 # no signature-shape assertion would catch.
 integration-test-pkcs11-openssl-schemes:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL.*RSAPSS|TestOpenSSL.*RSAOAEP|TestOpenSSL_TLSHandshake',integration-test-pkcs11-openssl-schemes)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL.*RSAPSS|TestOpenSSL.*RSAOAEP|TestOpenSSL_TLSHandshake',integration-test-pkcs11-openssl-schemes)
 
 .PHONY: integration-test-pkcs11-openssl-backends
 ## integration-test-pkcs11-openssl-backends: Run the OpenSSL operations against every backend in XKMS_PKCS11_BACKENDS (runs in devcontainer with xkms-server)
@@ -2514,7 +2602,7 @@ integration-test-pkcs11-openssl-schemes:
 # to match the swtpm service the compose stack already runs and the
 # TPM_DEVICE_PATH the server container already has.
 integration-test-pkcs11-openssl-backends:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_BACKENDS=$(XKMS_PKCS11_BACKENDS) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLBackendMatrix',integration-test-pkcs11-openssl-backends)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) XKMS_PKCS11_BACKENDS=$(XKMS_PKCS11_BACKENDS) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLBackendMatrix',integration-test-pkcs11-openssl-backends)
 
 .PHONY: integration-test-pkcs11-openssl-x509
 ## integration-test-pkcs11-openssl-x509: Issue certificates with a module-resident key -- CSR, self-signed, and signing somebody else's CSR as a CA
@@ -2524,14 +2612,14 @@ integration-test-pkcs11-openssl-backends:
 # itself. These issue to a separately generated subject key and build the chain
 # outside the module, so that coincidence cannot pass.
 integration-test-pkcs11-openssl-x509:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider_SignsCertificateAsCA|TestOpenSSL_EngineCSR|TestOpenSSL_EngineSelfSignedCertificateVerifies',integration-test-pkcs11-openssl-x509)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider_SignsCertificateAsCA|TestOpenSSL_EngineCSR|TestOpenSSL_EngineSelfSignedCertificateVerifies',integration-test-pkcs11-openssl-x509)
 
 .PHONY: integration-test-pkcs11-openssl-engine
 ## integration-test-pkcs11-openssl-engine: Run the OpenSSL 3 ENGINE lane operations the SSH suite leaves out (PSS, CSR, OAEP, TLS) plus libp11's pinned limitations
 # OpenSSL 4.0 removed ENGINE support, so this lane runs against the image's
 # OpenSSL 3 build; opensslEngineBinary() selects it and OPENSSL_BIN overrides it.
 integration-test-pkcs11-openssl-engine:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL_Engine',integration-test-pkcs11-openssl-engine)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL_Engine',integration-test-pkcs11-openssl-engine)
 
 .PHONY: integration-test-pkcs11-provider-keygen
 ## integration-test-pkcs11-provider-keygen: Generate a key IN the token through `openssl genpkey`, read the public half back and sign with it
@@ -2545,7 +2633,7 @@ integration-test-pkcs11-openssl-engine:
 # because it is the only lane that exercises provider-driven keygen, which is a
 # distinct path from pkcs11-tool's, not because it is expected to be red.
 integration-test-pkcs11-provider-keygen:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11ProviderKeygen',integration-test-pkcs11-provider-keygen)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestPKCS11ProviderKeygen',integration-test-pkcs11-provider-keygen)
 
 .PHONY: integration-test-pkcs11-ssh-login
 ## integration-test-pkcs11-ssh-login: Authenticate to a real sshd with token-resident RSA, ECDSA and Ed25519 keys, every signature algorithm
@@ -2556,7 +2644,7 @@ integration-test-pkcs11-provider-keygen:
 # one algorithm, so a successful login is attributable to that key and that
 # mechanism.
 integration-test-pkcs11-ssh-login:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestSSH_AuthenticatesWith|TestSSH_Ed25519Key',integration-test-pkcs11-ssh-login)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestSSH_AuthenticatesWith|TestSSH_Ed25519Key',integration-test-pkcs11-ssh-login)
 
 
 .PHONY: integration-test-pkcs11-openssl-all
@@ -2566,12 +2654,12 @@ integration-test-pkcs11-openssl-all: integration-test-pkcs11-openssl integration
 .PHONY: integration-test-pkcs11-openssl
 ## integration-test-pkcs11-openssl: Run PKCS#11 module OpenSSL integration tests (runs in devcontainer with xkms-server)
 integration-test-pkcs11-openssl:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL',integration-test-pkcs11-openssl)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSL',integration-test-pkcs11-openssl)
 
 .PHONY: integration-test-pkcs11-ssh
 ## integration-test-pkcs11-ssh: Run PKCS#11 module SSH integration tests (runs in devcontainer with xkms-server)
 integration-test-pkcs11-ssh:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestSSH',integration-test-pkcs11-ssh)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestSSH',integration-test-pkcs11-ssh)
 
 .PHONY: integration-test-pkcs11-compat-all
 ## integration-test-pkcs11-compat-all: Run ALL PKCS#11 compatibility tests (pkcs11-tool, OpenSSL, SSH)
@@ -2611,7 +2699,7 @@ integration-test-pkcs11-module-all: integration-test-pkcs11-module integration-t
 # the provider from the running openssl's own MODULESDIR, so pointing OPENSSL_BIN at
 # the 4.0.1 build is all that is needed to re-run the same tests against it.
 integration-test-pkcs11-openssl4:
-	$(call run_with_server,OPENSSL_BIN=/usr/local/openssl-4.0.1/bin/openssl PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider',integration-test-pkcs11-openssl4)
+	$(call run_with_server,OPENSSL_BIN=/usr/local/openssl-4.0.1/bin/openssl PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider',integration-test-pkcs11-openssl4)
 
 .PHONY: integration-test-pkcs11-openssl3-provider
 ## integration-test-pkcs11-openssl3-provider: Run the provider tests against OpenSSL 3.0.20 (the 4.0.1 build is the default lane)
@@ -2624,7 +2712,7 @@ integration-test-pkcs11-openssl4:
 # (TestOpenSSLProvider_ECPublicKeyExport asserts the link). Testing only one
 # build would have missed that entirely.
 integration-test-pkcs11-openssl3-provider:
-	$(call run_with_server,OPENSSL_BIN=openssl-3 PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider|TestOpenSSL_TLSHandshake',integration-test-pkcs11-openssl3-provider)
+	$(call run_with_server,OPENSSL_BIN=openssl-3 PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)pkcs11$(comma)pkcs11_tool)' ./test/integration/pkcs11/module/... -timeout $(PKCS11_TEST_TIMEOUT) -run 'TestOpenSSLProvider|TestOpenSSL_TLSHandshake',integration-test-pkcs11-openssl3-provider)
 
 .PHONY: integration-test-pkcs11-fips
 ## integration-test-pkcs11-fips: Run the PKCS#11 module suite in FIPS mode (approved algorithms only)
@@ -2632,7 +2720,7 @@ integration-test-pkcs11-openssl3-provider:
 # own run: a suite that only ever exercises the default build cannot show that the
 # restriction holds, nor that everything approved still works under it.
 integration-test-pkcs11-fips:
-	$(call run_with_server,GOFIPS140=latest PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
+	$(call run_with_server,GOFIPS140=latest PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
 
 .PHONY: integration-test-pkcs11-fips-enforcement
 # The .so this lane dlopens is compiled FIPS (target-specific GOFIPS140), so it
@@ -2653,7 +2741,7 @@ integration-test-pkcs11-fips-enforcement: GOFIPS140 := $(GOFIPS140_FIPS)
 # (see TestMain in fips/harness_test.go), because a suite that asserted FIPS
 # behaviour of a non-FIPS process would pass for the wrong reason.
 integration-test-pkcs11-fips-enforcement:
-	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=/tmp/pkcs11-storage XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) CGO_ENABLED=1 $(GO) test -v -tags='$(call go_tags,integration$(comma)fips)' ./test/integration/pkcs11/module/fips/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips-enforcement)
+	$(call run_with_server,PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) CGO_ENABLED=1 $(GO) test -v -tags='$(call go_tags,integration$(comma)fips)' ./test/integration/pkcs11/module/fips/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips-enforcement)
 
 .PHONY: integration-test-tpm2
 ## integration-test-tpm2: Run TPM2 simulator integration tests
@@ -2962,6 +3050,16 @@ endef
 # compose environment, which carries PINs (scripts/xkms-server-diagnostics.sh).
 xkms_server_diagnostics = DOCKER_COMPOSE="$(DOCKER_COMPOSE)" bash scripts/xkms-server-diagnostics.sh $(XKMS_UNIX_SOCKET)
 
+# One id per top-level make invocation, inherited by its sub-makes: every
+# run_with_server suite of one make (a CI shard runs ten) builds the PKCS#11
+# library once with it and reuses that build (scripts/pkcs11-lib-once.sh),
+# where each suite used to build the same binary again. A new invocation
+# builds afresh.
+ifndef PKCS11_LIB_ONCE_ID
+PKCS11_LIB_ONCE_ID := $(shell od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+endif
+export PKCS11_LIB_ONCE_ID
+
 # Helper to run command in devcontainer with xkms-server running
 # Usage: $(call run_with_server,command,description)
 #
@@ -2982,14 +3080,14 @@ define run_with_server
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
 		$(ci_sync_devcontainer_workspace) && \
 		echo "$(CYAN)$(BOLD)→ Building PKCS#11 shared library in devcontainer...$(RESET)" && \
-		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && mkdir -p build/lib && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 go build -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))' -buildmode=c-shared -o build/lib/libxkms_pkcs11.so ./cmd/pkcs11-module" && \
+		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 bash scripts/pkcs11-lib-once.sh '$(PKCS11_LIB_ONCE_ID)' -buildvcs=false -tags '$(call go_tags,$(BUILD_TAGS))'" && \
 		echo "$(GREEN)✓ PKCS#11 module built in devcontainer$(RESET)" || \
 		{ echo "$(RED)✗ Could not build the PKCS#11 module; the suite would run against a stale .so$(RESET)"; exit 1; }; \
 	fi
 	$(call compose_up_xkms_server)
 	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Building PKCS#11 shared library...$(RESET)"; \
-		mkdir -p build/lib && GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 go build $(TAG_FLAGS) -buildmode=c-shared -o build/lib/libxkms_pkcs11.so ./cmd/pkcs11-module || \
+		GOFIPS140=$(GOFIPS140) CGO_ENABLED=1 bash scripts/pkcs11-lib-once.sh '$(PKCS11_LIB_ONCE_ID)' $(TAG_FLAGS) || \
 			{ echo "$(RED)✗ Could not build the PKCS#11 module; the suite would run against a stale .so$(RESET)"; exit 1; }; \
 		echo "$(GREEN)✓ PKCS#11 module built: build/lib/libxkms_pkcs11.so$(RESET)"; \
 		echo "$(CYAN)$(BOLD)→ Ensuring an xkms server is listening...$(RESET)"; \
@@ -3077,17 +3175,78 @@ devcontainer-server-build:
 IMAGES_BUILDER ?=
 ifneq ($(IMAGES_BUILDER),)
 integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)
+integration-dev-image: export BUILDX_BUILDER := $(IMAGES_BUILDER)
 endif
 
+# #2690: the devcontainer service's image (go-xkms-dev at this run's tag) is
+# built here with the rest, so the integration-images CI job hands it to the
+# shards with the others (integration-images-list names every go-xkms-* image
+# of the tag). Before, no shard had it, and each shard's first
+# `up -d devcontainer` built it again: 4 to 27 min per shard.
+INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
+
+# Three images of integration-images read no source tree, so each is named by
+# the content of its inputs, go-xkms-ci-<family>:<hash>:
+#   dev      the devcontainer target of build/docker/devcontainer/Dockerfile:
+#            TOOLCHAIN_INPUTS, the service definitions compose builds it from
+#            (compose.yaml and compose.ci.yaml: context, target and the one
+#            build argument) and GO_IMAGE's value.
+#   softhsm  test/docker/softhsm: its Dockerfile and softhsm2.conf (the whole
+#            context), the two files of the scripts context it reads
+#            (apk-mirror.sh, build-softhsm.sh), its service definition in
+#            compose.yaml, and INTEGRATION_SOFTHSM_APK_SUM.
+#   swtpm    test/docker/swtpm: its Dockerfile (the whole context; libtpms
+#            and swtpm are cloned at pinned commits), apk-mirror.sh, its
+#            service definition in compose.yaml, and INTEGRATION_SWTPM_APK_SUM.
+# The two APK sums are scripts/apk-index-sum.sh over each Dockerfile: the
+# Alpine base image's name and package index, which its `apk upgrade` and
+# `apk add` resolve against, so a new Alpine package release names a new
+# image. Unset, as on a local build, the tag hashes the files alone.
+# The other images copy the source tree (the root Dockerfile and
+# test/integration/Dockerfile.suite), so no input short of the tree names
+# them.
+# CI keeps each in the handoff repository as <family>-<hash>-main, which a
+# push to main alone writes (scripts/ci-registry.sh handoff), and on each
+# runner host as its content tag; INTEGRATION_CONTENT_REFS, the
+# <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
+# integration-images pull those images instead of building them. An image
+# with no pair (a miss, or any local run) is built, as before.
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
+INTEGRATION_SOFTHSM_APK_SUM ?=
+INTEGRATION_SWTPM_APK_SUM ?=
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
+INTEGRATION_CONTENT_REFS ?=
+# The devcontainer compose services of the content-named images: each is
+# built unless INTEGRATION_CONTENT_REFS hands it over.
+INTEGRATION_CONTENT_SERVICES := go-xkms-dev=devcontainer go-xkms-softhsm=softhsm go-xkms-swtpm=swtpm
+INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(filter $(firstword $(subst =, ,$(p)))=%,$(INTEGRATION_CONTENT_REFS)),,$(lastword $(subst =, ,$(p)))))
+
+.PHONY: integration-content-images
+## integration-content-images: Print the content tags of the images that read no source tree (go-xkms-ci-<dev|softhsm|swtpm>:<hash>)
+integration-content-images:
+	@echo $(INTEGRATION_CONTENT_TAGS)
+
+# The api compose build names xkms-server and integration-tests alone: its
+# softhsm and swtpm are the same images, from the same definitions, as the
+# devcontainer build's, which built or pulled them.
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(DOCKER_COMPOSE) build softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_CONTENT_REFS)),INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' INTEGRATION_CONTENT_REFS='$(strip $(INTEGRATION_CONTENT_REFS))' scripts/ci-registry.sh handoff use $(strip $(INTEGRATION_CONTENT_REFS)))
+	$(DOCKER_COMPOSE) build $(INTEGRATION_CONTENT_BUILD) xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
-	$(API_COMPOSE) build
+	$(API_COMPOSE) build xkms-server integration-tests
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3096,20 +3255,90 @@ integration-images:
 integration-images-list:
 	@$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done
 
+# The images integration-images builds, by repository name. The integration
+# CI job hands every one of them over; `ci-registry.sh handoff use` fails on
+# a handed-over image that is not on this list, so an image added to
+# integration-images cannot reach the shards without a suite declaration
+# below naming it.
+INTEGRATION_IMAGE_NAMES := go-xkms-dev go-xkms-server go-xkms-softhsm go-xkms-swtpm go-xkms-integration-suite go-xkms-integration-suite-softhsm go-xkms-integration-acme-server go-xkms-integration-test go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-xkms-server go-xkms-integration-integration-tests
+
+# The images each suite of a CI integration group starts (IT_IMAGES.<suite>):
+# a shard pulls only the images of its own suites, not every handed-over
+# image (each shard spent 7.7 to 12.3 min pulling all twelve). Each list is
+# derived from the compose files the suite's recipe uses, and
+# internal/buildgates/integration_pull_images_test.go fails when a suite's
+# compose files name one of INTEGRATION_IMAGE_NAMES its list lacks.
+IT_IMAGES_DEVCONTAINER := go-xkms-dev go-xkms-server go-xkms-softhsm go-xkms-swtpm
+IT_IMAGES_API := go-xkms-integration-xkms-server go-xkms-integration-integration-tests go-xkms-softhsm go-xkms-swtpm
+IT_IMAGES.integration-test-bootstrap := go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-suite
+IT_IMAGES.integration-test-software := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs8 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11-barrier := go-xkms-integration-suite
+IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
+IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-module-external := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-conformance := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-challenges := go-xkms-integration-acme-server go-xkms-integration-test
+IT_IMAGES.integration-test-frost := go-xkms-integration-suite
+IT_IMAGES.integration-test-awskms := go-xkms-integration-suite
+IT_IMAGES.integration-test-gcpkms := go-xkms-integration-suite
+IT_IMAGES.integration-test-azurekv := go-xkms-integration-suite
+IT_IMAGES.integration-test-vault := go-xkms-integration-suite
+IT_IMAGES.integration-test-storage := go-xkms-integration-suite go-xkms-integration-suite-softhsm
+IT_IMAGES.integration-test-cli := $(IT_IMAGES_DEVCONTAINER) $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-kill := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-unix := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-rest := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-grpc := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-quic := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-api-ssh := $(IT_IMAGES_API)
+IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
+IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
+
+# The images integration-images-pull takes: those of the integration-test-*
+# goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
+# (integration-test, a shard target) takes every image, as before.
+IT_PULL_SUITES = $(filter integration-test-%,$(MAKECMDGOALS))
+IT_PULL_UNDECLARED = $(strip $(foreach s,$(IT_PULL_SUITES),$(if $(filter undefined,$(origin IT_IMAGES.$(s))),$(s))))
+IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(sort $(foreach s,$(IT_PULL_SUITES),$(IT_IMAGES.$(s)))),$(INTEGRATION_IMAGE_NAMES))
+
 # A shard loads the images the integration-images CI job handed over: each
-# <image>=<digest ref> of INTEGRATION_IMAGE_REFS is pulled and tagged with this
-# run's XKMS_IMAGE_TAG. With none (a local run, or a run that could not
-# publish), it builds them itself, as integration-test does.
+# <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# none (a local run, or a run that could not publish), it builds them itself,
+# as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
 .PHONY: integration-images-pull
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS); \
+		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		if [ -n "$(filter go-xkms-dev,$(IT_PULL_IMAGES))" ] && ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
+			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
+			$(MAKE) --no-print-directory integration-dev-image; \
+		fi; \
 	else \
-		echo "$(YELLOW)No handed-over images; building them (integration-images)$(RESET)"; \
+		echo "::notice::No handed-over images; building them here (integration-images)"; \
 		$(MAKE) --no-print-directory integration-images; \
 	fi
+
+# The fallback of integration-images-pull when the handed-over refs carry no
+# devcontainer image (a handoff from a run before #2690): only that image.
+.PHONY: integration-dev-image
+## integration-dev-image: Build the devcontainer service's image (go-xkms-dev at XKMS_IMAGE_TAG)
+integration-dev-image:
+	@$(MAKE) --no-print-directory stage-gomodauth
+	$(DOCKER_COMPOSE) build devcontainer
 
 .PHONY: integration-gocache
 ## integration-gocache: Create the Go build cache volume the suite containers share
@@ -3951,16 +4180,21 @@ IT_CI_IMAGE = go-xkms-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git diff HEAD
 # the checkout; locally it is the file stage-gomodauth writes.
 MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # GO_BUILD_PROXY is the GOPROXY of the image's go install / go mod download
-# stages. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
+# RUNs. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
 # `direct` entry, when the runner's Athens answers (ci-template v1.29.4,
-# v1.29.5, v1.34.1); empty, the
-# Dockerfile default applies. The build line quotes it, where an unquoted `|`
-# is a shell pipe (handbook devcontainer.md §4).
+# v1.29.5, v1.34.1); empty, the Dockerfile's https://proxy.golang.org applies.
+# It reaches the build only as the BuildKit secret goproxy, never as a build
+# argument, which BuildKit records in the history of every RUN in its scope
+# (handbook devcontainer.md §4): GOPROXY_SECRET writes it to a private
+# temporary file for each build, which the recipe's EXIT trap deletes.
 GO_BUILD_PROXY ?=
-GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)")
+export GO_BUILD_PROXY
+GOPROXY_SECRET = goproxy_secret=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$goproxy_secret"' EXIT; \
+	printf '%s' "$${GO_BUILD_PROXY:-}" > "$$goproxy_secret";
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
@@ -3977,12 +4211,33 @@ docker-build: docker-build-toolchain docker-build-it
 # the loser with "already exists", which is success once the image is there.
 docker-build-toolchain: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; then \
 		echo "$(TOOLCHAIN_IMAGE) is present"; \
 	else \
 		$(DEVCONTAINER_BUILD) --target toolchain -t $(TOOLCHAIN_IMAGE) . || \
 			docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; \
 	fi
+
+.PHONY: docker-build-node-ci
+## docker-build-node-ci: Build the CI-only Node image (toolchain image + Node.js/npm), never pushed
+# The published toolchain image carries no Node.js or npm. make build's
+# build-xkey-local and coverage-extras' test-web need them, so CI builds this
+# image from the job's toolchain image in the job, removes it at teardown and
+# never pushes it. NODE_CI_BASE may be a registry reference or a bare image
+# ID: it is tagged locally first, so only the local tag reaches the build, and
+# the default builder (docker driver) sees local images without a pull.
+NODE_CI_BASE ?= $(TOOLCHAIN_IMAGE)
+NODE_CI_IMAGE ?= go-xkms-ci-node:local
+docker-build-node-ci:
+	$(REQUIRE_BUILDX)
+	docker tag "$(NODE_CI_BASE)" "$(NODE_CI_IMAGE)-base"
+	DOCKER_BUILDKIT=1 docker buildx build --builder default --load \
+		--build-arg GO_IMAGE=$(GO_IMAGE) \
+		--build-arg NODE_CI_BASE="$(NODE_CI_IMAGE)-base" \
+		--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+		-f $(DEVCONTAINER_DIR)/Dockerfile --target node-ci -t "$(NODE_CI_IMAGE)" .; \
+	rc=$$?; docker image rm "$(NODE_CI_IMAGE)-base" >/dev/null; exit $$rc
 
 .PHONY: docker-build-it
 ## docker-build-it: Build the hardened integration image (compose service `integration`)
@@ -3991,6 +4246,7 @@ docker-build-toolchain: stage-gomodauth
 # other tag, go-xkms-it:local included, is rebuilt every time.
 docker-build-it: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; then \
 		echo "$(IT_IMAGE) is present"; \
 	else \
@@ -4117,7 +4373,9 @@ docker-build-all: docker-build-server docker-build-rest docker-build-grpc docker
 # posture: make docker-run CMD='make lint'. It gets a bridge network, as CI's
 # make build and make test do, because build-xkey-local and test-web run
 # `npm ci`; DOCKER_RUN_NETWORK=none runs CMD offline. A workstation target; CI
-# copies the checkout in instead (scripts/in-toolchain-image.sh).
+# copies the checkout in instead (scripts/in-toolchain-image.sh). The toolchain
+# image carries no Node, so a CMD that needs npm (make build's xkey frontend,
+# test-web) runs in the devcontainer or the Node CI image (docker-build-node-ci).
 CMD ?= make build
 DOCKER_RUN_NETWORK ?= bridge
 .PHONY: docker-run
@@ -4542,9 +4800,28 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
+# parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
+# root module under its own and its backend tags, 2 is sdk/go, xkey,
+# web/desktop and the root module under its raft tags. Empty, the default,
+# runs all of them; the two parts together run each pass once.
+LINT_PART ?=
+ifeq ($(LINT_PART),)
+LINT_PART_MODULES := $(LINT_MODULES)
+LINT_PART_ROOT_SETS := backends raft
+else ifeq ($(LINT_PART),1)
+LINT_PART_MODULES := .
+LINT_PART_ROOT_SETS := backends
+else ifeq ($(LINT_PART),2)
+LINT_PART_MODULES := $(filter-out .,$(LINT_MODULES))
+LINT_PART_ROOT_SETS := raft
+else
+$(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
+endif
+
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets
-lint: actionlint
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half)
+lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
@@ -4564,7 +4841,7 @@ lint: actionlint
 	lint_ci_after() { \
 		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
 	}; \
-	for m in $(LINT_MODULES); do \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			xkey) tags="$(call go_tags,$(LINT_TAGS_xkey))" ;; \
 			web/desktop) tags="$(call go_tags,)" ;; \
@@ -4578,7 +4855,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
 	done; \
-	for tags in "$(call go_tags,$(LINT_TAGS_root_backends))" "$(call go_tags,$(LINT_TAGS_root_raft))"; do \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
 		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
@@ -4587,7 +4864,7 @@ lint: actionlint
 		fi; \
 		lint_ci_after "(.) [tags: $$tags]"; \
 	done; \
-	echo "$(GREEN)✓ Linting complete ($(LINT_MODULES), plus root backend and raft tag sets)$(RESET)"
+	echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"
 
 # --------------------------------------------------------------------------
 # pkg/secure/analyzer sweep (go-xkms#549)
@@ -5051,7 +5328,7 @@ integration-test-api:
 	@echo "$(CYAN)  Cleaning up any existing containers...$(RESET)"
 	$(call kill_integration_containers)
 	@$(API_COMPOSE) down -v --remove-orphans 2>/dev/null || true
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) up --build --abort-on-container-exit --exit-code-from integration-tests
 	@echo "$(GREEN)$(BOLD)✓ API integration tests complete!$(RESET)"
 
@@ -5113,6 +5390,11 @@ define kill_integration_containers
 	@if [ -d $(API_TEST_DIR) ]; then $(API_COMPOSE) down -v --remove-orphans 2>/dev/null || true; fi
 endef
 
+# Trap body of every API suite: on a failed run, print the xkms-server's own
+# log (the start script's boot, unseal and failure lines) before the stack and
+# its volumes are removed, so a red suite carries the server side with it.
+API_STACK_TEARDOWN = rc=$$?; if [ "$$rc" -ne 0 ]; then ( $(API_COMPOSE) logs --no-color --tail=300 xkms-server ); fi; ( $(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 )
+
 .PHONY: integration-test-api-kill
 ## integration-test-api-kill: Force kill all integration test containers
 integration-test-api-kill:
@@ -5132,7 +5414,7 @@ integration-test-api-unix:
 	@echo "$(CYAN)$(BOLD)→ Running Unix socket protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/unix/... -timeout 10m"
 	@echo "$(GREEN)✓ Unix socket protocol integration tests complete$(RESET)"
@@ -5143,7 +5425,7 @@ integration-test-api-rest:
 	@echo "$(CYAN)$(BOLD)→ Running REST API protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/rest/... -timeout 10m"
 	@echo "$(GREEN)✓ REST API protocol integration tests complete$(RESET)"
@@ -5154,7 +5436,7 @@ integration-test-api-grpc:
 	@echo "$(CYAN)$(BOLD)→ Running gRPC protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/grpc/... -timeout 10m"
 	@echo "$(GREEN)✓ gRPC protocol integration tests complete$(RESET)"
@@ -5165,7 +5447,7 @@ integration-test-api-quic:
 	@echo "$(CYAN)$(BOLD)→ Running QUIC/HTTP3 protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/quic/... -timeout 10m"
 	@echo "$(GREEN)✓ QUIC/HTTP3 protocol integration tests complete$(RESET)"
@@ -5176,7 +5458,7 @@ integration-test-api-mcp:
 	@echo "$(CYAN)$(BOLD)→ Running MCP protocol integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'MCP|Mcp' -timeout 10m"
 	@echo "$(GREEN)✓ MCP protocol integration tests complete$(RESET)"
@@ -5187,7 +5469,7 @@ integration-test-api-ssh:
 	@echo "$(CYAN)$(BOLD)→ Running SSH multi-protocol integration tests (xkey CLI vs xkmsd)...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
 	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
@@ -5227,7 +5509,7 @@ ifeq ($(WITH_FROST),1)
 	@echo "$(CYAN)$(BOLD)→ Running FROST API integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'FROST' -timeout 15m"
 	@echo "$(GREEN)✓ FROST API integration tests complete$(RESET)"
@@ -5242,7 +5524,7 @@ integration-test-api-parity:
 	@echo "$(CYAN)$(BOLD)→ Running API protocol parity tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols' -timeout 20m"
 	@echo "$(GREEN)✓ API protocol parity tests complete$(RESET)"
@@ -5274,7 +5556,7 @@ integration-test-sdk-go-remote:
 	@echo "$(CYAN)$(BOLD)→ Running Go SDK remote integration tests...$(RESET)"
 	$(call kill_integration_containers)
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM ; \
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
 		sh -c "go test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocolRemote' -timeout 20m"
 	@echo "$(GREEN)✓ Go SDK remote integration tests complete$(RESET)"
