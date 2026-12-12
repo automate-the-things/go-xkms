@@ -15,6 +15,7 @@ package credentials
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -932,7 +933,7 @@ func (b *metaGetFailBackend) PutAllIfAllUnchanged(ctx context.Context, guards []
 }
 
 func (b *metaGetFailBackend) Get(ctx context.Context, key string) ([]byte, error) {
-	if b.armed.Load() && strings.HasSuffix(key, "#meta") && b.calls.Add(1) == b.failOn {
+	if b.armed.Load() && strings.HasPrefix(key, "__sys:credential-meta/") && b.calls.Add(1) == b.failOn {
 		return nil, errors.New("transient metadata read failure")
 	}
 	return b.Backend.Get(ctx, key)
@@ -973,7 +974,7 @@ func TestDeleteCredential_Barrier_MetadataReadErrorLeavesNoHistory(t *testing.T)
 			if _, err := versioned.RotateCredential(ctx, "pin", qrdbsdk.RotateOptions{NewValue: []byte("new-pin"), GracePeriod: time.Hour}); err != nil {
 				t.Fatalf("RotateCredential: %v", err)
 			}
-			versions, err := barrier.List(ctx, "credentials/pin#v")
+			versions, err := barrier.List(ctx, "__sys:credential-versions/"+base64.RawURLEncoding.EncodeToString([]byte("pin"))+"/")
 			if err != nil || len(versions) == 0 {
 				t.Fatalf("expected a historical version before delete: %v %v", versions, err)
 			}
