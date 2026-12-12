@@ -501,7 +501,12 @@ The result-signing key is configured by reference, never as a file: it is
 a system key in one of xkmsd's key store backends, and every result is
 signed through that backend's `crypto.Signer`, so the private key never
 enters xkmsd's memory from a file and a core dump or a readable file cannot
-leak it. `issuer`, `key_id` and `signature_algorithm` are all required once
+leak it. Each result signature is admitted as a `Sign` call is: the key is
+resolved again, checked against its key state and its key policy for the
+sign operation, and signed with its current version. A results key that is
+disabled, revoked or outside its policy after startup signs no further
+result.
+`issuer`, `key_id` and `signature_algorithm` are all required once
 the section is present. A key the backend does not hold, or one that does
 not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
 under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
