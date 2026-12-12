@@ -3433,6 +3433,9 @@ jobs:
       packages: write
     outputs:
       refs: ${{ steps.handoff.outputs.refs }}
+      # CUSTOMIZE (go-xkms): the content tags of the images that read no
+      # source tree, so every shard tags them as this job named them.
+      content_tags: ${{ steps.content.outputs.tags }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
@@ -3489,15 +3492,19 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
-      # >>> CUSTOMIZE (go-xkms): the devcontainer image (go-xkms-dev) is built
-      # from the toolchain inputs and its compose service alone, so its
-      # content tag (`make -s integration-dev-ci-image`) names it across runs.
-      # A run of inputs a push to main already built pulls main's copy,
-      # dev-<hash>-main (make integration-images with INTEGRATION_DEV_REF),
-      # instead of building it; a miss prints nothing and the run builds it
-      # (scripts/ci-registry.sh handoff find).
-      - name: Look up the devcontainer image by its content
-        timeout-minutes: 5
+      # >>> CUSTOMIZE (go-xkms): the images that read no source tree, the
+      # devcontainer image (go-xkms-dev), go-xkms-softhsm and go-xkms-swtpm,
+      # are named by the content of their inputs (`make -s
+      # integration-content-images`; the softhsm and swtpm tags hash their
+      # Alpine package index as well, scripts/apk-index-sum.sh). A run of
+      # inputs a push to main already built pulls main's copy,
+      # <family>-<hash>-main (make integration-images with
+      # INTEGRATION_CONTENT_REFS), instead of building it; a miss prints
+      # nothing and the run builds that image (scripts/ci-registry.sh
+      # handoff find).
+      - name: Look up the images that read no source tree by their content
+        id: content
+        timeout-minutes: 10
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
@@ -3505,10 +3512,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dev=$(make -s integration-dev-ci-image)
-          echo "INTEGRATION_DEV_CONTENT_TAG=$dev" >> "$GITHUB_ENV"
-          ref=$(scripts/ci-registry.sh handoff find "$dev")
-          echo "INTEGRATION_DEV_REF=$ref" >> "$GITHUB_ENV"
+          softhsm_sum=$(scripts/apk-index-sum.sh test/docker/softhsm/Dockerfile)
+          swtpm_sum=$(scripts/apk-index-sum.sh test/docker/swtpm/Dockerfile)
+          tags=$(make -s integration-content-images INTEGRATION_SOFTHSM_APK_SUM="$softhsm_sum" INTEGRATION_SWTPM_APK_SUM="$swtpm_sum")
+          refs=
+          for t in $tags; do
+            ref=$(scripts/ci-registry.sh handoff find "$t")
+            family=${t%%:*}
+            [ -z "$ref" ] || refs="${refs:+$refs }go-xkms-${family#go-xkms-ci-}=$ref"
+          done
+          echo "INTEGRATION_CONTENT_TAGS=$tags" >> "$GITHUB_ENV"
+          echo "INTEGRATION_CONTENT_REFS=$refs" >> "$GITHUB_ENV"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       # <<< CUSTOMIZE
 
       # >>> CUSTOMIZE (go-xkms)
@@ -3553,12 +3568,12 @@ jobs:
       - name: make integration-images
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
-        # The run token reads a devcontainer image found by its content.
+        # The run token reads the images found by their content.
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_DEV_REF="${INTEGRATION_DEV_REF:-}"
+        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"} INTEGRATION_CONTENT_REFS="${INTEGRATION_CONTENT_REFS:-}"
 
       # CUSTOMIZE (go-xkms): the size of each image the shards pull, in the
       # job summary (the measure for the runner pool's disk).
@@ -3852,11 +3867,13 @@ jobs:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}
+          # CUSTOMIZE (go-xkms): the content tags the images job named.
+          INTEGRATION_CONTENT_TAGS: ${{ needs.integration-images.outputs.content_tags }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"}
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.

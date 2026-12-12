@@ -3177,36 +3177,67 @@ endif
 # `up -d devcontainer` built it again: 4 to 27 min per shard.
 INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
-# The devcontainer target of build/docker/devcontainer/Dockerfile reads only
-# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
-# definitions in compose.yaml and compose.ci.yaml (context, target and the one
-# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
-# its content. CI keeps it in the handoff repository as dev-<hash>-main,
-# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
-# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
-# `ci-registry.sh handoff find` printed for it, makes integration-images pull
-# it instead of building it. Empty (a miss, or any local run) builds it, as
-# before.
+# Three images of integration-images read no source tree, so each is named by
+# the content of its inputs, go-xkms-ci-<family>:<hash>:
+#   dev      the devcontainer target of build/docker/devcontainer/Dockerfile:
+#            TOOLCHAIN_INPUTS, the service definitions compose builds it from
+#            (compose.yaml and compose.ci.yaml: context, target and the one
+#            build argument) and GO_IMAGE's value.
+#   softhsm  test/docker/softhsm: its Dockerfile and softhsm2.conf (the whole
+#            context), the two files of the scripts context it reads
+#            (apk-mirror.sh, build-softhsm.sh), its service definition in
+#            compose.yaml, and INTEGRATION_SOFTHSM_APK_SUM.
+#   swtpm    test/docker/swtpm: its Dockerfile (the whole context; libtpms
+#            and swtpm are cloned at pinned commits), apk-mirror.sh, its
+#            service definition in compose.yaml, and INTEGRATION_SWTPM_APK_SUM.
+# The two APK sums are scripts/apk-index-sum.sh over each Dockerfile: the
+# Alpine base image's name and package index, which its `apk upgrade` and
+# `apk add` resolve against, so a new Alpine package release names a new
+# image. Unset, as on a local build, the tag hashes the files alone.
+# The other images copy the source tree (the root Dockerfile and
+# test/integration/Dockerfile.suite), so no input short of the tree names
+# them.
+# CI keeps each in the handoff repository as <family>-<hash>-main, which a
+# push to main alone writes (scripts/ci-registry.sh handoff), and on each
+# runner host as its content tag; INTEGRATION_CONTENT_REFS, the
+# <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
+# integration-images pull those images instead of building them. An image
+# with no pair (a miss, or any local run) is built, as before.
 INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
 INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
-INTEGRATION_DEV_REF ?=
+INTEGRATION_SOFTHSM_APK_SUM ?=
+INTEGRATION_SWTPM_APK_SUM ?=
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
+INTEGRATION_CONTENT_REFS ?=
+# The devcontainer compose services of the content-named images: each is
+# built unless INTEGRATION_CONTENT_REFS hands it over.
+INTEGRATION_CONTENT_SERVICES := go-xkms-dev=devcontainer go-xkms-softhsm=softhsm go-xkms-swtpm=swtpm
+INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(filter $(firstword $(subst =, ,$(p)))=%,$(INTEGRATION_CONTENT_REFS)),,$(lastword $(subst =, ,$(p)))))
 
-.PHONY: integration-dev-ci-image
-## integration-dev-ci-image: Print the devcontainer image's content tag (go-xkms-ci-dev:<toolchain hash>)
-integration-dev-ci-image:
-	@echo $(INTEGRATION_DEV_CI_IMAGE)
+.PHONY: integration-content-images
+## integration-content-images: Print the content tags of the images that read no source tree (go-xkms-ci-<dev|softhsm|swtpm>:<hash>)
+integration-content-images:
+	@echo $(INTEGRATION_CONTENT_TAGS)
 
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(if $(strip $(INTEGRATION_DEV_REF)),INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use go-xkms-dev=$(strip $(INTEGRATION_DEV_REF)))
-	$(DOCKER_COMPOSE) build $(if $(strip $(INTEGRATION_DEV_REF)),,devcontainer) softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_CONTENT_REFS)),INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' INTEGRATION_CONTENT_REFS='$(strip $(INTEGRATION_CONTENT_REFS))' scripts/ci-registry.sh handoff use $(strip $(INTEGRATION_CONTENT_REFS)))
+	$(DOCKER_COMPOSE) build $(INTEGRATION_CONTENT_BUILD) xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
-	$(API_COMPOSE) build
+# softhsm and swtpm: the same images, from the same definitions, as the
+# devcontainer build above, which built or pulled them.
+	$(API_COMPOSE) build xkms-server integration-tests
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3282,7 +3313,7 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
 		if [ -n "$(filter go-xkms-dev,$(IT_PULL_IMAGES))" ] && ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
 			$(MAKE) --no-print-directory integration-dev-image; \
