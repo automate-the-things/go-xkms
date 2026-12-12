@@ -181,7 +181,7 @@ func vmReports(nonce [NonceSize]byte) map[string]VMReport {
 	}
 }
 
-func TestVerifyBoundReportYieldsGPUConfidentialClaims(t *testing.T) {
+func TestVerifyBoundReportYieldsGPUMeasuredClaims(t *testing.T) {
 	ev, nonce, c := fixture(t)
 	for name, vm := range vmReports(nonce) {
 		t.Run(name, func(t *testing.T) {
@@ -189,8 +189,8 @@ func TestVerifyBoundReportYieldsGPUConfidentialClaims(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
-			if claims.Profile != ClaimsProfile {
-				t.Errorf("Profile %q, want %q", claims.Profile, ClaimsProfile)
+			if claims.Profile != ProfileGPUMeasured || claims.VMReportVerified {
+				t.Errorf("Profile %q verified %v, want %q unverified", claims.Profile, claims.VMReportVerified, ProfileGPUMeasured)
 			}
 			if claims.Nonce != nonce {
 				t.Errorf("Nonce %x, want %x", claims.Nonce, nonce)

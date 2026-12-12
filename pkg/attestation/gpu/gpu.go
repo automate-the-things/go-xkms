@@ -25,8 +25,15 @@ import (
 // response (DMTF DSP0274), with the GPU's certificate chain.
 const FormatSPDMMeasurements = "gpu-spdm-measurements"
 
-// ClaimsProfile names the claims a verified GPU report yields.
+// ClaimsProfile names the claims a verified GPU report bound to a verified
+// confidential VM report yields. [Verify] does not emit it until a VM report
+// verifier exists: the VM report it binds to is unverified bytes.
 const ClaimsProfile = "gpu-confidential"
+
+// ProfileGPUMeasured names the claims of a verified GPU report whose VM
+// report is not verified: the GPU measurements are signed by the GPU, but
+// nothing shows a confidential VM requested them.
+const ProfileGPUMeasured = "gpu-measured"
 
 // ClassMeasured is the class of a claim the GPU measured and signed.
 const ClassMeasured = "measured"
@@ -81,10 +88,15 @@ type Measurement struct {
 	Value []byte
 }
 
-// Claims are the [ClaimsProfile] claims of a verified, bound GPU report.
+// Claims are the claims of a verified GPU report bound to a VM report.
 type Claims struct {
-	// Profile is [ClaimsProfile].
+	// Profile is [ClaimsProfile] when VMReportVerified, else
+	// [ProfileGPUMeasured].
 	Profile string
+	// VMReportVerified reports whether the VM report's signature and
+	// platform were verified. It is false from [Verify]: no VM report
+	// verifier exists yet, so the VM report is unverified bytes.
+	VMReportVerified bool
 	// Nonce is the requester nonce, the value bound to the VM report.
 	Nonce [NonceSize]byte
 	// Measurements are the signed measurement blocks in report order.
@@ -113,8 +125,12 @@ var (
 // leaf key, over the request and the unsigned response hashed by the leaf's
 // curve, does not verify ([ErrSignature]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
-// report data does not begin with the requester nonce ([ErrUnbound]). The
-// VM report's own signature is its verifier's to check.
+// report data does not begin with the requester nonce ([ErrUnbound]).
+//
+// The VM side is unverified: nothing here checks the VM report's signature
+// or platform, and no VM report verifier exists yet, so anyone can build VM
+// report bytes that carry the nonce. Verify therefore returns
+// [ProfileGPUMeasured] with VMReportVerified false, never [ClaimsProfile].
 func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	ex, err := parseExchange(ev.Request, ev.Response)
 	if err != nil {
@@ -134,8 +150,9 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
 		return nil, ErrUnbound
 	}
+	// The VM report is unverified bytes: never the confidential profile.
 	return &Claims{
-		Profile:      ClaimsProfile,
+		Profile:      ProfileGPUMeasured,
 		Nonce:        ex.nonce,
 		Measurements: ex.measurements,
 		OpaqueData:   ex.opaque,

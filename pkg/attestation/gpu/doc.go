@@ -23,9 +23,13 @@
 // 32-byte requester nonce of the GPU request, the value a guest asks both
 // its GPU and its platform to attest over (pkg/enclaveprovider/confidentialvm
 // Attest zero-pads a 32-byte nonce to the 64-byte report data). A verified,
-// bound report yields [ClaimsProfile] claims, each signed measurement block
-// of class [ClassMeasured]; an unbound report is refused with [ErrUnbound].
+// bound report yields [ProfileGPUMeasured] claims, each signed measurement
+// block of class [ClassMeasured]; an unbound report is refused with
+// [ErrUnbound].
 //
-// Verify reads the VM report's report data only; the VM report's own
-// signature is checked by its verifier.
+// The VM side is unverified: no SNP or TDX report verifier exists yet, so the
+// VM report is unverified bytes that anyone can build around the nonce. The
+// claims therefore carry VMReportVerified false and never the
+// [ClaimsProfile] (gpu-confidential) profile until a VM report verifier
+// checks the VM report.
 package gpu
