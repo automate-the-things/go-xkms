@@ -2,7 +2,7 @@
 # Supports PKCS#11 (SoftHSM2), TPM 2.0 (SWTPM), and quantum-safe cryptography (ML-DSA, ML-KEM)
 
 # Stage 1: Builder stage - compile dependencies and prepare environment
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 # Ruling 888: the pool's LAN apt cache, the BuildKit secret apt_proxy (in no
 # layer and no history entry), empty on a hosted runner. With a proxy set,
 # apt's history log, which records the command line, goes to /dev/null.
@@ -52,7 +52,7 @@ COPY scripts/build-softhsm.sh /build/build-softhsm.sh
 RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
 
 # Stage 2: Test runtime environment
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 # Ruling 888: the pool's LAN apt cache, the BuildKit secret apt_proxy (in no
 # layer and no history entry), empty on a hosted runner. With a proxy set,
 # apt's history log, which records the command line, goes to /dev/null.
