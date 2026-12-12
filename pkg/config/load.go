@@ -14,6 +14,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -131,6 +132,10 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	tenantHosts, data, err := decodeTenantHosts(data)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "invalid configuration", Err: err}
+	}
 	if err := v.MergeConfig(strings.NewReader(string(data))); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse config file", Err: err}
 	}
@@ -153,11 +158,86 @@ func Load(path string) (*Config, error) {
 		return nil, &errs.Wrapped{Msg: "failed to parse config file", Err: err}
 	}
 
+	if tenantHosts != nil {
+		if cfg.WebAuthn == nil {
+			cfg.WebAuthn = &WebAuthnConfig{}
+		}
+		cfg.WebAuthn.TenantHosts = tenantHosts
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "invalid configuration", Err: err}
 	}
 
 	return cfg, nil
+}
+
+// decodeTenantHosts reads webauthn.tenant_hosts straight from the file
+// bytes and returns the file without that key for viper. Its keys are
+// hostnames: viper's "." key delimiter and its lower-casing would re-nest
+// b.example.com and fold B.example.com into b.example.com, so the section
+// never goes through viper's key space. Two keys naming the same DNS host
+// in different case are refused rather than folded into one. A nil map
+// means the file sets no tenant hosts.
+func decodeTenantHosts(data []byte) (map[string]string, []byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		// A malformed file is viper's to report, with its usual error.
+		return nil, data, nil
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return nil, data, nil
+	}
+	webauthnSection := mappingValue(doc.Content[0], "webauthn")
+	if webauthnSection == nil {
+		return nil, data, nil
+	}
+	var hostsNode *yaml.Node
+	for i := 0; i+1 < len(webauthnSection.Content); i += 2 {
+		if webauthnSection.Content[i].Value == "tenant_hosts" {
+			hostsNode = webauthnSection.Content[i+1]
+			webauthnSection.Content = append(webauthnSection.Content[:i:i], webauthnSection.Content[i+2:]...)
+			break
+		}
+	}
+	if hostsNode == nil {
+		return nil, data, nil
+	}
+	var hosts map[string]string
+	if err := hostsNode.Decode(&hosts); err != nil {
+		return nil, nil, &errs.Wrapped{Msg: "failed to parse webauthn.tenant_hosts", Err: err}
+	}
+	seen := make(map[string]string, len(hosts))
+	for host := range hosts {
+		key := strings.ToLower(strings.TrimSuffix(host, "."))
+		if other, dup := seen[key]; dup {
+			a, b := other, host
+			if b < a {
+				a, b = b, a
+			}
+			return nil, nil, &errs.Message{Msg: fmt.Sprintf("webauthn.tenant_hosts: %s and %s name the same host", a, b)}
+		}
+		seen[key] = host
+	}
+	rest, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, nil, &errs.Wrapped{Msg: "failed to parse config file", Err: err}
+	}
+	return hosts, rest, nil
+}
+
+// mappingValue returns the value node of key in the mapping node m, or nil
+// when m is not a mapping or has no such key.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // newConfigViper constructs a viper bound to the configuration sources below
