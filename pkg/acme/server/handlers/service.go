@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -190,6 +191,10 @@ type RestServicer interface {
 
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
+
+	// OrderDeviceConfigurationHandler returns the device configuration of
+	// an enroll-01 order's device to the account that owns the order
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
 
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
@@ -348,6 +353,12 @@ type Params struct {
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
+
+	// DeviceConfigurations holds the configurations tenants defined for
+	// their devices. An enroll-01 device downloads its own from its order
+	// (OrderDeviceConfigurationHandler). When nil no device has a
+	// configuration.
+	DeviceConfigurations *deviceconfig.Store
 
 	// EndorsementApprovals is the source of the admin approvals that endorse
 	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
@@ -552,11 +563,12 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks *OrderFinalizeHookRegistry
-	orderCommitHooks   *OrderFinalizeCommitHookRegistry
-	params             *Params
-	preIssuanceHooks   *PreIssuanceHookRegistry
-	preSignHooks       *OrderPreSignHookRegistry
+	orderFinalizeHooks   *OrderFinalizeHookRegistry
+	orderCommitHooks     *OrderFinalizeCommitHookRegistry
+	params               *Params
+	preIssuanceHooks     *PreIssuanceHookRegistry
+	preSignHooks         *OrderPreSignHookRegistry
+	deviceConfigurations *deviceconfig.Store
 	// endorsementApprovals is the endorse-01 approvals source (nil: none).
 	endorsementApprovals EndorsementApprovals
 	rejectReservedIPs    bool
@@ -915,6 +927,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		deviceConfigurations:    params.DeviceConfigurations,
 		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,

@@ -54,6 +54,11 @@ type DeviceEnrollResult struct {
 	IAKCertificate    *x509.Certificate
 	IDevIDCertificate *x509.Certificate
 	Chain             []*x509.Certificate
+
+	// DeviceConfiguration is the configuration template the server matched
+	// to the device by its EK and the spec's MAC. Nil when the spec names no
+	// MAC or the server holds no configuration for the device.
+	DeviceConfiguration []byte
 }
 
 // DeviceAttestResult holds the outcome of a device attestation.
@@ -116,9 +121,10 @@ func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnroll
 	}
 
 	enrollResult := &DeviceEnrollResult{
-		IAKCertificate:    result.IAKCertificate,
-		IDevIDCertificate: result.IDevIDCertificate,
-		Chain:             result.Chain,
+		IAKCertificate:      result.IAKCertificate,
+		IDevIDCertificate:   result.IDevIDCertificate,
+		Chain:               result.Chain,
+		DeviceConfiguration: result.DeviceConfiguration,
 	}
 
 	now := time.Now()
@@ -243,5 +249,6 @@ func buildEnrollmentConfig(spec *DeviceSpec, tpmModule client.TPMModule, challen
 		CommonName:   spec.CommonName,
 		PCRSelection: spec.PCRSelection,
 		Timeout:      spec.Challenge.Timeout,
+		MAC:          spec.MAC,
 	}
 }

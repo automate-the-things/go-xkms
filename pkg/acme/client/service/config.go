@@ -160,6 +160,12 @@ type DeviceSpec struct {
 	// PCRSelection lists the PCR indices (0-23) quoted for device-attest-01.
 	PCRSelection []int `yaml:"pcr-selection,omitempty" json:"pcr_selection,omitempty" mapstructure:"pcr-selection"`
 
+	// MAC is the device's MAC address, named in the signed
+	// device-configuration request after enroll-01: the server matches the
+	// configuration template by the device's EK and this MAC. Empty
+	// downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
+
 	// Challenge configures the local HTTP server enroll-01 and
 	// device-attest-01 open to serve their challenge and
 	// credential-activation endpoints.

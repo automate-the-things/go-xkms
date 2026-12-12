@@ -54,6 +54,7 @@ var (
 	ErrInvalidChallenge  = errors.New("acme-client: invalid challenge type")
 	ErrOrderNotReady     = errors.New("acme-client: order not ready for finalization")
 	ErrActivationFailed  = errors.New("acme-client: credential activation failed")
+	ErrInvalidMACAddress = errors.New("acme-client: invalid MAC address")
 )
 
 // ekRequest represents the endorsement key request for endorse-01 challenge
@@ -106,6 +107,12 @@ type EnrollmentConfig struct {
 
 	// Timeout specifies the HTTP client timeout (default: 30 seconds)
 	Timeout time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty" mapstructure:"timeout"`
+
+	// MAC is the device's MAC address, named in the signed
+	// device-configuration request EnrollDevice makes after enroll-01: the
+	// server matches the configuration template by the device's EK and this
+	// MAC. Empty downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
 }
 
 // Validate validates the enrollment configuration
@@ -139,6 +146,12 @@ func (ec *EnrollmentConfig) Validate() error {
 		return ErrInvalidIPAddress
 	}
 
+	if ec.MAC != "" {
+		if _, err := parseDeviceMAC(ec.MAC); err != nil {
+			return err
+		}
+	}
+
 	// Set defaults
 	if ec.Port == "" {
 		ec.Port = "8080"
@@ -149,6 +162,24 @@ func (ec *EnrollmentConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// deviceMACLength is the length of an EUI-48 hardware address, the only
+// form a device configuration names its device by.
+const deviceMACLength = 6
+
+// parseDeviceMAC parses the device's MAC address and refuses any address
+// that is not EUI-48 (net.ParseMAC also accepts EUI-64 and 20-byte
+// InfiniBand addresses) with a malformed ErrInvalidMACAddress.
+func parseDeviceMAC(s string) (net.HardwareAddr, error) {
+	mac, err := net.ParseMAC(s)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", s, err)
+	}
+	if len(mac) != deviceMACLength {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %d bytes, want an EUI-48 address", s, len(mac))
+	}
+	return mac, nil
 }
 
 // expandEnvVars expands environment variables in the format ${VAR_NAME}
@@ -371,6 +402,16 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, err
 	}
 
+	deviceConfig, err := c.enrollmentDeviceConfiguration(ctx, config, order.URI)
+	if err != nil {
+		// The certificates are issued and the IAK installed, so they are returned with the error.
+		return &EnrollmentResult{
+			IAKCertificate:    iakCert,
+			IDevIDCertificate: idevidCert,
+			Chain:             chain,
+		}, err
+	}
+
 	c.logger.Info("device enrollment completed successfully",
 		"cert_url", certURL,
 		"iak_subject", iakCert.Subject.CommonName,
@@ -381,10 +422,37 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		"not_after", idevidCert.NotAfter)
 
 	return &EnrollmentResult{
-		IAKCertificate:    iakCert,
-		IDevIDCertificate: idevidCert,
-		Chain:             chain,
+		IAKCertificate:      iakCert,
+		IDevIDCertificate:   idevidCert,
+		Chain:               chain,
+		DeviceConfiguration: deviceConfig,
 	}, nil
+}
+
+// enrollmentDeviceConfiguration downloads the device configuration of an
+// enrolled order when config names the device's MAC. A server that holds no
+// configuration for the device (ErrNoDeviceConfiguration) is not an error:
+// the device is endorsed with endorse-01 instead, and the result is nil. Any
+// other download error fails the enrollment.
+func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *EnrollmentConfig, orderURL string) ([]byte, error) {
+	if config.MAC == "" {
+		return nil, nil
+	}
+	// Validate already refused a MAC that does not parse.
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return nil, err
+	}
+	deviceConfig, err := c.DeviceConfiguration(ctx, orderURL, mac)
+	if errors.Is(err, ErrNoDeviceConfiguration) {
+		c.logger.Info("the server holds no configuration for this device; endorse it with endorse-01",
+			"order_uri", orderURL)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "enrollment failed: device configuration download failed")
+	}
+	return deviceConfig, nil
 }
 
 // challengeServer is a challenge-response HTTP server for the enroll-01 and

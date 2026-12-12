@@ -501,6 +501,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	acmeRouter.HandleFunc("/new-order", restService.NewOrderHandler).Methods("POST")
 	acmeRouter.HandleFunc("/order/{id}", restService.OrderHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/order/{id}/finalize", restService.OrderFinalizeHandler).Methods("POST")
+	acmeRouter.HandleFunc("/order/{id}/device-configuration", restService.OrderDeviceConfigurationHandler).Methods("POST")
 	acmeRouter.HandleFunc("/authz/{id}", restService.AuthorizationHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/challenge/{id}", restService.ChallengeHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/cert/{id}", restService.CertificateHandler).Methods("POST", "GET")

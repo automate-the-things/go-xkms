@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 )
 
@@ -151,6 +152,56 @@ func (e *ErrOrderAuthorizationMissing) Error() string {
 // is at fault, not the request, so it is a server error and names no identifier.
 func (e *ErrOrderAuthorizationMissing) Problem() *entities.Error {
 	return common.ServerInternal("Order authorization is missing")
+}
+
+// ErrNoDeviceConfiguration is returned when an enroll-01 device asks its
+// order for its configuration and its tenant defined none for its EK and MAC.
+// It wraps deviceconfig.ErrNoConfiguration. Such a device enrols through
+// endorse-01 instead, and the problem document says so.
+type ErrNoDeviceConfiguration struct {
+	// OrderID is the order the device asked.
+	OrderID uint64
+}
+
+// Error implements the error interface.
+func (e *ErrNoDeviceConfiguration) Error() string {
+	return fmt.Sprintf("handlers: order %d: %v", e.OrderID, deviceconfig.ErrNoConfiguration)
+}
+
+// Unwrap returns deviceconfig.ErrNoConfiguration.
+func (e *ErrNoDeviceConfiguration) Unwrap() error {
+	return deviceconfig.ErrNoConfiguration
+}
+
+// Problem returns the problem document sent to the client: not found, naming
+// endorse-01 as the way this device enrols.
+func (e *ErrNoDeviceConfiguration) Problem() *entities.Error {
+	return entities.NewError(common.ErrTypeMalformedError,
+		"No device configuration is defined for this device; enrol it with "+common.ChallengeTypeEndorse01,
+		http.StatusNotFound, nil)
+}
+
+// ErrDeviceConfigurationNotPermitted is returned when an order that
+// enroll-01 alone did not validate asks for a device configuration: only a
+// device whose endorsement key enroll-01 activated downloads one.
+type ErrDeviceConfigurationNotPermitted struct {
+	// OrderID is the order that asked.
+	OrderID uint64
+
+	// Validated are the attestation challenge types that validated the
+	// order, sorted; empty when none did.
+	Validated []string
+}
+
+// Error implements the error interface.
+func (e *ErrDeviceConfigurationNotPermitted) Error() string {
+	return fmt.Sprintf("handlers: order %d was validated by %v, not %s alone: it has no device configuration",
+		e.OrderID, e.Validated, common.ChallengeTypeEnroll01)
+}
+
+// Problem returns the problem document sent to the client.
+func (e *ErrDeviceConfigurationNotPermitted) Problem() *entities.Error {
+	return common.Unauthorized("Only an order validated by " + common.ChallengeTypeEnroll01 + " has a device configuration")
 }
 
 // ErrFinalizeRequestNotPermitted is returned when a finalize request is not one

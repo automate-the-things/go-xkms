@@ -24,19 +24,25 @@ package main
 // shutting it down.
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
@@ -228,6 +234,94 @@ func TestStartACMEServer_StoresInTheServerDatastore(t *testing.T) {
 	gotCert, err := readCerts.Get(ctx, cert.EntityID())
 	if err != nil || gotCert.Serial != "1a2b3c" {
 		t.Fatalf("read certificate = %+v, %v; want the saved certificate", gotCert, err)
+	}
+}
+
+// TestStartACMEServer_ServesDeviceConfigurationsFromTheServerDatastore
+// proves the ACME server keeps device configurations in the server's
+// datastore (a configuration stored through its store is read back by a
+// store built independently over the datastore's DAO factory) and mounts the
+// order's device-configuration resource on its listener.
+func TestStartACMEServer_ServesDeviceConfigurationsFromTheServerDatastore(t *testing.T) {
+	srv, _ := newEmbeddedQRDBServerWithCA(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{ACME: acmeSuccessConfig(t)}
+
+	as, err := startACMEServer(srv, cfg, logger)
+	if err != nil {
+		t.Fatalf("startACMEServer: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := as.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+
+	written := as.DeviceConfigurations()
+	if written == nil {
+		t.Fatal("DeviceConfigurations() = nil, want the server's store")
+	}
+	mac := make(net.HardwareAddr, 6)
+	if _, err := rand.Read(mac); err != nil {
+		t.Fatalf("generate MAC: %v", err)
+	}
+	mac[0] = (mac[0] | 0x02) &^ 0x01 // locally administered, unicast
+	ekSeed := make([]byte, 32)
+	if _, err := rand.Read(ekSeed); err != nil {
+		t.Fatalf("generate EK digest seed: %v", err)
+	}
+	ekDigest := sha256.Sum256(ekSeed)
+	template := []byte("hostname: device-1\n")
+	stored := &deviceconfig.DeviceConfiguration{
+		TenantID: "tenant-a", MAC: mac.String(), EKDigest: ekDigest[:], Template: template,
+	}
+	ctx := t.Context()
+	if err := written.Put(ctx, stored); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	read, err := deviceconfig.NewStore(srv.Datastore().DAOFactory())
+	if err != nil {
+		t.Fatalf("NewStore over the server datastore: %v", err)
+	}
+	got, err := read.Get(ctx, "tenant-a", stored.EntityID())
+	if err != nil || !bytes.Equal(got.Template, template) {
+		t.Fatalf("read configuration = %+v, %v; want the stored configuration", got, err)
+	}
+
+	certPEM, err := os.ReadFile(cfg.ACME.TLS.CertFile)
+	if err != nil {
+		t.Fatalf("read ACME cert: %v", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certPEM) {
+		t.Fatal("ACME cert PEM did not parse")
+	}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "acme.example.com", MinVersion: tls.VersionTLS12},
+		},
+	}
+	url := "https://" + as.listener.Addr().String() + "/acme/order/1/device-configuration"
+	var resp *http.Response
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err = client.Post(url, "application/jose+json", strings.NewReader("{}"))
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("POST %s never became reachable: %v", url, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("POST %s: status %d, Content-Type %q; want an ACME problem document, not the router's 404",
+			url, resp.StatusCode, ct)
 	}
 }
 
