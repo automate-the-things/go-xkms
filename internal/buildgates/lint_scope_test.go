@@ -83,13 +83,15 @@ func lintScopeRun(t *testing.T) string {
 func TestMergeQueueLintHasNoPackageScope(t *testing.T) {
 	run := lintScopeRun(t)
 	for _, s := range lintJobSteps(t) {
-		for _, bad := range []string{"LINT_BASE", "--new-from-rev", "lint-scope.sh", "touched-packages.sh"} {
+		for _, bad := range []string{"LINT_BASE", "--new-from-rev", "lint-scope.sh", "touched-packages.sh", "GO_LINT_PKGS", "GO_TEST_PKGS"} {
 			if strings.Contains(s.Run, bad) {
 				t.Errorf("lint job step %q names %s: the scope comes from the ci-lint-base file alone", s.Name, bad)
 			}
 		}
-		if strings.Contains(s.Run, "make lint ") && !regexp.MustCompile(`"make lint GO_BUILD_TAGS='\$GO_BUILD_TAGS'"`).MatchString(s.Run) {
-			t.Errorf("lint job step %q runs make lint with more than GO_BUILD_TAGS: %q", s.Name, s.Run)
+		// LINT_PART only splits the passes between the matrix parts; it never
+		// narrows what the parts lint together.
+		if strings.Contains(s.Run, "make lint ") && !regexp.MustCompile(`"make lint (LINT_PART=\$\{PART#lint-\} )?GO_BUILD_TAGS='\$GO_BUILD_TAGS'"`).MatchString(s.Run) {
+			t.Errorf("lint job step %q runs make lint with more than LINT_PART and GO_BUILD_TAGS: %q", s.Name, s.Run)
 		}
 	}
 	rm := strings.Index(run, `rm -f "$f"`)
