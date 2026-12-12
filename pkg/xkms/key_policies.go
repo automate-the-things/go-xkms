@@ -771,8 +771,11 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 				mask = admitted()
 			}
 		}
+		// A nil mask admits every use; a mask admits use i only when it
+		// covers i and marks it.
+		chargeAll := mask == nil
 		for i, n := range sizes {
-			if mask == nil || (i < len(mask) && mask[i]) {
+			if chargeAll || (i < len(mask) && mask[i]) {
 				charge(rec, n, now)
 			}
 		}
