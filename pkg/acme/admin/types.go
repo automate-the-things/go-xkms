@@ -489,6 +489,58 @@ func (e *TenantStatusTransitionError) Error() string {
 	return fmt.Sprintf("admin: tenant %q cannot move from status %q to %q", e.TenantID, e.From, e.To)
 }
 
+// TenantStatusProblem returns the typed tenant status refusal an RFC 7807
+// problem of problemType and detail carries, or nil when the problem is not a
+// tenant status refusal. A detail that does not name the refused values still
+// types the refusal, with the values left empty.
+func TenantStatusProblem(problemType, detail string) error {
+	switch problemType {
+	case ProblemTypeTenantStatusInvalid:
+		if e := invalidTenantStatusFromMessage(detail); e != nil {
+			return e
+		}
+		return &InvalidTenantStatusError{}
+	case ProblemTypeTenantStatusTransition:
+		if e := tenantStatusTransitionFromMessage(detail); e != nil {
+			return e
+		}
+		return &TenantStatusTransitionError{}
+	}
+	return nil
+}
+
+// TenantStatusErrorFromMessage returns the typed tenant status refusal whose
+// Error text is msg, as a gRPC status message or MCP error data carries it,
+// or nil when msg is not a tenant status refusal.
+func TenantStatusErrorFromMessage(msg string) error {
+	if e := invalidTenantStatusFromMessage(msg); e != nil {
+		return e
+	}
+	if e := tenantStatusTransitionFromMessage(msg); e != nil {
+		return e
+	}
+	return nil
+}
+
+// invalidTenantStatusFromMessage parses InvalidTenantStatusError.Error text.
+func invalidTenantStatusFromMessage(msg string) *InvalidTenantStatusError {
+	var value string
+	if _, err := fmt.Sscanf(msg, "admin: invalid tenant status %q", &value); err != nil {
+		return nil
+	}
+	return &InvalidTenantStatusError{Value: value}
+}
+
+// tenantStatusTransitionFromMessage parses TenantStatusTransitionError.Error
+// text.
+func tenantStatusTransitionFromMessage(msg string) *TenantStatusTransitionError {
+	var tenantID, from, to string
+	if _, err := fmt.Sscanf(msg, "admin: tenant %q cannot move from status %q to %q", &tenantID, &from, &to); err != nil {
+		return nil
+	}
+	return &TenantStatusTransitionError{TenantID: tenantID, From: from, To: to}
+}
+
 // Unwrap returns ErrTenantStatusTransition.
 func (e *TenantStatusTransitionError) Unwrap() error { return ErrTenantStatusTransition }
 
