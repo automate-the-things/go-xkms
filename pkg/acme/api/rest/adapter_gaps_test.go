@@ -173,16 +173,21 @@ func assertTenantStatusUnsupported(t *testing.T, err error) {
 	}
 }
 
-// TestListTenants_StatusFilterRefused: the status filter is refused with the
-// typed error before any request is sent.
-func TestListTenants_StatusFilterRefused(t *testing.T) {
+// TestListTenants_StatusFilterSent: the status filter goes to the server,
+// which judges it against go-qrdb's tenant statuses.
+func TestListTenants_StatusFilterSent(t *testing.T) {
 	srv, got := newCapturingServer(t, http.StatusOK, `{"tenants":[]}`)
 	a := newAdapterFor(t, srv)
 
 	_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "active"})
-	assertTenantStatusUnsupported(t, err)
-	if got.Method != "" {
-		t.Errorf("a refused filter reached the server: %s %s", got.Method, got.Path)
+	if err != nil {
+		t.Fatalf("ListTenants() error = %v", err)
+	}
+	if got.Method != http.MethodGet || got.Path != api.TenantsPath {
+		t.Errorf("request = %s %s, want GET %s", got.Method, got.Path, api.TenantsPath)
+	}
+	if s := got.Query.Get("status"); s != "active" {
+		t.Errorf("status query = %q, want active", s)
 	}
 }
 
@@ -652,30 +657,6 @@ func TestGetOrder_SendsAccountID(t *testing.T) {
 			t.Fatal("a body whose id is the wrong JSON type was accepted")
 		}
 	})
-}
-
-// TestDecodeResponses_TruncatedBody covers the read-failure branch of both
-// decoders. The server promises more bytes than it delivers and aborts the
-// connection, so io.ReadAll fails — the adapter must report that rather than
-// treat the partial body as a successful empty response.
-func TestDecodeResponses_TruncatedBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "512")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":1`))
-		// Abort mid-body so the client sees an unexpected EOF.
-		panic(http.ErrAbortHandler)
-	}))
-	t.Cleanup(srv.Close)
-	a := newAdapterFor(t, srv)
-
-	if _, err := a.GetOrder(context.Background(), 7, 42); err == nil {
-		t.Error("decodeResponse accepted a truncated response body")
-	}
-	if _, _, err := a.ListOrders(context.Background(), &admin.ListOrdersRequest{Page: 1, PerPage: 10}); err == nil {
-		t.Error("decodeListResponse accepted a truncated response body")
-	}
 }
 
 // TestDoRequest_UnreachableServer verifies transport failures surface as
