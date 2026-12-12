@@ -201,6 +201,10 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	backendPolicy, err := backendDeviceSharePolicy(GetConfig())
+	if err != nil {
+		return err
+	}
 
 	// Create BLE transport for scanning
 	transport, err := pairSeams.newTransport(&phone.BLETransportConfig{
@@ -439,7 +443,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	// claim is ever written down. The pairing record is what every later
 	// connection is judged against, so a record whose attestation half was
 	// never checked is worse than no record at all (#95).
-	allowUnattestable := allowUnattestablePairing(cfg, enterprisePolicy)
+	allowUnattestable := allowUnattestablePairing(cfg, enterprisePolicy, backendPolicy)
 	attestResult, attestErr := performPairingAttestation(connectCtx, transport, session, logger)
 	if attestErr != nil {
 		if !allowUnattestable {

@@ -120,7 +120,11 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	syncAllowed := allowPhoneSyncExport(allowSyncFlag, syncPolicy)
+	backendPolicy, err := backendDeviceSharePolicy(unifiedConfigOrDefault())
+	if err != nil {
+		return err
+	}
+	syncAllowed := allowPhoneSyncExport(allowSyncFlag, syncPolicy, backendPolicy)
 
 	// The barrier is opened, if one is initialized, before the devices file:
 	// this command reads the local Noise static private key to advertise as
