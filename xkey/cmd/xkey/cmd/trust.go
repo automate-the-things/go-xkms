@@ -357,7 +357,7 @@ func init() {
 
 	// Add command flags
 	trustAddCmd.Flags().String("purpose", "",
-		"certificate purpose (general, tpm-manufacturer, android-hardware, user-ca, bootstrap-ca, idevid-issuer, synced)")
+		"certificate purpose (general, tpm-manufacturer, android-hardware, user-ca, bootstrap-ca, idevid-issuer, vm-vendor, synced)")
 	trustAddCmd.Flags().String("source", "",
 		"source of the certificate (e.g., manual, url:..., file:...)")
 
