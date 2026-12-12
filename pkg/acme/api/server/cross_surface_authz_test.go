@@ -45,6 +45,7 @@ var crossSurfaceOperations = []struct {
 	{"create tenant", adminv1.AdminService_CreateTenant_FullMethodName, "admin.createTenant"},
 	{"get tenant", adminv1.AdminService_GetTenant_FullMethodName, "admin.getTenant"},
 	{"update tenant", adminv1.AdminService_UpdateTenant_FullMethodName, "admin.updateTenant"},
+	{"update tenant status", adminv1.AdminService_UpdateTenantStatus_FullMethodName, "admin.updateTenantStatus"},
 	{"delete tenant", adminv1.AdminService_DeleteTenant_FullMethodName, "admin.deleteTenant"},
 	{"list tenants", adminv1.AdminService_ListTenants_FullMethodName, "admin.listTenants"},
 

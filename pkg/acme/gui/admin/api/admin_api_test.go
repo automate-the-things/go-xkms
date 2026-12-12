@@ -1684,47 +1684,63 @@ func TestUpdateTenantStatus_InternalError(t *testing.T) {
 	}
 }
 
-func TestUpdateTenantStatus_Unsupported(t *testing.T) {
-	admin := defaultFakeAdmin()
-	admin.tenantCAClient = &fakeTenantCAClient{
-		updateTenantStatusFunc: func(ctx context.Context, tenantID, status string) error {
-			return sdkerrors.NewInvalidInput("admin.tenant.ca.UpdateTenantStatus", "tenant status is not supported")
+// TestUpdateTenantStatus_ServerRefusals checks each refusal of a tenant
+// status move the sdk/go admin client carries back from the server reaches
+// the GUI caller with its own status and code.
+func TestUpdateTenantStatus_ServerRefusals(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantBody string
+	}{
+		{
+			name:     "unknown status",
+			err:      sdkerrors.NewInvalidInput("admin.tenant.updateStatus", "tenant status is invalid"),
+			wantCode: http.StatusBadRequest,
+			wantBody: "INVALID_TENANT_STATUS",
+		},
+		{
+			name:     "tenant-scoped caller",
+			err:      sdkerrors.NewForbidden("admin.tenant.updateStatus", "platform scope required"),
+			wantCode: http.StatusForbidden,
+			wantBody: "FORBIDDEN",
+		},
+		{
+			name:     "transition not allowed",
+			err:      sdkerrors.NewConflict("admin.tenant.updateStatus", "tenant status transition not allowed"),
+			wantCode: http.StatusConflict,
+			wantBody: "TENANT_STATUS_TRANSITION",
+		},
+		{
+			name:     "tenant missing",
+			err:      sdkerrors.NewNotFound("admin.tenant.updateStatus", "tenant not found"),
+			wantCode: http.StatusNotFound,
+			wantBody: "NOT_FOUND",
 		},
 	}
-	router := newTestRouter(t, admin)
-	body := bytes.NewBufferString(`{"status":"suspended"}`)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/t1/status", body)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := defaultFakeAdmin()
+			admin.tenantCAClient = &fakeTenantCAClient{
+				updateTenantStatusFunc: func(ctx context.Context, tenantID, status string) error {
+					return tc.err
+				},
+			}
+			router := newTestRouter(t, admin)
+			body := bytes.NewBufferString(`{"status":"suspended"}`)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/t1/status", body)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
-	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("TENANT_STATUS_UNSUPPORTED")) {
-		t.Errorf("expected TENANT_STATUS_UNSUPPORTED in body, got %s", rec.Body.String())
-	}
-}
-
-func TestUpdateTenantStatus_SDKRefusal(t *testing.T) {
-	admin := defaultFakeAdmin()
-	admin.tenantCAClient = &fakeTenantCAClient{
-		updateTenantStatusFunc: func(ctx context.Context, tenantID, status string) error {
-			return sdkadmin.NewTenantStatusUnsupported("admin.tenant.ca.UpdateTenantStatus")
-		},
-	}
-	router := newTestRouter(t, admin)
-	body := bytes.NewBufferString(`{"status":"suspended"}`)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/t1/status", body)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
-	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("TENANT_STATUS_UNSUPPORTED")) {
-		t.Errorf("expected TENANT_STATUS_UNSUPPORTED in body, got %s", rec.Body.String())
+			if rec.Code != tc.wantCode {
+				t.Errorf("expected %d, got %d", tc.wantCode, rec.Code)
+			}
+			if !bytes.Contains(rec.Body.Bytes(), []byte(tc.wantBody)) {
+				t.Errorf("expected %s in body, got %s", tc.wantBody, rec.Body.String())
+			}
+		})
 	}
 }
 
