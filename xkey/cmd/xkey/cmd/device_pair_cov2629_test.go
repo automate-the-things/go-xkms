@@ -1,3 +1,18 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build ble
+
 package cmd
 
 import (
@@ -193,17 +208,4 @@ func TestRunDevicePair_ConnectFailureIsWrapped(t *testing.T) {
 	assert.Contains(t, err.Error(), "connection failed")
 	assert.Equal(t, "AA:BB:CC:DD:EE:FF", transport.connected)
 	assert.Zero(t, *saves)
-}
-
-// withEmptyStdin points os.Stdin at an empty file for the test.
-func withEmptyStdin(t *testing.T) {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "stdin")
-	require.NoError(t, err)
-	previous := os.Stdin
-	os.Stdin = f
-	t.Cleanup(func() {
-		os.Stdin = previous
-		_ = f.Close()
-	})
 }

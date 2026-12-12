@@ -1,3 +1,18 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build ble
+
 package cmd
 
 import (
@@ -72,6 +87,15 @@ func TestRunDeviceAttestDevice_ValidKeysReachTheTransport(t *testing.T) {
 
 	err := runDeviceAttestDevice(cmd, nil)
 	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrAttestDeviceVerifyFailed)
-	require.NotErrorIs(t, err, ErrDeviceNotFound)
+
+	// The stored keys unseal and decode, so the command gets as far as the
+	// BLE transport: the only errors left on a host without a reachable
+	// phone are the transport's own (no adapter, or no connection).
+	if errors.Is(err, ErrDeviceBLEUnavailable) {
+		return
+	}
+	var wrapped *WrappedError
+	require.True(t, errors.As(err, &wrapped), "want a transport-stage error, got %T: %v", err, err)
+	require.Contains(t, []string{"failed to initialize Bluetooth", "connection failed"}, wrapped.Msg,
+		"the error must come from the transport, not the key decoding: %v", err)
 }
