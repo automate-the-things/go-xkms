@@ -1,7 +1,8 @@
 # Registry layer cache for `make integration-images` (#2690), read side of the
 # devcontainer project's builds. The Makefile adds this file only when
-# IT_CACHE_REPO names the cache repository (the integration-images CI job);
-# local builds never load it. One cache tag per Dockerfile: every image built
+# IT_CACHE_REPO names the cache repository (the integration-images CI job)
+# and IT_CACHE_WRITE is empty (any run but a push to main, which reads no
+# cache: devcontainer.cache-to.yml); local builds never load it. One cache tag per Dockerfile: every image built
 # from the root Dockerfile reads the `server` tag.
 services:
   softhsm:

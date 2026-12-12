@@ -8,7 +8,9 @@
 #   ci-registry.sh use toolchain|it <ref>  prints <FAMILY>_IMAGE= and <FAMILY>_HOLD= for $GITHUB_ENV
 #   ci-registry.sh release <hold>...       removes the holds
 #   ci-registry.sh retain toolchain|it     push to main: removes all but the newest two local generations
-#   ci-registry.sh handoff publish|bake|use|find  the integration-images job's per-run handoff (below)
+#   ci-registry.sh handoff publish|use|find  the integration-images job's per-run handoff (below)
+#   ci-registry.sh cache-login             logs in for the integration-images layer cache, prints its repository
+#   ci-registry.sh cache-save <image:tag>...  push to main, after check-run-images: saves the layer cache
 #   ci-registry.sh buildcache restore|save <builder>  the xkms-server image's Go build cache (below)
 #
 # Each image is named by its content: the Makefile's tag (`make -s
@@ -1094,7 +1096,7 @@ handoff_take() {
 }
 
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff bake <project> <compose file>[,...] <service>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>"
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
   local keep how start ct
   local scheme reply rc user token
@@ -1110,7 +1112,6 @@ handoff() {
     [ -n "$(content_tag_of "${pair%%=*}")" ] || die "INTEGRATION_CONTENT_REFS names '${pair%%=*}', which INTEGRATION_CONTENT_TAGS gives no content tag"
   done
   case $cmd in
-    bake) handoff_bake "$@" ;;
     find)
       [ $# -eq 1 ] && [[ $1 =~ $content_re ]] || die "usage: handoff find go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
       image=${1%%:*}
@@ -1243,7 +1244,7 @@ handoff() {
       [ "$rc" -eq 0 ] || exit 1
       echo "==> handoff use: $i of $# handed-over images in $((SECONDS - start)) s" >&2
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff bake <project> <compose file>[,...] <service>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>" ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>" ;;
   esac
 }
 
@@ -1398,12 +1399,6 @@ retain() {
   done <<<"$generations"
 }
 
-# cache-login: log in to the run registry for the integration-images job's
-# registry layer cache (#2690) and print the cache repository, next to the
-# handoff repository in the registry owner's namespace (one tag per
-# Dockerfile; test/integration/cache/*.yml name them). The login lands in the
-# caller's DOCKER_CONFIG, which must be a job-scoped directory: never the
-# runner user's own config, which other jobs share.
 # The job-scoped Docker config (DOCKER_CONFIG) a login may write to: never the
 # runner user's own, which every later job on the runner reads.
 job_config() {
@@ -1413,67 +1408,63 @@ job_config() {
     die "$1: DOCKER_CONFIG is the runner user's own config"
 }
 
-# handoff bake <project> <compose file>[,<compose file>...] <service>...
-# #2690: builds the services of one compose project on the job's
-# docker-container builder (BUILDX_BUILDER) and pushes each straight to the
-# run's handoff repository: no image is exported to the daemon. It runs in the
-# directory of the first compose file, where compose resolves the build
-# contexts. Prints one <image>=<repo>@<digest> per service, as handoff
-# publish does for a loaded image. The login goes to the job-scoped Docker
-# config, which also records the builder.
-handoff_bake() {
-  local run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-} project files host repo meta names svc digest f ct
-  local -a fargs=() sets=() list
-  local -A image=() content=()
-  [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff bake needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
-  [ $# -ge 3 ] || die "usage: handoff bake <project> <compose file>[,<compose file>...] <service>..."
-  project=$1 files=$2
-  shift 2
-  [[ $project =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "handoff bake: '$project' is not a project name"
-  [ -n "${BUILDX_BUILDER:-}" ] || die "handoff bake needs BUILDX_BUILDER, a docker-container builder that can push"
-  command -v jq >/dev/null || die "handoff bake needs jq to read the build's image names and digests"
-  job_config "handoff bake"
-  IFS=, read -ra list <<<"$files"
-  for f in "${list[@]}"; do
-    [ -f "$f" ] || die "handoff bake: no compose file $f"
-    fargs+=(-f "$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")")
-  done
-  cd "$(dirname "${list[0]}")" || die "cannot enter the directory of ${list[0]}"
-  host=$(push_host) || exit 1
-  repo=$(main_repo handoff "$host") || exit 1
-  push_login "$host"
-  names=$(docker buildx bake "${fargs[@]}" --print "$@") || die "handoff bake: cannot read the $project build"
-  for svc in "$@"; do
-    [[ $svc =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "handoff bake: '$svc' is not a service name"
-    image[$svc]=$(jq -r --arg t "$svc" '.target[$t].tags[0] // empty' <<<"$names")
-    [[ ${image[$svc]} == *:* ]] || die "handoff bake: service $svc of $project names no tagged image"
-    sets+=(--set "$svc.tags=$repo:run-$run-$attempt-$project-$svc" --set "$svc.output=type=registry")
-    # A content-named image this run builds is also pushed under its
-    # content, <family>-<hash>-main, as handoff publish does: from a push to
-    # main alone, so the next run of the same inputs pulls it.
-    ct=$(content_tag_of "${image[$svc]%:*}")
-    [ -n "$ct" ] || continue
-    if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
-      content[$svc]=$repo:$(content_main_tag "$ct")
-      sets+=(--set "$svc.tags=${content[$svc]}")
-    else
-      echo "==> only a push to main saves ${image[$svc]%:*} under its content; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
-    fi
-  done
-  meta=$(mktemp) || die "cannot create the build's metadata file"
-  cleanup+=("$meta")
-  BUILDX_NO_DEFAULT_LOAD=1 BUILDX_BAKE_ENTITLEMENTS_FS=0 \
-    docker buildx bake "${fargs[@]}" "${sets[@]}" --metadata-file "$meta" "$@" >&2 ||
-    die "the build and push of the $project images failed"
-  for svc in "$@"; do
-    digest=$(jq -r --arg t "$svc" '.[$t]["containerimage.digest"] // empty' "$meta")
-    check_ref "$repo@$digest"
-    echo "==> handed over ${image[$svc]} as $repo@$digest" >&2
-    printf '%s=%s@%s\n' "${image[$svc]%:*}" "$repo" "$digest"
-    [ -z "${content[$svc]:-}" ] || echo "==> saved ${image[$svc]} as ${content[$svc]}" >&2
-  done
+# The cache tag of each image the integration-images job saves as the layer
+# cache (#2690): test/integration/cache/*.cache-from.yml read these tags.
+cache_tag_of() {
+  case $1 in
+    go-xkms-server) echo server ;;
+    go-xkms-softhsm) echo softhsm ;;
+    go-xkms-swtpm) echo swtpm ;;
+    go-xkms-integration-suite) echo suite ;;
+    go-xkms-integration-suite-softhsm) echo suite-softhsm ;;
+  esac
 }
 
+# cache-save <image:tag>...: #2690, writes the integration-images layer cache.
+# Each image with a cache tag (cache_tag_of) is pushed from the daemon to the
+# cache repository under that tag. The images carry their layer cache inline
+# (test/integration/cache/*.cache-to.yml, cache_to type=inline, which holds
+# only the final image's layers), so nothing leaves the host but the images
+# themselves, and the job runs this only after check-run-images passed on
+# them (Ruling 888): no intermediate stage and no unchecked layer is pushed.
+# Only a push to main writes the cache (Tenant 02:32Z (a)); any other run is
+# refused here as well as by the workflow step's condition. A failed push
+# warns and leaves the old cache: the next run builds with less cache.
+cache_save() {
+  [ $# -ge 1 ] || die "usage: cache-save <image:tag>..."
+  [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+    die "cache-save: only a push to main writes the layer cache, not this ${GITHUB_EVENT_NAME:-local} run"
+  local i name tag host repo n=0
+  job_config cache-save
+  for i in "$@"; do
+    [[ $i == go-xkms-*:* ]] || die "cache-save: '$i' is not a go-xkms image:tag"
+  done
+  host=$(push_host) || exit 1
+  repo=$(main_repo buildcache "$host") || exit 1
+  push_login "$host"
+  for i in "$@"; do
+    name=${i%%:*}
+    tag=$(cache_tag_of "$name")
+    [ -n "$tag" ] || continue
+    if ! docker image inspect "$i" >/dev/null 2>&1; then
+      echo "::warning::cache-save: no image $i in the daemon; its layer cache stays as it was"
+      continue
+    fi
+    if docker tag "$i" "$repo:$tag" && docker push -q "$repo:$tag" >/dev/null; then
+      n=$((n + 1))
+      echo "==> saved the layer cache of $i as $repo:$tag" >&2
+    else
+      echo "::warning::cache-save: the push of $i as $repo:$tag failed; its layer cache stays as it was"
+    fi
+    docker image rm "$repo:$tag" >/dev/null 2>&1 || true
+  done
+  echo "==> cache-save: $n layer cache images saved" >&2
+}
+
+# cache-login: logs in to the run registry for the integration-images job's
+# layer cache (#2690) and prints the cache repository, next to the handoff
+# repository in the registry owner's namespace. The login lands in the
+# caller's DOCKER_CONFIG, which must be a job-scoped directory (job_config).
 cache_login() {
   [ $# -eq 0 ] || die "usage: cache-login"
   local host
@@ -1484,7 +1475,7 @@ cache_login() {
 }
 
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|buildcache ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|cache-save|buildcache ..."
   local cmd=$1
   shift
   case $cmd in
@@ -1496,6 +1487,7 @@ main() {
     retain) retain "$@" ;;
     handoff) handoff "$@" ;;
     cache-login) cache_login "$@" ;;
+    cache-save) cache_save "$@" ;;
     buildcache) buildcache "$@" ;;
     *) die "unknown command '$cmd'" ;;
   esac

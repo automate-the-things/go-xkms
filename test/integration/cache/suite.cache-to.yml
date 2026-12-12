@@ -1,11 +1,12 @@
-# Registry layer cache for `make integration-images` (#2690), write side of the
-# shared suite images (see devcontainer.cache-to.yml).
+# Registry layer cache for `make integration-images` (#2690), write side of
+# the shared suite images: inline cache, no cache read, pushed only after
+# check-run-images (see devcontainer.cache-to.yml).
 services:
   suite:
     build:
       cache_to:
-        - type=registry,ref=${IT_CACHE_REPO}:suite,mode=max,ignore-error=true
+        - type=inline
   suite-softhsm:
     build:
       cache_to:
-        - type=registry,ref=${IT_CACHE_REPO}:suite-softhsm,mode=max,ignore-error=true
+        - type=inline
