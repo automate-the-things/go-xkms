@@ -119,9 +119,9 @@ func guardStorage(base storage.Backend) qrdbsdk.StorageBackend {
 // guardedBatchStorageBackend is guardedStorageBackend for a base that can
 // apply a guarded multi-key batch atomically (storage.GuardedBatcher).
 // go-qrdb's StorageBarrier.PutAllIfAllUnchanged discovers that capability by
-// type assertion on the storage it wraps and refuses a base without it
-// (seal.ErrGuardedBatchUnsupported), so the method exists only on this type,
-// chosen when the base declares it.
+// type assertion on the storage it wraps, so this type, chosen when the base
+// declares it, forwards the batch; guardedStorageBackend refuses it with
+// storage.GuardedBatchUnsupportedError.
 type guardedBatchStorageBackend struct {
 	guardedStorageBackend
 
