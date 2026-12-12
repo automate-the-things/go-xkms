@@ -17,8 +17,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
@@ -36,35 +35,22 @@ var errResultKeyNotFound = errors.New("no system key of that id in the backend")
 
 // resultKeyResolver resolves attestation.results' key reference in svc's
 // key store: the named backend (empty: the default backend), then the
-// system key of that id in it, whose backend crypto.Signer signs every
-// result. The private key never leaves the backend.
+// system key of that id in it. The signer it returns is the service's
+// admitted signer (xkms.XKMSService.SystemKeySigner), never the backend's
+// own: every result signature resolves the key again and is admitted by its
+// key state and key policy, so a results key disabled, revoked or outside
+// its policy after startup signs no further result. A key that does not
+// resolve at startup is an error. The private key never leaves the backend.
 func resultKeyResolver(ctx context.Context, svc *xkms.XKMSService) config.ResultKeyResolver {
 	return func(backendName, keyID string) (crypto.Signer, error) {
 		if svc == nil {
 			return nil, errNoResultKeyStore
 		}
-		var (
-			b   xkms.Backend
-			err error
-		)
-		if backendName == "" {
-			b, err = svc.LookupDefaultBackend()
-		} else {
-			b, err = svc.LookupBackend(backendName)
+		signer, err := svc.SystemKeySigner(ctx, backendName, keyID)
+		if errors.Is(err, xkms.ErrKeyNotFound) {
+			return nil, fmt.Errorf("%w: %w", errResultKeyNotFound, err)
 		}
-		if err != nil {
-			return nil, err
-		}
-		keys, err := b.ListKeys(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, attrs := range keys {
-			if attrs != nil && attrs.CN == keyID && (attrs.TenantID == "" || qrdbsdk.IsSystemTenant(attrs.TenantID)) {
-				return b.Signer(ctx, attrs)
-			}
-		}
-		return nil, errResultKeyNotFound
+		return signer, err
 	}
 }
 
