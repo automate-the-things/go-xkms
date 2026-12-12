@@ -222,7 +222,10 @@ func TestLaunch_TokenPerLaunch(t *testing.T) {
 // loopback token path Launch composes in front of it — proving the token is
 // actually required and a wrong or missing one is refused.
 func TestLaunch_BearerTokenEnforced(t *testing.T) {
-	cfg := minimalLoopbackConfig(t)
+	// The token's roles are the bound go-qrdb admin's role IDs, so the
+	// node must have bound that admin: a first-boot CA issues its
+	// certificate.
+	cfg := attestationWorkflowConfig(t)
 	cfg.Auth.Enabled = true
 	cfg.Auth.Type = "jwt"
 	cfg.Auth.JWT = &config.JWTConfig{
@@ -278,6 +281,53 @@ func TestLaunch_BearerTokenEnforced(t *testing.T) {
 	}
 }
 
+// TestLaunch_TokenRefusedWhileAdminUnbound proves the per-launch token fails
+// closed when the go-qrdb user it binds to cannot be resolved: with no CA,
+// first boot binds no admin certificate, the node awaits an admin credential
+// and refuses user lookups, so even the exact token is answered 401 rather
+// than authenticating with roles no go-qrdb user backs.
+func TestLaunch_TokenRefusedWhileAdminUnbound(t *testing.T) {
+	cfg := minimalLoopbackConfig(t)
+	cfg.Auth.Enabled = true
+	cfg.Auth.Type = "jwt"
+	cfg.Auth.JWT = &config.JWTConfig{
+		PublicKeyFile: generateJWTPublicKeyFile(t),
+		Issuer:        "test-issuer",
+		Audience:      []string{"test-audience"},
+	}
+
+	inst, err := Launch(context.Background(), Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+
+	req, err := http.NewRequest(http.MethodGet, inst.BaseURL+"/api/v1/backends", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+inst.Token)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	var resp *http.Response
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET never became reachable: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("correct token with no bound go-qrdb admin: status = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+}
+
 // TestLaunch_TLSEnabled_UsesHTTPSScheme proves the scheme branch Launch
 // computes from cfg.TLS.Enabled (loopback.go's "scheme := https / if
 // !cfg.TLS.Enabled { scheme = http }"): with TLS enabled and a self-signed
@@ -287,7 +337,8 @@ func TestLaunch_BearerTokenEnforced(t *testing.T) {
 // exercise of the https branch.
 func TestLaunch_TLSEnabled_UsesHTTPSScheme(t *testing.T) {
 	certPath, keyPath := generateSelfSignedTLSCert(t)
-	cfg := minimalLoopbackConfig(t)
+	// A first-boot CA binds the go-qrdb admin the token resolves.
+	cfg := attestationWorkflowConfig(t)
 	cfg.TLS.Enabled = true
 	cfg.TLS.CertFile = certPath
 	cfg.TLS.KeyFile = keyPath
