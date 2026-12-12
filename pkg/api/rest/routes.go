@@ -259,11 +259,11 @@ func Routes() []RouteSpec {
 	perm("POST", "/backend/test", auth.ResourceBackends, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.BackendTestHandler })
 	permQRDB("POST", "/keys/{id}/encrypt-asym", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptAsymHandler })
 	permQRDB("POST", "/keys/import-params", qrdbsdk.PermissionKeysImport, func(s *Server) http.HandlerFunc { return s.handlers.GetImportParametersHandler })
-	// go-xkms#1232: these two carried auth.ActionEncrypt/ActionDecrypt, even
+	// go-xkms#1232: these two carried keys:encrypt/keys:decrypt, even
 	// though WrapKeyHandler and UnwrapKeyHandler invoke the identical
 	// operation pkg/api/grpc/service.go's WrapKey/UnwrapKey RPCs and
 	// pkg/api/mcp's xkms.wrapKey/xkms.unwrapKey gate with
-	// auth.ActionWrap/ActionUnwrap — the same pair the by-id variants below
+	// keys:wrap/keys:unwrap — the same pair the by-id variants below
 	// already use. Corrected so the capability requires the same permission
 	// on every transport.
 	permQRDB("POST", "/keys/wrap", qrdbsdk.PermissionKeysWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyHandler })
@@ -271,9 +271,9 @@ func Routes() []RouteSpec {
 	permQRDB("POST", "/keys/import", qrdbsdk.PermissionKeysImport, func(s *Server) http.HandlerFunc { return s.handlers.ImportKeyHandler })
 	permQRDB("POST", "/keys/{id}/export", qrdbsdk.PermissionKeysExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyHandler })
 	permQRDB("POST", "/keys/copy", qrdbsdk.PermissionKeysCreate, func(s *Server) http.HandlerFunc { return s.handlers.CopyKeyHandler })
-	// Hardware-capability key operations. auth.ActionDerive/ActionWrap/
-	// ActionUnwrap are the canonical go-qrdb keys:derive / keys:wrap /
-	// keys:unwrap actions, matching pkg/api/grpc/service.go's authorize calls.
+	// Hardware-capability key operations. qrdbsdk.PermissionKeysDerive/
+	// PermissionKeysWrap/PermissionKeysUnwrap are the canonical go-qrdb
+	// keys:derive / keys:wrap / keys:unwrap permissions, matching pkg/api/grpc/service.go's authorize calls.
 	permQRDB("POST", "/attest", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.AttestKeyHandler })
 	permQRDB("POST", "/keys/derive-ecdh", qrdbsdk.PermissionKeysDerive, func(s *Server) http.HandlerFunc { return s.handlers.DeriveKeyECDHHandler })
 	permQRDB("POST", "/keys/{id}/export-material", qrdbsdk.PermissionKeysExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyMaterialHandler })

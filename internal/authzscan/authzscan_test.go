@@ -98,7 +98,7 @@ func TestScan_DisambiguatesRepeatedGatesAndRecordsIndirection(t *testing.T) {
 
 func (s *Server) setupRoutes() {
 	s.authorize(w, r, auth.ResourceBackends, operationForMethod(r.Method))
-	s.authorize(w, r, auth.ResourceBackends, auth.ActionUnlock)
+	s.authorize(w, r, auth.ResourceBackends, auth.ActionDisable)
 	s.authorize(w, r, auth.ResourceBackends, dynamicAction)
 }
 `,
@@ -111,7 +111,7 @@ func (s *Server) setupRoutes() {
 	assert.Equal(t, "setupRoutes#0", sites[0].Key)
 	assert.Equal(t, auth.ResourceBackends+":<operationForMethod>", sites[0].Pair())
 	assert.Equal(t, "setupRoutes#1", sites[1].Key)
-	assert.Equal(t, auth.ResourceBackends+":"+auth.ActionUnlock, sites[1].Pair())
+	assert.Equal(t, auth.ResourceBackends+":"+auth.ActionDisable, sites[1].Pair())
 	assert.Equal(t, "setupRoutes#2", sites[2].Key)
 	assert.Equal(t, auth.ResourceBackends+":<dynamicAction>", sites[2].Pair())
 }
