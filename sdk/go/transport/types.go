@@ -139,6 +139,8 @@ type IsRevokedResponse = pkgtransport.IsRevokedResponse
 // TCG CA types.
 type IssueEKCertificateRequest = pkgtransport.IssueEKCertificateRequest
 type IssueEKCertificateResponse = pkgtransport.IssueEKCertificateResponse
+type ChallengeAKCertificateRequest = pkgtransport.ChallengeAKCertificateRequest
+type ChallengeAKCertificateResponse = pkgtransport.ChallengeAKCertificateResponse
 type IssueAKCertificateRequest = pkgtransport.IssueAKCertificateRequest
 type IssueAKCertificateResponse = pkgtransport.IssueAKCertificateResponse
 type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest

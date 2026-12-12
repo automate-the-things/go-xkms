@@ -299,6 +299,10 @@ func (m *MockXKMSService) IssueEKCertificate(ctx context.Context, req *transport
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
 
+func (m *MockXKMSService) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, &mockUnsupportedError{capability: "TCG CA"}
+}
+
 func (m *MockXKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }

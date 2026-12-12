@@ -885,7 +885,7 @@ func TestIssueAKCertificate_InvalidJSON(t *testing.T) {
 	defer tr.Close()
 
 	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
-		CommonName: "test", PublicKey: []byte("key"),
+		ChallengeID: "id", ActivatedSecret: []byte("s"),
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse response")
@@ -1459,7 +1459,7 @@ func TestIssueAKCertificate_WithOptionalFields(t *testing.T) {
 	defer tr.Close()
 
 	resp, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
-		CommonName: "ak-test", PublicKey: []byte("key"), Organization: "Org", TenantID: "t1",
+		ChallengeID: "id", ActivatedSecret: []byte("s"), TenantID: "t1",
 	})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)

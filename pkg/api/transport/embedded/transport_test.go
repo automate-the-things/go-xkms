@@ -417,6 +417,13 @@ func (m *mockService) IssueEKCertificate(_ context.Context, _ *transport.IssueEK
 	return &transport.IssueEKCertificateResponse{}, nil
 }
 
+func (m *mockService) ChallengeAKCertificate(_ context.Context, _ *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.ChallengeAKCertificateResponse{ChallengeID: "id"}, nil
+}
+
 func (m *mockService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if m.shouldFail {
 		return nil, errMock

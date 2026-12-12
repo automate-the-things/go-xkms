@@ -559,7 +559,15 @@ service KeystoreService {
     option (qrdb.v1.permission) = "certs:issue";
   }
 
-  // IssueAKCertificate issues an Attestation Key certificate for a TPM.
+  // ChallengeAKCertificate starts Attestation Key certification: it verifies
+  // the EK certificate chain and the AK public area and returns a
+  // TPM2_MakeCredential challenge. Nothing is signed.
+  rpc ChallengeAKCertificate(ChallengeAKCertificateRequest) returns (ChallengeAKCertificateResponse) {
+    option (qrdb.v1.permission) = "certs:issue";
+  }
+
+  // IssueAKCertificate completes Attestation Key certification with the
+  // secret the TPM recovered by TPM2_ActivateCredential.
   rpc IssueAKCertificate(IssueAKCertificateRequest) returns (IssueAKCertificateResponse) {
     option (qrdb.v1.permission) = "certs:issue";
   }
@@ -3473,11 +3481,32 @@ message IssueEKCertificateResponse {
   string serial_number = 3;
 }
 
-// IssueAKCertificateRequest requests issuance of an Attestation Key certificate.
-message IssueAKCertificateRequest {
+// ChallengeAKCertificateRequest starts Attestation Key certification.
+message ChallengeAKCertificateRequest {
   string common_name = 1;
   string organization = 2;
-  bytes public_key = 3;
+  // ak_public_area is the AK's marshalled TPMT_PUBLIC: a restricted signing
+  // key with fixedTPM and fixedParent.
+  bytes ak_public_area = 3;
+  // ek_certificate is the EK certificate in DER, or PEM with intermediates.
+  bytes ek_certificate = 4;
+}
+
+// ChallengeAKCertificateResponse carries the TPM2_MakeCredential challenge.
+message ChallengeAKCertificateResponse {
+  string challenge_id = 1;
+  bytes credential_blob = 2;
+  bytes encrypted_secret = 3;
+}
+
+// IssueAKCertificateRequest completes Attestation Key certification with the
+// secret recovered by TPM2_ActivateCredential. A bare public key is no
+// longer accepted.
+message IssueAKCertificateRequest {
+  reserved 1, 2, 3;
+  reserved "common_name", "organization", "public_key";
+  string challenge_id = 4;
+  bytes activated_secret = 5;
 }
 
 // IssueAKCertificateResponse contains the issued AK certificate.

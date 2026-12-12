@@ -126,10 +126,11 @@ var methodMapping = map[string]string{
 	"/api/v1/ca/crl":         "xkms.ca.crl",
 
 	// TCG CA
-	"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
-	"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
-	"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
-	"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
+	"/api/v1/ca/tcg/ek":           "xkms.ca.tcg.issue-ek",
+	"/api/v1/ca/tcg/ak/challenge": "xkms.ca.tcg.challenge-ak",
+	"/api/v1/ca/tcg/ak":           "xkms.ca.tcg.issue-ak",
+	"/api/v1/ca/tcg/sign-csr":     "xkms.ca.tcg.sign-csr",
+	"/api/v1/ca/tcg/enroll":       "xkms.ca.tcg.enroll",
 
 	// Attestation
 	"/api/v1/attest": "xkms.attestKey",
@@ -1142,7 +1143,16 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	return &result, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate.
+// ChallengeAKCertificate starts Attestation Key certification.
+func (t *Transport) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	var result transport.ChallengeAKCertificateResponse
+	if err := t.rpcCall(ctx, "xkms.ca.tcg.challenge-ak", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IssueAKCertificate completes Attestation Key certification.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	var result transport.IssueAKCertificateResponse
 	if err := t.rpcCall(ctx, "xkms.ca.tcg.issue-ak", req, &result); err != nil {

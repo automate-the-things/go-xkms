@@ -1025,6 +1025,11 @@ func (s *TestXKMSService) IssueEKCertificate(ctx context.Context, req *xkms.Issu
 	return nil, ErrNotImplemented
 }
 
+// ChallengeAKCertificate starts Attestation Key certification.
+func (s *TestXKMSService) ChallengeAKCertificate(ctx context.Context, req *xkms.ChallengeAKCertificateRequest) (*xkms.ChallengeAKCertificateResponse, error) {
+	return nil, ErrNotImplemented
+}
+
 // IssueAKCertificate issues an Attestation Key certificate.
 func (s *TestXKMSService) IssueAKCertificate(ctx context.Context, req *xkms.IssueAKCertificateRequest) (*xkms.IssueAKCertificateResponse, error) {
 	return nil, ErrNotImplemented

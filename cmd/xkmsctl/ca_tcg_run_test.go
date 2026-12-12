@@ -37,9 +37,9 @@ func TestCATCGIssueEKCmd_Run(t *testing.T) {
 
 func TestCATCGIssueAKCmd_Run(t *testing.T) {
 	withGlobalConfig(t, newUserErrorConfig("text"))
-	oldPub := tcgPubFile
-	tcgPubFile = ""
-	defer func() { tcgPubFile = oldPub }()
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = ""
+	defer func() { tcgAKSecretFile = oldPub }()
 
 	code := captureExit(t, func() {
 		caTCGIssueAKCmd.Run(caTCGIssueAKCmd, nil)

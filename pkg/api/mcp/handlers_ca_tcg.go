@@ -39,8 +39,30 @@ func (s *Server) handleIssueEKCertificate(ctx context.Context, req *JSONRPCReque
 	return resp, nil
 }
 
+// handleChallengeAKCertificate handles the xkms.ca.tcg.challenge-ak method.
+// It verifies the EK chain and the AK public area and returns a
+// TPM2_MakeCredential challenge; nothing is signed.
+func (s *Server) handleChallengeAKCertificate(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+
+	var params transport.ChallengeAKCertificateRequest
+	if err := decodeParams(req, &params); err != nil {
+		return nil, err
+	}
+
+	resp, err := svc.ChallengeAKCertificate(ctx, &params)
+	if err != nil {
+		return nil, mapCAError(err)
+	}
+	return resp, nil
+}
+
 // handleIssueAKCertificate handles the xkms.ca.tcg.issue-ak method.
-// It issues an Attestation Key certificate for a TPM device.
+// It issues the Attestation Key certificate only when the activated secret
+// answers a challenge from xkms.ca.tcg.challenge-ak.
 func (s *Server) handleIssueAKCertificate(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
 	svc := s.xkmsService
 	if svc == nil {

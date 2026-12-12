@@ -416,16 +416,18 @@ type (
 	IsRevokedResponse         = transport.IsRevokedResponse
 
 	// TCG CA Operations
-	IssueEKCertificateRequest   = transport.IssueEKCertificateRequest
-	IssueEKCertificateResponse  = transport.IssueEKCertificateResponse
-	IssueAKCertificateRequest   = transport.IssueAKCertificateRequest
-	IssueAKCertificateResponse  = transport.IssueAKCertificateResponse
-	SignTCGCSRRequest           = transport.SignTCGCSRRequest
-	SignTCGCSRResponse          = transport.SignTCGCSRResponse
-	EnrollDeviceRequest         = transport.EnrollDeviceRequest
-	EnrollDeviceResponse        = transport.EnrollDeviceResponse
-	IssueLAKCertificateRequest  = transport.IssueLAKCertificateRequest
-	IssueLAKCertificateResponse = transport.IssueLAKCertificateResponse
+	IssueEKCertificateRequest      = transport.IssueEKCertificateRequest
+	IssueEKCertificateResponse     = transport.IssueEKCertificateResponse
+	ChallengeAKCertificateRequest  = transport.ChallengeAKCertificateRequest
+	ChallengeAKCertificateResponse = transport.ChallengeAKCertificateResponse
+	IssueAKCertificateRequest      = transport.IssueAKCertificateRequest
+	IssueAKCertificateResponse     = transport.IssueAKCertificateResponse
+	SignTCGCSRRequest              = transport.SignTCGCSRRequest
+	SignTCGCSRResponse             = transport.SignTCGCSRResponse
+	EnrollDeviceRequest            = transport.EnrollDeviceRequest
+	EnrollDeviceResponse           = transport.EnrollDeviceResponse
+	IssueLAKCertificateRequest     = transport.IssueLAKCertificateRequest
+	IssueLAKCertificateResponse    = transport.IssueLAKCertificateResponse
 
 	// PIV Operations
 	ListPIVSlotsRequest         = transport.ListPIVSlotsRequest

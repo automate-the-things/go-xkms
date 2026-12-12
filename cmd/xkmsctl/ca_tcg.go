@@ -30,9 +30,16 @@ var (
 	tcgOrg        string
 	tcgOutputFile string
 	tcgEKPubFile  string
-	tcgPubFile    string
 	tcgCSRFile    string
 	tcgPackedCSR  string
+
+	// AK credential-activation flag variables
+	tcgAKPublicArea   string
+	tcgEKCertFile     string
+	tcgAKChallengeID  string
+	tcgAKSecretFile   string
+	tcgAKCredBlobOut  string
+	tcgAKEncSecretOut string
 
 	// LAK (go-xkms#715) flag variables
 	tcgLAKManufacturer string
@@ -143,23 +150,112 @@ func issueEKCertificate(cfg *Config, printer *Printer) {
 	}
 }
 
-// caTCGIssueAKCmd issues an Attestation Key certificate
-var caTCGIssueAKCmd = &cobra.Command{
-	Use:   "issue-ak",
-	Short: "Issue an AK certificate",
-	Long: `Issue a Trusted Computing Group (TCG) Attestation Key (AK) certificate.
+// caTCGChallengeAKCmd starts Attestation Key certification
+var caTCGChallengeAKCmd = &cobra.Command{
+	Use:   "challenge-ak",
+	Short: "Start AK certification with a credential challenge",
+	Long: `Start Trusted Computing Group (TCG) Attestation Key (AK) certification.
 
-The AK certificate attests to the identity of a TPM's Attestation Key,
-which is used for remote attestation and quoting operations.
+The CA verifies the EK certificate chain, checks the AK public area
+(a marshalled TPMT_PUBLIC) is a restricted signing key with fixedTPM and
+fixedParent, and returns a TPM2_MakeCredential challenge. Run
+TPM2_ActivateCredential on the device with the credential blob and the
+encrypted secret, then finish with "issue-ak".
 
 Examples:
-  xkmsctl ca tcg issue-ak --cn "Device-001-AK" --pub ak_pub.der
-  xkmsctl ca tcg issue-ak --cn "Device-001-AK" --pub ak_pub.der --org "Acme Corp" --output ak_cert.pem`,
+  xkmsctl ca tcg challenge-ak --cn "Device-001-AK" --ak-public-area ak.tpmt --ek-cert ek.der \
+    --credential-blob-out blob.bin --encrypted-secret-out secret.bin`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := getConfig()
 		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
 
-		printVerbose("Issuing AK certificate for CN: %s", tcgCommonName)
+		printVerbose("Challenging AK certificate for CN: %s", tcgCommonName)
+
+		challengeAKCertificate(cfg, printer)
+	},
+}
+
+// challengeAKCertificate runs the challenge step using the SDK client
+func challengeAKCertificate(cfg *Config, printer *Printer) {
+	// #nosec G304 - AK public area path from CLI argument
+	area, err := os.ReadFile(tcgAKPublicArea)
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrReadAKInputFailed, Err: err})
+		return
+	}
+	// #nosec G304 - EK certificate path from CLI argument
+	ekCert, err := os.ReadFile(tcgEKCertFile)
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrReadAKInputFailed, Err: err})
+		return
+	}
+
+	cl, err := cfg.CreateClient()
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
+		return
+	}
+	defer closeQuietly(cl)
+
+	ctx := context.Background()
+	if err := cl.Connect(ctx); err != nil {
+		handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
+		return
+	}
+
+	resp, err := cl.ChallengeAKCertificate(ctx, &client.ChallengeAKCertificateRequest{
+		CommonName:    tcgCommonName,
+		Organization:  tcgOrg,
+		AKPublicArea:  area,
+		EKCertificate: ekCert,
+	})
+	if err != nil {
+		handleError(&WrappedError{Sentinel: ErrChallengeAKCertificateFailed, Err: err})
+		return
+	}
+
+	for path, data := range map[string][]byte{tcgAKCredBlobOut: resp.CredentialBlob, tcgAKEncSecretOut: resp.EncryptedSecret} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			handleError(&WrappedError{Sentinel: ErrWriteAKChallengeFailed, Err: err})
+			return
+		}
+	}
+
+	if cfg.OutputFormat == "json" {
+		result := map[string]interface{}{
+			"challenge_id":          resp.ChallengeID,
+			"credential_blob_file":  tcgAKCredBlobOut,
+			"encrypted_secret_file": tcgAKEncSecretOut,
+		}
+		if err := printer.PrintJSON(result); err != nil {
+			handleError(err)
+		}
+		return
+	}
+	fmt.Printf("AK Challenge:\n")
+	fmt.Printf("  Challenge ID:     %s\n", resp.ChallengeID)
+	fmt.Printf("  Credential blob:  %s\n", tcgAKCredBlobOut)
+	fmt.Printf("  Encrypted secret: %s\n", tcgAKEncSecretOut)
+}
+
+// caTCGIssueAKCmd issues an Attestation Key certificate
+var caTCGIssueAKCmd = &cobra.Command{
+	Use:   "issue-ak",
+	Short: "Issue an AK certificate after credential activation",
+	Long: `Finish Trusted Computing Group (TCG) Attestation Key (AK) certification.
+
+Send the secret the device's TPM recovered with TPM2_ActivateCredential
+for a challenge from "challenge-ak". The CA issues the AK certificate only
+when the secret matches; each challenge is single use.
+
+Examples:
+  xkmsctl ca tcg issue-ak --challenge-id 3f2a... --secret activated.bin
+  xkmsctl ca tcg issue-ak --challenge-id 3f2a... --secret activated.bin --output ak_cert.pem`,
+	Run: func(cmd *cobra.Command, args []string) {
+		cfg := getConfig()
+		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
+
+		printVerbose("Issuing AK certificate for challenge: %s", tcgAKChallengeID)
 
 		issueAKCertificate(cfg, printer)
 	},
@@ -167,11 +263,10 @@ Examples:
 
 // issueAKCertificate issues an AK certificate using the SDK client
 func issueAKCertificate(cfg *Config, printer *Printer) {
-	// Read public key file
-	// #nosec G304 - Public key file path from CLI argument
-	pubDER, err := os.ReadFile(tcgPubFile)
+	// #nosec G304 - Activated secret path from CLI argument
+	secret, err := os.ReadFile(tcgAKSecretFile)
 	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrReadPublicKeyFileFailed, Err: err})
+		handleError(&WrappedError{Sentinel: ErrReadAKInputFailed, Err: err})
 		return
 	}
 
@@ -191,9 +286,8 @@ func issueAKCertificate(cfg *Config, printer *Printer) {
 	printVerbose("Connected to xkms service")
 
 	resp, err := cl.IssueAKCertificate(ctx, &client.IssueAKCertificateRequest{
-		CommonName:   tcgCommonName,
-		Organization: tcgOrg,
-		PublicKey:    pubDER,
+		ChallengeID:     tcgAKChallengeID,
+		ActivatedSecret: secret,
 	})
 	if err != nil {
 		handleError(&WrappedError{Sentinel: ErrIssueAKCertificateFailed, Err: err})
@@ -635,11 +729,22 @@ func init() {
 	caTCGIssueEKCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output file for certificate (PEM)")
 
 	// ca tcg issue-ak flags
-	caTCGIssueAKCmd.Flags().StringVar(&tcgCommonName, "cn", "", "common name for the AK certificate (required)")
-	markFlagRequired(caTCGIssueAKCmd, "cn")
-	caTCGIssueAKCmd.Flags().StringVar(&tcgPubFile, "pub", "", "path to DER-encoded public key file (required)")
-	markFlagRequired(caTCGIssueAKCmd, "pub")
-	caTCGIssueAKCmd.Flags().StringVar(&tcgOrg, "org", "", "organization name")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgCommonName, "cn", "", "common name for the AK certificate (required)")
+	markFlagRequired(caTCGChallengeAKCmd, "cn")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgAKPublicArea, "ak-public-area", "", "path to the AK's marshalled TPMT_PUBLIC (required)")
+	markFlagRequired(caTCGChallengeAKCmd, "ak-public-area")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgEKCertFile, "ek-cert", "", "path to the EK certificate, DER or PEM chain (required)")
+	markFlagRequired(caTCGChallengeAKCmd, "ek-cert")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgAKCredBlobOut, "credential-blob-out", "", "file to write the credential blob to (required)")
+	markFlagRequired(caTCGChallengeAKCmd, "credential-blob-out")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgAKEncSecretOut, "encrypted-secret-out", "", "file to write the encrypted secret to (required)")
+	markFlagRequired(caTCGChallengeAKCmd, "encrypted-secret-out")
+	caTCGChallengeAKCmd.Flags().StringVar(&tcgOrg, "org", "", "organization name")
+
+	caTCGIssueAKCmd.Flags().StringVar(&tcgAKChallengeID, "challenge-id", "", "challenge ID from challenge-ak (required)")
+	markFlagRequired(caTCGIssueAKCmd, "challenge-id")
+	caTCGIssueAKCmd.Flags().StringVar(&tcgAKSecretFile, "secret", "", "path to the secret recovered by TPM2_ActivateCredential (required)")
+	markFlagRequired(caTCGIssueAKCmd, "secret")
 	caTCGIssueAKCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output file for certificate (PEM)")
 
 	// ca tcg sign-csr flags
@@ -680,6 +785,7 @@ func init() {
 
 	// Add subcommands to caTCGCmd
 	caTCGCmd.AddCommand(caTCGIssueEKCmd)
+	caTCGCmd.AddCommand(caTCGChallengeAKCmd)
 	caTCGCmd.AddCommand(caTCGIssueAKCmd)
 	caTCGCmd.AddCommand(caTCGSignCSRCmd)
 	caTCGCmd.AddCommand(caTCGEnrollCmd)

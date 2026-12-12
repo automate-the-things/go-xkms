@@ -236,6 +236,10 @@ func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedRe
 func (s *stubClient) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
 	panic("stub")
 }
+func (s *stubClient) ChallengeAKCertificate(context.Context, *ChallengeAKCertificateRequest) (*ChallengeAKCertificateResponse, error) {
+	panic("stub")
+}
+
 func (s *stubClient) IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
 	panic("stub")
 }

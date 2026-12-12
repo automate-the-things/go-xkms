@@ -40,14 +40,16 @@ type mockTCGCA struct {
 	akCertDER []byte
 	akCertErr error
 	iakDER    []byte
-	idevidDER []byte
-	signErr   error
-	enrollIAK []byte
-	enrollDev []byte
-	credBlob  []byte
-	encSecret []byte
-	plainSec  []byte
-	enrollErr error
+
+	akChallengeErr error
+	idevidDER      []byte
+	signErr        error
+	enrollIAK      []byte
+	enrollDev      []byte
+	credBlob       []byte
+	encSecret      []byte
+	plainSec       []byte
+	enrollErr      error
 
 	lakCertDER []byte
 	lakCertErr error
@@ -62,7 +64,15 @@ func (m *mockTCGCA) IssueEKCertificateRaw(_ context.Context, commonName, organiz
 	return m.ekCertDER, m.ekCertErr
 }
 
-func (m *mockTCGCA) IssueAKCertificateRaw(_ context.Context, commonName, organization string, pubDER []byte, tenantID string) ([]byte, error) {
+func (m *mockTCGCA) ChallengeAKCertificateRaw(_ context.Context, commonName, organization string, akPublicArea, ekCertChain []byte, tenantID string) (string, []byte, []byte, error) {
+	m.tenant = tenantID
+	if m.akChallengeErr != nil {
+		return "", nil, nil, m.akChallengeErr
+	}
+	return "challenge-1", []byte("blob"), []byte("enc-secret"), nil
+}
+
+func (m *mockTCGCA) ActivateAKCertificateRaw(_ context.Context, challengeID string, activatedSecret []byte, tenantID string) ([]byte, error) {
 	m.tenant = tenantID
 	return m.akCertDER, m.akCertErr
 }
@@ -275,6 +285,67 @@ func TestIssueEKCertificate_CAError(t *testing.T) {
 // IssueAKCertificate
 // ========================================================================
 
+func TestChallengeAKCertificate_Success(t *testing.T) {
+	tcg := &mockTCGCA{}
+	svc := setupServiceWithTCGCA(t, tcg)
+
+	resp, err := svc.ChallengeAKCertificate(context.Background(), &transport.ChallengeAKCertificateRequest{
+		CommonName:    "device-ak",
+		Organization:  "Test Org",
+		AKPublicArea:  []byte("ak-public-area"),
+		EKCertificate: []byte("ek-cert"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "challenge-1", resp.ChallengeID)
+	assert.Equal(t, []byte("blob"), resp.CredentialBlob)
+	assert.Equal(t, []byte("enc-secret"), resp.EncryptedSecret)
+}
+
+func TestChallengeAKCertificate_Validation(t *testing.T) {
+	full := transport.ChallengeAKCertificateRequest{
+		CommonName:    "device-ak",
+		AKPublicArea:  []byte("ak-public-area"),
+		EKCertificate: []byte("ek-cert"),
+	}
+	noCN, noArea, noEK := full, full, full
+	noCN.CommonName = ""
+	noArea.AKPublicArea = nil
+	noEK.EKCertificate = nil
+
+	cases := []struct {
+		name string
+		req  *transport.ChallengeAKCertificateRequest
+		want error
+	}{
+		{"nil request", nil, ErrNilRequest},
+		{"no common name", &noCN, ErrInvalidKeyAttributes},
+		{"no ak public area", &noArea, ErrNilData},
+		{"no ek certificate", &noEK, ErrNilData},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+			resp, err := svc.ChallengeAKCertificate(context.Background(), tc.req)
+			assert.Nil(t, resp)
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+func TestChallengeAKCertificate_CAError(t *testing.T) {
+	caErr := errors.New("ca: untrusted ek")
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{akChallengeErr: caErr})
+
+	resp, err := svc.ChallengeAKCertificate(context.Background(), &transport.ChallengeAKCertificateRequest{
+		CommonName:    "device-ak",
+		AKPublicArea:  []byte("ak-public-area"),
+		EKCertificate: []byte("ek-cert"),
+	})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, caErr)
+	assert.Contains(t, err.Error(), "challenge ak certificate")
+}
+
 func TestIssueAKCertificate_Success(t *testing.T) {
 	certDER := createTestCertDER(t)
 	tcg := &mockTCGCA{akCertDER: certDER}
@@ -282,9 +353,8 @@ func TestIssueAKCertificate_Success(t *testing.T) {
 	ctx := context.Background()
 
 	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName:   "device-ak",
-		Organization: "Test Org",
-		PublicKey:    []byte("fake-ak-pub-der"),
+		ChallengeID:     "challenge-1",
+		ActivatedSecret: []byte("secret"),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
@@ -295,63 +365,47 @@ func TestIssueAKCertificate_Success(t *testing.T) {
 }
 
 func TestIssueAKCertificate_NilRequest(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueAKCertificate(ctx, nil)
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	resp, err := svc.IssueAKCertificate(context.Background(), nil)
 	assert.Nil(t, resp)
 	assert.ErrorIs(t, err, ErrNilRequest)
 }
 
-func TestIssueAKCertificate_EmptyCommonName(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName: "",
-		PublicKey:  []byte("fake-ak-pub"),
-	})
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
-	assert.Contains(t, err.Error(), "common name required")
-}
-
-func TestIssueAKCertificate_EmptyPublicKey(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName: "device-ak",
-		PublicKey:  nil,
+func TestIssueAKCertificate_EmptyChallengeID(t *testing.T) {
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		ActivatedSecret: []byte("secret"),
 	})
 	assert.Nil(t, resp)
 	assert.ErrorIs(t, err, ErrNilData)
-	assert.Contains(t, err.Error(), "public key required")
+	assert.Contains(t, err.Error(), "challenge id required")
+}
+
+func TestIssueAKCertificate_EmptySecret(t *testing.T) {
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		ChallengeID: "challenge-1",
+	})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, ErrNilData)
+	assert.Contains(t, err.Error(), "activated secret required")
 }
 
 func TestIssueAKCertificate_NoCA(t *testing.T) {
 	svc := setupServiceWithTCGCA(t, nil)
-	ctx := context.Background()
-
-	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName: "device-ak",
-		PublicKey:  []byte("fake-ak-pub"),
+	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		ChallengeID:     "challenge-1",
+		ActivatedSecret: []byte("secret"),
 	})
 	assert.Nil(t, resp)
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
 func TestIssueAKCertificate_NonTCGCA(t *testing.T) {
-	plainCA := &mockCA{}
-	svc := setupServiceWithCA(t, plainCA)
-	ctx := context.Background()
-
-	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName: "device-ak",
-		PublicKey:  []byte("fake-ak-pub"),
+	svc := setupServiceWithCA(t, &mockCA{})
+	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		ChallengeID:     "challenge-1",
+		ActivatedSecret: []byte("secret"),
 	})
 	assert.Nil(t, resp)
 	assert.ErrorIs(t, err, ErrNotSupported)
@@ -361,11 +415,10 @@ func TestIssueAKCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: ak issuance failed")
 	tcg := &mockTCGCA{akCertErr: caErr}
 	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
 
-	resp, err := svc.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName: "device-ak",
-		PublicKey:  []byte("fake-ak-pub"),
+	resp, err := svc.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{
+		ChallengeID:     "challenge-1",
+		ActivatedSecret: []byte("wrong"),
 	})
 	assert.Nil(t, resp)
 	require.Error(t, err)

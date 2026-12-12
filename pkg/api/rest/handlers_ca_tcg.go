@@ -29,7 +29,12 @@ type tcgCAServicer interface {
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error)
 
-	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
+	// ChallengeAKCertificate starts Attestation Key certification and
+	// returns a TPM2_MakeCredential challenge.
+	ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error)
+
+	// IssueAKCertificate completes Attestation Key certification with the
+	// secret recovered by TPM2_ActivateCredential.
 	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
 
 	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
@@ -45,15 +50,19 @@ type tcgCAServicer interface {
 
 // Typed errors for TCG CA handlers.
 var (
-	ErrMissingEKPublicKey    = &tcgCAError{"missing EK public key"}
-	ErrMissingPublicKey      = &tcgCAError{"missing public key"}
-	ErrMissingTCGCSR         = &tcgCAError{"missing TCG CSR data"}
-	ErrMissingPackedCSR      = &tcgCAError{"missing packed CSR data"}
-	ErrTCGCANotSupported     = &tcgCAError{"CA does not support TCG operations"}
-	ErrMissingIAKCertificate = &tcgCAError{"missing IAK certificate"}
-	ErrMissingCertifyInfo    = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
-	ErrMissingLAKPublicArea  = &tcgCAError{"missing LAK public area"}
-	ErrMissingTPMDeviceInfo  = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
+	ErrMissingEKPublicKey     = &tcgCAError{"missing EK public key"}
+	ErrMissingPublicKey       = &tcgCAError{"missing public key"}
+	ErrMissingAKPublicArea    = &tcgCAError{"missing ak public area"}
+	ErrMissingEKCertificate   = &tcgCAError{"missing ek certificate"}
+	ErrMissingChallengeID     = &tcgCAError{"missing challenge id"}
+	ErrMissingActivatedSecret = &tcgCAError{"missing activated secret"}
+	ErrMissingTCGCSR          = &tcgCAError{"missing TCG CSR data"}
+	ErrMissingPackedCSR       = &tcgCAError{"missing packed CSR data"}
+	ErrTCGCANotSupported      = &tcgCAError{"CA does not support TCG operations"}
+	ErrMissingIAKCertificate  = &tcgCAError{"missing IAK certificate"}
+	ErrMissingCertifyInfo     = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
+	ErrMissingLAKPublicArea   = &tcgCAError{"missing LAK public area"}
+	ErrMissingTPMDeviceInfo   = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
 )
 
 // tcgCAError is a typed error for TCG CA handler validation failures.
@@ -107,7 +116,9 @@ func (h *CAHandlers) HandleIssueEKCertificate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, resp, http.StatusCreated)
 }
 
-// HandleIssueAKCertificate issues an Attestation Key certificate for a TPM.
+// HandleIssueAKCertificate completes Attestation Key certification: the
+// certificate is issued only when the activated secret answers a challenge
+// from HandleChallengeAKCertificate.
 // POST /api/v1/ca/tcg/ak
 func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
 	tcg, ok := h.ca.(tcgCAServicer)
@@ -122,30 +133,69 @@ func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if req.CommonName == "" {
-		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
+	if req.ChallengeID == "" {
+		writeError(w, ErrMissingChallengeID, http.StatusBadRequest)
 		return
 	}
 
-	if len(req.PublicKey) == 0 {
-		writeError(w, ErrMissingPublicKey, http.StatusBadRequest)
+	if len(req.ActivatedSecret) == 0 {
+		writeError(w, ErrMissingActivatedSecret, http.StatusBadRequest)
 		return
 	}
 
 	resp, err := tcg.IssueAKCertificate(r.Context(), &req)
 	if err != nil {
-		h.logger.Warn("ca: issue AK certificate failed",
-			slog.String("common_name", req.CommonName),
+		h.logger.Warn("ca: AK credential activation failed",
 			slog.String("error", err.Error()))
 		writeError(w, err, mapCAError(err))
 		return
 	}
 
 	h.logger.Info("ca: AK certificate issued",
-		slog.String("common_name", req.CommonName),
 		slog.String("serial", resp.SerialNumber))
 
 	writeJSON(w, resp, http.StatusCreated)
+}
+
+// HandleChallengeAKCertificate starts Attestation Key certification: the CA
+// verifies the EK chain and the AK public area and answers with a
+// TPM2_MakeCredential challenge. Nothing is signed.
+func (h *CAHandlers) HandleChallengeAKCertificate(w http.ResponseWriter, r *http.Request) {
+	tcg, ok := h.ca.(tcgCAServicer)
+	if !ok {
+		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
+		return
+	}
+
+	var req transport.ChallengeAKCertificateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+
+	if req.CommonName == "" {
+		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
+		return
+	}
+	if len(req.AKPublicArea) == 0 {
+		writeError(w, ErrMissingAKPublicArea, http.StatusBadRequest)
+		return
+	}
+	if len(req.EKCertificate) == 0 {
+		writeError(w, ErrMissingEKCertificate, http.StatusBadRequest)
+		return
+	}
+
+	resp, err := tcg.ChallengeAKCertificate(r.Context(), &req)
+	if err != nil {
+		h.logger.Warn("ca: AK challenge refused",
+			slog.String("common_name", req.CommonName),
+			slog.String("error", err.Error()))
+		writeError(w, err, mapCAError(err))
+		return
+	}
+
+	writeJSON(w, resp, http.StatusOK)
 }
 
 // HandleSignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.

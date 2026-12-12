@@ -51,14 +51,14 @@ func TestTCGCA_CallsItsRPC(t *testing.T) {
 	t.Run("IssueAKCertificate", func(t *testing.T) {
 		rec := &rpcRecorder{reply: &pb.IssueAKCertificateResponse{CertificatePem: []byte("PEM"), SerialNumber: "0b"}}
 		resp, err := rec.connect(t).IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-			CommonName: "ak-1", PublicKey: []byte{3},
+			ChallengeID: "id", ActivatedSecret: []byte("s"),
 		})
 		require.NoError(t, err)
 
 		var sent pb.IssueAKCertificateRequest
 		assert.Equal(t, "IssueAKCertificate", rec.request(t, &sent))
-		assert.Equal(t, "ak-1", sent.GetCommonName())
-		assert.Equal(t, []byte{3}, sent.GetPublicKey())
+		assert.Equal(t, "id", sent.GetChallengeId())
+		assert.Equal(t, []byte("s"), sent.GetActivatedSecret())
 		assert.Equal(t, []byte("PEM"), resp.CertificatePEM)
 		assert.Equal(t, "0b", resp.SerialNumber)
 	})

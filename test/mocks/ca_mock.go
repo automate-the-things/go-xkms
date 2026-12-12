@@ -770,6 +770,24 @@ func (m *MockCertificateAuthority) IssueAKCertificate(ctx context.Context, reque
 	return args.Get(0).(*x509.Certificate), args.Error(1)
 }
 
+// ChallengeAKCertificate mocks the first step of AK certification.
+func (m *MockCertificateAuthority) ChallengeAKCertificate(ctx context.Context, request *ca.CertificateRequest, akPublicArea, ekCertChain []byte) (*ca.AKChallenge, error) {
+	args := m.Called(request, akPublicArea, ekCertChain)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*ca.AKChallenge), args.Error(1)
+}
+
+// ActivateAKCertificate mocks the second step of AK certification.
+func (m *MockCertificateAuthority) ActivateAKCertificate(ctx context.Context, challengeID, tenantID string, activatedSecret []byte) (*x509.Certificate, error) {
+	args := m.Called(challengeID, tenantID, activatedSecret)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*x509.Certificate), args.Error(1)
+}
+
 // SignTCGCSRIDevID verifies and signs a TCG-CSR-IDEVID for enrollment.
 func (m *MockCertificateAuthority) SignTCGCSRIDevID(ctx context.Context, tcgCSR *tpm2.TCG_CSR_IDEVID, request *ca.CertificateRequest) ([]byte, []byte, error) {
 	args := m.Called(tcgCSR, request)

@@ -378,9 +378,9 @@ func TestIssueAKCertificate_WithParams(t *testing.T) {
 		name string
 		req  *transport.IssueAKCertificateRequest
 	}{
-		{"minimal", &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("pk")}},
-		{"with_org", &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("pk"), Organization: "Org"}},
-		{"with_tenant", &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("pk"), TenantID: "t1"}},
+		{"minimal", &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s")}},
+		{"with_org", &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s")}},
+		{"with_tenant", &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s"), TenantID: "t1"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -697,7 +697,7 @@ func TestIssueEKCertificate_ServerErr(t *testing.T) {
 func TestIssueAKCertificate_ServerErr(t *testing.T) {
 	tr, cleanup := newErrTransport(t)
 	defer cleanup()
-	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("pk")})
+	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s")})
 	require.Error(t, err)
 }
 
@@ -914,7 +914,7 @@ func TestIssueEKCertificate_BadJSON(t *testing.T) {
 func TestIssueAKCertificate_BadJSON(t *testing.T) {
 	tr, cleanup := newBadJSONTransport(t)
 	defer cleanup()
-	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("pk")})
+	_, err := tr.IssueAKCertificate(context.Background(), &transport.IssueAKCertificateRequest{ChallengeID: "id", ActivatedSecret: []byte("s")})
 	require.Error(t, err)
 }
 

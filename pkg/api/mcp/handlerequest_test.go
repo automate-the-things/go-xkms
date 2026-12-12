@@ -248,6 +248,7 @@ func TestHandleRequest_CARoutes(t *testing.T) {
 		"xkms.ca.crl",
 		"xkms.ca.is-revoked",
 		"xkms.ca.tcg.issue-ek",
+		"xkms.ca.tcg.challenge-ak",
 		"xkms.ca.tcg.issue-ak",
 		"xkms.ca.tcg.sign-csr",
 		"xkms.ca.tcg.enroll",

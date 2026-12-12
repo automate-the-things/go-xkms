@@ -1022,6 +1022,10 @@ func (m *mockXKMSService) IssueEKCertificate(ctx context.Context, req *transport
 	return nil, nil
 }
 
+func (m *mockXKMSService) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, nil
+}
+
 func (m *mockXKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

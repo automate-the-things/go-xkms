@@ -357,6 +357,10 @@ func (m *mockCAClient) ResetLockout(_ context.Context, _ *transport.ResetLockout
 func (m *mockCAClient) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, nil
 }
+func (m *mockCAClient) ChallengeAKCertificate(_ context.Context, _ *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCAClient) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

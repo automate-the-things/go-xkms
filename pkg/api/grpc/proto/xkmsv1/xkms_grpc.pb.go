@@ -120,6 +120,7 @@ const (
 	KeystoreService_GenerateCRL_FullMethodName                      = "/xkms.v1.KeystoreService/GenerateCRL"
 	KeystoreService_IsRevoked_FullMethodName                        = "/xkms.v1.KeystoreService/IsRevoked"
 	KeystoreService_IssueEKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueEKCertificate"
+	KeystoreService_ChallengeAKCertificate_FullMethodName           = "/xkms.v1.KeystoreService/ChallengeAKCertificate"
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
 	KeystoreService_EnrollDevice_FullMethodName                     = "/xkms.v1.KeystoreService/EnrollDevice"
@@ -503,7 +504,12 @@ type KeystoreServiceClient interface {
 	IsRevoked(ctx context.Context, in *IsRevokedRequest, opts ...grpc.CallOption) (*IsRevokedResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
-	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
+	// ChallengeAKCertificate starts Attestation Key certification: it verifies
+	// the EK certificate chain and the AK public area and returns a
+	// TPM2_MakeCredential challenge. Nothing is signed.
+	ChallengeAKCertificate(ctx context.Context, in *ChallengeAKCertificateRequest, opts ...grpc.CallOption) (*ChallengeAKCertificateResponse, error)
+	// IssueAKCertificate completes Attestation Key certification with the
+	// secret the TPM recovered by TPM2_ActivateCredential.
 	IssueAKCertificate(ctx context.Context, in *IssueAKCertificateRequest, opts ...grpc.CallOption) (*IssueAKCertificateResponse, error)
 	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
 	SignTCGCSR(ctx context.Context, in *SignTCGCSRRequest, opts ...grpc.CallOption) (*SignTCGCSRResponse, error)
@@ -1765,6 +1771,16 @@ func (c *keystoreServiceClient) IssueEKCertificate(ctx context.Context, in *Issu
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(IssueEKCertificateResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_IssueEKCertificate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ChallengeAKCertificate(ctx context.Context, in *ChallengeAKCertificateRequest, opts ...grpc.CallOption) (*ChallengeAKCertificateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ChallengeAKCertificateResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ChallengeAKCertificate_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3331,7 +3347,12 @@ type KeystoreServiceServer interface {
 	IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
-	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
+	// ChallengeAKCertificate starts Attestation Key certification: it verifies
+	// the EK certificate chain and the AK public area and returns a
+	// TPM2_MakeCredential challenge. Nothing is signed.
+	ChallengeAKCertificate(context.Context, *ChallengeAKCertificateRequest) (*ChallengeAKCertificateResponse, error)
+	// IssueAKCertificate completes Attestation Key certification with the
+	// secret the TPM recovered by TPM2_ActivateCredential.
 	IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 	// SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
 	SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCSRResponse, error)
@@ -3919,6 +3940,9 @@ func (UnimplementedKeystoreServiceServer) IsRevoked(context.Context, *IsRevokedR
 }
 func (UnimplementedKeystoreServiceServer) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueEKCertificate not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ChallengeAKCertificate(context.Context, *ChallengeAKCertificateRequest) (*ChallengeAKCertificateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ChallengeAKCertificate not implemented")
 }
 func (UnimplementedKeystoreServiceServer) IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueAKCertificate not implemented")
@@ -6076,6 +6100,24 @@ func _KeystoreService_IssueEKCertificate_Handler(srv interface{}, ctx context.Co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).IssueEKCertificate(ctx, req.(*IssueEKCertificateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ChallengeAKCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ChallengeAKCertificateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ChallengeAKCertificate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ChallengeAKCertificate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ChallengeAKCertificate(ctx, req.(*ChallengeAKCertificateRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8832,6 +8874,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "IssueEKCertificate",
 			Handler:    _KeystoreService_IssueEKCertificate_Handler,
+		},
+		{
+			MethodName: "ChallengeAKCertificate",
+			Handler:    _KeystoreService_ChallengeAKCertificate_Handler,
 		},
 		{
 			MethodName: "IssueAKCertificate",

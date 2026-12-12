@@ -37,7 +37,7 @@ func TestCATCGCmd_Exists(t *testing.T) {
 }
 
 func TestCATCGCmd_HasSubcommands(t *testing.T) {
-	expected := []string{"issue-ek", "issue-ak", "sign-csr", "enroll"}
+	expected := []string{"issue-ek", "challenge-ak", "issue-ak", "sign-csr", "enroll"}
 	found := make(map[string]bool)
 	for _, cmd := range caTCGCmd.Commands() {
 		found[cmd.Name()] = true
@@ -53,8 +53,83 @@ func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
 }
 
 func TestCATCGIssueAKCmd_RequiredFlags(t *testing.T) {
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("cn"))
-	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("pub"))
+	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("challenge-id"))
+	assert.NotNil(t, caTCGIssueAKCmd.Flags().Lookup("secret"))
+	assert.Nil(t, caTCGIssueAKCmd.Flags().Lookup("pub"), "issue-ak must not take a bare public key")
+}
+
+func TestCATCGChallengeAKCmd_RequiredFlags(t *testing.T) {
+	for _, name := range []string{"cn", "ak-public-area", "ek-cert", "credential-blob-out", "encrypted-secret-out"} {
+		assert.NotNil(t, caTCGChallengeAKCmd.Flags().Lookup(name), name)
+	}
+}
+
+// setAKChallengeFlags points the challenge-ak flags at files in a temp dir
+// and restores them when the test ends.
+func setAKChallengeFlags(t *testing.T) (blobOut, secretOut string) {
+	t.Helper()
+	dir := t.TempDir()
+	area := filepath.Join(dir, "ak.tpmt")
+	ek := filepath.Join(dir, "ek.der")
+	require.NoError(t, os.WriteFile(area, []byte("area"), 0600))
+	require.NoError(t, os.WriteFile(ek, []byte("ek"), 0600))
+	blobOut = filepath.Join(dir, "blob.bin")
+	secretOut = filepath.Join(dir, "secret.bin")
+
+	oldCN, oldArea, oldEK, oldBlob, oldSecret := tcgCommonName, tcgAKPublicArea, tcgEKCertFile, tcgAKCredBlobOut, tcgAKEncSecretOut
+	tcgCommonName, tcgAKPublicArea, tcgEKCertFile, tcgAKCredBlobOut, tcgAKEncSecretOut = "ak", area, ek, blobOut, secretOut
+	t.Cleanup(func() {
+		tcgCommonName, tcgAKPublicArea, tcgEKCertFile, tcgAKCredBlobOut, tcgAKEncSecretOut = oldCN, oldArea, oldEK, oldBlob, oldSecret
+	})
+	return blobOut, secretOut
+}
+
+func TestChallengeAKCertificate_WritesChallengeFiles(t *testing.T) {
+	mc := newMockCAClient()
+	mc.challengeAKResp = &transport.ChallengeAKCertificateResponse{
+		ChallengeID:     "c-1",
+		CredentialBlob:  []byte("blob"),
+		EncryptedSecret: []byte("enc"),
+	}
+	cfg, _ := setupCATest(t, mc, "json")
+	blobOut, secretOut := setAKChallengeFlags(t)
+
+	var buf bytes.Buffer
+	challengeAKCertificate(cfg, NewPrinter("json", &buf))
+
+	assert.Contains(t, buf.String(), "c-1")
+	blob, err := os.ReadFile(blobOut)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("blob"), blob)
+	enc, err := os.ReadFile(secretOut)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("enc"), enc)
+}
+
+func TestChallengeAKCertificate_APIError(t *testing.T) {
+	mc := newMockCAClient()
+	mc.challengeAKErr = errors.New("untrusted ek")
+	cfg, _ := setupCATest(t, mc, "text")
+	setAKChallengeFlags(t)
+
+	var buf bytes.Buffer
+	exitCode := captureExit(t, func() {
+		challengeAKCertificate(cfg, NewPrinter("text", &buf))
+	})
+	assert.Equal(t, 1, exitCode)
+}
+
+func TestChallengeAKCertificate_MissingAreaFile(t *testing.T) {
+	mc := newMockCAClient()
+	cfg, _ := setupCATest(t, mc, "text")
+	setAKChallengeFlags(t)
+	tcgAKPublicArea = "/nonexistent/ak.tpmt"
+
+	var buf bytes.Buffer
+	exitCode := captureExit(t, func() {
+		challengeAKCertificate(cfg, NewPrinter("text", &buf))
+	})
+	assert.Equal(t, 1, exitCode)
 }
 
 func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
@@ -292,11 +367,11 @@ func TestIssueAKCertificate_TextOutput_Success(t *testing.T) {
 	pubFile := filepath.Join(tmpDir, "ak_pub.der")
 	require.NoError(t, os.WriteFile(pubFile, []byte("ak-key"), 0644))
 
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
 	oldOutput := tcgOutputFile
 	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
+	defer func() { tcgAKSecretFile = oldPub; tcgOutputFile = oldOutput }()
 
 	old := os.Stdout
 	r, w, _ := os.Pipe()
@@ -326,11 +401,11 @@ func TestIssueAKCertificate_JSONOutput_Success(t *testing.T) {
 	pubFile := filepath.Join(tmpDir, "ak_pub.der")
 	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
 
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
 	oldOutput := tcgOutputFile
 	tcgOutputFile = ""
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
+	defer func() { tcgAKSecretFile = oldPub; tcgOutputFile = oldOutput }()
 
 	var buf bytes.Buffer
 	printer := NewPrinter("json", &buf)
@@ -352,11 +427,11 @@ func TestIssueAKCertificate_WriteToFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
 	outFile := filepath.Join(tmpDir, "ak_cert.pem")
 
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
 	oldOutput := tcgOutputFile
 	tcgOutputFile = outFile
-	defer func() { tcgPubFile = oldPub; tcgOutputFile = oldOutput }()
+	defer func() { tcgAKSecretFile = oldPub; tcgOutputFile = oldOutput }()
 
 	old := os.Stdout
 	r, w, _ := os.Pipe()
@@ -380,9 +455,9 @@ func TestIssueAKCertificate_MissingKeyFile(t *testing.T) {
 	mc := newMockCAClient()
 	cfg, _ := setupCATest(t, mc, "text")
 
-	oldPub := tcgPubFile
-	tcgPubFile = "/nonexistent/key.der"
-	defer func() { tcgPubFile = oldPub }()
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = "/nonexistent/key.der"
+	defer func() { tcgAKSecretFile = oldPub }()
 
 	var buf bytes.Buffer
 	printer := NewPrinter("text", &buf)
@@ -405,9 +480,9 @@ func TestIssueAKCertificate_ClientError(t *testing.T) {
 	tmpDir := t.TempDir()
 	pubFile := filepath.Join(tmpDir, "ak.der")
 	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
+	defer func() { tcgAKSecretFile = oldPub }()
 
 	var buf bytes.Buffer
 	printer := NewPrinter("text", &buf)
@@ -425,9 +500,9 @@ func TestIssueAKCertificate_ConnectError(t *testing.T) {
 	tmpDir := t.TempDir()
 	pubFile := filepath.Join(tmpDir, "ak.der")
 	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
+	defer func() { tcgAKSecretFile = oldPub }()
 
 	var buf bytes.Buffer
 	printer := NewPrinter("text", &buf)
@@ -445,9 +520,9 @@ func TestIssueAKCertificate_APIError(t *testing.T) {
 	tmpDir := t.TempDir()
 	pubFile := filepath.Join(tmpDir, "ak.der")
 	require.NoError(t, os.WriteFile(pubFile, []byte("key"), 0644))
-	oldPub := tcgPubFile
-	tcgPubFile = pubFile
-	defer func() { tcgPubFile = oldPub }()
+	oldPub := tcgAKSecretFile
+	tcgAKSecretFile = pubFile
+	defer func() { tcgAKSecretFile = oldPub }()
 
 	var buf bytes.Buffer
 	printer := NewPrinter("text", &buf)

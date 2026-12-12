@@ -1747,14 +1747,38 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	return &resp, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate via the TCG CA.
-func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+// ChallengeAKCertificate starts Attestation Key certification via the TCG CA.
+func (t *Transport) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
 	body := map[string]interface{}{
-		"common_name": req.CommonName,
-		"public_key":  req.PublicKey,
+		"common_name":    req.CommonName,
+		"ak_public_area": req.AKPublicArea,
+		"ek_certificate": req.EKCertificate,
 	}
 	if req.Organization != "" {
 		body["organization"] = req.Organization
+	}
+	if req.TenantID != "" {
+		body["tenant_id"] = req.TenantID
+	}
+
+	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/ca/tcg/ak/challenge", body)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp transport.ChallengeAKCertificateResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
+	}
+
+	return &resp, nil
+}
+
+// IssueAKCertificate issues an Attestation Key certificate via the TCG CA.
+func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	body := map[string]interface{}{
+		"challenge_id":     req.ChallengeID,
+		"activated_secret": req.ActivatedSecret,
 	}
 	if req.TenantID != "" {
 		body["tenant_id"] = req.TenantID

@@ -24,10 +24,11 @@ import (
 // their tools, and no longer knows the stale /api/v1/tcg-ca/* spelling.
 func TestResolveMethod_TCGCanonicalPaths(t *testing.T) {
 	for path, want := range map[string]string{
-		"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
-		"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
-		"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
-		"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
+		"/api/v1/ca/tcg/ek":           "xkms.ca.tcg.issue-ek",
+		"/api/v1/ca/tcg/ak/challenge": "xkms.ca.tcg.challenge-ak",
+		"/api/v1/ca/tcg/ak":           "xkms.ca.tcg.issue-ak",
+		"/api/v1/ca/tcg/sign-csr":     "xkms.ca.tcg.sign-csr",
+		"/api/v1/ca/tcg/enroll":       "xkms.ca.tcg.enroll",
 	} {
 		got, ok := resolveMethod(path)
 		assert.True(t, ok, path)

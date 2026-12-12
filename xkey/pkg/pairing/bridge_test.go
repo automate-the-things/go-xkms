@@ -1976,6 +1976,10 @@ func (m *mockTransportClient) IssueEKCertificate(_ context.Context, _ *transport
 	return nil, errNotImplemented
 }
 
+func (m *mockTransportClient) ChallengeAKCertificate(_ context.Context, _ *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, errNotImplemented
+}
+
 func (m *mockTransportClient) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, errNotImplemented
 }

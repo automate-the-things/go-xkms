@@ -675,6 +675,10 @@ func (n *noopClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*t
 func (n *noopClient) IssueEKCertificate(context.Context, *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, nil
 }
+func (n *noopClient) ChallengeAKCertificate(context.Context, *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	return nil, nil
+}
+
 func (n *noopClient) IssueAKCertificate(context.Context, *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

@@ -613,7 +613,15 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	return t.service.IssueEKCertificate(ctx, req)
 }
 
-// IssueAKCertificate issues an Attestation Key certificate.
+// ChallengeAKCertificate starts Attestation Key certification.
+func (t *Transport) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.ChallengeAKCertificate(ctx, req)
+}
+
+// IssueAKCertificate completes Attestation Key certification.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if !t.connected {
 		return nil, ErrNotConnected
