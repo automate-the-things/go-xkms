@@ -153,9 +153,26 @@ describe("key detail tabs", () => {
     await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
     const ops = within(screen.getByRole("tablist", { name: "Operations" })).getAllByRole("tab");
     expect(ops.map((t) => t.textContent?.trim())).toEqual([
-      "Sign", "Verify", "Encrypt", "Decrypt", "Wrap", "Derive", "Transfer", "Attestation",
+      "Sign", "Verify", "Encrypt", "Decrypt", "HMAC", "Wrap", "Rewrap", "Derive", "Data keys", "Batch",
+      "Transfer", "Attestation",
     ]);
     expect(enabledOperations(ecKey, "enabled", () => true)).not.toContain("decrypt");
+  });
+
+  it("opens the HMAC, rewrap, data key and batch panels on a symmetric key", async () => {
+    await session(all);
+    open(aesKey);
+    await fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+    const panel = screen.getByRole("tabpanel", { name: "Encrypt" });
+    for (const [name, button] of [
+      ["HMAC", "Generate MAC"],
+      ["Rewrap", "Rewrap"],
+      ["Data keys", "Generate data key"],
+      ["Batch", "Run batch"],
+    ]) {
+      await fireEvent.click(screen.getByRole("tab", { name }));
+      expect(within(panel).getByRole("button", { name: button })).toBeInTheDocument();
+    }
   });
 
   it("puts rotate on the policy section and delete on the lifecycle section", async () => {
@@ -220,9 +237,41 @@ describe("key operations per key type and state", () => {
 
   it("offers the operations each key type supports", () => {
     expect(enabledOperations(ecKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "derive", "transfer", "attestation"]);
-    expect(enabledOperations(rsaKey, "enabled", every)).toEqual(["sign", "verify", "encrypt", "wrap", "transfer", "attestation"]);
+    expect(enabledOperations(rsaKey, "enabled", every)).toEqual([
+      "sign", "verify", "encrypt", "wrap", "data-key", "transfer", "attestation",
+    ]);
     expect(enabledOperations(edKey, "enabled", every)).toEqual(["sign", "verify", "wrap", "transfer", "attestation"]);
-    expect(enabledOperations(aesKey, "enabled", every)).toEqual(["encrypt", "decrypt", "wrap", "transfer", "attestation"]);
+    expect(enabledOperations(aesKey, "enabled", every)).toEqual([
+      "encrypt", "decrypt", "hmac", "wrap", "rewrap", "data-key", "batch", "transfer", "attestation",
+    ]);
+  });
+
+  it("gates HMAC, rewrap, data keys and batch on the key type and the role", () => {
+    expect(operationDisabledReason("hmac", ecKey, "enabled", every)).toBe(
+      "HMAC needs a symmetric key; this key is ecdsa (ecdsa-p256).",
+    );
+    expect(operationDisabledReason("rewrap", rsaKey, "enabled", every)).toBe(
+      "Rewrap needs a symmetric key; this key is rsa (rsa-2048).",
+    );
+    expect(operationDisabledReason("data-key", edKey, "enabled", every)).toBe(
+      "Data keys needs a symmetric or RSA key; this key is ed25519 (ed25519).",
+    );
+    expect(operationDisabledReason("batch", ecKey, "enabled", every)).toBe(
+      "Batch needs a symmetric key; this key is ecdsa (ecdsa-p256).",
+    );
+    // HMAC runs with either half of the pair; batch with either direction.
+    const only = (a: string) => (_r: string, b: string) => a === b;
+    expect(operationDisabledReason("hmac", aesKey, "enabled", only("verify"))).toBeNull();
+    expect(operationDisabledReason("batch", aesKey, "enabled", only("decrypt"))).toBeNull();
+    expect(operationDisabledReason("rewrap", aesKey, "enabled", only("encrypt"))).toBe(
+      "Your role does not hold the keys decrypt permission.",
+    );
+    expect(operationDisabledReason("hmac", aesKey, "enabled", () => false)).toBe(
+      "Your role does not hold the keys sign or verify permission.",
+    );
+    expect(operationDisabledReason("data-key", aesKey, "disabled", every)).toBe(
+      "The key's current version is disabled: enable it to run this operation.",
+    );
   });
 
   it("offers only verify on a disabled key and nothing on a retired one", () => {
