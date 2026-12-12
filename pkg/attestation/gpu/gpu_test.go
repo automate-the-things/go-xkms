@@ -23,6 +23,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -226,6 +227,27 @@ func TestVerifyRefusesUnboundReport(t *testing.T) {
 				t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
 			}
 		})
+	}
+}
+
+func TestVerify_RefusesNonZeroTrailingReportData(t *testing.T) {
+	ev, nonce, c := fixture(t)
+	for _, off := range []int{NonceSize, 2*NonceSize - 1} {
+		data := make([]byte, 2*NonceSize)
+		copy(data, nonce[:])
+		data[off] = 0x01
+		vms := map[string]VMReport{
+			VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(data)},
+			VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(data)},
+		}
+		for name, vm := range vms {
+			t.Run(fmt.Sprintf("%s/byte %d", name, off), func(t *testing.T) {
+				claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
+				if !errors.Is(err, ErrUnbound) || claims != nil {
+					t.Fatalf("Verify = %v, %v; want nil, ErrUnbound", claims, err)
+				}
+			})
+		}
 	}
 }
 
