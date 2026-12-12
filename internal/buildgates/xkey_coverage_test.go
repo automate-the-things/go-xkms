@@ -320,6 +320,19 @@ func TestXkeyCoverProblems_CanFail(t *testing.T) {
 	if p := xkeyCoverProblems(good(), mk, script); len(p) != 0 {
 		t.Fatalf("good fixture flagged: %v", p)
 	}
+	// The gate job also takes the run's toolchain image, a download of one
+	// named artifact (no pattern): it is not a cover profile download.
+	withToolchain := good()
+	gateJob := withToolchain.Jobs[xkeyGateJob]
+	gateJob.Steps = append([]xkeyCoverStep{{
+		Name: "toolchain handoff",
+		Uses: "actions/download-artifact@x",
+		With: map[string]any{"name": "toolchain-abc", "path": "/tmp/handoff-toolchain"},
+	}}, gateJob.Steps...)
+	withToolchain.Jobs[xkeyGateJob] = gateJob
+	if p := xkeyCoverProblems(withToolchain, mk, script); len(p) != 0 {
+		t.Fatalf("toolchain handoff download flagged: %v", p)
+	}
 	leg := func(wf *xkeyCoverWorkflow, i int, old, repl string) {
 		l := wf.Jobs[xkeyLegJob].Strategy.Matrix.Include[i]
 		l["run"] = strings.Replace(str(l["run"]), old, repl, 1)
