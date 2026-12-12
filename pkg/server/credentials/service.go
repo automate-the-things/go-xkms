@@ -27,6 +27,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -52,6 +53,20 @@ const credentialPrefix = "credentials/"
 // same key ("x/../credentials/db") is caught too.
 func InNamespace(name string) bool {
 	return strings.HasPrefix(path.Clean("/"+name), "/"+credentialPrefix)
+}
+
+// InternalPrefix starts the names the server reserves for its own
+// credential records (for example the backend PIN TPM custody journal).
+// Operators cannot submit a credential under it (SubmitCredential refuses
+// it with ErrReservedCredentialName); the server writes it through
+// StoreCredential. It holds neither "#" (go-qrdb's barrier listing drops
+// every name containing "#") nor "/" (nested barrier keys are not known to
+// list like flat names).
+const InternalPrefix = "xkms-internal."
+
+// Internal reports whether name lies in the reserved internal namespace.
+func Internal(name string) bool {
+	return strings.HasPrefix(strings.TrimSpace(name), InternalPrefix)
 }
 
 // validStrategies maps all supported strategy names to true for O(1) validation.
@@ -96,6 +111,18 @@ type credentialStore interface {
 type Service struct {
 	store    credentialStore
 	strategy string
+	// submitGuard, when set, may refuse an operator submission by name.
+	submitGuard atomic.Pointer[func(name string) error]
+}
+
+// SetSubmitGuard installs a check SubmitCredential runs on each name; a
+// non-nil error refuses the submission. nil removes the check.
+func (s *Service) SetSubmitGuard(guard func(name string) error) {
+	if guard == nil {
+		s.submitGuard.Store(nil)
+		return
+	}
+	s.submitGuard.Store(&guard)
 }
 
 // New creates a credential service for cfg.Strategy (default "manual").
@@ -220,6 +247,14 @@ func (s *Service) SubmitCredential(ctx context.Context, name string, value []byt
 	if err := validateInput(name, value); err != nil {
 		return err
 	}
+	if Internal(name) {
+		return ErrReservedCredentialName
+	}
+	if guard := s.submitGuard.Load(); guard != nil {
+		if err := (*guard)(name); err != nil {
+			return err
+		}
+	}
 	if s.strategy == StrategyManual {
 		names, err := s.store.ListCredentials(ctx)
 		if err != nil {
@@ -237,6 +272,10 @@ func (s *Service) DeleteCredential(ctx context.Context, name string) error {
 	if strings.TrimSpace(name) == "" {
 		return ErrEmptyCredentialName
 	}
+	// Under the barrier strategy go-qrdb removes the current value, its
+	// metadata and every historical version in one batch guarded on the
+	// metadata as read, and fails closed when that read fails, so a delete
+	// never leaves history behind and an interruption deletes nothing.
 	return s.store.DeleteCredential(ctx, name)
 }
 
