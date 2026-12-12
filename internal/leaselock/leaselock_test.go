@@ -125,6 +125,29 @@ func TestLock_StandaloneIsProcessMutex(t *testing.T) {
 	}
 }
 
+// A clustered node's lock fails closed when the lease service is refused: a
+// process mutex would let a peer run the same critical section at once.
+func TestRequire_RefusedLeaseServiceFailsClosed(t *testing.T) {
+	l := New(Require(refusingLeases{}), "p/", 0)
+	if _, err := l.Lock(context.Background(), "t1"); !errors.Is(err, ErrNoLeaseService) {
+		t.Fatalf("Lock = %v, want ErrNoLeaseService", err)
+	}
+	if !l.Shared() {
+		t.Fatal("a required lease service degraded the Locker to a process mutex")
+	}
+	if _, err := l.Lock(context.Background(), "t1"); !errors.Is(err, ErrNoLeaseService) {
+		t.Fatalf("second Lock = %v, want ErrNoLeaseService again", err)
+	}
+	if Require(nil) != nil {
+		t.Fatal("Require(nil) must stay nil, so the caller decides")
+	}
+	held, err := New(Require(newFakeLeases()), "p/", time.Second).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatalf("Lock over a working required lease service: %v", err)
+	}
+	_ = held.Unlock(context.Background())
+}
+
 func TestLock_AcquireErrorIsReturned(t *testing.T) {
 	l := New(failingLeases{}, "p/", 0)
 	if _, err := l.Lock(context.Background(), "t1"); err == nil {
