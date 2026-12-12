@@ -10,13 +10,9 @@
   import { can } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import Alert from "$components/Alert.svelte";
+  import { routerStore, navigateTo } from "$stores/router.svelte.ts";
+  import { isKeyOperation, isKeyTab, type KeyOperation, type KeyTab } from "$lib/keyDetailTabs.ts";
   import type { KeyInfo } from "@go-xkms/sdk";
-
-  interface Props {
-    /** Key to open once the list loads (from #/keys/<id>). */
-    id?: string;
-  }
-  let { id }: Props = $props();
 
   let keys = $state<KeyInfo[]>([]);
   let error = $state<string | null>(null);
@@ -64,9 +60,8 @@
       const { backends } = await client.backends.list();
       backendIds = backends.map((b) => b.id);
       if (!backendIds.includes(gBackend)) gBackend = backendIds[0] ?? "";
-      const lists = await Promise.all(backendIds.map((b) => client.keys.list(b)));
+      const lists = await Promise.all(backendIds.map((id) => client.keys.list(id)));
       keys = lists.flatMap((resp) => resp.keys);
-      if (id) selected = keys.find((k) => k.key_id === id) ?? null;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -125,21 +120,52 @@
 
   function rowClick(row: Record<string, unknown>): void {
     const k = keys.find((x) => x.key_id === row.key_id);
-    if (k) selected = k;
+    if (k) {
+      detailTab = undefined;
+      detailOp = undefined;
+      selected = k;
+      detailSeq++;
+    }
+  }
+
+  // A #/keys/<id>[/<tab>[/<op>]] link opens that key on that section once
+  // the list has loaded; the old per-key operation routes arrive here
+  // already redirected by the router.
+  let detailTab = $state<KeyTab | undefined>(undefined);
+  let detailOp = $state<KeyOperation | undefined>(undefined);
+  let openedFor = "";
+  // Each open (a row click or a key link) remounts the drawer, so it starts
+  // on the section that open names even while another drawer is showing.
+  let detailSeq = $state(0);
+
+  $effect(() => {
+    const p = routerStore.params;
+    const want = p.key;
+    if (loading || error !== null || want === undefined) return;
+    const h = routerStore.hash;
+    if (h === openedFor) return;
+    openedFor = h;
+    const k = keys.find((x) => x.key_id === want);
+    if (k === undefined) {
+      showToast("error", `Key "${want}" was not found.`);
+      return;
+    }
+    detailTab = p.tab !== undefined && isKeyTab(p.tab) ? p.tab : undefined;
+    detailOp = p.op !== undefined && isKeyOperation(p.op) ? p.op : undefined;
+    selected = k;
+    untrack(() => detailSeq++);
+  });
+
+  /** closeDetail closes the drawer and leaves a key link for the list. */
+  function closeDetail(): void {
+    selected = null;
+    if (routerStore.params.key !== undefined) navigateTo("/keys");
   }
 
   // Mount-time load: the view has no reactive inputs, so onMount is both
   // correct and immune to an $effect re-running on unrelated state.
   onMount(() => {
     void load();
-  });
-
-  // The view stays mounted across #/keys and #/keys/<id>, so the selection follows the id.
-  $effect(() => {
-    const want = id;
-    untrack(() => {
-      if (!loading) selected = want ? (keys.find((k) => k.key_id === want) ?? null) : null;
-    });
   });
 </script>
 
@@ -255,13 +281,17 @@
 {/if}
 
 {#if selected}
-  <KeyDetail
-    keyInfo={selected}
-    allKeys={keys}
-    onClose={() => (selected = null)}
-    onChanged={() => {
-      selected = null;
-      void load();
-    }}
-  />
+  {#key detailSeq}
+    <KeyDetail
+      keyInfo={selected}
+      allKeys={keys}
+      initialTab={detailTab}
+      initialOp={detailOp}
+      onClose={closeDetail}
+      onChanged={() => {
+        closeDetail();
+        void load();
+      }}
+    />
+  {/key}
 {/if}
