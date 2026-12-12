@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,9 @@ func storeARITestCertificate(t *testing.T, factory storage.Factory, externalURL 
 // window the server computes for a stored certificate.
 func TestClient_GetRenewalInfo_AgainstServer(t *testing.T) {
 	tca, factory, externalURL := startLoopbackIdentifierTrustedCA(t, false)
+	// The helper waits for the REST service only; this test dials the HTTPS
+	// listener, so wait for it to accept connections too.
+	waitForListener(t, strings.TrimPrefix(externalURL, "https://"))
 
 	notBefore := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	notAfter := notBefore.Add(90 * 24 * time.Hour)
