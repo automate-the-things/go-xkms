@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -275,5 +276,52 @@ func TestSigningKeyBinding_NotConfigured(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			assert.ErrorIs(t, call(), ErrNotConfigured)
 		})
+	}
+}
+
+func TestSigningKeys_TenantIsolation(t *testing.T) {
+	svc, _, ctxA := releaseSigningService(t, "attestation_signing_keys:sign", "attestation_signing_keys:bind", "attestation_signing_keys:get")
+	ctxB := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "release-pipeline", TenantID: "tenant-b"})
+	releaseA := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	generateSigningKey(t, svc, "tenant-a", "app-a")
+	releaseB := generateSigningKey(t, svc, "tenant-b", appraisal.ReleaseSigningKeyID)
+
+	_, err := svc.SetSigningKeyBinding(ctxB, &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-a"})
+	require.NoError(t, err)
+	_, err = svc.RepositorySigner(ctxB, "acme/app")
+	require.ErrorIs(t, err, ErrKeyNotFound, "tenant B never signs with a key only tenant A holds")
+	_, err = svc.SignReleaseCoRIM(ctxB, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: unsignedCoRIM(t)})
+	require.ErrorIs(t, err, ErrKeyNotFound)
+
+	resolved, err := svc.ResolveSigningKey(ctxA, &appraisal.ResolveSigningKeyRequest{Repository: "acme/app"})
+	require.NoError(t, err)
+	assert.Equal(t, appraisal.ReleaseSigningKeyID, resolved.KeyID, "tenant B's binding does not change tenant A's resolution")
+	assert.True(t, resolved.Default)
+	signer, err := svc.RepositorySigner(ctxA, "acme/app")
+	require.NoError(t, err)
+	assert.True(t, signsUnder(t, signer, releaseA))
+
+	resp, err := svc.SignReleaseCoRIM(ctxB, &SignReleaseCoRIMRequest{Repository: "acme/other", CoRIM: unsignedCoRIM(t)})
+	require.NoError(t, err)
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: releaseB})
+	require.NoError(t, err, "tenant B's release key is its own")
+	_, err = refvalue.VerifySigned(resp.SignedCoRIM, refvalue.VerifyOptions{PublicKey: releaseA})
+	require.ErrorIs(t, err, refvalue.ErrSignature)
+}
+
+func TestSigningKeys_SignNeedsPermission(t *testing.T) {
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:get", "attestation_signing_keys:bind", "attestation_signing_keys:list")
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	generateSigningKey(t, svc, "tenant-a", "app-release")
+
+	for _, repository := range []string{"acme/unbound", "acme/app"} {
+		_, err := svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: repository, CoRIM: unsignedCoRIM(t)})
+		require.ErrorIs(t, err, ErrSigningKeyForbidden, repository)
+		_, err = svc.RepositorySigner(ctx, repository)
+		require.ErrorIs(t, err, ErrSigningKeyForbidden, repository)
+		if repository == "acme/unbound" {
+			_, err = svc.SetSigningKeyBinding(ctx, &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "app-release"})
+			require.NoError(t, err)
+		}
 	}
 }
