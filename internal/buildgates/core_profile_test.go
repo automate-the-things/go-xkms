@@ -151,7 +151,7 @@ ca:
 // coreDaemonClient trusts the certificate the daemon wrote to its storage
 // directory, so the probe verifies the server like any client.
 func coreDaemonClient(storage string) (*http.Client, error) {
-	certPEM, err := os.ReadFile(filepath.Join(storage, "unified-tls", "cert.pem")) //nolint:gosec // test-owned temp dir
+	certPEM, err := os.ReadFile(filepath.Join(storage, "unified-tls", "cert.pem"))
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		port := freePort(t)
 		cfg := writeCoreConfig(t, dir, port, "", "")
 		logPath := filepath.Join(dir, "xkmsd.log")
-		logFile, err := os.Create(logPath) //nolint:gosec // test-owned temp dir
+		logFile, err := os.Create(logPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,7 +216,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		exited := make(chan error, 1)
 		go func() { exited <- cmd.Wait() }()
 		logTail := func() string {
-			data, _ := os.ReadFile(logPath) //nolint:gosec // test-owned temp dir
+			data, _ := os.ReadFile(logPath)
 			if len(data) > 4096 {
 				data = data[len(data)-4096:]
 			}
@@ -295,7 +295,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		}
 
 		logPath := filepath.Join(dir, "xkmsd.log")
-		logFile, err := os.Create(logPath) //nolint:gosec // test-owned temp dir
+		logFile, err := os.Create(logPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 			}
 		}()
 		logText := func() string {
-			data, _ := os.ReadFile(logPath) //nolint:gosec // test-owned temp dir
+			data, _ := os.ReadFile(logPath)
 			return string(data)
 		}
 
