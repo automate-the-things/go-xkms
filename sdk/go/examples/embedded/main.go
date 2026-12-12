@@ -311,6 +311,10 @@ func (m *MockXKMSService) EnrollDevice(ctx context.Context, req *transport.Enrol
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }
 
+func (m *MockXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, &mockUnsupportedError{capability: "TCG CA"}
+}
+
 func (m *MockXKMSService) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, &mockUnsupportedError{capability: "TCG CA"}
 }

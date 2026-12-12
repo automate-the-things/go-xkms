@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/stretchr/testify/assert"
@@ -63,18 +64,227 @@ func activationEnrollmentFixture(t *testing.T) (*CA, []byte, *CertificateRequest
 func TestEnrollDevice_IssuesNoCertificateBeforeActivation(t *testing.T) {
 	ca, packed, request, fake := activationEnrollmentFixture(t)
 
-	result, err := ca.EnrollDevice(context.Background(), packed, request)
+	challenge, err := ca.EnrollDevice(context.Background(), packed, request)
 	require.NoError(t, err)
-	require.NotNil(t, result)
+	require.NotNil(t, challenge)
 	assert.Equal(t, 1, fake.calls, "EnrollDevice must run MakeCredential")
 
-	assert.Empty(t, result.IAKCertDER, "IAK certificate returned before activation")
-	assert.Empty(t, result.IDevIDCertDER, "IDevID certificate returned before activation")
-	assert.Empty(t, result.PlainSecret, "plaintext activation secret returned to the caller")
-	assert.NotEmpty(t, result.CredentialBlob)
-	assert.NotEmpty(t, result.EncryptedSecret)
+	assert.NotEmpty(t, challenge.EnrollmentID)
+	assert.NotEmpty(t, challenge.CredentialBlob)
+	assert.NotEmpty(t, challenge.EncryptedSecret)
+	assert.True(t, challenge.ExpiresAt.After(time.Now()))
+
+	assertNoCertificatesStored(t, ca)
+}
+
+func assertNoCertificatesStored(t *testing.T, ca *CA) {
+	t.Helper()
+	stored, err := ca.certStore.ListCertificates()
+	require.NoError(t, err)
+	assert.Len(t, stored, 0, "certificates issued without a verified activation secret")
+}
+
+// A software key cannot run TPM2_ActivateCredential: it holds no EK
+// private key, so it cannot recover the secret and can only guess. It gets
+// no certificate, and its one attempt ends the enrollment.
+func TestCompleteDeviceEnrollment_SoftwareKeyGetsNoCertificate(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	// What a software holder can present: the ciphertext it was given, or
+	// any value of its own.
+	for _, guess := range [][]byte{challenge.EncryptedSecret, challenge.CredentialBlob, []byte("guess")} {
+		result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, guess, request.TenantID)
+		assert.Nil(t, result)
+		assert.Error(t, err)
+	}
+	assertNoCertificatesStored(t, ca)
+
+	// The correct secret no longer helps: the enrollment ended.
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+	assertNoCertificatesStored(t, ca)
+}
+
+func TestCompleteDeviceEnrollment_WrongSecretRefused(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	wrong := make([]byte, len(activationTestSecret))
+	copy(wrong, activationTestSecret)
+	wrong[len(wrong)-1] ^= 0x01
+
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, wrong, request.TenantID)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGActivationSecretMismatch)
+	assertNoCertificatesStored(t, ca)
+}
+
+func TestCompleteDeviceEnrollment_CorrectSecretIssuesBothCertificates(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	iak, err := x509.ParseCertificate(result.IAKCertDER)
+	require.NoError(t, err)
+	idevid, err := x509.ParseCertificate(result.IDevIDCertDER)
+	require.NoError(t, err)
+	assert.Equal(t, IAKCommonName(softwareCSRModel, "SN-ACT"), iak.Subject.CommonName)
+	assert.Equal(t, request.Subject.CommonName, idevid.Subject.CommonName)
 
 	stored, err := ca.certStore.ListCertificates()
 	require.NoError(t, err)
-	assert.Empty(t, stored, "certificates issued before activation")
+	assert.Len(t, stored, 2)
+}
+
+func TestCompleteDeviceEnrollment_ReplayRefused(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	_, err = ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	require.NoError(t, err)
+
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+
+	stored, err := ca.certStore.ListCertificates()
+	require.NoError(t, err)
+	assert.Len(t, stored, 2, "a replayed completion issued more certificates")
+}
+
+func TestCompleteDeviceEnrollment_UnknownIDRefused(t *testing.T) {
+	ca, _, request, _ := activationEnrollmentFixture(t)
+
+	result, err := ca.CompleteDeviceEnrollment(context.Background(), "no-such-enrollment", activationTestSecret, request.TenantID)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+}
+
+func TestCompleteDeviceEnrollment_OtherTenantRefused(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID+"-other")
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound)
+	assertNoCertificatesStored(t, ca)
+}
+
+func TestCompleteDeviceEnrollment_ExpiredRefused(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	challenge, err := ca.EnrollDevice(ctx, packed, request)
+	require.NoError(t, err)
+
+	ca.pendingEnrollments.mu.Lock()
+	ca.pendingEnrollments.pending[challenge.EnrollmentID].expiresAt = time.Now().Add(-time.Second)
+	ca.pendingEnrollments.mu.Unlock()
+
+	result, err := ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentExpired)
+	assertNoCertificatesStored(t, ca)
+
+	_, err = ca.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activationTestSecret, request.TenantID)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentNotFound, "an expired enrollment must be removed")
+}
+
+func TestCompleteDeviceEnrollment_MissingInputsRefused(t *testing.T) {
+	ca, _, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	_, err := ca.CompleteDeviceEnrollment(ctx, "", activationTestSecret, request.TenantID)
+	assert.ErrorIs(t, err, ErrTCGActivationSecretRequired)
+	_, err = ca.CompleteDeviceEnrollment(ctx, "id", nil, request.TenantID)
+	assert.ErrorIs(t, err, ErrTCGActivationSecretRequired)
+
+	uninitialized := &CA{}
+	_, err = uninitialized.CompleteDeviceEnrollment(ctx, "id", activationTestSecret, request.TenantID)
+	assert.ErrorIs(t, err, ErrNotInitialized)
+}
+
+// The CSR's signature is checked before any challenge is made for it.
+func TestEnrollDevice_RefusesTamperedCSRBeforeChallenge(t *testing.T) {
+	ca := createTestCAForTCG(t)
+	device := buildSoftwareTCGCSR(t, softwareCSRModel, "SN-TAMPER")
+	trustSoftwareCSREKCertificate(t, ca, device)
+	device.csr.Signature[len(device.csr.Signature)-1] ^= 0x01
+
+	packed, err := tpm2.PackIDevIDCSR(device.csr)
+	require.NoError(t, err)
+
+	fake := &fakeActivationTPM{}
+	previous := tpmInstance.Load()
+	ca.SetTPM(fake)
+	t.Cleanup(func() { tpmInstance.Store(previous) })
+
+	_, err = ca.EnrollDevice(context.Background(), packed, &CertificateRequest{TenantID: "tenant-test"})
+	assert.ErrorIs(t, err, ErrTCGCSRVerificationFailed)
+	assert.Equal(t, 0, fake.calls, "a challenge was made for an unverified CSR")
+}
+
+func TestPendingEnrollmentStore_LimitAndExpiry(t *testing.T) {
+	var store pendingEnrollmentStore
+	now := time.Now()
+	for i := 0; i < maxPendingEnrollments; i++ {
+		_, err := store.put(&pendingEnrollment{expiresAt: now.Add(time.Minute)}, now)
+		require.NoError(t, err)
+	}
+	_, err := store.put(&pendingEnrollment{expiresAt: now.Add(time.Minute)}, now)
+	assert.ErrorIs(t, err, ErrTCGEnrollmentLimit)
+
+	// Once the entries expire, put sweeps them and accepts again.
+	later := now.Add(2 * time.Minute)
+	id, err := store.put(&pendingEnrollment{expiresAt: later.Add(time.Minute)}, later)
+	require.NoError(t, err)
+	assert.Len(t, store.pending, 1)
+	assert.NotNil(t, store.take(id))
+	assert.Nil(t, store.take(id))
+}
+
+// The direct TCG-CSR-IDEVID signing route has no activation step, so it
+// issues nothing.
+func TestSignTCGCSRIDevIDRaw_RefusedWithoutActivation(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+
+	iak, idevid, err := ca.SignTCGCSRIDevIDRaw(context.Background(), "device", "org", packed, request.TenantID)
+	assert.ErrorIs(t, err, ErrTCGActivationRequired)
+	assert.Nil(t, iak)
+	assert.Nil(t, idevid)
+	assertNoCertificatesStored(t, ca)
+}
+
+func TestEnrollAndCompleteDeviceEnrollmentRaw(t *testing.T) {
+	ca, packed, request, _ := activationEnrollmentFixture(t)
+	ctx := context.Background()
+
+	id, credBlob, encSecret, err := ca.EnrollDeviceRaw(ctx, request.Subject.CommonName, "org", packed, request.TenantID)
+	require.NoError(t, err)
+	assert.NotEmpty(t, id)
+	assert.NotEmpty(t, credBlob)
+	assert.NotEmpty(t, encSecret)
+
+	_, _, err = ca.CompleteDeviceEnrollmentRaw(ctx, id, []byte("wrong"), request.TenantID)
+	assert.ErrorIs(t, err, ErrTCGActivationSecretMismatch)
 }

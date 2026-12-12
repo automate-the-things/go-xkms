@@ -1597,13 +1597,30 @@ type EnrollDeviceRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
 }
 
-// EnrollDeviceResponse contains the enrollment result with certificates and challenge.
+// EnrollDeviceResponse is the challenge step of TCG device enrollment: the
+// TPM2_MakeCredential challenge and the id of the pending enrollment. It
+// carries no certificate: the device runs TPM2_ActivateCredential and
+// presents the recovered secret with CompleteDeviceEnrollment.
 type EnrollDeviceResponse struct {
-	IAKCertDER      []byte `json:"iak_cert_der"`
-	IDevIDCertDER   []byte `json:"idevid_cert_der"`
+	EnrollmentID    string `json:"enrollment_id"`
 	CredentialBlob  []byte `json:"credential_blob"`
 	EncryptedSecret []byte `json:"encrypted_secret"`
-	PlainSecret     []byte `json:"plain_secret"`
+}
+
+// CompleteDeviceEnrollmentRequest completes a TCG device enrollment with
+// the secret the device recovered with TPM2_ActivateCredential.
+type CompleteDeviceEnrollmentRequest struct {
+	EnrollmentID    string `json:"enrollment_id"`
+	ActivatedSecret []byte `json:"activated_secret"`
+	// TenantID optionally scopes this operation to a specific tenant.
+	TenantID string `json:"tenant_id,omitempty"`
+}
+
+// CompleteDeviceEnrollmentResponse contains the IAK and IDevID
+// certificates a completed enrollment issued.
+type CompleteDeviceEnrollmentResponse struct {
+	IAKCertDER    []byte `json:"iak_cert_der"`
+	IDevIDCertDER []byte `json:"idevid_cert_der"`
 }
 
 // IssueLAKCertificateRequest contains the TPM2_Certify evidence and TPM
