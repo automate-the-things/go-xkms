@@ -135,6 +135,11 @@ ifeq ($(WITH_AZURE_ARCHIVE),1)
 	BUILD_TAGS += azurearchive
 endif
 
+# The core tag set: what build-minimal compiles (every WITH_* off), that is
+# only the codec tags the go-qrdb DAO layer always needs. build-core builds
+# with exactly this set; every other tag is outside the core (ci-tag-scope).
+CORE_TAGS := codec_cbor codec_json codec_msgpack
+
 
 # Build tag flags for go commands
 ifneq ($(call go_tags,$(BUILD_TAGS)),)
@@ -555,8 +560,19 @@ build-full:
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
+.PHONY: build-core
+## build-core: Compile every package and build xkmsctl + xkmsd locally with only the CORE_TAGS set
+build-core:
+	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=core $(addsuffix =0,$(FEATURE_TOGGLES)) BUILD_TAGS="$(CORE_TAGS)"
+
+.PHONY: print-core-tags
+# print-core-tags prints the core tag set, one line, for tests and CI.
+print-core-tags:
+	@echo $(CORE_TAGS)
+
 # build-profile compiles the module and links xkmsctl and xkmsd under the
-# feature toggles its caller sets; build-full and build-minimal drive it.
+# feature toggles its caller sets; build-full, build-minimal and build-core
+# drive it.
 .PHONY: build-profile
 build-profile:
 	@echo "$(CYAN)$(BOLD)→ Building the $(BUILD_PROFILE) profile [tags: $(BUILD_TAGS)]$(RESET)"
