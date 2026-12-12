@@ -1,1 +1,0 @@
-- **Android attestation status list errors no longer expose a password in the configured URL.** The unavailable error's source, the invalid-URL message and wrapped request errors show the URL with its password redacted.
