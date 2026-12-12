@@ -52,7 +52,7 @@ func TestLaunchPolicyDigest(t *testing.T) {
 	if got, want := granted.Digest(), "sha256:"+hex.EncodeToString(sum[:]); got != want {
 		t.Fatalf("Digest() with a grant = %q, want %q", got, want)
 	}
-	if base.Digest() != base.Digest() {
+	if first, second := base.Digest(), base.Digest(); first != second {
 		t.Fatal("policy digest is not deterministic")
 	}
 
