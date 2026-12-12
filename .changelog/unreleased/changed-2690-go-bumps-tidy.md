@@ -1,0 +1,1 @@
+- Go dependencies: github.com/labstack/echo/v4 v4.16.3, github.com/weppos/publicsuffix-go v0.50.4, github.com/golang-jwt/jwt/v5 v5.4.0 and github.com/aws/aws-sdk-go-v2 v1.49.0 with its group, raised together in the root module, sdk/go, xkey and web/desktop so every module stays tidy. Refs go-xkms#2690
