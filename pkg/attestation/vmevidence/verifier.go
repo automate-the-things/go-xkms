@@ -43,21 +43,25 @@ type Result struct {
 	// ReportData is the evidence's 64-byte report data: the nonce,
 	// zero-padded.
 	ReportData [reportDataSize]byte
-	// Measurement is the SNP launch MEASUREMENT (48 bytes).
+	// Measurement is the SNP launch MEASUREMENT or the TD's MRTD (48
+	// bytes).
 	Measurement []byte
 	// ReportedTCB is the SNP REPORTED_TCB, little-endian as the report
-	// carries it.
+	// carries it; zero for a TDX quote.
 	ReportedTCB uint64
-	// ChipID is the SNP CHIP_ID (64 bytes).
+	// ChipID is the SNP CHIP_ID (64 bytes); nil for a TDX quote.
 	ChipID []byte
 	// Leaf is the certificate whose key signed the evidence: a VCEK or a
-	// VLEK.
+	// VLEK, or for a TDX quote the PCK certificate, whose key signed the
+	// Quoting Enclave's report.
 	Leaf *x509.Certificate
 }
 
 // Verify verifies ev against chain and nonce. chain is the DER certificate
 // chain of the evidence's signing key, leaf first; a root in it is ignored,
-// since anchors come only from the store. nonce is the caller's challenge,
+// since anchors come only from the store. An SNP report needs the chain (the
+// VCEK or VLEK, then the ASK or ASVK). A TDX quote carries its PCK chain, so
+// chain must be empty or equal it. nonce is the caller's challenge,
 // 1 to 64 bytes, as passed to the Attester. Every refusal wraps one of the
 // package's sentinels; a store error wraps ErrChain.
 func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]byte, nonce []byte) (*Result, error) {
@@ -67,6 +71,8 @@ func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]by
 	switch ev.Format {
 	case confidentialvm.FormatSEVSNPReport:
 		return v.verifySNP(ev.Data, chain, nonce)
+	case confidentialvm.FormatTDXQuote:
+		return v.verifyTDX(ev.Data, chain, nonce)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownFormat, ev.Format)
 	}
