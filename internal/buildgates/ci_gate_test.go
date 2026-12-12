@@ -248,7 +248,13 @@ type job struct {
 	Needs          needsList `yaml:"needs"`
 	TimeoutMinutes int       `yaml:"timeout-minutes"`
 	Uses           string    `yaml:"uses"`
-	Steps          []struct {
+	// Strategy keeps the matrix as a node: a matrix may be a mapping or an
+	// expression, and its include values may carry the shell a step runs
+	// (#2837's nested-module-test legs), which boundProblems reads too.
+	Strategy struct {
+		Matrix yaml.Node `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []struct {
 		If  string            `yaml:"if"`
 		Env map[string]string `yaml:"env"`
 		Run string            `yaml:"run"`
@@ -505,8 +511,12 @@ func boundProblems(wf workflow) []string {
 		if j.TimeoutMinutes <= 0 && !untimedJobs[name] && !callsLocalWorkflow(j) {
 			problems = append(problems, fmt.Sprintf("%s has no timeout-minutes", name))
 		}
+		runs := matrixIncludeValues(j.Strategy.Matrix)
 		for _, step := range j.Steps {
-			for _, line := range strings.Split(step.Run, "\n") {
+			runs = append(runs, step.Run)
+		}
+		for _, run := range runs {
+			for _, line := range strings.Split(run, "\n") {
 				line = strings.TrimSpace(line)
 				if strings.HasPrefix(line, "#") || !strings.Contains(line, "go test ") {
 					continue
@@ -524,6 +534,34 @@ func boundProblems(wf workflow) []string {
 		}
 	}
 	return problems
+}
+
+// matrixIncludeValues returns every string value of a job's
+// strategy.matrix.include entries, in order. A step that runs a matrix value
+// (`run: ${{ matrix.run }}` or through an env) runs that shell, so its go
+// test lines are bounded like a step's own (#2837). A matrix written as an
+// expression has no include list to read.
+func matrixIncludeValues(matrix yaml.Node) []string {
+	if matrix.Kind != yaml.MappingNode {
+		return nil
+	}
+	var values []string
+	for i := 0; i+1 < len(matrix.Content); i += 2 {
+		if matrix.Content[i].Value != "include" || matrix.Content[i+1].Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, entry := range matrix.Content[i+1].Content {
+			if entry.Kind != yaml.MappingNode {
+				continue
+			}
+			for k := 1; k < len(entry.Content); k += 2 {
+				if v := entry.Content[k]; v.Kind == yaml.ScalarNode {
+					values = append(values, v.Value)
+				}
+			}
+		}
+	}
+	return values
 }
 
 func TestCIGateTiersMatchTheJobs(t *testing.T) {
@@ -735,6 +773,9 @@ func TestCIBoundsCatchEachMissingBound(t *testing.T) {
 		{"failure-issue that runs steps without timeout-minutes", "    uses: ./.github/workflows/failure-issue.yml\n", "    runs-on: x\n", "failure-issue has no timeout-minutes"},
 		{"caller of a remote workflow without timeout-minutes", "uses: ./.github/workflows/failure-issue.yml", "uses: example/repo/.github/workflows/x.yml@v1", "failure-issue has no timeout-minutes"},
 		{"go test without -timeout", "go test -timeout 15m ./...", "go test ./...", "build runs go test without -timeout"},
+		{"matrix leg's go test without -timeout", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    strategy:\n      matrix:\n        include:\n          - leg: a\n            run: |\n              cd a\n              go test -race ./...\n", "race runs go test without -timeout"},
+		{"matrix leg's go test with -timeout", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    strategy:\n      matrix:\n        include:\n          - leg: a\n            run: go test -timeout 5m ./...\n", ""},
+		{"matrix as an expression", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    strategy:\n      matrix: ${{ fromJSON(needs.build.outputs.legs) }}\n", ""},
 		{"releasability test set without -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "./test/releasability/..."`, "build runs go test without -timeout"},
 		{"releasability test set with -timeout", `RELEASABILITY_TEST: ""`, `RELEASABILITY_TEST: "-timeout 5m ./test/releasability/..."`, ""},
 	}
