@@ -305,6 +305,9 @@ func TestRequestEndorsementKeyCertificate_CompleteWorkflow(t *testing.T) {
 		Port:       getClientPortEnv(),
 		CommonName: deviceID + "-ek",
 		Timeout:    60 * time.Second,
+		// The admin approves the request the device shows; the client
+		// presents it at finalize (go-xkms#2616).
+		EndorsementRequest: approvedEndorsementRequest(t, tpmAdapter.EK()),
 	}
 
 	// Execute EK certificate request

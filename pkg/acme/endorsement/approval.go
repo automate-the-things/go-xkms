@@ -3,6 +3,7 @@ package endorsement
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"fmt"
 	"net"
 	"time"
 )
@@ -13,6 +14,52 @@ type Endorser struct {
 	Tenant string
 	// Principal is the admin's principal ID.
 	Principal string
+	// Basis is how the admin vouched for the device: endorsed (the zero
+	// value) or TOFU.
+	Basis Basis
+}
+
+// Basis is how an approval vouches for a device's EK.
+type Basis int
+
+const (
+	// BasisEndorsed is an admin's endorsement: the admin scanned the request
+	// the device showed and approved it.
+	BasisEndorsed Basis = iota
+	// BasisTOFU is the EK of a node an admin bootstraps, accepted
+	// trust-on-first-use: the admin takes the request the node reports on
+	// first contact without checking it against the device.
+	BasisTOFU
+)
+
+// String is the basis name: "endorsed" or "tofu".
+func (b Basis) String() string {
+	switch b {
+	case BasisEndorsed:
+		return "endorsed"
+	case BasisTOFU:
+		return "tofu"
+	default:
+		return fmt.Sprintf("Basis(%d)", int(b))
+	}
+}
+
+// valid reports whether b is a known basis.
+func (b Basis) valid() bool {
+	return b == BasisEndorsed || b == BasisTOFU
+}
+
+// ParseBasis reads a basis name. The empty name is BasisEndorsed; a name
+// other than "endorsed" and "tofu" is ErrUnknownBasis.
+func ParseBasis(name string) (Basis, error) {
+	switch name {
+	case "", "endorsed":
+		return BasisEndorsed, nil
+	case "tofu":
+		return BasisTOFU, nil
+	default:
+		return 0, fmt.Errorf("%w: %q", ErrUnknownBasis, name)
+	}
 }
 
 // Approval records an administrator's endorsement of one request.
@@ -29,12 +76,30 @@ type Approval struct {
 	Tenant string
 	// ApprovedAt is when the admin approved the request.
 	ApprovedAt time.Time
+	// Basis is BasisEndorsed for an admin's endorsement and BasisTOFU for
+	// the EK of a node an admin bootstraps.
+	Basis Basis
 }
 
 // Approve records admin's endorsement of req at now. It checks the
 // request and that the admin is named; it does not check the admin's
 // endorse permission, which the caller does first.
 func Approve(req Request, admin Endorser, now time.Time) (Approval, error) {
+	return record(req, admin, BasisEndorsed, now)
+}
+
+// AcceptTOFU records that admin, bootstrapping a node, accepted the EK in the
+// node's request trust-on-first-use at now: the approval names the admin and
+// says BasisTOFU, so the EK certificate issued from it says TOFU, not
+// endorsed. It checks what Approve checks; the caller checks the admin's
+// permission first.
+func AcceptTOFU(req Request, admin Endorser, now time.Time) (Approval, error) {
+	return record(req, admin, BasisTOFU, now)
+}
+
+// record is Approve and AcceptTOFU: the approval of req by admin on basis,
+// whatever basis admin names.
+func record(req Request, admin Endorser, basis Basis, now time.Time) (Approval, error) {
 	if admin.Principal == "" {
 		return Approval{}, ErrEmptyPrincipal
 	}
@@ -51,6 +116,7 @@ func Approve(req Request, admin Endorser, now time.Time) (Approval, error) {
 		Principal:  admin.Principal,
 		Tenant:     admin.Tenant,
 		ApprovedAt: now,
+		Basis:      basis,
 	}, nil
 }
 

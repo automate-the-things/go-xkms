@@ -119,6 +119,17 @@ func newAdminModule() (*apimodule.AdminModule, error) {
 	)
 }
 
+// acmeEndorsementApprovals is the ACME server's endorsement approval store
+// as the admin tenant handlers take it: nil when ACME is disabled or keeps
+// no store, never an interface holding a nil pointer.
+func acmeEndorsementApprovals(acme *acmeServer) admin.EndorsementApprovalStore {
+	store := acme.EndorsementApprovals()
+	if store == nil {
+		return nil
+	}
+	return store
+}
+
 // finalizeAdminModule builds the ACME admin surface's service, HTTP
 // handlers and mTLS authentication, then publishes the resulting router so the AdminModule registered in newAdminModule
 // starts serving it. Call once, after both srv (server.New) and acme
@@ -132,6 +143,10 @@ func newAdminModule() (*apimodule.AdminModule, error) {
 // (pkg/acme/admin's ErrCANotConfigured / ErrStorageNotConfigured, go-xkms#1075)
 // instead of failing to mount. A nil qrdb client is a different case and IS
 // an error: see ErrAdminQRDBClientRequired.
+//
+// The admin tenant handlers put device endorsement approvals into the ACME
+// server's approval store (acme.EndorsementApprovals()), the one endorse-01
+// finalize takes them from (go-xkms#2616).
 func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logger) error {
 	qrdbClient := srv.QRDBClient()
 	if qrdbClient == nil {
@@ -167,6 +182,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 
 	handlers := admin.NewHandlers(adminSvc, logger)
 	tenantHandlers := admin.NewTenantHandlers(adminSvc, logger)
+	if store := acmeEndorsementApprovals(acme); store != nil {
+		tenantHandlers.WithEndorsementApprovals(store)
+	}
 
 	// The client certificate is resolved to its qrdb user through the same
 	// SPKI-thumbprint store the crypto plane's mTLS authenticator uses, so the

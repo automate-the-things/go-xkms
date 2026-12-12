@@ -16,6 +16,10 @@ var OIDEndorser = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 101, 26}
 type endorserASN1 struct {
 	Tenant    string `asn1:"utf8"`
 	Principal string `asn1:"utf8"`
+	// Basis is ENUMERATED { endorsed(0), tofu(1) } DEFAULT endorsed: an
+	// endorsed approval omits it, so it encodes as the extension did before
+	// the basis existed.
+	Basis asn1.Enumerated `asn1:"optional,default:0"`
 }
 
 // Extension returns the non-critical certificate extension recording the
@@ -24,7 +28,10 @@ func (a Approval) Extension() (pkix.Extension, error) {
 	if a.Principal == "" || a.Tenant == "" {
 		return pkix.Extension{}, fmt.Errorf("%w: empty principal or tenant", ErrMalformedEndorserExtension)
 	}
-	value, err := asn1.Marshal(endorserASN1{Tenant: a.Tenant, Principal: a.Principal})
+	if !a.Basis.valid() {
+		return pkix.Extension{}, fmt.Errorf("%w: unknown basis %v", ErrMalformedEndorserExtension, a.Basis)
+	}
+	value, err := asn1.Marshal(endorserASN1{Tenant: a.Tenant, Principal: a.Principal, Basis: asn1.Enumerated(a.Basis)})
 	if err != nil {
 		return pkix.Extension{}, fmt.Errorf("%w: %w", ErrMalformedEndorserExtension, err)
 	}
@@ -49,7 +56,11 @@ func ParseEndorser(cert *x509.Certificate) (Endorser, bool, error) {
 		if v.Principal == "" || v.Tenant == "" {
 			return Endorser{}, false, fmt.Errorf("%w: empty principal or tenant", ErrMalformedEndorserExtension)
 		}
-		return Endorser(v), true, nil
+		basis := Basis(v.Basis)
+		if !basis.valid() {
+			return Endorser{}, false, fmt.Errorf("%w: unknown basis %d", ErrMalformedEndorserExtension, int(v.Basis))
+		}
+		return Endorser{Tenant: v.Tenant, Principal: v.Principal, Basis: basis}, true, nil
 	}
 	return Endorser{}, false, nil
 }
