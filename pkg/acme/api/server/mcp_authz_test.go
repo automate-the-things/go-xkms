@@ -73,9 +73,9 @@ var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.getStatus", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{"admin.getStats", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
 
-	{"admin.listCertificates", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"admin.getCertificate", auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"admin.revokeCertificate", auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"admin.listCertificates", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.getCertificate", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.revokeCertificate", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 
 	{"admin.listAccounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"admin.getAccount", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
@@ -92,17 +92,17 @@ var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.deleteEAB", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"admin.listEABs", auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
-	{"admin.createRole", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"admin.getRole", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"admin.updateRole", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"admin.deleteRole", auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
-	{"admin.listRoles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"admin.createRole", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"admin.getRole", "roles", auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"admin.updateRole", "roles", auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"admin.deleteRole", "roles", auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{"admin.listRoles", "roles", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 
-	{"admin.createUser", auth.ResourceUsers, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"admin.getUser", auth.ResourceUsers, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"admin.updateUser", auth.ResourceUsers, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"admin.deleteUser", auth.ResourceUsers, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"admin.listUsers", auth.ResourceUsers, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.createUser", "users", auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"admin.getUser", "users", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.updateUser", "users", auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"admin.deleteUser", "users", auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{"admin.listUsers", "users", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 }
 
 // TestMCPToolPermissions_CoversEveryDispatchableMethod verifies every method

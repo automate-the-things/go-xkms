@@ -140,8 +140,9 @@ ota-image export <board-id>` calls it (`cmd/xkmsctl/key_ota_image.go:73`).
 
 Where each call is defined:
 
-- REST: the routes are at `pkg/api/rest/routes.go:166-168`. Sign uses the
-  bulk body limit (`permBulk`, `:168`).
+- REST: the routes are at `pkg/api/rest/routes.go:203-207`, each gated on
+  a go-qrdb `qrdbsdk.PermissionKeys*` constant. Sign uses the bulk body
+  limit (`permQRDBBulk`, `:207`).
 - gRPC: the RPCs and their permissions are at
   `pkg/api/grpc/proto/xkmsv1/xkms.proto:66-80`. Unix carries the same RPCs
   over its socket (`pkg/api/transport/unix/transport.go:475`, `:498`,

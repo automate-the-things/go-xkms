@@ -26,8 +26,8 @@ import (
 // the transport gate does.
 func TestAuthorizeCaller_Unauthenticated(t *testing.T) {
 	svc := serviceWithRBAC(t, &recordingRBAC{grant: "ssh:service"})
-	require.ErrorIs(t, svc.AuthorizeCaller(context.Background(), auth.ResourceSSH, auth.ActionService), auth.ErrUnauthenticated)
+	require.ErrorIs(t, svc.AuthorizeCaller(context.Background(), "ssh", "service"), auth.ErrUnauthenticated)
 
 	disabled := &XKMSService{}
-	require.NoError(t, disabled.AuthorizeCaller(context.Background(), auth.ResourceSSH, auth.ActionService))
+	require.NoError(t, disabled.AuthorizeCaller(context.Background(), "ssh", "service"))
 }

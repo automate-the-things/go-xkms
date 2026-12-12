@@ -19,6 +19,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // RouteAuth classifies how a route is authenticated and authorized.
@@ -165,14 +166,25 @@ func Routes() []RouteSpec {
 	perm := func(method, pattern, resource, action string, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Handler: h})
 	}
+	// permQRDB appends a permission-gated /api/v1 route whose permission is
+	// a go-qrdb qrdbsdk.Permission* constant, so the name is go-qrdb's own
+	// (row #2610).
+	permQRDB := func(method, pattern string, p qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), Handler: h})
+	}
+	// permQRDBIf is permQRDB with an enable guard.
+	permQRDBIf := func(method, pattern string, p qrdbsdk.Permission, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), Enabled: enabled, Handler: h})
+	}
 	// session appends an authenticated-session /api/v1 route.
 	session := func(method, pattern string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthSession, Enabled: enabled, Handler: h})
 	}
-	// permBulk appends a permission-gated /api/v1 data-plane route whose
-	// body carries caller data and so gets BulkMaxBodyBytes.
-	permBulk := func(method, pattern, resource, action string, h func(s *Server) http.HandlerFunc) {
-		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, MaxBodyBytes: BulkMaxBodyBytes, Handler: h})
+	// permQRDBBulk appends a /api/v1 data-plane route gated on one whole
+	// go-qrdb permission whose body carries caller data and so gets
+	// BulkMaxBodyBytes.
+	permQRDBBulk := func(method, pattern string, p qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), MaxBodyBytes: BulkMaxBodyBytes, Handler: h})
 	}
 	// permIf appends a permission-gated /api/v1 route with an enable guard.
 	permIf := func(method, pattern, resource, action string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
@@ -189,64 +201,64 @@ func Routes() []RouteSpec {
 	perm("GET", "/backends/{id}", auth.ResourceBackends, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetBackendHandler })
 
 	// --- Keys + crypto operations ---
-	perm("POST", "/keys", auth.ResourceKeys, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handlers.GenerateKeyHandler })
-	perm("GET", "/keys", auth.ResourceKeys, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListKeysHandler })
-	perm("GET", "/keys/{id}", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyHandler })
-	perm("DELETE", "/keys/{id}", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyHandler })
-	permBulk("POST", "/keys/{id}/sign", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.SignHandler })
-	permBulk("POST", "/keys/{id}/verify", auth.ResourceKeys, auth.ActionVerify, func(s *Server) http.HandlerFunc { return s.handlers.VerifyHandler })
-	perm("POST", "/keys/{id}/rotate", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateKeyHandler })
+	permQRDB("POST", "/keys", qrdbsdk.PermissionKeysCreate, func(s *Server) http.HandlerFunc { return s.handlers.GenerateKeyHandler })
+	permQRDB("GET", "/keys", qrdbsdk.PermissionKeysList, func(s *Server) http.HandlerFunc { return s.handlers.ListKeysHandler })
+	permQRDB("GET", "/keys/{id}", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyHandler })
+	permQRDB("DELETE", "/keys/{id}", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyHandler })
+	permQRDBBulk("POST", "/keys/{id}/sign", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.SignHandler })
+	permQRDBBulk("POST", "/keys/{id}/verify", qrdbsdk.PermissionKeysVerify, func(s *Server) http.HandlerFunc { return s.handlers.VerifyHandler })
+	permQRDB("POST", "/keys/{id}/rotate", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateKeyHandler })
 	// OTA image-signing keys, one per trusted-firmware board: the key
 	// operations under the board's key ID, so the key permissions apply.
-	perm("POST", "/ota-image-keys/{board}", auth.ResourceKeys, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handlers.CreateOTAImageKeyHandler })
-	perm("POST", "/ota-image-keys/{board}/rotate", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateOTAImageKeyHandler })
-	perm("GET", "/ota-image-keys/{board}/public-key", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.ExportOTAImagePublicKeyHandler })
-	permBulk("POST", "/ota-image-keys/{board}/sign", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.SignOTAImageHandler })
+	permQRDB("POST", "/ota-image-keys/{board}", qrdbsdk.PermissionKeysCreate, func(s *Server) http.HandlerFunc { return s.handlers.CreateOTAImageKeyHandler })
+	permQRDB("POST", "/ota-image-keys/{board}/rotate", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateOTAImageKeyHandler })
+	permQRDB("GET", "/ota-image-keys/{board}/public-key", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.ExportOTAImagePublicKeyHandler })
+	permQRDBBulk("POST", "/ota-image-keys/{board}/sign", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.SignOTAImageHandler })
 	// Key versions: listing reads like listing keys; enabling and disabling
 	// versions is rotation lifecycle management; retiring destroys a
 	// version's key material, as deleting a key does.
-	perm("GET", "/keys/{id}/versions", auth.ResourceKeys, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListKeyVersionsHandler })
-	perm("POST", "/keys/{id}/versions/enable-all", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.EnableAllKeyVersionsHandler })
-	perm("POST", "/keys/{id}/versions/disable-all", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.DisableAllKeyVersionsHandler })
-	perm("POST", "/keys/{id}/versions/{version}/enable", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.EnableKeyVersionHandler })
-	perm("POST", "/keys/{id}/versions/{version}/disable", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.DisableKeyVersionHandler })
-	perm("POST", "/keys/{id}/versions/{version}/retire", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.RetireKeyVersionHandler })
-	perm("POST", "/keys/rotate-all", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateScopeKeysHandler })
-	permBulk("POST", "/keys/{id}/encrypt", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptHandler })
-	permBulk("POST", "/keys/{id}/decrypt", auth.ResourceKeys, auth.ActionDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.DecryptHandler })
-	perm("POST", "/keys/rewrap", auth.ResourceKeys, auth.ActionDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.RewrapHandler })
-	permBulk("POST", "/keys/{id}/encrypt-batch", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptBatchHandler })
-	permBulk("POST", "/keys/{id}/decrypt-batch", auth.ResourceKeys, auth.ActionDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.DecryptBatchHandler })
-	perm("POST", "/keys/{id}/data-key", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.GenerateDataKeyHandler })
-	perm("POST", "/keys/{id}/wrapped-data-key", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.GenerateWrappedDataKeyHandler })
-	permBulk("POST", "/keys/{id}/hmac", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.GenerateHMACHandler })
-	permBulk("POST", "/keys/{id}/hmac/verify", auth.ResourceKeys, auth.ActionVerify, func(s *Server) http.HandlerFunc { return s.handlers.VerifyHMACHandler })
-	perm("POST", "/random", auth.ResourceKeys, auth.ActionVerify, func(s *Server) http.HandlerFunc { return s.handlers.GenerateRandomHandler })
-	permBulk("POST", "/hash", auth.ResourceKeys, auth.ActionVerify, func(s *Server) http.HandlerFunc { return s.handlers.HashHandler })
+	permQRDB("GET", "/keys/{id}/versions", qrdbsdk.PermissionKeysList, func(s *Server) http.HandlerFunc { return s.handlers.ListKeyVersionsHandler })
+	permQRDB("POST", "/keys/{id}/versions/enable-all", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.EnableAllKeyVersionsHandler })
+	permQRDB("POST", "/keys/{id}/versions/disable-all", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.DisableAllKeyVersionsHandler })
+	permQRDB("POST", "/keys/{id}/versions/{version}/enable", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.EnableKeyVersionHandler })
+	permQRDB("POST", "/keys/{id}/versions/{version}/disable", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.DisableKeyVersionHandler })
+	permQRDB("POST", "/keys/{id}/versions/{version}/retire", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.RetireKeyVersionHandler })
+	permQRDB("POST", "/keys/rotate-all", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.RotateScopeKeysHandler })
+	permQRDBBulk("POST", "/keys/{id}/encrypt", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptHandler })
+	permQRDBBulk("POST", "/keys/{id}/decrypt", qrdbsdk.PermissionKeysDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.DecryptHandler })
+	permQRDB("POST", "/keys/rewrap", qrdbsdk.PermissionKeysDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.RewrapHandler })
+	permQRDBBulk("POST", "/keys/{id}/encrypt-batch", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptBatchHandler })
+	permQRDBBulk("POST", "/keys/{id}/decrypt-batch", qrdbsdk.PermissionKeysDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.DecryptBatchHandler })
+	permQRDB("POST", "/keys/{id}/data-key", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.GenerateDataKeyHandler })
+	permQRDB("POST", "/keys/{id}/wrapped-data-key", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.GenerateWrappedDataKeyHandler })
+	permQRDBBulk("POST", "/keys/{id}/hmac", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.GenerateHMACHandler })
+	permQRDBBulk("POST", "/keys/{id}/hmac/verify", qrdbsdk.PermissionKeysVerify, func(s *Server) http.HandlerFunc { return s.handlers.VerifyHMACHandler })
+	permQRDB("POST", "/random", qrdbsdk.PermissionKeysVerify, func(s *Server) http.HandlerFunc { return s.handlers.GenerateRandomHandler })
+	permQRDBBulk("POST", "/hash", qrdbsdk.PermissionKeysVerify, func(s *Server) http.HandlerFunc { return s.handlers.HashHandler })
 	// go-xkms#1681: key management. Reads are keys:get, removals keys:delete,
 	// changes keys:rotate; backend probes are backends:read.
-	perm("GET", "/keys/{id}/public-key", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetPublicKeyHandler })
-	perm("POST", "/keys/{id}/revoke", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.RevokeKeyHandler })
-	perm("POST", "/keys/{id}/status", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyStatusHandler })
-	perm("POST", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.ScheduleKeyDeletionHandler })
-	perm("DELETE", "/keys/{id}/deletion", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.CancelKeyDeletionHandler })
-	perm("GET", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyMetadataHandler })
-	perm("PUT", "/keys/{id}/metadata", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyMetadataHandler })
-	perm("PUT", "/keys/{id}/policy", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyPolicyHandler })
-	perm("GET", "/keys/{id}/policy", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyPolicyHandler })
-	perm("DELETE", "/keys/{id}/policy", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyPolicyHandler })
-	perm("PUT", "/keys/{id}/rotation-policy", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyRotationPolicyHandler })
-	perm("GET", "/keys/{id}/rotation-policy", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyRotationPolicyHandler })
-	perm("DELETE", "/keys/{id}/rotation-policy", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyRotationPolicyHandler })
-	perm("PUT", "/keys/{id}/safety", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeySafetyHandler })
-	perm("DELETE", "/keys/{id}/safety", auth.ResourceKeys, auth.ActionRotate, func(s *Server) http.HandlerFunc { return s.handlers.ClearKeySafetyHandler })
-	perm("GET", "/safety/check", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.SafetyCheckHandler })
-	perm("GET", "/safety/report", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.SafetyReportHandler })
-	perm("GET", "/backend/algorithms", auth.ResourceKeys, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.GetSupportedAlgorithmsHandler })
+	permQRDB("GET", "/keys/{id}/public-key", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.GetPublicKeyHandler })
+	permQRDB("POST", "/keys/{id}/revoke", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.RevokeKeyHandler })
+	permQRDB("POST", "/keys/{id}/status", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyStatusHandler })
+	permQRDB("POST", "/keys/{id}/deletion", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.ScheduleKeyDeletionHandler })
+	permQRDB("DELETE", "/keys/{id}/deletion", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.CancelKeyDeletionHandler })
+	permQRDB("GET", "/keys/{id}/metadata", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyMetadataHandler })
+	permQRDB("PUT", "/keys/{id}/metadata", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.UpdateKeyMetadataHandler })
+	permQRDB("PUT", "/keys/{id}/policy", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyPolicyHandler })
+	permQRDB("GET", "/keys/{id}/policy", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyPolicyHandler })
+	permQRDB("DELETE", "/keys/{id}/policy", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyPolicyHandler })
+	permQRDB("PUT", "/keys/{id}/rotation-policy", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeyRotationPolicyHandler })
+	permQRDB("GET", "/keys/{id}/rotation-policy", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.GetKeyRotationPolicyHandler })
+	permQRDB("DELETE", "/keys/{id}/rotation-policy", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeleteKeyRotationPolicyHandler })
+	permQRDB("PUT", "/keys/{id}/safety", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.SetKeySafetyHandler })
+	permQRDB("DELETE", "/keys/{id}/safety", qrdbsdk.PermissionKeysRotate, func(s *Server) http.HandlerFunc { return s.handlers.ClearKeySafetyHandler })
+	permQRDB("GET", "/safety/check", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.SafetyCheckHandler })
+	permQRDB("GET", "/safety/report", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.SafetyReportHandler })
+	permQRDB("GET", "/backend/algorithms", qrdbsdk.PermissionKeysList, func(s *Server) http.HandlerFunc { return s.handlers.GetSupportedAlgorithmsHandler })
 	perm("GET", "/backend/status", auth.ResourceBackends, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.BackendStatusHandler })
 	perm("POST", "/backend/test", auth.ResourceBackends, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.BackendTestHandler })
-	perm("POST", "/keys/{id}/encrypt-asym", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptAsymHandler })
-	perm("POST", "/keys/import-params", auth.ResourceKeys, auth.ActionImport, func(s *Server) http.HandlerFunc { return s.handlers.GetImportParametersHandler })
+	permQRDB("POST", "/keys/{id}/encrypt-asym", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.EncryptAsymHandler })
+	permQRDB("POST", "/keys/import-params", qrdbsdk.PermissionKeysImport, func(s *Server) http.HandlerFunc { return s.handlers.GetImportParametersHandler })
 	// go-xkms#1232: these two carried auth.ActionEncrypt/ActionDecrypt, even
 	// though WrapKeyHandler and UnwrapKeyHandler invoke the identical
 	// operation pkg/api/grpc/service.go's WrapKey/UnwrapKey RPCs and
@@ -254,47 +266,47 @@ func Routes() []RouteSpec {
 	// auth.ActionWrap/ActionUnwrap — the same pair the by-id variants below
 	// already use. Corrected so the capability requires the same permission
 	// on every transport.
-	perm("POST", "/keys/wrap", auth.ResourceKeys, auth.ActionWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyHandler })
-	perm("POST", "/keys/unwrap", auth.ResourceKeys, auth.ActionUnwrap, func(s *Server) http.HandlerFunc { return s.handlers.UnwrapKeyHandler })
-	perm("POST", "/keys/import", auth.ResourceKeys, auth.ActionImport, func(s *Server) http.HandlerFunc { return s.handlers.ImportKeyHandler })
-	perm("POST", "/keys/{id}/export", auth.ResourceKeys, auth.ActionExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyHandler })
-	perm("POST", "/keys/copy", auth.ResourceKeys, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handlers.CopyKeyHandler })
+	permQRDB("POST", "/keys/wrap", qrdbsdk.PermissionKeysWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyHandler })
+	permQRDB("POST", "/keys/unwrap", qrdbsdk.PermissionKeysUnwrap, func(s *Server) http.HandlerFunc { return s.handlers.UnwrapKeyHandler })
+	permQRDB("POST", "/keys/import", qrdbsdk.PermissionKeysImport, func(s *Server) http.HandlerFunc { return s.handlers.ImportKeyHandler })
+	permQRDB("POST", "/keys/{id}/export", qrdbsdk.PermissionKeysExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyHandler })
+	permQRDB("POST", "/keys/copy", qrdbsdk.PermissionKeysCreate, func(s *Server) http.HandlerFunc { return s.handlers.CopyKeyHandler })
 	// Hardware-capability key operations. auth.ActionDerive/ActionWrap/
 	// ActionUnwrap are the canonical go-qrdb keys:derive / keys:wrap /
 	// keys:unwrap actions, matching pkg/api/grpc/service.go's authorize calls.
-	perm("POST", "/attest", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.AttestKeyHandler })
-	perm("POST", "/keys/derive-ecdh", auth.ResourceKeys, auth.ActionDerive, func(s *Server) http.HandlerFunc { return s.handlers.DeriveKeyECDHHandler })
-	perm("POST", "/keys/{id}/export-material", auth.ResourceKeys, auth.ActionExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyMaterialHandler })
-	perm("POST", "/keys/wrap-by-id", auth.ResourceKeys, auth.ActionWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyByIDHandler })
-	perm("POST", "/keys/unwrap-by-id", auth.ResourceKeys, auth.ActionUnwrap, func(s *Server) http.HandlerFunc { return s.handlers.UnwrapKeyByIDHandler })
+	permQRDB("POST", "/attest", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.AttestKeyHandler })
+	permQRDB("POST", "/keys/derive-ecdh", qrdbsdk.PermissionKeysDerive, func(s *Server) http.HandlerFunc { return s.handlers.DeriveKeyECDHHandler })
+	permQRDB("POST", "/keys/{id}/export-material", qrdbsdk.PermissionKeysExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyMaterialHandler })
+	permQRDB("POST", "/keys/wrap-by-id", qrdbsdk.PermissionKeysWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyByIDHandler })
+	permQRDB("POST", "/keys/unwrap-by-id", qrdbsdk.PermissionKeysUnwrap, func(s *Server) http.HandlerFunc { return s.handlers.UnwrapKeyByIDHandler })
 
 	// --- Certificates + TLS ---
-	perm("POST", "/certs", auth.ResourceCerts, auth.ActionEnroll, func(s *Server) http.HandlerFunc { return s.handlers.SaveCertHandler })
-	perm("GET", "/certs", auth.ResourceCerts, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.ListCertsHandler })
-	perm("GET", "/certs/{id}", auth.ResourceCerts, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetCertHandler })
-	perm("DELETE", "/certs/{id}", auth.ResourceCerts, auth.ActionRevoke, func(s *Server) http.HandlerFunc { return s.handlers.DeleteCertHandler })
-	perm("HEAD", "/certs/{id}", auth.ResourceCerts, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.CertExistsHandler })
-	perm("POST", "/certs/{id}/chain", auth.ResourceCerts, auth.ActionEnroll, func(s *Server) http.HandlerFunc { return s.handlers.SaveCertChainHandler })
-	perm("GET", "/certs/{id}/chain", auth.ResourceCerts, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetCertChainHandler })
-	perm("GET", "/tls/{id}", auth.ResourceCerts, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetTLSCertificateHandler })
+	permQRDB("POST", "/certs", qrdbsdk.PermissionCertsEnroll, func(s *Server) http.HandlerFunc { return s.handlers.SaveCertHandler })
+	permQRDB("GET", "/certs", qrdbsdk.PermissionCertsList, func(s *Server) http.HandlerFunc { return s.handlers.ListCertsHandler })
+	permQRDB("GET", "/certs/{id}", qrdbsdk.PermissionCertsRead, func(s *Server) http.HandlerFunc { return s.handlers.GetCertHandler })
+	permQRDB("DELETE", "/certs/{id}", qrdbsdk.PermissionCertsRevoke, func(s *Server) http.HandlerFunc { return s.handlers.DeleteCertHandler })
+	permQRDB("HEAD", "/certs/{id}", qrdbsdk.PermissionCertsRead, func(s *Server) http.HandlerFunc { return s.handlers.CertExistsHandler })
+	permQRDB("POST", "/certs/{id}/chain", qrdbsdk.PermissionCertsEnroll, func(s *Server) http.HandlerFunc { return s.handlers.SaveCertChainHandler })
+	permQRDB("GET", "/certs/{id}/chain", qrdbsdk.PermissionCertsRead, func(s *Server) http.HandlerFunc { return s.handlers.GetCertChainHandler })
+	permQRDB("GET", "/tls/{id}", qrdbsdk.PermissionCertsRead, func(s *Server) http.HandlerFunc { return s.handlers.GetTLSCertificateHandler })
 
 	// --- Sealing (hardware-backed data protection) ---
-	permBulk("POST", "/seal", auth.ResourceKeys, auth.ActionEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.SealHandler })
-	permBulk("POST", "/unseal", auth.ResourceKeys, auth.ActionDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.UnsealHandler })
-	perm("GET", "/seal/capability", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.CanSealHandler })
+	permQRDBBulk("POST", "/seal", qrdbsdk.PermissionKeysEncrypt, func(s *Server) http.HandlerFunc { return s.handlers.SealHandler })
+	permQRDBBulk("POST", "/unseal", qrdbsdk.PermissionKeysDecrypt, func(s *Server) http.HandlerFunc { return s.handlers.UnsealHandler })
+	permQRDB("GET", "/seal/capability", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.CanSealHandler })
 
 	// --- FROST threshold signatures. Threshold key material carries the
 	// keys:* permission of its single-key equivalent; the signing rounds
 	// take keys:sign exactly as QUIC and MCP gate them. ---
-	perm("POST", "/frost/keys", auth.ResourceKeys, auth.ActionCreate, func(s *Server) http.HandlerFunc { return s.handlers.FrostGenerateKeyHandler })
-	perm("POST", "/frost/keys/import", auth.ResourceKeys, auth.ActionImport, func(s *Server) http.HandlerFunc { return s.handlers.FrostImportKeyHandler })
-	perm("GET", "/frost/keys", auth.ResourceKeys, auth.ActionList, func(s *Server) http.HandlerFunc { return s.handlers.FrostListKeysHandler })
-	perm("GET", "/frost/keys/{id}", auth.ResourceKeys, auth.ActionGet, func(s *Server) http.HandlerFunc { return s.handlers.FrostGetKeyHandler })
-	perm("DELETE", "/frost/keys/{id}", auth.ResourceKeys, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.FrostDeleteKeyHandler })
-	perm("POST", "/frost/keys/{id}/nonces", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostGenerateNoncesHandler })
-	perm("POST", "/frost/keys/{id}/sign", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostSignRoundHandler })
-	perm("POST", "/frost/aggregate", auth.ResourceKeys, auth.ActionSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostAggregateHandler })
-	perm("POST", "/frost/verify", auth.ResourceKeys, auth.ActionVerify, func(s *Server) http.HandlerFunc { return s.handlers.FrostVerifyHandler })
+	permQRDB("POST", "/frost/keys", qrdbsdk.PermissionKeysCreate, func(s *Server) http.HandlerFunc { return s.handlers.FrostGenerateKeyHandler })
+	permQRDB("POST", "/frost/keys/import", qrdbsdk.PermissionKeysImport, func(s *Server) http.HandlerFunc { return s.handlers.FrostImportKeyHandler })
+	permQRDB("GET", "/frost/keys", qrdbsdk.PermissionKeysList, func(s *Server) http.HandlerFunc { return s.handlers.FrostListKeysHandler })
+	permQRDB("GET", "/frost/keys/{id}", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.FrostGetKeyHandler })
+	permQRDB("DELETE", "/frost/keys/{id}", qrdbsdk.PermissionKeysDelete, func(s *Server) http.HandlerFunc { return s.handlers.FrostDeleteKeyHandler })
+	permQRDB("POST", "/frost/keys/{id}/nonces", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostGenerateNoncesHandler })
+	permQRDB("POST", "/frost/keys/{id}/sign", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostSignRoundHandler })
+	permQRDB("POST", "/frost/aggregate", qrdbsdk.PermissionKeysSign, func(s *Server) http.HandlerFunc { return s.handlers.FrostAggregateHandler })
+	permQRDB("POST", "/frost/verify", qrdbsdk.PermissionKeysVerify, func(s *Server) http.HandlerFunc { return s.handlers.FrostVerifyHandler })
 
 	// --- Trust bootstrap listener (go-xkms#632): the listener's own public
 	// keys, admin-read-only. Distinct from /v1/ca/bootstrap above, which is
@@ -308,27 +320,27 @@ func Routes() []RouteSpec {
 	// changing, or resetting a PIN's lockout is pin:write; verifying a PIN
 	// or reading the lockout counters is pin:read. An authenticated session
 	// alone never reaches the token's PIN surface (go-xkms#780). ---
-	perm("POST", "/pin/so/set", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetSOPINHandler })
-	perm("POST", "/pin/user/set", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetUserPINHandler })
-	perm("POST", "/pin/so/change", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeSOPINHandler })
-	perm("POST", "/pin/user/change", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeUserPINHandler })
-	perm("POST", "/pin/so/verify", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifySOPINHandler })
-	perm("POST", "/pin/user/verify", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifyUserPINHandler })
-	perm("GET", "/pin/lockout", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetLockoutStatusHandler })
-	perm("POST", "/pin/lockout/reset", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ResetLockoutHandler })
+	permQRDB("POST", "/pin/so/set", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetSOPINHandler })
+	permQRDB("POST", "/pin/user/set", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetUserPINHandler })
+	permQRDB("POST", "/pin/so/change", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeSOPINHandler })
+	permQRDB("POST", "/pin/user/change", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeUserPINHandler })
+	permQRDB("POST", "/pin/so/verify", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifySOPINHandler })
+	permQRDB("POST", "/pin/user/verify", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifyUserPINHandler })
+	permQRDB("GET", "/pin/lockout", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.GetLockoutStatusHandler })
+	permQRDB("POST", "/pin/lockout/reset", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ResetLockoutHandler })
 
 	// --- PIV. The piv:* pairs of pkg/api/grpc/service_piv.go and the MCP
 	// xkms.*PIV* methods: reads are piv:read, certificate and key
 	// provisioning piv:write, deletion piv:delete, and CSR generation —
 	// a signature by a slot key that never leaves the card — piv:use. ---
-	perm("GET", "/piv/slots", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.ListPIVSlotsHandler })
-	perm("GET", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetPIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.StorePIVCertificateHandler })
-	perm("DELETE", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeletePIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/generate", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVKeyHandler })
-	perm("POST", "/piv/slots/{slot}/import", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ImportPIVCertificateHandler })
-	perm("GET", "/piv/slots/{slot}/export", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.ExportPIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/csr", auth.ResourcePIV, auth.ActionUse, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVCSRHandler })
+	permQRDB("GET", "/piv/slots", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.ListPIVSlotsHandler })
+	permQRDB("GET", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.GetPIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.StorePIVCertificateHandler })
+	permQRDB("DELETE", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeletePIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/generate", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVKeyHandler })
+	permQRDB("POST", "/piv/slots/{slot}/import", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.ImportPIVCertificateHandler })
+	permQRDB("GET", "/piv/slots/{slot}/export", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.ExportPIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/csr", qrdbsdk.PermissionPIVUse, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVCSRHandler })
 
 	// --- CA. When the full CA subsystem is absent the legacy bundle
 	// endpoint serves bootstrap alone; both variants of GET /ca/bundle carry
@@ -341,20 +353,20 @@ func Routes() []RouteSpec {
 	// session-authenticated until one is defined. ---
 	hasCA := func(s *Server) bool { return s.caHandlers != nil }
 	noCA := func(s *Server) bool { return s.caHandlers == nil }
-	permIf("GET", "/ca/bundle", auth.ResourceCerts, auth.ActionRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCABundle })
-	permIf("GET", "/ca/certificate", auth.ResourceCerts, auth.ActionRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCACertificate })
-	permIf("POST", "/ca/sign-csr", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignCSR })
-	permIf("POST", "/ca/issue", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueCertificate })
-	permIf("POST", "/ca/revoke", auth.ResourceCerts, auth.ActionRevoke, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleRevokeCertificate })
-	permIf("POST", "/ca/crl", auth.ResourceCerts, auth.ActionRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGenerateCRL })
+	permQRDBIf("GET", "/ca/bundle", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCABundle })
+	permQRDBIf("GET", "/ca/certificate", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCACertificate })
+	permQRDBIf("POST", "/ca/sign-csr", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignCSR })
+	permQRDBIf("POST", "/ca/issue", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueCertificate })
+	permQRDBIf("POST", "/ca/revoke", qrdbsdk.PermissionCertsRevoke, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleRevokeCertificate })
+	permQRDBIf("POST", "/ca/crl", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGenerateCRL })
 	session("GET", "/ca/crl", hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCRL })
-	permIf("GET", "/ca/revoked/{serial}", auth.ResourceCerts, auth.ActionRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
-	permIf("POST", "/ca/tcg/ek", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })
-	permIf("POST", "/ca/tcg/ak", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
-	permIf("POST", "/ca/tcg/sign-csr", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignTCGCSR })
-	permIf("POST", "/ca/tcg/enroll", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleEnrollDevice })
-	permIf("POST", "/ca/tcg/lak", auth.ResourceCerts, auth.ActionIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueLAKCertificate })
-	permIf("GET", "/ca/bundle", auth.ResourceCerts, auth.ActionRead, noCA, func(s *Server) http.HandlerFunc { return s.handlers.GetCABundleHandler })
+	permQRDBIf("GET", "/ca/revoked/{serial}", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
+	permQRDBIf("POST", "/ca/tcg/ek", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })
+	permQRDBIf("POST", "/ca/tcg/ak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
+	permQRDBIf("POST", "/ca/tcg/sign-csr", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignTCGCSR })
+	permQRDBIf("POST", "/ca/tcg/enroll", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleEnrollDevice })
+	permQRDBIf("POST", "/ca/tcg/lak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueLAKCertificate })
+	permQRDBIf("GET", "/ca/bundle", qrdbsdk.PermissionCertsRead, noCA, func(s *Server) http.HandlerFunc { return s.handlers.GetCABundleHandler })
 
 	// --- Tenants. Tenant metadata carries tenants:*. The permission gate
 	// runs before the handler, so it answers 403 regardless of which
@@ -379,20 +391,25 @@ func Routes() []RouteSpec {
 	permIf("PUT", "/tenants/{tenantID}/quotas", auth.ResourceTenants, auth.ActionSetQuotas, hasTenants, func(s *Server) http.HandlerFunc { return s.tenantHandlers.UpdateTenantQuotasHandler })
 
 	// --- Passwords. The passwords:* pairs of pkg/api/grpc/service_password.go
-	// and the MCP password.* methods; qrdb's coarse read/write model for this
-	// family (pkg/auth/permissions.go), not per-verb CRUD. POST
+	// and the MCP password.* methods; go-qrdb's coarse read/write model for
+	// this family (qrdbsdk.PermissionPasswords*), not per-verb CRUD. POST
 	// /passwords/access-mode gates on passwords:write, matching gRPC's
 	// PasswordStoreSetAccessMode and MCP's password.setAccessMode
 	// (go-xkms#1249: it used to be the one route on this family left
 	// session-authenticated with no RBAC permission of its own). ---
 	hasPasswords := func(s *Server) bool { return s.passwordHandlers != nil }
-	permIf("POST", "/passwords/", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.AddPasswordHandler })
-	permIf("GET", "/passwords/", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.ListPasswordsHandler })
-	permIf("GET", "/passwords/{id}", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GetPasswordHandler })
-	permIf("PUT", "/passwords/{id}", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UpdatePasswordHandler })
-	permIf("DELETE", "/passwords/{id}", auth.ResourcePasswords, auth.ActionDelete, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.DeletePasswordHandler })
-	permIf("POST", "/passwords/access-mode", auth.ResourcePasswords, auth.ActionWrite, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.SetAccessModeHandler })
-	permIf("POST", "/passwords/generate", auth.ResourcePasswords, auth.ActionGenerate, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GeneratePasswordHandler })
+	// password appends an optional password route gated on one whole
+	// go-qrdb permission, so the pair is go-qrdb's own constant (#2610).
+	password := func(method, pattern string, perm qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(perm), Action: qrdbsdk.PermissionAction(perm), Enabled: hasPasswords, Handler: h})
+	}
+	password("POST", "/passwords/", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.AddPasswordHandler })
+	password("GET", "/passwords/", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.ListPasswordsHandler })
+	password("GET", "/passwords/{id}", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GetPasswordHandler })
+	password("PUT", "/passwords/{id}", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UpdatePasswordHandler })
+	password("DELETE", "/passwords/{id}", qrdbsdk.PermissionPasswordsDelete, func(s *Server) http.HandlerFunc { return s.passwordHandlers.DeletePasswordHandler })
+	password("POST", "/passwords/access-mode", qrdbsdk.PermissionPasswordsWrite, func(s *Server) http.HandlerFunc { return s.passwordHandlers.SetAccessModeHandler })
+	password("POST", "/passwords/generate", qrdbsdk.PermissionPasswordsGenerate, func(s *Server) http.HandlerFunc { return s.passwordHandlers.GeneratePasswordHandler })
 	// The caller's personal vault and its session. They live beside the
 	// entries, not under /passwords, so every entry name -- "vault" and
 	// "status" included -- is fetchable on GET /passwords/{id}. Reading the
@@ -400,26 +417,26 @@ func Routes() []RouteSpec {
 	// session and managing one's own factors use the session verbs -- the
 	// same pairs as gRPC's PasswordStore*/PasswordVault* RPCs and MCP's
 	// password.unlock/lock/status and password.vault.* methods.
-	permIf("GET", "/password-vault", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultStatusHandler })
-	permIf("GET", "/password-vault/session", auth.ResourcePasswords, auth.ActionRead, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.StatusHandler })
-	permIf("POST", "/password-vault/unlock", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UnlockHandler })
-	permIf("POST", "/password-vault/lock", auth.ResourcePasswords, auth.ActionLock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.LockHandler })
-	permIf("POST", "/password-vault/factors", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultEnrollHandler })
-	permIf("PUT", "/password-vault/factors/{id}", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRotateHandler })
-	permIf("DELETE", "/password-vault/factors/{id}", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRemoveFactorHandler })
-	permIf("POST", "/password-vault/recover", auth.ResourcePasswords, auth.ActionUnlock, hasPasswords, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRecoverHandler })
+	password("GET", "/password-vault", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultStatusHandler })
+	password("GET", "/password-vault/session", qrdbsdk.PermissionPasswordsRead, func(s *Server) http.HandlerFunc { return s.passwordHandlers.StatusHandler })
+	password("POST", "/password-vault/unlock", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.UnlockHandler })
+	password("POST", "/password-vault/lock", qrdbsdk.PermissionPasswordsLock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.LockHandler })
+	password("POST", "/password-vault/factors", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultEnrollHandler })
+	password("PUT", "/password-vault/factors/{id}", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRotateHandler })
+	password("DELETE", "/password-vault/factors/{id}", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRemoveFactorHandler })
+	password("POST", "/password-vault/recover", qrdbsdk.PermissionPasswordsUnlock, func(s *Server) http.HandlerFunc { return s.passwordHandlers.VaultRecoverHandler })
 
 	// --- PKCS#11 remote state. Records are a token's key/object state, so
 	// they gate on the keys resource. All POST so opaque binary values
 	// never ride in a URL. ---
 	hasP11 := func(s *Server) bool { return s.pkcs11StateHandlers != nil }
-	permIf("POST", "/pkcs11state/put", auth.ResourceKeys, auth.ActionCreate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.PutHandler })
-	permIf("POST", "/pkcs11state/put-if-absent", auth.ResourceKeys, auth.ActionCreate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.PutIfAbsentHandler })
-	permIf("POST", "/pkcs11state/compare-and-swap", auth.ResourceKeys, auth.ActionUpdate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.CASHandler })
-	permIf("POST", "/pkcs11state/compare-and-delete", auth.ResourceKeys, auth.ActionDelete, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.CADHandler })
-	permIf("POST", "/pkcs11state/get", auth.ResourceKeys, auth.ActionGet, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.GetHandler })
-	permIf("POST", "/pkcs11state/delete", auth.ResourceKeys, auth.ActionDelete, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.DeleteHandler })
-	permIf("POST", "/pkcs11state/list", auth.ResourceKeys, auth.ActionList, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.ListHandler })
+	permQRDBIf("POST", "/pkcs11state/put", qrdbsdk.PermissionKeysCreate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.PutHandler })
+	permQRDBIf("POST", "/pkcs11state/put-if-absent", qrdbsdk.PermissionKeysCreate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.PutIfAbsentHandler })
+	permQRDBIf("POST", "/pkcs11state/compare-and-swap", xkms.PermissionKeysUpdate, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.CASHandler })
+	permQRDBIf("POST", "/pkcs11state/compare-and-delete", qrdbsdk.PermissionKeysDelete, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.CADHandler })
+	permQRDBIf("POST", "/pkcs11state/get", qrdbsdk.PermissionKeysGet, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.GetHandler })
+	permQRDBIf("POST", "/pkcs11state/delete", qrdbsdk.PermissionKeysDelete, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.DeleteHandler })
+	permQRDBIf("POST", "/pkcs11state/list", qrdbsdk.PermissionKeysList, hasP11, func(s *Server) http.HandlerFunc { return s.pkcs11StateHandlers.ListHandler })
 
 	// --- Platform store (sealed secrets). Placeholder must be {name}: the
 	// handlers read chi.URLParam(r, "name"). Secrets sealed here are
@@ -431,12 +448,12 @@ func Routes() []RouteSpec {
 	// changing it (update), and status reports store-wide state the same
 	// way get reports one secret's. ---
 	hasPlatform := func(s *Server) bool { return s.platformHandlers != nil }
-	permIf("PUT", "/platform/secrets/{name}", auth.ResourceKeys, auth.ActionCreate, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.PutSecretHandler })
-	permIf("GET", "/platform/secrets/{name}", auth.ResourceKeys, auth.ActionGet, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.GetSecretHandler })
-	permIf("DELETE", "/platform/secrets/{name}", auth.ResourceKeys, auth.ActionDelete, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.DeleteSecretHandler })
-	permIf("GET", "/platform/secrets", auth.ResourceKeys, auth.ActionList, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.ListSecretsHandler })
-	permIf("POST", "/platform/secrets/{name}/reseal", auth.ResourceKeys, auth.ActionUpdate, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.ResealSecretHandler })
-	permIf("GET", "/platform/status", auth.ResourceKeys, auth.ActionGet, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.StatusHandler })
+	permQRDBIf("PUT", "/platform/secrets/{name}", qrdbsdk.PermissionKeysCreate, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.PutSecretHandler })
+	permQRDBIf("GET", "/platform/secrets/{name}", qrdbsdk.PermissionKeysGet, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.GetSecretHandler })
+	permQRDBIf("DELETE", "/platform/secrets/{name}", qrdbsdk.PermissionKeysDelete, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.DeleteSecretHandler })
+	permQRDBIf("GET", "/platform/secrets", qrdbsdk.PermissionKeysList, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.ListSecretsHandler })
+	permQRDBIf("POST", "/platform/secrets/{name}/reseal", xkms.PermissionKeysUpdate, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.ResealSecretHandler })
+	permQRDBIf("GET", "/platform/status", qrdbsdk.PermissionKeysGet, hasPlatform, func(s *Server) http.HandlerFunc { return s.platformHandlers.StatusHandler })
 
 	// --- TPM policies (pkg/tpmpolicy). tpm_policy:* is an xkms-owned
 	// permission family (pkg/auth.ResourceTPMPolicy) whose tenancy scope
@@ -614,29 +631,29 @@ func Routes() []RouteSpec {
 	// the scope and owner the request names to the caller (go-xkms#1230).
 	// No interactive SSH console is served, by design. ---
 	hasSSH := func(s *Server) bool { return s.sshHandlers != nil }
-	ssh := func(method, pattern, action string, h func(s *Server) http.HandlerFunc) {
-		specs = append(specs, RouteSpec{Method: method, Pattern: "/xkms/v1/ssh" + pattern, Group: GroupSSH, Auth: RouteAuthPermission, Resource: auth.ResourceSSH, Action: action, Enabled: hasSSH, Handler: h})
+	ssh := func(method, pattern string, p qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/xkms/v1/ssh" + pattern, Group: GroupSSH, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), Enabled: hasSSH, Handler: h})
 	}
-	ssh("POST", "/keys", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGenerate })
-	ssh("POST", "/keys/import", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleImport })
-	ssh("GET", "/keys", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKeys })
-	ssh("GET", "/keys/{scope}/{owner}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
-	ssh("DELETE", "/keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleDeleteKey })
-	ssh("GET", "/keys/{scope}/{owner}/{name}/public", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
-	ssh("POST", "/keys/{scope}/{owner}/{name}/sign", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
-	ssh("GET", "/caller/keys/{scope}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
-	ssh("GET", "/caller/keys/{scope}/{name}/public", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
-	ssh("POST", "/caller/keys/{scope}/{name}/sign", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
-	ssh("POST", "/known-hosts", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddKnownHost })
-	ssh("GET", "/known-hosts", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKnownHosts })
-	ssh("DELETE", "/known-hosts/{host}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveKnownHost })
-	ssh("POST", "/known-hosts/{host}/verify", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyKnownHost })
-	ssh("POST", "/authorized-keys", auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddAuthorized })
-	ssh("GET", "/authorized-keys", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListAuthorized })
-	ssh("GET", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
-	ssh("DELETE", "/authorized-keys/{scope}/{owner}/{name}", auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveAuthorized })
-	ssh("POST", "/authorized-keys/emit", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleEmit })
-	ssh("POST", "/authorized-keys/verify", auth.ActionRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyAuthorized })
+	ssh("POST", "/keys", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGenerate })
+	ssh("POST", "/keys/import", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleImport })
+	ssh("GET", "/keys", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKeys })
+	ssh("GET", "/keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
+	ssh("DELETE", "/keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleDeleteKey })
+	ssh("GET", "/keys/{scope}/{owner}/{name}/public", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
+	ssh("POST", "/keys/{scope}/{owner}/{name}/sign", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
+	ssh("GET", "/caller/keys/{scope}/{name}", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetKey })
+	ssh("GET", "/caller/keys/{scope}/{name}/public", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleExportPublic })
+	ssh("POST", "/caller/keys/{scope}/{name}/sign", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleSign })
+	ssh("POST", "/known-hosts", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddKnownHost })
+	ssh("GET", "/known-hosts", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListKnownHosts })
+	ssh("DELETE", "/known-hosts/{host}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveKnownHost })
+	ssh("POST", "/known-hosts/{host}/verify", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyKnownHost })
+	ssh("POST", "/authorized-keys", qrdbsdk.PermissionSSHWrite, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleAddAuthorized })
+	ssh("GET", "/authorized-keys", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleListAuthorized })
+	ssh("GET", "/authorized-keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleGetAuthorized })
+	ssh("DELETE", "/authorized-keys/{scope}/{owner}/{name}", qrdbsdk.PermissionSSHDelete, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleRemoveAuthorized })
+	ssh("POST", "/authorized-keys/emit", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleEmit })
+	ssh("POST", "/authorized-keys/verify", qrdbsdk.PermissionSSHRead, func(s *Server) http.HandlerFunc { return s.sshHandlers.handleVerifyAuthorized })
 
 	return specs
 }

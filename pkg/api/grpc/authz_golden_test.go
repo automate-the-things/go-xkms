@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -349,24 +350,141 @@ func TestRPCPermissions_NoRawLiterals(t *testing.T) {
 // authorizePermission, not a local pkg/auth resource:action pair, with the
 // wire pairs of the contract unchanged.
 func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
+	assertRPCsNameQRDBPermissions(t, "users", []string{
+		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
+		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
+	})
+}
+
+// TestRPCPermissions_PasswordGatesNameQRDBPermissions requires every
+// password and password-vault RPC to gate through authorizePermission on a
+// go-qrdb qrdbsdk.PermissionPasswords* constant, with its wire pair
+// unchanged.
+func TestRPCPermissions_PasswordGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "passwords:") {
+			rpcs = append(rpcs, rpc)
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	assertRPCsNameQRDBPermissions(t, "passwords", rpcs)
+}
+
+// assertRPCsNameQRDBPermissions scans the package for the authorizePermission
+// seam, whose argument must be a qrdbsdk permission constant, and requires
+// it to gate each named RPC on its wire-contract pair. Any other RPC whose
+// pair is in the family must not escape the seam either.
+func assertRPCsNameQRDBPermissions(t *testing.T, family string, rpcs []string) {
+	t.Helper()
 	seams := []authzscan.Seam{
 		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
 	}
 	sites, err := authzscan.Scan(".", seams)
-	require.NoError(t, err, "scanning the user RPCs for go-qrdb permission constants must succeed")
+	require.NoError(t, err, "scanning the %s RPCs for go-qrdb permission constants must succeed", family)
 
 	got := make(map[string]string, len(sites))
 	for _, site := range sites {
-		got[site.Key] = site.Pair()
+		if strings.HasPrefix(site.Pair(), family+":") {
+			got[site.Key] = site.Pair()
+		}
 	}
-	want := make(map[string]string)
-	for _, rpc := range []string{
-		"CreateUser", "ListUsers", "GetUser", "DeleteUser",
-		"EnableUser", "DisableUser", "BindUserCert", "ListUserCredentials",
-	} {
+	want := make(map[string]string, len(rpcs))
+	for _, rpc := range rpcs {
 		pair, ok := goldenRPCPermissions[rpc]
 		require.True(t, ok, "wire contract has no entry for %s", rpc)
 		want[rpc] = pair
 	}
-	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
+	assert.Equal(t, want, got, "the %s RPCs must name a qrdbsdk permission constant", family)
+}
+
+// TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions pins the pin:* and
+// piv:* RPCs to go-qrdb's own permissions (row #2610): scanning only the
+// authorizePermission calls must find every pin:* and piv:* RPC with its
+// wire-contract pair.
+func TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the RPCs for go-qrdb permission constants must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for rpc, pair := range goldenRPCPermissions {
+		if pinOrPIV(pair) {
+			want[rpc] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* RPCs must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
+
+// TestRPCPermissions_SSHGatesNameQRDBPermissions pins the ssh:* RPC gates to
+// go-qrdb's own PermissionSSH* constants through authorizePermission.
+func TestRPCPermissions_SSHGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the RPCs for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "ssh:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[rpc] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh:* RPCs must name a qrdbsdk.PermissionSSH* constant")
+}
+
+// TestRPCPermissions_CertGatesNameQRDBPermissions requires every certs:* RPC
+// (the certificate store and the CA, CA-bundle and TCG RPCs) to gate through
+// authorizePermission on a go-qrdb qrdbsdk.PermissionCerts* constant, with
+// its wire pair unchanged.
+func TestRPCPermissions_CertGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "certs:") {
+			rpcs = append(rpcs, rpc)
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	assertRPCsNameQRDBPermissions(t, "certs", rpcs)
+}
+
+// TestRPCPermissions_KeyGatesNameQRDBPermissions proves every keys:* RPC
+// (key, version, crypto, FROST, OTA image key, seal store and PKCS#11 state)
+// gates through authorizePermission with a whole permission: a
+// qrdbsdk.PermissionKeys* constant, or xkms.PermissionKeysUpdate for the two
+// keys:update RPCs go-qrdb's registry lacks.
+func TestRPCPermissions_KeyGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	updates := 0
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "keys:") {
+			rpcs = append(rpcs, rpc)
+		}
+		if pair == "keys:update" {
+			updates++
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	require.Equal(t, 2, updates, "the seal store reseal and PKCS#11 state CAS RPCs gate on keys:update")
+	assertRPCsNameQRDBPermissions(t, "keys", rpcs)
 }

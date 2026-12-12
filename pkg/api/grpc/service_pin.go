@@ -21,10 +21,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -77,7 +78,7 @@ func (s *Service) pinService() (*xkms.XKMSService, error) {
 
 // SetSOPIN sets the Security Officer PIN.
 func (s *Service) SetSOPIN(ctx context.Context, req *pb.SetSOPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionWrite, "so-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINWrite, "so-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -92,7 +93,7 @@ func (s *Service) SetSOPIN(ctx context.Context, req *pb.SetSOPINRequest) (*empty
 
 // SetUserPIN sets the user PIN. Requires SO PIN authorization.
 func (s *Service) SetUserPIN(ctx context.Context, req *pb.SetUserPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionWrite, "user-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINWrite, "user-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -107,7 +108,7 @@ func (s *Service) SetUserPIN(ctx context.Context, req *pb.SetUserPINRequest) (*e
 
 // ChangeSOPIN changes the Security Officer PIN.
 func (s *Service) ChangeSOPIN(ctx context.Context, req *pb.ChangeSOPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionWrite, "so-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINWrite, "so-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -122,7 +123,7 @@ func (s *Service) ChangeSOPIN(ctx context.Context, req *pb.ChangeSOPINRequest) (
 
 // ChangeUserPIN changes the user PIN.
 func (s *Service) ChangeUserPIN(ctx context.Context, req *pb.ChangeUserPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionWrite, "user-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINWrite, "user-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -137,7 +138,7 @@ func (s *Service) ChangeUserPIN(ctx context.Context, req *pb.ChangeUserPINReques
 
 // VerifySOPIN verifies the provided Security Officer PIN.
 func (s *Service) VerifySOPIN(ctx context.Context, req *pb.VerifySOPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionRead, "so-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINRead, "so-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -152,7 +153,7 @@ func (s *Service) VerifySOPIN(ctx context.Context, req *pb.VerifySOPINRequest) (
 
 // VerifyUserPIN verifies the provided user PIN.
 func (s *Service) VerifyUserPIN(ctx context.Context, req *pb.VerifyUserPINRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionRead, "user-pin"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINRead, "user-pin"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -168,7 +169,7 @@ func (s *Service) VerifyUserPIN(ctx context.Context, req *pb.VerifyUserPINReques
 // GetLockoutStatus returns the current PIN lockout status. A backend that does
 // not track lockout reports a zero-valued status: no lockout is active.
 func (s *Service) GetLockoutStatus(ctx context.Context, _ *emptypb.Empty) (*pb.LockoutStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionRead, "lockout-status"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINRead, "lockout-status"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()
@@ -190,7 +191,7 @@ func (s *Service) GetLockoutStatus(ctx context.Context, _ *emptypb.Empty) (*pb.L
 
 // ResetLockout resets the PIN lockout counter using SO PIN authorization.
 func (s *Service) ResetLockout(ctx context.Context, req *pb.ResetLockoutRequest) (*emptypb.Empty, error) {
-	if err := s.authorize(ctx, auth.ResourcePIN, auth.ActionWrite, "lockout-reset"); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionPINWrite, "lockout-reset"); err != nil {
 		return nil, err
 	}
 	svc, err := s.pinService()

@@ -109,7 +109,7 @@ func TestPermissionGate_AuthorizeLogsUnauthenticatedCause(t *testing.T) {
 	var buf bytes.Buffer
 	gate, _ := bufferedGate(&buf)
 
-	err := gate.Authorize(context.Background(), auth.ResourceCerts, auth.ActionList,
+	err := gate.Authorize(context.Background(), "certs", auth.ActionList,
 		slog.String("method", "GET"), slog.String("path", "/api/v1/certificates"))
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 

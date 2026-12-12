@@ -51,7 +51,7 @@ func TestScan_ResolvesConstantsToWireValues(t *testing.T) {
 		"svc.go": `package svc
 
 func (s *Service) GetKey() error {
-	return s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, "id")
+	return s.authorize(ctx, auth.ResourceBackends, auth.ActionGet, "id")
 }
 
 func (s *Service) UpdateThing() error {
@@ -87,7 +87,7 @@ func TestSomething() error {
 		assert.NotEmpty(t, s.Pos, "every site must carry a source position")
 	}
 	assert.Equal(t, map[string]string{
-		"GetKey":      auth.ResourceKeys + ":" + auth.ActionGet,
+		"GetKey":      auth.ResourceBackends + ":" + auth.ActionGet,
 		"UpdateThing": auth.ResourceAdmin + ":" + auth.ActionUpdate,
 	}, got)
 }
@@ -97,9 +97,9 @@ func TestScan_DisambiguatesRepeatedGatesAndRecordsIndirection(t *testing.T) {
 		"routes.go": `package svc
 
 func (s *Server) setupRoutes() {
-	s.authorize(w, r, auth.ResourcePasswords, operationForMethod(r.Method))
-	s.authorize(w, r, auth.ResourcePasswords, auth.ActionUnlock)
-	s.authorize(w, r, auth.ResourcePasswords, dynamicAction)
+	s.authorize(w, r, auth.ResourceBackends, operationForMethod(r.Method))
+	s.authorize(w, r, auth.ResourceBackends, auth.ActionUnlock)
+	s.authorize(w, r, auth.ResourceBackends, dynamicAction)
 }
 `,
 	})
@@ -109,11 +109,11 @@ func (s *Server) setupRoutes() {
 	require.Len(t, sites, 3)
 
 	assert.Equal(t, "setupRoutes#0", sites[0].Key)
-	assert.Equal(t, auth.ResourcePasswords+":<operationForMethod>", sites[0].Pair())
+	assert.Equal(t, auth.ResourceBackends+":<operationForMethod>", sites[0].Pair())
 	assert.Equal(t, "setupRoutes#1", sites[1].Key)
-	assert.Equal(t, auth.ResourcePasswords+":"+auth.ActionUnlock, sites[1].Pair())
+	assert.Equal(t, auth.ResourceBackends+":"+auth.ActionUnlock, sites[1].Pair())
 	assert.Equal(t, "setupRoutes#2", sites[2].Key)
-	assert.Equal(t, auth.ResourcePasswords+":<dynamicAction>", sites[2].Pair())
+	assert.Equal(t, auth.ResourceBackends+":<dynamicAction>", sites[2].Pair())
 }
 
 func TestScan_RecordsEveryIndirectionShape(t *testing.T) {
@@ -122,13 +122,13 @@ func TestScan_RecordsEveryIndirectionShape(t *testing.T) {
 
 func (s *Server) gates() {
 	// Selector on a package that is not pkg/auth.
-	s.authorize(w, r, other.ResourceKeys, auth.ActionGet)
+	s.authorize(w, r, other.ResourceBackends, auth.ActionGet)
 	// Call through a package selector.
-	s.authorize(w, r, auth.ResourceKeys, other.ActionFor(r))
+	s.authorize(w, r, auth.ResourceBackends, other.ActionFor(r))
 	// Call through a non-identifier function expression.
-	s.authorize(w, r, auth.ResourceKeys, table[0](r))
+	s.authorize(w, r, auth.ResourceBackends, table[0](r))
 	// An expression that is none of the above.
-	s.authorize(w, r, auth.ResourceKeys, actions[0])
+	s.authorize(w, r, auth.ResourceBackends, actions[0])
 }
 `,
 	})
@@ -137,11 +137,11 @@ func (s *Server) gates() {
 	require.NoError(t, err, "an indirection must be recorded, not rejected")
 	require.Len(t, sites, 4)
 
-	assert.Equal(t, "<ResourceKeys>:"+auth.ActionGet, sites[0].Pair(),
+	assert.Equal(t, "<ResourceBackends>:"+auth.ActionGet, sites[0].Pair(),
 		"a selector outside pkg/auth must be marked as an indirection, not resolved")
-	assert.Equal(t, auth.ResourceKeys+":<ActionFor>", sites[1].Pair())
-	assert.Equal(t, auth.ResourceKeys+":<call>", sites[2].Pair())
-	assert.Equal(t, auth.ResourceKeys+":<expr>", sites[3].Pair())
+	assert.Equal(t, auth.ResourceBackends+":<ActionFor>", sites[1].Pair())
+	assert.Equal(t, auth.ResourceBackends+":<call>", sites[2].Pair())
+	assert.Equal(t, auth.ResourceBackends+":<expr>", sites[3].Pair())
 }
 
 func TestScan_RejectsRawLiteral(t *testing.T) {
@@ -155,7 +155,7 @@ func (s *Service) GetKey() error {
 		"action literal": `package svc
 
 func (s *Service) GetKey() error {
-	return s.authorize(ctx, auth.ResourceKeys, "get", "id")
+	return s.authorize(ctx, auth.ResourceBackends, "get", "id")
 }
 `,
 	} {
@@ -249,11 +249,11 @@ var notAFunction = fmt.Sprintf("keys", "get")
 
 func (s *Service) GetKey() error {
 	// Wrong arity for the seam, so not a gate.
-	s.authorize(ctx, auth.ResourceKeys)
+	s.authorize(ctx, auth.ResourceBackends)
 	// A different method entirely.
-	s.authenticate(ctx, auth.ResourceKeys, auth.ActionGet, "id")
+	s.authenticate(ctx, auth.ResourceBackends, auth.ActionGet, "id")
 	// Not a selector call.
-	authorize(ctx, auth.ResourceKeys, auth.ActionGet, "id")
+	authorize(ctx, auth.ResourceBackends, auth.ActionGet, "id")
 	return nil
 }
 `,
@@ -272,7 +272,7 @@ func TestConstants_CoverTheCanonicalVocabulary(t *testing.T) {
 	constants := Constants()
 
 	// Spot-check that values come from pkg/auth rather than being retyped.
-	assert.Equal(t, auth.ResourceKeys, constants["ResourceKeys"])
+	assert.Equal(t, auth.ResourceBackends, constants["ResourceBackends"])
 	assert.Equal(t, auth.ActionUnsealShare, constants["ActionUnsealShare"])
 	assert.Equal(t, auth.ResourceCA, constants["ResourceCA"])
 
@@ -284,8 +284,8 @@ func TestConstants_CoverTheCanonicalVocabulary(t *testing.T) {
 
 	// Constants() must return an independent map so a caller cannot poison the
 	// vocabulary for a later scan.
-	constants["ResourceKeys"] = "poisoned"
-	assert.Equal(t, auth.ResourceKeys, Constants()["ResourceKeys"])
+	constants["ResourceBackends"] = "poisoned"
+	assert.Equal(t, auth.ResourceBackends, Constants()["ResourceBackends"])
 }
 
 func TestSite_Pair(t *testing.T) {
@@ -317,7 +317,7 @@ func TestScan_BareCallMatchesLocalClosure(t *testing.T) {
 func Routes() {
 	perm := func(method, pattern, resource, action string) {}
 	perm("GET", "/backends", auth.ResourceBackends, auth.ActionList)
-	perm("POST", "/keys", auth.ResourceKeys, auth.ActionCreate)
+	perm("POST", "/keys", auth.ResourceBackends, auth.ActionCreate)
 }
 `,
 	})
@@ -332,7 +332,7 @@ func Routes() {
 	}
 	assert.Equal(t, map[string]string{
 		"GET /api/v1/backends": auth.ResourceBackends + ":" + auth.ActionList,
-		"POST /api/v1/keys":    auth.ResourceKeys + ":" + auth.ActionCreate,
+		"POST /api/v1/keys":    auth.ResourceBackends + ":" + auth.ActionCreate,
 	}, got)
 }
 
@@ -373,7 +373,7 @@ func TestScan_PermissionSeamRejectsUnvouchedArgument(t *testing.T) {
 		wantRaw bool
 	}{
 		"raw literal":         {arg: `"tenants:list:cross"`, wantRaw: true},
-		"unlisted constant":   {arg: "qrdbsdk.PermissionKeysSign"},
+		"unlisted constant":   {arg: "qrdbsdk.PermissionAuditRead"},
 		"other package":       {arg: "auth.ResourceTenants"},
 		"non-selector":        {arg: "perm"},
 		"computed permission": {arg: "qrdbsdk.Permission(name)"},
@@ -412,6 +412,46 @@ func TestPermissions_ResolveToRegisteredQRDBGrants(t *testing.T) {
 	}
 }
 
+// TestScan_PermissionSeamResolvesXKMSOwnedPermission proves a permission seam
+// accepts the whole permissions pkg/xkms declares (keys:update, which
+// go-qrdb's registry lacks) as `xkms.<Name>`, and that those names are not
+// registered go-qrdb grants (else the gate should name qrdbsdk's constant).
+func TestScan_PermissionSeamResolvesXKMSOwnedPermission(t *testing.T) {
+	dir := writePkg(t, map[string]string{
+		"routes.go": `package admin
+
+func RegisterRoutes() {
+	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
+	r.Handle("/other", gate.WrapPermission(other.PermissionKeysUpdate, h.Other))
+}
+`,
+	})
+	_, err := Scan(dir, permissionSeams)
+	var unknown *UnknownPermissionError
+	require.ErrorAs(t, err, &unknown, "only the qrdbsdk and xkms selectors are vouched for")
+
+	dir = writePkg(t, map[string]string{
+		"routes.go": `package admin
+
+func RegisterRoutes() {
+	r.Handle("/reseal", gate.WrapPermission(xkms.PermissionKeysUpdate, h.Reseal))
+}
+`,
+	})
+	sites, err := Scan(dir, permissionSeams)
+	require.NoError(t, err)
+	require.Len(t, sites, 1)
+	assert.Equal(t, "keys:update", sites[0].Pair())
+
+	registered := map[qrdbsdk.Permission]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		registered[p] = true
+	}
+	for name, p := range XKMSPermissions() {
+		assert.False(t, registered[p], "%s (%s) is a go-qrdb grant: name qrdbsdk's constant", name, p)
+	}
+}
+
 func TestScan_NonBareSeamIgnoresIdentifierCall(t *testing.T) {
 	// grpcSeams' "authorize" seam does not set Bare, so a bare identifier
 	// call of the same name and arity must not be treated as a gate — only
@@ -422,7 +462,7 @@ func TestScan_NonBareSeamIgnoresIdentifierCall(t *testing.T) {
 		"svc.go": `package svc
 
 func (s *Service) GetKey() error {
-	return authorize(ctx, auth.ResourceKeys, auth.ActionGet, "id")
+	return authorize(ctx, auth.ResourceBackends, auth.ActionGet, "id")
 }
 `,
 	})
@@ -458,8 +498,8 @@ func TestScanMap_ResolvesRegistrationCallsAndSkipsPublicEntries(t *testing.T) {
 
 var rpcMethods = map[string]rpcMethod{
 	"health":    handlePublic((*Server).handleHealth),
-	"xkms.sign": handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleSign),
-	"xkms.get":  handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleGet),
+	"xkms.sign": handle(auth.ResourceBackends, auth.ActionSign, (*Server).handleSign),
+	"xkms.get":  handle(auth.ResourceBackends, auth.ActionGet, (*Server).handleGet),
 }
 `,
 	})
@@ -474,8 +514,8 @@ var rpcMethods = map[string]rpcMethod{
 		assert.NotEmpty(t, s.Pos)
 	}
 	assert.Equal(t, map[string]string{
-		"xkms.sign": auth.ResourceKeys + ":" + auth.ActionSign,
-		"xkms.get":  auth.ResourceKeys + ":" + auth.ActionGet,
+		"xkms.sign": auth.ResourceBackends + ":" + auth.ActionSign,
+		"xkms.get":  auth.ResourceBackends + ":" + auth.ActionGet,
 	}, got)
 }
 
@@ -484,7 +524,7 @@ func TestScanMap_RejectsRawLiteralArgument(t *testing.T) {
 		"server.go": `package mcp
 
 var rpcMethods = map[string]rpcMethod{
-	"xkms.sign": handle(auth.ResourceKeys, "sign", (*Server).handleSign),
+	"xkms.sign": handle(auth.ResourceBackends, "sign", (*Server).handleSign),
 }
 `,
 	})
@@ -503,7 +543,7 @@ func TestScanMap_ResolvesPermissionRegistrationCalls(t *testing.T) {
 
 var rpcMethods = map[string]rpcMethod{
 	"health":      handlePublic((*Server).handleHealth),
-	"xkms.sign":   handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleSign),
+	"xkms.sign":   handle(auth.ResourceBackends, auth.ActionSign, (*Server).handleSign),
 	"user.create": handlePermission(qrdbsdk.PermissionUsersCreate, (*Server).handleCreateUser),
 }
 `,
@@ -517,7 +557,7 @@ var rpcMethods = map[string]rpcMethod{
 		got[s.Key] = s.Pair()
 	}
 	assert.Equal(t, map[string]string{
-		"xkms.sign":   auth.ResourceKeys + ":" + auth.ActionSign,
+		"xkms.sign":   auth.ResourceBackends + ":" + auth.ActionSign,
 		"user.create": string(qrdbsdk.PermissionUsersCreate),
 	}, got, "a permission registration resolves to the go-qrdb constant's pair")
 }
@@ -526,7 +566,7 @@ func TestScanMap_RejectsUnknownOrLiteralPermission(t *testing.T) {
 	for name, arg := range map[string]string{
 		"raw literal":      `"users:create"`,
 		"unknown constant": `qrdbsdk.PermissionNoSuchThing`,
-		"local constant":   `auth.ResourceUsers`,
+		"local constant":   `auth.ResourceBackends`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writePkg(t, map[string]string{
@@ -547,8 +587,8 @@ var rpcMethods = map[string]rpcMethod{
 
 func TestScanMap_RejectsEntriesThatAreNotRegistrationCalls(t *testing.T) {
 	tests := map[string]string{
-		"composite literal value": `"xkms.sign": {auth.ResourceKeys, auth.ActionSign},`,
-		"call without an action":  `"xkms.sign": handle(auth.ResourceKeys),`,
+		"composite literal value": `"xkms.sign": {auth.ResourceBackends, auth.ActionSign},`,
+		"call without an action":  `"xkms.sign": handle(auth.ResourceBackends),`,
 	}
 	for name, entry := range tests {
 		t.Run(name, func(t *testing.T) {

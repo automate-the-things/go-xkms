@@ -1,0 +1,1 @@
+- **ACME admin tenant users and roles routes name go-qrdb permissions (#2610)** — the `/api/v1/tenants/{id}/users` and `/roles` routes gate on go-qrdb's own `users:*`/`roles:*` permission constants, and `pkg/auth` no longer declares a `users` or `roles` resource; the permissions they require are unchanged.

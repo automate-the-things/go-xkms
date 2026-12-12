@@ -47,10 +47,10 @@ type routeCase struct {
 
 // adminRouteCases covers every route registered by Handlers.RegisterRoutes.
 var adminRouteCases = []routeCase{
-	{"list certificates", http.MethodGet, "/admin/certificates", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"get certificate", http.MethodGet, "/admin/certificates/abc123", auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"list certificates", http.MethodGet, "/admin/certificates", "certs", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"get certificate", http.MethodGet, "/admin/certificates/abc123", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"list accounts", http.MethodGet, "/admin/accounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"get account", http.MethodGet, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"disable account", http.MethodDelete, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
@@ -86,17 +86,17 @@ var tenantRouteCases = []routeCase{
 	{"get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{"delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
-	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"delete role", http.MethodDelete, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", "roles", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"delete role", http.MethodDelete, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 
-	{"list users", http.MethodGet, "/api/v1/tenants/t1/users", auth.ResourceUsers, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"create user", http.MethodPost, "/api/v1/tenants/t1/users", auth.ResourceUsers, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"get user", http.MethodGet, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update user", http.MethodPut, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"delete user", http.MethodDelete, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{"list users", http.MethodGet, "/api/v1/tenants/t1/users", "users", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"create user", http.MethodPost, "/api/v1/tenants/t1/users", "users", auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"get user", http.MethodGet, "/api/v1/tenants/t1/users/u1", "users", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"update user", http.MethodPut, "/api/v1/tenants/t1/users/u1", "users", auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"delete user", http.MethodDelete, "/api/v1/tenants/t1/users/u1", "users", auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 }
 
 // unprivilegedRole names a role that is not a canonical go-qrdb role and so

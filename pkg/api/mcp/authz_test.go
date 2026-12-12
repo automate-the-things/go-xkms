@@ -537,9 +537,9 @@ func TestRBACDisabled_ParityWithRESTAndQUIC(t *testing.T) {
 // TestHandle_RegistersResourceActionPermission proves handle binds the
 // resource:action pair to the registration.
 func TestHandle_RegistersResourceActionPermission(t *testing.T) {
-	entry := handle(auth.ResourceKeys, auth.ActionSign, (*Server).handleHealth)
+	entry := handle("keys", auth.ActionSign, (*Server).handleHealth)
 
-	assert.Equal(t, qrdbsdk.Permission(auth.ResourceKeys+":"+auth.ActionSign), entry.perm)
+	assert.Equal(t, qrdbsdk.Permission("keys"+":"+auth.ActionSign), entry.perm)
 	assert.False(t, entry.public())
 	assert.NotNil(t, entry.handler)
 }
@@ -866,10 +866,10 @@ func registeredPermissions() map[string]string {
 // as consumed by the other xkms transports.
 func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 	resources := map[string]struct{}{
-		auth.ResourceKeys: {}, auth.ResourceCerts: {}, auth.ResourceBackends: {},
-		auth.ResourcePIV: {}, auth.ResourceSSH: {}, auth.ResourceSeal: {},
+		"keys": {}, "certs": {}, auth.ResourceBackends: {},
+		"piv": {}, "ssh": {}, auth.ResourceSeal: {},
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
-		auth.ResourceCredentials: {}, auth.ResourcePasswords: {},
+		auth.ResourceCredentials: {}, "passwords": {},
 		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
 		auth.ResourceTPMPolicy:                  {},
 		auth.ResourceOIDCCredentials:            {},
@@ -879,8 +879,8 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceAttestationVerifier:        {},
 		auth.ResourceTrustRoots:                 {},
 		auth.ResourcePeerAttestation:            {},
-		auth.ResourcePIN:                        {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
-		auth.ResourceUsers: {}, auth.ResourceBackup: {},
+		"pin":                                   {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
+		"users": {}, auth.ResourceBackup: {},
 	}
 
 	for method, perm := range registeredPermissions() {

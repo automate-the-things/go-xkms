@@ -19,10 +19,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // The SealStore* handlers are the gRPC (and, over the same generated client,
@@ -35,7 +36,7 @@ func (s *Service) SealStorePut(ctx context.Context, req *pb.SealStorePutRequest)
 	if req == nil || req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionCreate, req.Name); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysCreate, req.Name); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -55,7 +56,7 @@ func (s *Service) SealStoreGet(ctx context.Context, req *pb.SealStoreGetRequest)
 	if req == nil || req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.Name); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.Name); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -73,7 +74,7 @@ func (s *Service) SealStoreDelete(ctx context.Context, req *pb.SealStoreDeleteRe
 	if req == nil || req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.Name); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.Name); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -87,7 +88,7 @@ func (s *Service) SealStoreDelete(ctx context.Context, req *pb.SealStoreDeleteRe
 
 // SealStoreList lists all stored secret names in the platform-sealed store.
 func (s *Service) SealStoreList(ctx context.Context, _ *pb.SealStoreListRequest) (*pb.SealStoreListResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysList, ""); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -105,7 +106,7 @@ func (s *Service) SealStoreReseal(ctx context.Context, req *pb.SealStoreResealRe
 	if req == nil || req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionUpdate, req.Name); err != nil {
+	if err := s.authorizePermission(ctx, xkms.PermissionKeysUpdate, req.Name); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -119,7 +120,7 @@ func (s *Service) SealStoreReseal(ctx context.Context, req *pb.SealStoreResealRe
 
 // SealStoreStatus returns the platform-sealed store status.
 func (s *Service) SealStoreStatus(ctx context.Context, _ *pb.SealStoreStatusRequest) (*pb.SealStoreStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, ""); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {

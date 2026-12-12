@@ -387,7 +387,7 @@ func TestFrostRPCs_AuthorizedCallerAdmitted(t *testing.T) {
 // failing later for an unrelated reason.
 func TestFrostGenerateKey_AuthorizedCallerSucceeds(t *testing.T) {
 	xkmsSvc := setupFrostXKMS(t)
-	rbac := &pairAllowingRBAC{allowResource: auth.ResourceKeys, allowAction: auth.ActionCreate}
+	rbac := &pairAllowingRBAC{allowResource: "keys", allowAction: auth.ActionCreate}
 	svc := NewService(auth.NewAuthorizer(rbac), nil, xkmsSvc)
 
 	resp, err := svc.FrostGenerateKey(frostIdentityCtx(), &pb.FrostGenerateKeyRequest{

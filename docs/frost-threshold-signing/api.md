@@ -54,9 +54,9 @@ is a type-alias re-export of the in-process library
 call the endpoints below over the network constructs its own HTTP/gRPC/MCP
 client against the wire types documented here.
 
-Permission: every REST route uses `auth.ResourceKeys` with the action that
-matches its verb (`create`/`import`/`list`/`get`/`delete`/`sign`/`verify` —
-`pkg/api/rest/routes.go:174-182`), the same resource as every other key
+Permission: every REST route names the go-qrdb `qrdbsdk.PermissionKeys*`
+constant that matches its verb (`create`/`import`/`list`/`get`/`delete`/`sign`/`verify` —
+`pkg/api/rest/routes.go:300-308`), the same resource as every other key
 operation — there is no FROST-specific permission.
 
 ## REST (`pkg/api/rest/handlers_frost.go`)

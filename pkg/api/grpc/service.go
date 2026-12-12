@@ -392,7 +392,7 @@ func (s *Service) GenerateKey(ctx context.Context, req *pb.GenerateKeyRequest) (
 		return nil, status.Error(codes.InvalidArgument, "algorithm is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionCreate, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysCreate, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -437,7 +437,7 @@ func (s *Service) ListKeys(ctx context.Context, req *pb.ListKeysRequest) (*pb.Li
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysList, ""); err != nil {
 		return nil, err
 	}
 
@@ -479,7 +479,7 @@ func (s *Service) GetKey(ctx context.Context, req *pb.GetKeyRequest) (*pb.GetKey
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -524,7 +524,7 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -565,7 +565,7 @@ func (s *Service) Verify(ctx context.Context, req *pb.VerifyRequest) (*pb.Verify
 		return nil, status.Error(codes.InvalidArgument, "signature is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionVerify, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysVerify, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -612,7 +612,7 @@ func (s *Service) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*pb.
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -643,7 +643,7 @@ func (s *Service) RotateKey(ctx context.Context, req *pb.RotateKeyRequest) (*pb.
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -682,7 +682,7 @@ func (s *Service) Encrypt(ctx context.Context, req *pb.EncryptRequest) (*pb.Encr
 		return nil, status.Error(codes.InvalidArgument, "plaintext is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -726,7 +726,7 @@ func (s *Service) Decrypt(ctx context.Context, req *pb.DecryptRequest) (*pb.Decr
 		return nil, status.Error(codes.InvalidArgument, "ciphertext is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDecrypt, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDecrypt, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -779,7 +779,7 @@ func (s *Service) SaveCert(ctx context.Context, req *pb.SaveCertRequest) (*pb.Sa
 		return nil, status.Error(codes.InvalidArgument, "cert_pem is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionEnroll, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsEnroll, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -807,7 +807,7 @@ func (s *Service) GetCert(ctx context.Context, req *pb.GetCertRequest) (*pb.GetC
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -831,7 +831,7 @@ func (s *Service) DeleteCert(ctx context.Context, req *pb.DeleteCertRequest) (*p
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRevoke, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRevoke, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -851,7 +851,7 @@ func (s *Service) DeleteCert(ctx context.Context, req *pb.DeleteCertRequest) (*p
 
 // ListCerts lists all certificates
 func (s *Service) ListCerts(ctx context.Context, req *pb.ListCertsRequest) (*pb.ListCertsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsList, ""); err != nil {
 		return nil, err
 	}
 
@@ -881,7 +881,7 @@ func (s *Service) CertExists(ctx context.Context, req *pb.CertExistsRequest) (*p
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -908,7 +908,7 @@ func (s *Service) SaveCertChain(ctx context.Context, req *pb.SaveCertChainReques
 		return nil, status.Error(codes.InvalidArgument, "cert_chain_pem is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionEnroll, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsEnroll, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -936,7 +936,7 @@ func (s *Service) GetCertChain(ctx context.Context, req *pb.GetCertChainRequest)
 		return nil, status.Error(codes.InvalidArgument, "key_id is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -965,7 +965,7 @@ func (s *Service) GetTLSCertificate(ctx context.Context, req *pb.GetTLSCertifica
 		return nil, status.Error(codes.InvalidArgument, "backend is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionRead, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -999,7 +999,7 @@ func (s *Service) GetImportParameters(ctx context.Context, req *pb.GetImportPara
 		return nil, status.Error(codes.InvalidArgument, "key_type is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionImport, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysImport, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -1079,7 +1079,7 @@ func (s *Service) WrapKey(ctx context.Context, req *pb.WrapKeyRequest) (*pb.Wrap
 		return nil, status.Errorf(codes.InvalidArgument, "failed to parse wrapping public key: %v", err)
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionWrap, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysWrap, ""); err != nil {
 		return nil, err
 	}
 
@@ -1144,7 +1144,7 @@ func (s *Service) UnwrapKey(ctx context.Context, req *pb.UnwrapKeyRequest) (*pb.
 		return nil, status.Errorf(codes.InvalidArgument, "failed to parse wrapping public key: %v", err)
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionUnwrap, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysUnwrap, ""); err != nil {
 		return nil, err
 	}
 
@@ -1198,7 +1198,7 @@ func (s *Service) ImportKey(ctx context.Context, req *pb.ImportKeyRequest) (*pb.
 		return nil, status.Error(codes.InvalidArgument, "key_type is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionImport, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysImport, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -1251,7 +1251,7 @@ func (s *Service) ExportKey(ctx context.Context, req *pb.ExportKeyRequest) (*pb.
 		return nil, status.Error(codes.InvalidArgument, "wrapping_algorithm is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionExport, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysExport, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -1285,7 +1285,7 @@ func (s *Service) ExportKey(ctx context.Context, req *pb.ExportKeyRequest) (*pb.
 //   - Asymmetric keys (RSA, ECDSA, Ed25519) cannot be exported via this method
 //   - For secure key transport between backends, use ExportKey instead
 func (s *Service) ExportKeyMaterial(ctx context.Context, req *pb.ExportKeyMaterialRequest) (*pb.ExportKeyMaterialResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionExport, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysExport, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -1326,7 +1326,7 @@ func (s *Service) WrapKeyByID(ctx context.Context, req *pb.WrapKeyByIDRequest) (
 	if authSubject == "" {
 		authSubject = req.GetWrappingKeyId()
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionWrap, authSubject); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysWrap, authSubject); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -1366,7 +1366,7 @@ func (s *Service) WrapKeyByID(ctx context.Context, req *pb.WrapKeyByIDRequest) (
 //  4. Build the target key attributes from the request template
 //  5. Import the unwrapped key material as a new key
 func (s *Service) UnwrapKeyByID(ctx context.Context, req *pb.UnwrapKeyByIDRequest) (*pb.UnwrapKeyByIDResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionUnwrap, req.GetTargetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysUnwrap, req.GetTargetKeyId()); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -1430,7 +1430,7 @@ func (s *Service) CopyKey(ctx context.Context, req *pb.CopyKeyRequest) (*pb.Copy
 		return nil, status.Error(codes.InvalidArgument, "wrapping_algorithm is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionCreate, req.DestKeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysCreate, req.DestKeyId); err != nil {
 		return nil, err
 	}
 
@@ -1468,7 +1468,7 @@ func (s *Service) EncryptAsym(ctx context.Context, req *pb.EncryptAsymRequest) (
 		return nil, status.Error(codes.InvalidArgument, "plaintext is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, req.KeyId); err != nil {
 		return nil, err
 	}
 
@@ -1528,7 +1528,7 @@ func (s *Service) Seal(ctx context.Context, req *pb.SealRequest) (*pb.SealRespon
 		return nil, status.Error(codes.InvalidArgument, "data is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, ""); err != nil {
 		return nil, err
 	}
 
@@ -1559,7 +1559,7 @@ func (s *Service) Unseal(ctx context.Context, req *pb.UnsealRequest) (*pb.Unseal
 		return nil, status.Error(codes.InvalidArgument, "ciphertext is required (or tpm_public and tpm_private for a TPM2 sealed object)")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDecrypt, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDecrypt, ""); err != nil {
 		return nil, err
 	}
 
@@ -1583,7 +1583,7 @@ func (s *Service) Unseal(ctx context.Context, req *pb.UnsealRequest) (*pb.Unseal
 
 // CanSeal checks if a backend supports sealing operations
 func (s *Service) CanSeal(ctx context.Context, req *pb.CanSealRequest) (*pb.CanSealResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, ""); err != nil {
 		return nil, err
 	}
 
@@ -1604,7 +1604,7 @@ func (s *Service) CanSeal(ctx context.Context, req *pb.CanSealRequest) (*pb.CanS
 
 // AttestKey generates a key attestation statement proving hardware backing.
 func (s *Service) AttestKey(ctx context.Context, req *pb.AttestKeyRequest) (*pb.AttestKeyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
@@ -1647,7 +1647,7 @@ func (s *Service) DeriveKey(ctx context.Context, req *pb.DeriveKeyRequest) (*pb.
 		return nil, status.Error(codes.InvalidArgument, "algorithm is required")
 	}
 
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDerive, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDerive, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 
@@ -1693,7 +1693,7 @@ func (s *Service) DeriveKey(ctx context.Context, req *pb.DeriveKeyRequest) (*pb.
 // This operation combines ECDH shared secret computation with a KDF to produce
 // a derived key suitable for symmetric encryption.
 func (s *Service) DeriveKeyECDH(ctx context.Context, req *pb.DeriveKeyECDHRequest) (*pb.DeriveKeyECDHResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDerive, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDerive, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	if s.xkmsService == nil {
