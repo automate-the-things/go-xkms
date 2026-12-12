@@ -5,7 +5,10 @@ docs/plans/2621.md. The issue body could not be read from the lane
 (`gh` has no credentials there), so the items are the row's clauses.
 Merged slices: #2665, #2709.
 
-Evidence lines are 1-based, on main dc3d7809b7.
+Evidence lines are 1-based, on main dc3d7809b7. Rechecked on the row
+branch after main 90a622da4 merged in (2df773386, 2026-12-12): the cited
+lines are unchanged, docs/SPEC.md still has no `kms-key-use-audit` row,
+and neither pkg/ nor sdk/go has a key-use audit sink.
 
 | # | Item (row clause) | Status | Code | Test |
 |---|---|---|---|---|
