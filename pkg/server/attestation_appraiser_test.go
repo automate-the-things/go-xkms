@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -102,6 +108,150 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 	require.ErrorIs(t, err, appraisal.ErrSigningKeyRefused)
 	var cfgErr *appraisal.ConfigError
 	assert.NotErrorAs(t, err, &cfgErr)
+}
+
+// attestation.results names its key by reference: xkmsd resolves it in the
+// key store and the issued results verify under that backend key's public
+// key, so the Verifier signs through the backend, not a key file.
+func TestServer_ResultKeyResolvesInTheKeyStore(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+
+	resp, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(resp.PublicKeyPEM))
+	require.NotNil(t, block)
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	require.NoError(t, err)
+
+	resolve := resultKeyResolver(ctx, svc)
+	for _, backendName := range []string{"software", ""} {
+		signer, err := resolve(backendName, "verifier-results")
+		require.NoError(t, err, "backend %q", backendName)
+		assert.True(t, pub.(*ecdsa.PublicKey).Equal(signer.Public()), "backend %q", backendName)
+	}
+
+	att := &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	iss, err := att.ResultIssuer(resolve)
+	require.NoError(t, err)
+	tokens, err := iss.IssueResults("tenant-a", &appraisal.AttestationResult{Checks: []appraisal.AppraisalCheck{
+		{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
+	}})
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+	_, err = results.Verify(tokens[0], pub, cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+	require.NoError(t, err)
+
+	_, err = resolve("software", "absent")
+	require.ErrorIs(t, err, errResultKeyNotFound)
+	_, err = resolve("no-such-backend", "verifier-results")
+	require.ErrorIs(t, err, xkms.ErrBackendNotFound)
+	_, err = resultKeyResolver(ctx, nil)("software", "verifier-results")
+	require.ErrorIs(t, err, errNoResultKeyStore)
+
+	// A key the store does not hold stops the appraiser's build.
+	srv.config.Attestation = &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "absent",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	_, err = srv.buildAttestationAppraiser(svc)
+	require.ErrorIs(t, err, config.ErrAttestationResults)
+	require.ErrorIs(t, err, errResultKeyNotFound)
+}
+
+// resultKeyIssuer starts a server holding the results key verifier-results
+// and returns its service and the result issuer built over that key.
+func resultKeyIssuer(t *testing.T) (*xkms.XKMSService, appraisal.ResultIssuer) {
+	t.Helper()
+	cfg := createMinimalConfig(t)
+	cfg.CA = testFirstBootCAConfig()
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
+	svc := srv.XKMSService()
+	require.NotNil(t, svc)
+	ctx := context.Background()
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	att := &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	iss, err := att.ResultIssuer(resultKeyResolver(ctx, svc))
+	require.NoError(t, err)
+	require.NotNil(t, iss)
+	return svc, iss
+}
+
+// issueOneResult signs one attestation result through iss.
+func issueOneResult(iss appraisal.ResultIssuer) ([]string, error) {
+	return iss.IssueResults("tenant-a", &appraisal.AttestationResult{Checks: []appraisal.AppraisalCheck{
+		{Name: appraisal.AppraisalCheckAKCertificate, Outcome: appraisal.AppraisalPass},
+	}})
+}
+
+// TestServer_ResultKeyStateAdmitsEverySignature: a results key disabled or
+// revoked after startup signs no further attestation result.
+func TestServer_ResultKeyStateAdmitsEverySignature(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(svc *xkms.XKMSService) error
+		status keypolicy.Status
+	}{
+		"disabled": {func(svc *xkms.XKMSService) error {
+			_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{
+				Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
+			})
+			return err
+		}, keypolicy.StatusDisabled},
+		"revoked": {func(svc *xkms.XKMSService) error {
+			_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{
+				Backend: "software", KeyID: "verifier-results", Reason: "compromised",
+			})
+			return err
+		}, keypolicy.StatusRevoked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, iss := resultKeyIssuer(t)
+			tokens, err := issueOneResult(iss)
+			require.NoError(t, err)
+			require.Len(t, tokens, 1)
+
+			require.NoError(t, tc.change(svc))
+			tokens, err = issueOneResult(iss)
+			var unavailable *keypolicy.KeyUnavailableError
+			require.ErrorAs(t, err, &unavailable)
+			assert.Equal(t, tc.status, unavailable.Status)
+			assert.Empty(t, tokens)
+		})
+	}
+}
+
+// TestServer_ResultKeyPolicyAdmitsEverySignature: a key policy that refuses
+// signing refuses the result signature.
+func TestServer_ResultKeyPolicyAdmitsEverySignature(t *testing.T) {
+	svc, iss := resultKeyIssuer(t)
+	_, err := svc.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{
+		Backend: "software", KeyID: "verifier-results",
+		Policy: &transport.KeyPolicy{AllowedOperations: []transport.KeyUsage{transport.KeyUsageVerify}},
+	})
+	require.NoError(t, err)
+	tokens, err := issueOneResult(iss)
+	var denied *keypolicy.PolicyDeniedError
+	require.ErrorAs(t, err, &denied)
+	assert.Empty(t, tokens)
 }
 
 // TestServer_RepositoryCoRIMWithoutReleaseKey proves a repository-signed
