@@ -134,7 +134,7 @@ func buildAdminRouteMap() map[routeKey]*routeConfig {
 		{service: "admin.tenant.ca", method: "createIntermediateCA"}:       adminDynamicPath(http.MethodPost, "/api/v1/tenants/{tenantId}/intermediate-cas", "tenantId"),
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        adminDynamicPath(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas", "tenantId"),
 		{service: "admin.tenant.ca", method: "getIntermediateCA"}:          adminDynamicFields(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
-		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: adminDynamicFields(http.MethodPut, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
+		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: adminDynamicFields(http.MethodPut, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
 	}
 }
 
@@ -215,7 +215,7 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.tenant.ca", method: "createIntermediateCA"}:       {template: "/api/v1/tenants/{tenantId}/intermediate-cas", fields: []string{"tenantId"}},
 	{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        {template: "/api/v1/tenants/{tenantId}/intermediate-cas", fields: []string{"tenantId"}},
 	{service: "admin.tenant.ca", method: "getIntermediateCA"}:          {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", fields: []string{"tenantId", "caId"}},
-	{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", fields: []string{"tenantId", "caId"}},
+	{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", fields: []string{"tenantId", "caId"}},
 }
 
 // adminPathInfo holds template, field and query info for dynamic admin URL
