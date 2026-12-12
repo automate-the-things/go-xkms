@@ -48,6 +48,7 @@ const (
 // key.
 type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
+	claims  qrdbsdk.GenericDAO[*claimEntity]
 
 	// locks holds one *sync.Mutex per record name.
 	locks sync.Map
@@ -62,7 +63,11 @@ func NewStore(daos *qrdbsdk.DAOFactory) (*Store, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
 	}
-	return &Store{records: records}, nil
+	claims, err := newClaimDAO(daos)
+	if err != nil {
+		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
+	}
+	return &Store{records: records, claims: claims}, nil
 }
 
 // newRecordDAO builds the record DAO: entity IDs derive from Name.
@@ -133,6 +138,44 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	return nil
 }
 
+// CompareAndPut stores next only while the stored record still equals
+// expected, as one guarded write. A nil expected means no record is stored,
+// as Load reports with found false. swapped is false, with a nil error, when
+// another writer changed the record since expected was read; the caller
+// loads it again and decides afresh.
+func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
+	if next == nil {
+		return false, ErrNilRecord
+	}
+	name, err := recordName(tenant, next.Backend, next.KeyID)
+	if err != nil {
+		return false, err
+	}
+	if expected == nil {
+		stored, err := s.records.SaveIfAbsent(ctx, &Entity{Name: name, Record: *next})
+		if err != nil {
+			return false, &StoreError{Op: "put", Key: name, Err: err}
+		}
+		return stored, nil
+	}
+	// The read only finds the record's ID; the swap compares the stored
+	// bytes against expected itself.
+	current, err := s.records.GetByNaturalKey(ctx, name)
+	if qrdbsdk.IsDAONotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &StoreError{Op: "get", Key: name, Err: err}
+	}
+	swapped, err = s.records.CompareAndSwap(ctx,
+		&Entity{ID: current.ID, Name: name, Record: *expected},
+		&Entity{ID: current.ID, Name: name, Record: *next})
+	if err != nil {
+		return false, &StoreError{Op: "put", Key: name, Err: err}
+	}
+	return swapped, nil
+}
+
 // Delete removes the record of keyID in backend for tenant. An absent record
 // is not an error.
 func (s *Store) Delete(ctx context.Context, tenant, backend, keyID string) error {
@@ -179,6 +222,34 @@ func (s *Store) List(ctx context.Context, tenant string) ([]*Record, error) {
 		return records[i].KeyID < records[j].KeyID
 	})
 	return records, nil
+}
+
+// Tenants returns, sorted, each tenant holding at least one record; the
+// system tenant is reported as "".
+func (s *Store) Tenants(ctx context.Context) ([]string, error) {
+	seen := map[string]struct{}{}
+	err := s.records.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: listPageSize}, func(page qrdbsdk.PageResult[*Entity]) error {
+		for _, e := range page.Entities {
+			segment, _, ok := strings.Cut(e.Name, "/")
+			if !ok {
+				continue
+			}
+			if segment == SystemTenant {
+				segment = ""
+			}
+			seen[segment] = struct{}{}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &StoreError{Op: "list", Key: "tenants", Err: err}
+	}
+	tenants := make([]string, 0, len(seen))
+	for tenant := range seen {
+		tenants = append(tenants, tenant)
+	}
+	sort.Strings(tenants)
+	return tenants, nil
 }
 
 // Lock acquires the lock serializing changes to the record of keyID in
