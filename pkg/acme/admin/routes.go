@@ -204,6 +204,11 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
 		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
 
+		// Device endorsement approval (endorse-01, #2616): an admin approves
+		// the request a device shows in its QR code. Gated on the endorser
+		// authority above until go-qrdb ships the endorse permission.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).ApproveTenantEndorsement),
+
 		// Tenant role management. go-qrdb owns the roles:* vocabulary, so
 		// these gates name its constants (row #2610).
 		tenantPermissionRoute("GET", "/{id}/roles", qrdbsdk.PermissionRolesList, (*TenantHandlers).ListTenantRoles),
