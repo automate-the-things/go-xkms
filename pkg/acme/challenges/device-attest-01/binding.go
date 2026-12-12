@@ -113,6 +113,12 @@ type VerifiedAttestation struct {
 	// dice.RootTypeUnreported for a chain that declares nothing and for
 	// FormatTPM.
 	RootType dice.RootType
+
+	// ClaimsV2 is, for FormatDICE, what the anchored alias's version-2
+	// claims set states beyond version 1: its eat_profile and the
+	// security-event record's Detached Submodule Digest
+	// (dice.VerifyClaimsSetV2). Nil for a version-1 set and for FormatTPM.
+	ClaimsV2 *dice.ClaimsSetV2
 }
 
 // csrEvidence builds the evidence the binding gate judges for one format,
