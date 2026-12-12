@@ -738,22 +738,28 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// version 1, from when that version was created.
 			rotationReconciled(rec, versionCreatedAt(k, now))
 		}
-		if !decided {
-			// The decision checks every use against the counters the uses
-			// before it in the request have already charged.
-			probe := rec.Clone()
-			var decision error
-			for _, n := range sizes {
-				if mode == meterLate {
-					decision = probe.CheckSafety(n)
-				} else {
-					decision = probe.CheckMetered(principal, op, mode != meterNone, n, now)
-				}
-				if decision != nil {
-					break
-				}
-				charge(probe, n, now)
+		// Every attempt checks every use, against the counters the uses
+		// before it in the request have already charged.
+		probe := rec.Clone()
+		var decision error
+		for _, n := range sizes {
+			if mode == meterLate {
+				decision = probe.CheckSafety(n)
+			} else {
+				decision = probe.CheckMetered(principal, op, mode != meterNone, n, now)
 			}
+			if decision != nil {
+				break
+			}
+			charge(probe, n, now)
+		}
+		if decided && decision != nil {
+			// A write by another instance (a revocation, a policy change)
+			// landed after the use was decided and before its charge: the
+			// charge is refused, and the use's output with it.
+			return decision
+		}
+		if !decided {
 			ok, err := finish(decision)
 			if !ok {
 				return err
