@@ -1918,7 +1918,7 @@ jobs:
           # hosted <why>: no count, so the default, with the reason shown.
           hosted() {
             echo "::warning::runner selection: $1; every job of this run but Integration takes the GitHub-hosted default, ubuntu-latest; Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
-            emit "$HOSTED" "$HOSTED" "$HOSTED"
+            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
             exit 0
           }
           if [ "$SERVER" != https://github.com ]; then
@@ -2118,7 +2118,7 @@ jobs:
             emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
           else
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest, but Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
-            emit "$HOSTED" "$HOSTED" "$HOSTED"
+            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
           fi
 
       # v1.34: the full history on a PR run for the changed-files diff, one
