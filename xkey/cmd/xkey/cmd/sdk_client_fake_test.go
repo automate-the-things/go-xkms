@@ -322,6 +322,10 @@ func (b *baseSDKClient) EnrollDevice(ctx context.Context, req *transport.EnrollD
 	return nil, errNotImplemented
 }
 
+func (b *baseSDKClient) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errNotImplemented
+}
+
 func (b *baseSDKClient) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, errNotImplemented
 }

@@ -366,6 +366,10 @@ func (m *mockCAClient) SignTCGCSR(_ context.Context, _ *transport.SignTCGCSRRequ
 func (m *mockCAClient) EnrollDevice(_ context.Context, _ *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
 	return nil, nil
 }
+
+func (m *mockCAClient) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, nil
+}
 func (m *mockCAClient) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, nil
 }

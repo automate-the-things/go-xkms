@@ -1988,6 +1988,10 @@ func (m *mockTransportClient) EnrollDevice(_ context.Context, _ *transport.Enrol
 	return nil, errNotImplemented
 }
 
+func (m *mockTransportClient) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errNotImplemented
+}
+
 func (m *mockTransportClient) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return nil, errNotImplemented
 }
