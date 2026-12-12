@@ -211,6 +211,9 @@ func TestVerify_Refusals(t *testing.T) {
 	payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
 	tampered := strings.Replace(string(payload), `"status":"affirming"`, `"status":"warning"`, 1)
 	tamperedToken := parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(tampered)) + "." + parts[2]
+	// The same signed result in the flattened JSON serialization: a result
+	// is a compact JWS only.
+	jsonToken := `{"protected":"` + parts[0] + `","payload":"` + parts[1] + `","signature":"` + parts[2] + `"}`
 
 	cases := []struct {
 		name  string
@@ -225,6 +228,7 @@ func TestVerify_Refusals(t *testing.T) {
 		{"Expired", token, key.Public(), es256, fixedAt.Add(DefaultLifetime)},
 		{"FutureIssued", token, key.Public(), es256, fixedAt.Add(-time.Second)},
 		{"NotAJWS", "not-a-token", key.Public(), es256, fixedAt},
+		{"JSONSerialization", jsonToken, key.Public(), es256, fixedAt},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
