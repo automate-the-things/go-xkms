@@ -2030,6 +2030,8 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}   # CUSTOMIZE (go-xkms, ruling 1041(4)): fork PRs keep ci:full
+          BASE_REPO: ${{ github.repository }}                               # CUSTOMIZE (go-xkms, ruling 1041(4))
         run: |
           # v1.30: lint_gates is false only on a PR whose changed files all
           # miss LINT_GATES_PATTERN; any doubt runs the job.
@@ -2053,8 +2055,18 @@ jobs:
           # PR with no code change, or a docs-only one, runs no Integration.
           docs_only=false lint_gates=true integration_paths=true
           code_paths=true
-          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
+          # full_paths reads its own diff, as gomod does below, on every
+          # unlabelled same-repository PR: true first, cleared only by a
+          # successful, non-empty diff with no FULL_TIER_PATTERN file. A fork
+          # PR (head repository not the base) keeps the human gate: only the
+          # ci:full label selects its full tier.
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ] && [ "$HEAD_REPO" = "$BASE_REPO" ]; then
             full_paths=true
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              if ! printf '%s\n' "$files" | grep -qE "$FULL_TIER_PATTERN"; then
+                full_paths=false
+              fi
+            fi
           fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -2068,11 +2080,6 @@ jobs:
                 docs_only=true
               fi
               printf '%s\n' "$files" | grep -qE "$LINT_GATES_PATTERN" || lint_gates=false
-              if [ "$CI_FULL_TIER" != true ]; then
-                if ! printf '%s\n' "$files" | grep -qE "$FULL_TIER_PATTERN"; then
-                  full_paths=false
-                fi
-              fi
               if [ "$MERGE_QUEUE" = true ]; then
                 rc=0
                 printf '%s\n' "$files" | grep -qE -- "${CODE_PATTERN:-.}" || rc=$?
