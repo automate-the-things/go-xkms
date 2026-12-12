@@ -9,8 +9,9 @@
 #           each tag set compiles that the union does not (or the reverse).
 #   shard:  make coverage-unit-shard, 4 shards, as the coverage job runs it,
 #           once with today's tags (baseline) and once with the union
-#           (GO_BUILD_TAGS adds the six backend tags; SoftHSM token at slot 0
-#           as Race Detector sets it up). Same packages, flags and -race.
+#           (GO_BUILD_TAGS adds the six backend tags, and GOFLAGS gives the
+#           package list the same tags; SoftHSM token at slot 0 as Race
+#           Detector sets it up). Same scope, flags and -race.
 #   report: merges each configuration's shard profiles as coverage-total does
 #           and prints total and per-group coverage for both.
 #
@@ -126,6 +127,11 @@ jobs:
             export SOFTHSM2_CONF="$hsm/softhsm2.conf"
             softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
             extra="pkcs8 awskms gcpkms azurekv pkcs11 vault"
+            # The shard's package list (an untagged go list in
+            # coverage-unit-shard) under the union too, so the packages
+            # whose every file carries a backend tag (pkg/backend/awskms,
+            # azurekv, gcpkms, pkcs11, vault) are listed and tested.
+            export GOFLAGS="$GOFLAGS -tags=$UNION_TAGS"
           fi
           start=$(date +%s)
           make coverage-unit-shard COVERAGE_SHARD="$PART" COVERAGE_SHARDS=4 GO_BUILD_TAGS="$extra"
