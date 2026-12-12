@@ -284,7 +284,7 @@ func TestTransport_Request(t *testing.T) {
 		}
 		defer tr.Close()
 
-		_, err = tr.Request(context.Background(), "admin", "getStatus", nil)
+		_, err = tr.Request(context.Background(), "directory", "get", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -749,27 +749,6 @@ func TestMapMethodName(t *testing.T) {
 		{"certificate", "revoke", "acme.certificate.revoke"},
 		{"certificate", "list", "acme.certificate.list"},
 		{"certificate", "download", "acme.certificate.download"},
-
-		// Admin methods
-		{"admin", "createTenant", "admin.createTenant"},
-		{"admin", "getTenant", "admin.getTenant"},
-		{"admin", "updateTenant", "admin.updateTenant"},
-		{"admin", "deleteTenant", "admin.deleteTenant"},
-		{"admin", "listTenants", "admin.listTenants"},
-		{"admin", "createEAB", "admin.createEAB"},
-		{"admin", "getEAB", "admin.getEAB"},
-		{"admin", "deleteEAB", "admin.deleteEAB"},
-		{"admin", "listEABs", "admin.listEABs"},
-		{"admin", "createPolicy", "admin.createPolicy"},
-		{"admin", "getPolicy", "admin.getPolicy"},
-		{"admin", "updatePolicy", "admin.updatePolicy"},
-		{"admin", "deletePolicy", "admin.deletePolicy"},
-		{"admin", "listPolicies", "admin.listPolicies"},
-		{"admin", "listCertificates", "admin.listCertificates"},
-		{"admin", "getCertificate", "admin.getCertificate"},
-		{"admin", "revokeCertificate", "admin.revokeCertificate"},
-		{"admin", "getStatus", "admin.getStatus"},
-		{"admin", "getStats", "admin.getStats"},
 
 		// Unknown service
 		{"unknown", "method", "unknown.method"},
