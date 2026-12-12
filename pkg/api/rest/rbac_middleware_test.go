@@ -123,7 +123,7 @@ func TestRBACMiddleware_RequirePermission(t *testing.T) {
 	m := newTestRBACMiddleware(t)
 
 	t.Run("grants access with valid permission", func(t *testing.T) {
-		handler := m.RequirePermission(auth.ResourceKeys, auth.ActionCreate)(okHandler())
+		handler := m.RequirePermission("keys", auth.ActionCreate)(okHandler())
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", nil)
 		id := &auth.Identity{Subject: "admin@example.com", Roles: []string{"admin"}}
 		req = req.WithContext(auth.WithIdentity(req.Context(), id))
@@ -137,7 +137,7 @@ func TestRBACMiddleware_RequirePermission(t *testing.T) {
 
 	t.Run("denies access without permission", func(t *testing.T) {
 		// user role cannot delete keys.
-		handler := m.RequirePermission(auth.ResourceKeys, auth.ActionDelete)(okHandler())
+		handler := m.RequirePermission("keys", auth.ActionDelete)(okHandler())
 		req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/123", nil)
 		id := &auth.Identity{Subject: "user@example.com", Roles: []string{"user"}}
 		req = req.WithContext(auth.WithIdentity(req.Context(), id))
@@ -149,7 +149,7 @@ func TestRBACMiddleware_RequirePermission(t *testing.T) {
 	})
 
 	t.Run("returns 401 without identity", func(t *testing.T) {
-		handler := m.RequirePermission(auth.ResourceKeys, auth.ActionGet)(okHandler())
+		handler := m.RequirePermission("keys", auth.ActionGet)(okHandler())
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
 
 		w := httptest.NewRecorder()
@@ -159,7 +159,7 @@ func TestRBACMiddleware_RequirePermission(t *testing.T) {
 	})
 
 	t.Run("returns 403 for identity without roles", func(t *testing.T) {
-		handler := m.RequirePermission(auth.ResourceKeys, auth.ActionGet)(okHandler())
+		handler := m.RequirePermission("keys", auth.ActionGet)(okHandler())
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
 		id := &auth.Identity{Subject: "nobody@example.com"}
 		req = req.WithContext(auth.WithIdentity(req.Context(), id))
@@ -176,7 +176,7 @@ func TestRBACMiddleware_RequirePermission(t *testing.T) {
 			Authorizer: auth.NewAuthorizer(nil),
 			Logger:     discardLogger(),
 		})
-		handler := disabled.RequirePermission(auth.ResourceKeys, auth.ActionDelete)(okHandler())
+		handler := disabled.RequirePermission("keys", auth.ActionDelete)(okHandler())
 		req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/1", nil)
 		id := &auth.Identity{Subject: "user@example.com", Roles: []string{"user"}}
 		req = req.WithContext(auth.WithIdentity(req.Context(), id))

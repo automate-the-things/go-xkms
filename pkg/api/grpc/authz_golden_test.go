@@ -467,3 +467,24 @@ func TestRPCPermissions_CertGatesNameQRDBPermissions(t *testing.T) {
 	require.NotEmpty(t, rpcs)
 	assertRPCsNameQRDBPermissions(t, "certs", rpcs)
 }
+
+// TestRPCPermissions_KeyGatesNameQRDBPermissions proves every keys:* RPC
+// (key, version, crypto, FROST, OTA image key, seal store and PKCS#11 state)
+// gates through authorizePermission with a whole permission: a
+// qrdbsdk.PermissionKeys* constant, or xkms.PermissionKeysUpdate for the two
+// keys:update RPCs go-qrdb's registry lacks.
+func TestRPCPermissions_KeyGatesNameQRDBPermissions(t *testing.T) {
+	var rpcs []string
+	updates := 0
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "keys:") {
+			rpcs = append(rpcs, rpc)
+		}
+		if pair == "keys:update" {
+			updates++
+		}
+	}
+	require.NotEmpty(t, rpcs)
+	require.Equal(t, 2, updates, "the seal store reseal and PKCS#11 state CAS RPCs gate on keys:update")
+	assertRPCsNameQRDBPermissions(t, "keys", rpcs)
+}

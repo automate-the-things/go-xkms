@@ -184,6 +184,31 @@ func TestMethodPermissions_CertMethodsNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the certs:* methods must name a qrdbsdk.PermissionCerts* constant")
 }
 
+// TestMethodPermissions_KeyMethodsNameQRDBPermissions proves every keys:*
+// method (xkms key and crypto methods, sealStore.*, frost.*) registers
+// through handlePermission with a qrdbsdk.PermissionKeys* constant or, for
+// sealStore.reseal, the xkms-owned xkms.PermissionKeysUpdate.
+func TestMethodPermissions_KeyMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for whole permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "keys:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(pair, "keys:") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the keys:* methods must name a qrdbsdk.PermissionKeys* constant or xkms.PermissionKeysUpdate")
+	assert.Equal(t, "keys:update", got["sealStore.reseal"])
+}
+
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
 // rpcMethods spells its resource or action as a string literal. authzscan.ScanMap
 // returns a *authzscan.RawLiteralError the moment it sees one, so a

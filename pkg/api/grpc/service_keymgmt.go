@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -42,7 +43,7 @@ func backendRequest(ctx context.Context, backend string) *transport.BackendReque
 
 // GetPublicKey implements KeystoreService.GetPublicKey.
 func (s *Service) GetPublicKey(ctx context.Context, req *pb.GetPublicKeyRequest) (*pb.GetPublicKeyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.GetPublicKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Version: req.GetVersion()}
@@ -63,7 +64,7 @@ func (s *Service) GetPublicKey(ctx context.Context, req *pb.GetPublicKeyRequest)
 
 // RevokeKey implements KeystoreService.RevokeKey.
 func (s *Service) RevokeKey(ctx context.Context, req *pb.RevokeKeyRequest) (*pb.RevokeKeyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.RevokeKeyRequest{Backend: req.GetBackend(), KeyID: req.GetKeyId(), Reason: req.GetReason()}
@@ -78,7 +79,7 @@ func (s *Service) RevokeKey(ctx context.Context, req *pb.RevokeKeyRequest) (*pb.
 
 // UpdateKeyStatus implements KeystoreService.UpdateKeyStatus.
 func (s *Service) UpdateKeyStatus(ctx context.Context, req *pb.UpdateKeyStatusRequest) (*pb.UpdateKeyStatusResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.UpdateKeyStatusRequest{
@@ -103,7 +104,7 @@ func (s *Service) UpdateKeyStatus(ctx context.Context, req *pb.UpdateKeyStatusRe
 
 // ScheduleKeyDeletion puts a key in pending deletion until its deletion date.
 func (s *Service) ScheduleKeyDeletion(ctx context.Context, req *pb.ScheduleKeyDeletionRequest) (*pb.KeyDeletionResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.ScheduleKeyDeletionRequest{
@@ -123,7 +124,7 @@ func (s *Service) ScheduleKeyDeletion(ctx context.Context, req *pb.ScheduleKeyDe
 // CancelKeyDeletion takes a key out of pending deletion and restores its
 // earlier state.
 func (s *Service) CancelKeyDeletion(ctx context.Context, req *pb.CancelKeyDeletionRequest) (*pb.KeyDeletionResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.KeyManagementRequest{
@@ -151,7 +152,7 @@ func keyDeletionResponseToProto(resp *transport.KeyDeletionResponse) *pb.KeyDele
 
 // GetKeyMetadata implements KeystoreService.GetKeyMetadata.
 func (s *Service) GetKeyMetadata(ctx context.Context, req *pb.GetKeyMetadataRequest) (*pb.GetKeyMetadataResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -166,7 +167,7 @@ func (s *Service) GetKeyMetadata(ctx context.Context, req *pb.GetKeyMetadataRequ
 
 // UpdateKeyMetadata implements KeystoreService.UpdateKeyMetadata.
 func (s *Service) UpdateKeyMetadata(ctx context.Context, req *pb.UpdateKeyMetadataRequest) (*pb.UpdateKeyMetadataResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.UpdateKeyMetadataRequestFromProto(req)
@@ -181,7 +182,7 @@ func (s *Service) UpdateKeyMetadata(ctx context.Context, req *pb.UpdateKeyMetada
 
 // SetKeyPolicy implements KeystoreService.SetKeyPolicy.
 func (s *Service) SetKeyPolicy(ctx context.Context, req *pb.SetKeyPolicyRequest) (*pb.SetKeyPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.SetKeyPolicyRequest{
@@ -200,7 +201,7 @@ func (s *Service) SetKeyPolicy(ctx context.Context, req *pb.SetKeyPolicyRequest)
 
 // GetKeyPolicy implements KeystoreService.GetKeyPolicy.
 func (s *Service) GetKeyPolicy(ctx context.Context, req *pb.GetKeyPolicyRequest) (*pb.GetKeyPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -216,7 +217,7 @@ func (s *Service) GetKeyPolicy(ctx context.Context, req *pb.GetKeyPolicyRequest)
 // DeleteKeyPolicy implements KeystoreService.DeleteKeyPolicy. The key falls
 // back to RBAC alone.
 func (s *Service) DeleteKeyPolicy(ctx context.Context, req *pb.DeleteKeyPolicyRequest) (*pb.DeleteKeyPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -231,7 +232,7 @@ func (s *Service) DeleteKeyPolicy(ctx context.Context, req *pb.DeleteKeyPolicyRe
 
 // SetKeyRotationPolicy implements KeystoreService.SetKeyRotationPolicy.
 func (s *Service) SetKeyRotationPolicy(ctx context.Context, req *pb.SetKeyRotationPolicyRequest) (*pb.SetKeyRotationPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.SetKeyRotationPolicyRequest{
@@ -250,7 +251,7 @@ func (s *Service) SetKeyRotationPolicy(ctx context.Context, req *pb.SetKeyRotati
 
 // GetKeyRotationPolicy implements KeystoreService.GetKeyRotationPolicy.
 func (s *Service) GetKeyRotationPolicy(ctx context.Context, req *pb.GetKeyRotationPolicyRequest) (*pb.GetKeyRotationPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -265,7 +266,7 @@ func (s *Service) GetKeyRotationPolicy(ctx context.Context, req *pb.GetKeyRotati
 
 // DeleteKeyRotationPolicy implements KeystoreService.DeleteKeyRotationPolicy.
 func (s *Service) DeleteKeyRotationPolicy(ctx context.Context, req *pb.DeleteKeyRotationPolicyRequest) (*pb.DeleteKeyRotationPolicyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -280,7 +281,7 @@ func (s *Service) DeleteKeyRotationPolicy(ctx context.Context, req *pb.DeleteKey
 
 // GetSupportedAlgorithms implements KeystoreService.GetSupportedAlgorithms.
 func (s *Service) GetSupportedAlgorithms(ctx context.Context, req *pb.GetSupportedAlgorithmsRequest) (*pb.GetSupportedAlgorithmsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysList, ""); err != nil {
 		return nil, err
 	}
 	in := backendRequest(ctx, req.GetBackend())
@@ -330,7 +331,7 @@ func (s *Service) BackendTest(ctx context.Context, req *pb.BackendTestRequest) (
 
 // SetKeySafety implements KeystoreService.SetKeySafety.
 func (s *Service) SetKeySafety(ctx context.Context, req *pb.SetKeySafetyRequest) (*pb.SetKeySafetyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := &transport.SetKeySafetyRequest{
@@ -351,7 +352,7 @@ func (s *Service) SetKeySafety(ctx context.Context, req *pb.SetKeySafetyRequest)
 
 // ClearKeySafety implements KeystoreService.ClearKeySafety.
 func (s *Service) ClearKeySafety(ctx context.Context, req *pb.ClearKeySafetyRequest) (*pb.ClearKeySafetyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := keyRequest(ctx, req.GetBackend(), req.GetKeyId())
@@ -366,7 +367,7 @@ func (s *Service) ClearKeySafety(ctx context.Context, req *pb.ClearKeySafetyRequ
 
 // SafetyCheck implements KeystoreService.SafetyCheck.
 func (s *Service) SafetyCheck(ctx context.Context, _ *pb.SafetyCheckRequest) (*pb.SafetyCheckResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, ""); err != nil {
 		return nil, err
 	}
 	in := &transport.SafetyCheckRequest{}
@@ -381,7 +382,7 @@ func (s *Service) SafetyCheck(ctx context.Context, _ *pb.SafetyCheckRequest) (*p
 
 // SafetyReport implements KeystoreService.SafetyReport.
 func (s *Service) SafetyReport(ctx context.Context, req *pb.SafetyReportRequest) (*pb.SafetyReportResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, ""); err != nil {
 		return nil, err
 	}
 	in := &transport.SafetyReportRequest{Format: req.GetFormat()}

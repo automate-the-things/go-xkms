@@ -74,7 +74,7 @@ func newKeyVersionRESTFixture(t *testing.T) *keyVersionRESTFixture {
 		})
 	})
 	for _, spec := range Routes() {
-		if spec.Resource == auth.ResourceKeys && strings.HasPrefix(spec.Pattern, "/api/v1/keys") {
+		if spec.Resource == "keys" && strings.HasPrefix(spec.Pattern, "/api/v1/keys") {
 			f.router.Method(spec.Method, spec.Pattern, spec.Handler(server))
 		}
 	}

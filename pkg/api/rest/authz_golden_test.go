@@ -25,9 +25,9 @@ import (
 
 // authzSeams are the authorization gates this package's route table
 // (routes.go) exposes. Every RouteAuthPermission route is registered through
-// one of five local closures scoped inside Routes(): perm, permBulk, and
-// permIf for the /api/v1 mount, user for /api/v1/users, and ssh for
-// /xkms/v1/ssh. Each closure takes the literal HTTP method and path pattern
+// one of the local closures scoped inside Routes() listed below (perm,
+// permIf, permBulkIf, permQRDB, permQRDBIf and permQRDBBulk for the /api/v1
+// mount, user for /api/v1/users, ssh for /xkms/v1/ssh, ...). Each closure takes the literal HTTP method and path pattern
 // as its first two arguments, so those two are also this seam's label
 // arguments: the golden table below is keyed by the full route
 // ("METHOD /mounted/path"), not by the enclosing Routes function, because
@@ -36,7 +36,7 @@ import (
 // in place of a resource and an action, so its seam is a permission seam.
 var authzSeams = []authzscan.Seam{
 	{Method: "perm", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
-	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDBBulk", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
@@ -329,8 +329,8 @@ func TestRESTPermissions_MatchWireContract(t *testing.T) {
 // authzscan.Scan returns a *authzscan.RawLiteralError the moment it sees one,
 // so a successful scan is the proof. This is the regression guard for
 // go-xkms#1232: routes.go previously passed the raw literals "derive",
-// "wrap", and "unwrap" to auth.ResourceKeys' derive-ecdh, wrap-by-id, and
-// unwrap-by-id routes instead of auth.ActionDerive/ActionWrap/ActionUnwrap.
+// "wrap", and "unwrap" to the keys derive-ecdh, wrap-by-id, and
+// unwrap-by-id routes; they now name qrdbsdk.PermissionKeysDerive/Wrap/Unwrap.
 func TestRESTPermissions_NoRawLiterals(t *testing.T) {
 	sites, err := authzscan.Scan(".", authzSeams)
 	require.NoError(t, err, "every permission-gated route must name a pkg/auth constant, never a string literal")
@@ -472,4 +472,37 @@ func TestRESTPermissions_CertRoutesNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the certs:* routes must name a qrdbsdk.PermissionCerts* constant")
+}
+
+// TestRESTPermissions_KeyRoutesNameQRDBPermissions proves every keys:* route
+// (the key, version, crypto, OTA image key, FROST, seal, PKCS#11 state and
+// platform secret routes) names a whole permission: go-qrdb's
+// qrdbsdk.PermissionKeys* constant through permQRDB, permQRDBIf or
+// permQRDBBulk, or the xkms-owned xkms.PermissionKeysUpdate. Scanning only
+// the permission seams must find exactly the golden keys:* routes.
+func TestRESTPermissions_KeyRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+		{Method: "permQRDBIf", Args: 5, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+		{Method: "permQRDBBulk", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the keys routes for whole permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "keys:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.HasPrefix(pair, "keys:") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the keys:* routes must name a qrdbsdk.PermissionKeys* constant or xkms.PermissionKeysUpdate")
+	assert.Equal(t, "keys:update", want["POST /api/v1/platform/secrets/{name}/reseal"])
+	assert.Equal(t, "keys:update", want["POST /api/v1/pkcs11state/compare-and-swap"])
 }

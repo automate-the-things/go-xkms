@@ -49,7 +49,6 @@ package auth
 // pkg/xkms declares the xkms-owned certs:issue_service.
 const (
 	// Resources.
-	ResourceKeys     = "keys"
 	ResourceBackends = "backends"
 	ResourceTenants  = "tenants"
 	ResourceAudit    = "audit"

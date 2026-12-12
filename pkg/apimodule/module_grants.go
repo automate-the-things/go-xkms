@@ -191,7 +191,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 // credential verbs.
 func governancePermissions() []qrdbsdk.Permission {
 	return append([]qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
+		xkms.PermissionKeysUpdate,
 		qrdbsdk.Permission(auth.ResourceBootstrap + ":" + auth.ActionRead),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionCreate),
 		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionGet),

@@ -76,7 +76,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// no update member; see pkg/auth/permissions.go). It holds the same
 		// SYSTEM-barrier-state reach keys:read/write held: strictly less
 		// than keys:delete and keys:import, both ScopeSelf in qrdb.
-		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
+		xkms.PermissionKeysUpdate,
 
 		// bootstrap:read reports the trust-bootstrap listener's own public
 		// keys (go-xkms#632). The listener is process-wide, not per-tenant,
