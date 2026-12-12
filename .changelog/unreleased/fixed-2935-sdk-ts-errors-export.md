@@ -1,0 +1,1 @@
+- **`@go-xkms/sdk` builds again:** the package index no longer re-exports `XkmsInsecureTransportError`, which `errors.ts` never defined, and a unit test now fails on any stale re-export from `errors.js` (#2935).
