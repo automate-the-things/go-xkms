@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -24,10 +25,11 @@ func newSharedTenantCANodes(t *testing.T) (*tenantCAKeyFactory, *tenantCAKeyFact
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = base.Close() })
 	claims := storage.New()
+	leases := leaselocktest.New()
 	f1 := newTenantCAKeyFactory()
-	require.NoError(t, f1.Bind(base, claims, nil))
+	require.NoError(t, f1.Bind(base, claims, leases))
 	f2 := newTenantCAKeyFactory()
-	require.NoError(t, f2.Bind(base, claims, nil))
+	require.NoError(t, f2.Bind(base, claims, leases))
 	return f1, f2, base, claims
 }
 
