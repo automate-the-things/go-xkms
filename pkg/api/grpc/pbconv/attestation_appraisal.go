@@ -262,6 +262,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 		BootState:            r.BootState,
 		KeyOrigin:            r.KeyOrigin,
 		AppraisedAt:          timeToProto(r.AppraisedAt),
+		Results:              r.Results,
 	}
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
@@ -287,6 +288,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 		BootState:            r.GetBootState(),
 		KeyOrigin:            r.GetKeyOrigin(),
 		AppraisedAt:          timeFromProto(r.GetAppraisedAt()),
+		Results:              r.GetResults(),
 	}
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
