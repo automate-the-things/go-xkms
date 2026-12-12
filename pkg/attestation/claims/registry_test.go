@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,8 +51,26 @@ func TestRegistryGolden(t *testing.T) {
 	if got != string(want) {
 		t.Fatalf("registry index differs from %s (regenerate with -update):\ngot:\n%s\nwant:\n%s", path, got, want)
 	}
-	if !strings.Contains(got, "layer vm\n") {
-		t.Fatal("the vm layer is missing from the index")
+}
+
+// TestVMLayerServed loads a registry carrying a vm-layer claim and requires
+// ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
+// the layer order, and a claim registered there must be served from it.
+func TestVMLayerServed(t *testing.T) {
+	i := slices.Index(Layers(), LayerVM)
+	if i < 1 || Layers()[i-1] != LayerNode || Layers()[i+1] != LayerUnit {
+		t.Fatalf("layer order %v: vm must sit between node and unit", Layers())
+	}
+	r, err := Load(registryWith(claimJSON("vm_probe", "string", "vm", `["measured"]`, "member", "public")))
+	if err != nil {
+		t.Fatalf("Load with a vm claim: %v", err)
+	}
+	got := r.ByLayer(LayerVM)
+	if len(got) != 1 || got[0].Name != "vm_probe" {
+		t.Fatalf("ByLayer(vm) = %v, want [vm_probe]", got)
+	}
+	if len(r.ByLayer(LayerNode)) != 0 {
+		t.Fatalf("ByLayer(node) = %v, want none", r.ByLayer(LayerNode))
 	}
 }
 
@@ -91,6 +110,9 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 	if err := Check(name, Class("guessed")); !errors.Is(err, ErrUnknownClass) {
 		t.Fatalf("Check(%s, guessed) = %v, want ErrUnknownClass", name, err)
+	}
+	if err := Check("", ClassDeclared); !errors.Is(err, ErrUnregistered) {
+		t.Fatalf("Check(\"\", declared) = %v, want ErrUnregistered", err)
 	}
 }
 
