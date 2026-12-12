@@ -221,6 +221,13 @@ type Result struct {
 	// dice.RootTypeUnreported for every other format and for a DICE chain that
 	// declares nothing.
 	RootType dice.RootType
+
+	// DICEClaimsV2 is, for FormatDICE, what the leaf's version-2 alias
+	// claims set states beyond version 1 -- its eat_profile and verified
+	// submodules (dice.VerifyClaimsSetV2) -- read only from a chain that
+	// verified to a trust anchor. It is nil for a version-1 set, for an
+	// unanchored chain and for every other format.
+	DICEClaimsV2 *dice.ClaimsSetV2
 }
 
 // String returns a human-readable representation of the verification result.
