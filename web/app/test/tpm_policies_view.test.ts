@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 import type {
+  GenerateKeyRequest,
   TPMPolicy,
   TPMPolicyCreateRequest,
   TPMPolicyListResponse,
@@ -34,10 +35,12 @@ const del = vi.fn<(name: string) => Promise<void>>();
 const rotateAuthority = vi.fn<() => Promise<TPMAuthorityRotateResponse>>();
 const setDescription = vi.fn<(name: string, description: string) => Promise<TPMPolicy>>();
 const me = vi.fn<() => Promise<unknown>>();
+const generateKey = vi.fn<(req: GenerateKeyRequest) => Promise<unknown>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({
     auth: { me },
+    keys: { generate: generateKey },
     tpmPolicies: {
       list,
       get,
@@ -68,9 +71,10 @@ import TpmPoliciesView from "../src/views/TpmPoliciesView.svelte";
 const ACTIONS = ["list", "get", "create", "delete", "update", "revoke", "verify", "rotate"];
 
 /** signIn loads a session whose role holds tpm_policy:<action> for each action given. */
-async function signIn(actions: string[] = ACTIONS): Promise<void> {
+async function signIn(actions: string[] = ACTIONS, extra: string[] = ["keys:create"]): Promise<void> {
   const permissions: Record<string, boolean> = {};
   for (const a of actions) permissions[`tpm_policy:${a}`] = true;
+  for (const p of extra) permissions[p] = true;
   me.mockResolvedValue({ user_id: "u", username: "op", roles: ["operator"], permissions, capabilities: {} });
   await loadSession();
 }
@@ -493,5 +497,104 @@ describe("TpmPoliciesView delete", () => {
 
     expect(dialog.open).toBe(true);
     expect(screen.getByText("Deleting…")).toBeInTheDocument();
+  });
+});
+
+describe("TpmPoliciesView bind", () => {
+  it("binds a new TPM key to the policy and shows it among the bound objects", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    objects.mockResolvedValueOnce({ name: "boot", objects: [] });
+    objects.mockResolvedValue({ name: "boot", objects: ["key/db-key"] });
+    generateKey.mockResolvedValue({ key_id: "db-key", backend: "tpm2" });
+
+    render(TpmPoliciesView);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Objects bound to boot" })).toHaveTextContent("0"));
+    await fireEvent.click(screen.getByRole("button", { name: "Bind a key to boot" }));
+
+    expect(screen.getByRole("heading", { name: 'Bind a key to "boot"', hidden: true })).toBeInTheDocument();
+    const submit = dialogButton("Bind key");
+    expect(submit).toBeDisabled();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Key ID", hidden: true }), { target: { value: "db-key" } });
+    await fireEvent.click(submit);
+
+    await waitFor(() =>
+      expect(generateKey).toHaveBeenCalledWith({
+        key_id: "db-key",
+        backend: "tpm2",
+        key_type: "ecdsa",
+        algorithm: "ecdsa",
+        curve: "P-256",
+        tpm_policy: "boot",
+      }),
+    );
+    await waitFor(() =>
+      expect(toasts).toContainEqual({ kind: "success", message: 'Key "db-key" bound to policy "boot".' }),
+    );
+    expect(list).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Objects bound to boot" })).toHaveTextContent("1"));
+    expect(screen.queryByRole("heading", { name: 'Bind a key to "boot"', hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("binds an RSA key with its size when RSA is picked", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    generateKey.mockResolvedValue({ key_id: "rsa-key", backend: "tpm2" });
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Bind a key to boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Key ID", hidden: true }), { target: { value: "rsa-key" } });
+    await fireEvent.change(screen.getByRole("combobox", { name: "Key type", hidden: true }), { target: { value: "rsa" } });
+    await fireEvent.click(dialogButton("Bind key"));
+
+    await waitFor(() => expect(generateKey).toHaveBeenCalledOnce());
+    expect(generateKey.mock.calls[0]![0]).toEqual({
+      key_id: "rsa-key",
+      backend: "tpm2",
+      key_type: "rsa",
+      algorithm: "rsa",
+      key_size: 2048,
+      tpm_policy: "boot",
+    });
+  });
+
+  it("keeps the dialog open and says what failed and how to fix it", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    generateKey.mockRejectedValue(new Error("key db-key already exists"));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Bind a key to boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Key ID", hidden: true }), { target: { value: "db-key" } });
+    await fireEvent.click(dialogButton("Bind key"));
+
+    expect(await screen.findByText('Could not bind a key to "boot".')).toBeInTheDocument();
+    expect(screen.getByText("key db-key already exists")).toBeInTheDocument();
+    expect(screen.getByText(/Check the key ID is unused/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: 'Bind a key to "boot"', hidden: true })).toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("says Binding… and disables the submit while the key is generated", async () => {
+    list.mockResolvedValue({ policies: [policy()] });
+    generateKey.mockReturnValue(new Promise(() => {}));
+
+    render(TpmPoliciesView);
+    await fireEvent.click(await screen.findByRole("button", { name: "Bind a key to boot" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Key ID", hidden: true }), { target: { value: "db-key" } });
+    await fireEvent.click(dialogButton("Bind key"));
+
+    expect(await screen.findByText("Binding…")).toBeInTheDocument();
+    expect(dialogButton("Bind key")).toBeDisabled();
+  });
+
+  it("gates bind on keys:create, says why, and calls nothing", async () => {
+    await signIn(ACTIONS, []);
+    list.mockResolvedValue({ policies: [policy()] });
+
+    render(TpmPoliciesView);
+    const button = await screen.findByRole("button", { name: "Bind a key to boot" });
+    expectGated(button, "keys:create");
+    await fireEvent.click(button);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(generateKey).not.toHaveBeenCalled();
   });
 });
