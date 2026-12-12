@@ -39,16 +39,16 @@ package auth
 //
 // Where go-qrdb's SDK re-exports a permission, the gate names the
 // qrdbsdk.Permission* constant instead of a pair from this file, so the name
-// is go-qrdb's own: the REST, gRPC and MCP users:* gates do so far.
-// ResourceUsers and ResourceRoles stay until the ACME admin gates move to
-// the SDK constants as well.
+// is go-qrdb's own. Every users:* and roles:* gate (REST, gRPC, MCP and the
+// ACME admin tenant routes) names qrdbsdk.PermissionUsers*/PermissionRoles*,
+// and every pin:*, piv:* and ssh:* gate (REST, gRPC and MCP) names
+// qrdbsdk.PermissionPIN*/PermissionPIV*/PermissionSSH*, so this file
+// declares no users, roles, pin, piv or ssh resource.
 const (
 	// Resources.
 	ResourceKeys     = "keys"
 	ResourceCerts    = "certs"
 	ResourceBackends = "backends"
-	ResourceUsers    = "users"
-	ResourceRoles    = "roles"
 	ResourceTenants  = "tenants"
 	ResourceAudit    = "audit"
 	ResourceAdmin    = "admin"
@@ -72,19 +72,13 @@ const (
 	// (pkg/apimodule/module_scopes.go).
 	ResourceOIDCCredentials = "oidc_credentials"
 
-	// Hardware and vault resources. Each is its own qrdb resource family so a
-	// deployment can mint a role that reaches, for example, the PIV slots
-	// without also reaching the password vault.
-	ResourcePIV       = "piv"
-	ResourceSSH       = "ssh"
+	// Vault resources. Each is its own qrdb resource family so a
+	// deployment can mint a role that reaches, for example, the SSH vault
+	// without also reaching the password vault. The pin:*, piv:* and ssh:*
+	// gates name go-qrdb's qrdbsdk.PermissionPIN*/PermissionPIV*/
+	// PermissionSSH* constants, so this file declares no pin, piv or ssh
+	// resource; pkg/ssh/tenancy declares the xkms-owned ssh:service.
 	ResourcePasswords = "passwords"
-
-	// ResourcePIN is the token PIN surface of a hardware-backed barrier: the
-	// SO and user PINs plus their lockout counters. qrdb models it separately
-	// from seal:* so an operator role can verify or reset a PIN without also
-	// holding authority to seal, unseal, or rekey the barrier itself.
-	// Mirrors qrdb permission.PINRead / permission.PINWrite.
-	ResourcePIN = "pin"
 
 	// ResourceTenantBarrier is a single tenant's own barrier, distinct from
 	// the system barrier (seal:*). Mirrors the qrdb
@@ -258,17 +252,8 @@ const (
 	ActionToken = "token"
 
 	// ActionWrite is the coarse mutating action of the resource families that
-	// do not model create/update separately (piv:write, ssh:write,
-	// passwords:write).
+	// do not model create/update separately (passwords:write).
 	ActionWrite = "write"
-
-	// ActionService is the explicit permission to address service-scoped
-	// objects (pkg/scope Service): workload-owned assets that no user owns,
-	// so owner == caller cannot authorize them (ssh:service). It is checked
-	// below the transport gate, in addition to the verb's own permission
-	// (ssh:read, ssh:write, ssh:delete). qrdb does not know the name; xkms
-	// owns it and declares its scope (pkg/apimodule/module_scopes.go).
-	ActionService = "service"
 
 	// ActionIssueService is the explicit permission to issue a certificate
 	// whose SPIFFE URI SAN names the svc (service) kind (certs:issue_service,

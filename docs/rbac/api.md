@@ -86,7 +86,7 @@ B). `invite_ttl_seconds` overrides its default TTL.
 `pkg/api/grpc/service_user.go`: `CreateUser`, `ListUsers`, `GetUser`,
 `DeleteUser`, `EnableUser`, `DisableUser`, `BindUserCert`,
 `ListUserCredentials` — the same `users:*` permission per RPC as the REST
-table above (`s.authorize(ctx, auth.ResourceUsers, auth.Action*, ...)`).
+table above (`s.authorizePermission(ctx, qrdbsdk.PermissionUsers*, ...)`).
 
 ## User lifecycle — QUIC
 

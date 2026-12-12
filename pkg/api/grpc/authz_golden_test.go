@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -357,7 +358,9 @@ func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
 
 	got := make(map[string]string, len(sites))
 	for _, site := range sites {
-		got[site.Key] = site.Pair()
+		if strings.HasPrefix(site.Pair(), "users:") {
+			got[site.Key] = site.Pair()
+		}
 	}
 	want := make(map[string]string)
 	for _, rpc := range []string{
@@ -369,4 +372,59 @@ func TestRPCPermissions_UserGatesNameQRDBPermissions(t *testing.T) {
 		want[rpc] = pair
 	}
 	assert.Equal(t, want, got, "the user RPCs must name a qrdbsdk.PermissionUsers* constant")
+}
+
+// TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions pins the pin:* and
+// piv:* RPCs to go-qrdb's own permissions (row #2610): scanning only the
+// authorizePermission calls must find every pin:* and piv:* RPC with its
+// wire-contract pair.
+func TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the RPCs for go-qrdb permission constants must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for rpc, pair := range goldenRPCPermissions {
+		if pinOrPIV(pair) {
+			want[rpc] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* RPCs must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
+
+// TestRPCPermissions_SSHGatesNameQRDBPermissions pins the ssh:* RPC gates to
+// go-qrdb's own PermissionSSH* constants through authorizePermission.
+func TestRPCPermissions_SSHGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the RPCs for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "ssh:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[rpc] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh:* RPCs must name a qrdbsdk.PermissionSSH* constant")
 }

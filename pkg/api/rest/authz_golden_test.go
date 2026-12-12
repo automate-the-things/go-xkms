@@ -39,8 +39,9 @@ var authzSeams = []authzscan.Seam{
 	{Method: "permBulk", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "permBulkIf", Args: 6, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 	{Method: "user", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1/users"},
-	{Method: "ssh", Args: 4, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceSSH", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
+	{Method: "ssh", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
 	{Method: "tenant", Args: 6, ResourceArg: -1, ActionArg: 2, FixedResource: "ResourceTenants", Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
 }
 
@@ -358,4 +359,59 @@ func TestRESTPermissions_UserRoutesNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the users routes must name a qrdbsdk.PermissionUsers* constant")
+}
+
+// TestRESTPermissions_PINAndPIVRoutesNameQRDBPermissions pins the pin:* and
+// piv:* routes to go-qrdb's own permissions (row #2610): scanning only the
+// permQRDB registrations, which name a qrdbsdk.Permission* constant, must
+// find every pin:* and piv:* route with its wire-contract pair.
+func TestRESTPermissions_PINAndPIVRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "permQRDB", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/api/v1"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the permQRDB routes must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if pinOrPIV(pair) {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* routes must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
+
+// TestRESTPermissions_SSHRoutesNameQRDBPermissions pins the ssh:* routes to
+// go-qrdb's own PermissionSSH* constants: the ssh route closure takes a whole
+// qrdbsdk.Permission, so a route naming a local resource/action pair fails
+// the scan.
+func TestRESTPermissions_SSHRoutesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "ssh", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{0, 1}, LabelPrefix: "/xkms/v1/ssh"},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the ssh routes for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		got[site.Key] = site.Pair()
+	}
+	want := make(map[string]string)
+	for route, pair := range goldenRESTPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[route] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh:* routes must name a qrdbsdk.PermissionSSH* constant")
 }

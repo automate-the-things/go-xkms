@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -151,7 +152,7 @@ func operatorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 	}
 	perms = append(perms, auditorPermissions()...)
 	return append(perms, peerAttestationPermissions()...)
@@ -221,7 +222,7 @@ func governancePermissions() []qrdbsdk.Permission {
 // other role by default.
 func belowGatePermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
 	}
 }

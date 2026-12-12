@@ -367,14 +367,14 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.canSeal": handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleCanSeal),
 
 	// PIV slots -- pkg/api/grpc/service_piv.go.
-	"xkms.listPIVSlots":         handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleListPIVSlots),
-	"xkms.getPIVCertificate":    handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleGetPIVCertificate),
-	"xkms.storePIVCertificate":  handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleStorePIVCertificate),
-	"xkms.deletePIVCertificate": handle(auth.ResourcePIV, auth.ActionDelete, (*Server).handleDeletePIVCertificate),
-	"xkms.generatePIVKey":       handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleGeneratePIVKey),
-	"xkms.importPIVCertificate": handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleImportPIVCertificate),
-	"xkms.exportPIVCertificate": handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleExportPIVCertificate),
-	"xkms.generatePIVCSR":       handle(auth.ResourcePIV, auth.ActionUse, (*Server).handleGeneratePIVCSR),
+	"xkms.listPIVSlots":         handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleListPIVSlots),
+	"xkms.getPIVCertificate":    handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleGetPIVCertificate),
+	"xkms.storePIVCertificate":  handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleStorePIVCertificate),
+	"xkms.deletePIVCertificate": handlePermission(qrdbsdk.PermissionPIVDelete, (*Server).handleDeletePIVCertificate),
+	"xkms.generatePIVKey":       handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleGeneratePIVKey),
+	"xkms.importPIVCertificate": handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleImportPIVCertificate),
+	"xkms.exportPIVCertificate": handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleExportPIVCertificate),
+	"xkms.generatePIVCSR":       handlePermission(qrdbsdk.PermissionPIVUse, (*Server).handleGeneratePIVCSR),
 
 	// Certificate authority -- pkg/api/grpc/service_ca.go.
 	"xkms.ca.bundle":      handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCABundle),
@@ -396,17 +396,19 @@ var rpcMethods = map[string]rpcMethod{
 	"bootstrap.showKeys": handle(auth.ResourceBootstrap, auth.ActionRead, (*Server).handleBootstrapShowKeys),
 
 	// PIN management (SO PIN / user PIN / lockout) -- pkg/api/grpc/
-	// service_pin.go's s.authorize(ctx, auth.ResourcePIN, ...) calls. Delegates
+	// service_pin.go's s.authorizePermission(ctx, qrdbsdk.PermissionPIN*, ...)
+	// calls; the PIN and PIV entries name go-qrdb's own permissions (#2610).
+	// Delegates
 	// entirely to the xkms service layer's composed qrdbsdk.PINBackend
 	// (go-xkms#773).
-	"xkms.setSOPIN":         handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleSetSOPIN),
-	"xkms.setUserPIN":       handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleSetUserPIN),
-	"xkms.changeSOPIN":      handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleChangeSOPIN),
-	"xkms.changeUserPIN":    handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleChangeUserPIN),
-	"xkms.verifySOPIN":      handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleVerifySOPIN),
-	"xkms.verifyUserPIN":    handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleVerifyUserPIN),
-	"xkms.getLockoutStatus": handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleGetLockoutStatus),
-	"xkms.resetLockout":     handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleResetLockout),
+	"xkms.setSOPIN":         handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleSetSOPIN),
+	"xkms.setUserPIN":       handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleSetUserPIN),
+	"xkms.changeSOPIN":      handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleChangeSOPIN),
+	"xkms.changeUserPIN":    handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleChangeUserPIN),
+	"xkms.verifySOPIN":      handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleVerifySOPIN),
+	"xkms.verifyUserPIN":    handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleVerifyUserPIN),
+	"xkms.getLockoutStatus": handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleGetLockoutStatus),
+	"xkms.resetLockout":     handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleResetLockout),
 
 	// Tenant administration -- pkg/api/grpc/service_tenant.go's s.authorize
 	// calls (go-xkms#773), delegating to the xkms service layer's composed
@@ -566,25 +568,25 @@ var rpcMethods = map[string]rpcMethod{
 
 	// SSH keys, known hosts and authorized keys -- pkg/api/grpc/
 	// service_ssh.go and pkg/api/rest/routes.go's /xkms/v1/ssh decorators.
-	"ssh.keys.generate": handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysGenerate),
-	"ssh.keys.import":   handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysImport),
-	"ssh.keys.list":     handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysList),
-	"ssh.keys.get":      handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysGet),
-	"ssh.keys.delete":   handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHKeysDelete),
-	"ssh.keys.export":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKeysExport),
-	"ssh.keys.sign":     handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKeysSign),
+	"ssh.keys.generate": handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysGenerate),
+	"ssh.keys.import":   handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysImport),
+	"ssh.keys.list":     handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysList),
+	"ssh.keys.get":      handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysGet),
+	"ssh.keys.delete":   handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHKeysDelete),
+	"ssh.keys.export":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKeysExport),
+	"ssh.keys.sign":     handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKeysSign),
 
-	"ssh.knownHosts.add":    handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHKnownHostsAdd),
-	"ssh.knownHosts.list":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKnownHostsList),
-	"ssh.knownHosts.remove": handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHKnownHostsRemove),
-	"ssh.knownHosts.verify": handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHKnownHostsVerify),
+	"ssh.knownHosts.add":    handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHKnownHostsAdd),
+	"ssh.knownHosts.list":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKnownHostsList),
+	"ssh.knownHosts.remove": handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHKnownHostsRemove),
+	"ssh.knownHosts.verify": handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHKnownHostsVerify),
 
-	"ssh.authorizedKeys.add":    handle(auth.ResourceSSH, auth.ActionWrite, (*Server).handleSSHAuthorizedKeysAdd),
-	"ssh.authorizedKeys.get":    handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysGet),
-	"ssh.authorizedKeys.list":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysList),
-	"ssh.authorizedKeys.remove": handle(auth.ResourceSSH, auth.ActionDelete, (*Server).handleSSHAuthorizedKeysRemove),
-	"ssh.authorizedKeys.emit":   handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysEmit),
-	"ssh.authorizedKeys.verify": handle(auth.ResourceSSH, auth.ActionRead, (*Server).handleSSHAuthorizedKeysVerify),
+	"ssh.authorizedKeys.add":    handlePermission(qrdbsdk.PermissionSSHWrite, (*Server).handleSSHAuthorizedKeysAdd),
+	"ssh.authorizedKeys.get":    handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysGet),
+	"ssh.authorizedKeys.list":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysList),
+	"ssh.authorizedKeys.remove": handlePermission(qrdbsdk.PermissionSSHDelete, (*Server).handleSSHAuthorizedKeysRemove),
+	"ssh.authorizedKeys.emit":   handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysEmit),
+	"ssh.authorizedKeys.verify": handlePermission(qrdbsdk.PermissionSSHRead, (*Server).handleSSHAuthorizedKeysVerify),
 
 	// FROST threshold signatures -- pkg/api/grpc/service_frost.go gates the
 	// FROST surface with the ordinary keys:* actions. The handlers live

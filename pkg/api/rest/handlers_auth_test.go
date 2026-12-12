@@ -457,7 +457,7 @@ func TestIdentityAuthMethod(t *testing.T) {
 // TestAuthMe_PermissionsReflectRBACGrant proves /auth/me reports exactly the
 // permissions qrdb's RBAC lists for the identity (go-xkms#846, #1557).
 func TestAuthMe_PermissionsReflectRBACGrant(t *testing.T) {
-	rbac := &recordingRBACClient{allowResource: auth.ResourceUsers, allowAction: auth.ActionList}
+	rbac := &recordingRBACClient{allowResource: "users", allowAction: auth.ActionList}
 
 	server, err := NewServer(&Config{
 		Authenticator:  auth.NewNoOpAuthenticator(),

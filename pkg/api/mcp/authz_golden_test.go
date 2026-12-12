@@ -66,7 +66,7 @@ func TestMethodPermissions_ScanMatchesWireContract(t *testing.T) {
 // methods to go-qrdb's own users permissions (row #2610): scanning only the
 // handlePermission registrations, which name a qrdbsdk.Permission* constant,
 // must find every user.* method with its wire-contract pair. A user method
-// registered through handle(auth.ResourceUsers, ...) is missing here.
+// registered through handle with a resource/action pair is missing here.
 func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
 	require.NoError(t, err, "scanning the user methods for go-qrdb permission constants must succeed")
@@ -85,6 +85,55 @@ func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the user.* methods must name a qrdbsdk.PermissionUsers* constant")
+}
+
+// TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions pins the pin:*
+// and piv:* methods to go-qrdb's own permissions (row #2610): scanning only
+// the handlePermission registrations must find every pin:* and piv:* method
+// with its wire-contract pair.
+func TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for go-qrdb permission constants must succeed")
+
+	pinOrPIV := func(pair string) bool {
+		return strings.HasPrefix(pair, "pin:") || strings.HasPrefix(pair, "piv:")
+	}
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if pinOrPIV(site.Pair()) {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if pinOrPIV(pair) {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the pin:* and piv:* methods must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
+}
+
+// TestMethodPermissions_SSHMethodsNameQRDBPermissions pins the ssh.* methods
+// to go-qrdb's own PermissionSSH* constants through handlePermission.
+func TestMethodPermissions_SSHMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "ssh:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh.* methods must name a qrdbsdk.PermissionSSH* constant")
 }
 
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
