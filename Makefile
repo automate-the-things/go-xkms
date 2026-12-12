@@ -3226,6 +3226,9 @@ INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(f
 integration-content-images:
 	@echo $(INTEGRATION_CONTENT_TAGS)
 
+# The api compose build names xkms-server and integration-tests alone: its
+# softhsm and swtpm are the same images, from the same definitions, as the
+# devcontainer build's, which built or pulled them.
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
@@ -3235,8 +3238,6 @@ integration-images:
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
-# softhsm and swtpm: the same images, from the same definitions, as the
-# devcontainer build above, which built or pulled them.
 	$(API_COMPOSE) build xkms-server integration-tests
 
 # The images integration-images built for this run, one <repository>:<tag> per
