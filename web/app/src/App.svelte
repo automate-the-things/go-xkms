@@ -12,12 +12,14 @@
   import SettingsView from "$views/SettingsView.svelte";
   import KeysView from "$views/KeysView.svelte";
   import CertificatesView from "$views/CertificatesView.svelte";
+  import CertDetailView from "$views/CertDetailView.svelte";
   import PinView from "$views/PinView.svelte";
   import TpmPoliciesView from "$views/TpmPoliciesView.svelte";
   import UsersView from "$views/UsersView.svelte";
   import TenantsView from "$views/TenantsView.svelte";
   import PasswordsView from "$views/PasswordsView.svelte";
   import OidcCredentialsView from "$views/OidcCredentialsView.svelte";
+  import SigningKeysView from "$views/SigningKeysView.svelte";
   import PlatformView from "$views/PlatformView.svelte";
   import PivView from "$views/PivView.svelte";
   import CaView from "$views/CaView.svelte";
@@ -51,7 +53,11 @@
     {:else if routerStore.name === "keys"}
       <KeysView />
     {:else if routerStore.name === "certificates"}
-      <CertificatesView />
+      {#if routerStore.params.id}
+        <CertDetailView id={routerStore.params.id} tab={routerStore.params.tab ?? "overview"} backendId={routerStore.params.backend ?? ""} />
+      {:else}
+        <CertificatesView />
+      {/if}
     {:else if routerStore.name === "ca"}
       <CaView />
     {:else if routerStore.name === "pin"}
@@ -62,6 +68,8 @@
       <SshView />
     {:else if routerStore.name === "tpmPolicies"}
       <TpmPoliciesView />
+    {:else if routerStore.name === "signingKeys"}
+      <SigningKeysView />
     {:else if routerStore.name === "users"}
       <UsersView />
     {:else if routerStore.name === "frost"}
