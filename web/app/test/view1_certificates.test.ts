@@ -20,7 +20,7 @@ const get = vi.fn<(id: string, backend: string) => Promise<GetCertResponse>>();
 const getChain = vi.fn<(id: string) => Promise<GetCertChainResponse>>();
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
-  getSDKClient: () => ({ certs: { list, get, getChain } }),
+  getSDKClient: () => ({ backends: { list: async () => ({ backends: [{ id: "pkcs8" }] }) }, certs: { list, get, getChain } }),
   resetSDKClient: () => {},
 }));
 
