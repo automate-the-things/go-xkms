@@ -5,9 +5,36 @@
 /* Premium security-focused palette: Deep Navy + Warm Gold + Rich Teal     */
 /* ====================================================================== */
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
+
+/*
+  Tailwind CSS v4 compatibility: keep the v3 preflight defaults this UI was
+  built against. The border-color rule is the one `@tailwindcss/upgrade`
+  emits (v4 defaults borders to currentcolor, v3 used gray-200); the
+  placeholder and button cursor rules are the v3 defaults from the v4
+  upgrade guide (v4 uses 50% of the text color and cursor: default).
+  Component <style> blocks are unlayered and still override these.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400, #9ca3af);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* ====================================================================== */
 /* Light Theme (Default)                                                   */
