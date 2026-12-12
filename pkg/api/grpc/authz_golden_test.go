@@ -188,6 +188,7 @@ var goldenRPCPermissions = map[string]string{
 	"ListSigningKeyBindings":  "attestation_signing_keys:list",
 	"DeleteSigningKeyBinding": "attestation_signing_keys:bind",
 	"ResolveSigningKey":       "attestation_signing_keys:get",
+	"SignReleaseCoRIM":        "attestation_signing_keys:sign",
 
 	// The attestation Verifier's appraisal verbs (go-xkms#1660), the pairs
 	// of their REST and MCP routes.
