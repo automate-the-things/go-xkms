@@ -41,14 +41,17 @@
 # pkg/config/config.go's Validate() only requires storage.backend "qrdb" when
 # a network protocol (rest/grpc/quic/mcp) is enabled (NetworkServing --
 # "the embedded qrdb node is the unified API server"); it does not require
-# the reverse. This lane still needs none of those: the ACME listener below
-# is its own dedicated net.Listener, wired directly in cmd/xkmsd/acme.go
-# independent of protocols.*. So every main protocol stays off except
-# protocols.unix, kept on solely because at least one protocol must be
-# enabled.
+# the reverse. The ACME listener below is its own dedicated net.Listener,
+# wired directly in cmd/xkmsd/acme.go independent of protocols.*.
+# protocols.rest is on for the admin routes alone: endorse-01 issues an EK
+# certificate only for a request an admin approved (go-xkms#2616), and the
+# tests approve through POST /api/v1/tenants/{id}/endorsements on this
+# unified mTLS listener (rest_port below), as the qrdb first-boot
+# administrator whose credential lands in datastore.path. Every other main
+# protocol stays off.
 protocols:
   unix: true
-  rest: false
+  rest: true
   grpc: false
   quic: false
   mcp: false
@@ -182,6 +185,12 @@ acme:
     # network alias, not a loopback address, so this stays off; kept explicit
     # rather than relying on the zero value.
     allow_loopback_identifier: false
+  # endorse-01 requires an External Account Binding naming the EK unless this
+  # is false (go-xkms#1392). The suite's endorse-01 tests register accounts
+  # with no EAB; an admin approval of the request the device shows is what
+  # authorizes each EK certificate here (go-xkms#2616). A closed lab server
+  # only; production leaves it unset (required).
+  endorse_eab_required: false
   # Rate limiting stays ON (RateLimit.IsEnabled defaults true; there is no
   # "disabled" value here) but the RFC 8555 Section 6.6 defaults are sized
   # for a real deployment's traffic, not one test binary that registers a
