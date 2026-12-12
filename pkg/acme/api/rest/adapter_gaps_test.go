@@ -173,16 +173,21 @@ func assertTenantStatusUnsupported(t *testing.T, err error) {
 	}
 }
 
-// TestListTenants_StatusFilterRefused: the status filter is refused with the
-// typed error before any request is sent.
-func TestListTenants_StatusFilterRefused(t *testing.T) {
+// TestListTenants_StatusFilterSent: the status filter goes to the server,
+// which judges it against go-qrdb's tenant statuses.
+func TestListTenants_StatusFilterSent(t *testing.T) {
 	srv, got := newCapturingServer(t, http.StatusOK, `{"tenants":[]}`)
 	a := newAdapterFor(t, srv)
 
 	_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "active"})
-	assertTenantStatusUnsupported(t, err)
-	if got.Method != "" {
-		t.Errorf("a refused filter reached the server: %s %s", got.Method, got.Path)
+	if err != nil {
+		t.Fatalf("ListTenants() error = %v", err)
+	}
+	if got.Method != http.MethodGet || got.Path != api.TenantsPath {
+		t.Errorf("request = %s %s, want GET %s", got.Method, got.Path, api.TenantsPath)
+	}
+	if s := got.Query.Get("status"); s != "active" {
+		t.Errorf("status query = %q, want active", s)
 	}
 }
 
