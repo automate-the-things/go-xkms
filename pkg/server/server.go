@@ -43,6 +43,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
@@ -484,7 +485,7 @@ type Server struct {
 	// authDecorator optionally wraps the built authenticator before it is
 	// published (desktop loopback-token composite). Set via
 	// WithAuthenticatorDecorator.
-	authDecorator func(auth.Authenticator) auth.Authenticator
+	authDecorator func(auth.Authenticator, DecoratorUsers) auth.Authenticator
 
 	// extraModules holds additional qrdb ServiceModules to register on the
 	// embedded node's unified server alongside xkms's own module (the "xkms"
@@ -599,8 +600,27 @@ type Option func(*Server)
 // a composite that also accepts a loopback per-launch token (desktop
 // standalone). It can only add acceptance paths on top of the configured
 // chain; it cannot disable the underlying authenticator.
-func WithAuthenticatorDecorator(fn func(auth.Authenticator) auth.Authenticator) Option {
+func WithAuthenticatorDecorator(fn func(auth.Authenticator, DecoratorUsers) auth.Authenticator) Option {
 	return func(s *Server) { s.authDecorator = fn }
+}
+
+// DecoratorUsers is the go-qrdb user plane an authenticator decorator binds
+// its identities to (row authz-claim-roles, #2605): a decorator takes roles
+// from the go-qrdb user its token binds to, never from the token itself.
+type DecoratorUsers struct {
+	// Users is the go-qrdb user client; nil when the server has none.
+	Users qrdbtransport.UserClient
+	// CallContext derives the context a go-qrdb call runs on from the
+	// caller's; nil runs the call on the caller's context.
+	CallContext func(context.Context) (context.Context, error)
+}
+
+// decoratorUsers returns the go-qrdb user plane handed to the decorator.
+func (s *Server) decoratorUsers() DecoratorUsers {
+	if s.qrdbClient == nil {
+		return DecoratorUsers{}
+	}
+	return DecoratorUsers{Users: s.qrdbClient.Users(), CallContext: s.serviceCallContext()}
 }
 
 // WithExtraModules registers additional qrdb ServiceModules on the embedded
@@ -1422,7 +1442,7 @@ func (s *Server) initializeAuthentication() error {
 	// before publishing. Decorators add acceptance paths on top of the
 	// configured authenticator; they never replace it with a weaker one.
 	if s.authDecorator != nil {
-		s.authenticator = s.authDecorator(s.authenticator)
+		s.authenticator = s.authDecorator(s.authenticator, s.decoratorUsers())
 		s.logger.Info("Authenticator decorated", slog.String("name", s.authenticator.Name()))
 	}
 	// Publish on every success path. buildAuthenticator assigns s.authenticator
