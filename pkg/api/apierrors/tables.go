@@ -353,13 +353,15 @@ var SigningKeySentinelClasses = []SentinelClass{
 	{appraisal.ErrInvalidTenant, ClassInvalidArgument},
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
+	{xkms.ErrKeyNotFound, ClassNotFound},
+	{xkms.ErrBackendNotFound, ClassNotFound},
+	{refvalue.ErrMalformed, ClassInvalidArgument},
+	{refvalue.ErrUnsupportedKey, ClassFailedPrecondition},
 	// SignCoRIM: the CoRIM or corim-meta the caller sent is invalid; the
 	// key the repository resolves to is absent or of a type a signed CoRIM
 	// cannot carry, which the tenant fixes by provisioning or rebinding.
-	{refvalue.ErrMalformed, ClassInvalidArgument},
 	{refvalue.ErrMeta, ClassInvalidArgument},
 	{refvalue.ErrSignerKey, ClassFailedPrecondition},
-	{xkms.ErrKeyNotFound, ClassFailedPrecondition},
 	// SignImage, through xkms.ImageSignError: the reference, predicate or
 	// registry credentials the caller sent are invalid; the image is absent
 	// from the registry; the registry is down. The system tenant has no
@@ -378,13 +380,27 @@ var SigningKeySentinelClasses = []SentinelClass{
 }
 
 // SigningKeyClassOf classifies an error of the repository signing-key verbs.
-// SignCoRIM and SignImage admit the key as Sign does, so a policy denial or a
-// disabled or revoked key keeps the class KeyPolicyClassOf gives it.
+// A repository signer admits its key under key policy on every Sign, so the
+// key-policy refusals classify through KeyPolicyClassOf; a retained signer
+// whose key moved to a newer version is a failed precondition (obtain a new
+// signer), not a missing key.
 func SigningKeyClassOf(err error) (Class, bool) {
-	if class, ok := KeyPolicyClassOf(err); ok {
+	// Checked first: the error also matches the key-not-found sentinel.
+	if As[*xkms.RepositorySigningKeyChangedError](err) {
+		return ClassFailedPrecondition, true
+	}
+	if As[*xkms.KeyVersionMissingError](err) {
+		return ClassFailedPrecondition, true
+	}
+	// After the overrides: a version name bound in place of a key is a bad
+	// argument, not a missing key.
+	if class, ok := KeyVersionClassOf(err); ok {
 		return class, true
 	}
-	return ClassOf(SigningKeySentinelClasses, err)
+	if class, ok := ClassOf(SigningKeySentinelClasses, err); ok {
+		return class, true
+	}
+	return KeyPolicyClassOf(err)
 }
 
 // AttestationAppraisalSentinelClasses classifies the errors of the

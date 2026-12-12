@@ -57,6 +57,10 @@ func (s *mockKeystoreServer) SignCoRIM(_ context.Context, req *pb.SignCoRIMReque
 	return &pb.SignedCoRIM{Key: key, Corim: append([]byte{0xd2}, req.GetCorim()...)}, nil
 }
 
+func (s *mockKeystoreServer) SignReleaseCoRIM(_ context.Context, req *pb.SignReleaseCoRIMRequest) (*pb.SignReleaseCoRIMResponse, error) {
+	return &pb.SignReleaseCoRIMResponse{SignedCorim: append([]byte("signed:"), req.GetCorim()...), KeyId: "release-signing"}, nil
+}
+
 // TestSigningKey_ReachesTheServer proves a connected transport serves the
 // signing-key API over its connection: each request reaches the server and
 // its answer is decoded. The conversions themselves are tested once, in
@@ -93,6 +97,11 @@ func TestSigningKey_ReachesTheServer(t *testing.T) {
 
 	_, err = tr.SignCoRIM(ctx, nil)
 	assert.ErrorIs(t, err, pbconv.ErrNilRequest, "a nil request never reaches the server")
+
+	release, err := tr.SignReleaseCoRIM(ctx, &transport.SignReleaseCoRIMRequest{Repository: signingkeytest.Repository, CoRIM: []byte{0xa0}})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("signed:\xa0"), release.SignedCoRIM)
+	assert.Equal(t, "release-signing", release.KeyID)
 }
 
 // TestSigningKey_NotConnected proves every signing-key method refuses

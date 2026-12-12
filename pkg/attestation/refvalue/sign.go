@@ -59,7 +59,7 @@ var ecdsaAlgorithms = map[elliptic.Curve]cose.Algorithm{
 	elliptic.P521(): cose.AlgorithmES512,
 }
 
-// Sign wraps an unsigned CoRIM in the COSE_Sign1 signed-corim of
+// SignWithMeta wraps an unsigned CoRIM in the COSE_Sign1 signed-corim of
 // draft-ietf-rats-corim-11 §4.2, signed directly: the protected header
 // (§4.2.1) carries alg, the content type application/rim+cbor and meta
 // as corim-meta, and the payload is the tagged-unsigned-corim-map (#6.501).
@@ -69,7 +69,7 @@ var ecdsaAlgorithms = map[elliptic.Curve]cose.Algorithm{
 // P-521, PS256, PS384 or PS512 for RSA by modulus size, and EdDSA for
 // Ed25519, the algorithms VerifySigned accepts. The result verifies with
 // VerifySigned under the signer's public key.
-func Sign(unsigned []byte, meta Meta, signer crypto.Signer) ([]byte, error) {
+func SignWithMeta(unsigned []byte, meta Meta, signer crypto.Signer) ([]byte, error) {
 	if signer == nil {
 		return nil, ErrSignerKey
 	}

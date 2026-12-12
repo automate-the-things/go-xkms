@@ -208,6 +208,7 @@ const (
 	KeystoreService_ResolveSigningKey_FullMethodName                  = "/xkms.v1.KeystoreService/ResolveSigningKey"
 	KeystoreService_SignCoRIM_FullMethodName                          = "/xkms.v1.KeystoreService/SignCoRIM"
 	KeystoreService_SignImage_FullMethodName                          = "/xkms.v1.KeystoreService/SignImage"
+	KeystoreService_SignReleaseCoRIM_FullMethodName                   = "/xkms.v1.KeystoreService/SignReleaseCoRIM"
 	KeystoreService_PutAttestationEndorsement_FullMethodName          = "/xkms.v1.KeystoreService/PutAttestationEndorsement"
 	KeystoreService_ListAttestationEndorsements_FullMethodName        = "/xkms.v1.KeystoreService/ListAttestationEndorsements"
 	KeystoreService_DeleteAttestationEndorsement_FullMethodName       = "/xkms.v1.KeystoreService/DeleteAttestationEndorsement"
@@ -732,6 +733,9 @@ type KeystoreServiceClient interface {
 	// image's repository and pushes the DSSE attestation to the registry as an
 	// OCI 1.1 referrer and to the image's cosign ".att" tag.
 	SignImage(ctx context.Context, in *SignImageRequest, opts ...grpc.CallOption) (*SignedImage, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -2682,6 +2686,16 @@ func (c *keystoreServiceClient) SignImage(ctx context.Context, in *SignImageRequ
 	return out, nil
 }
 
+func (c *keystoreServiceClient) SignReleaseCoRIM(ctx context.Context, in *SignReleaseCoRIMRequest, opts ...grpc.CallOption) (*SignReleaseCoRIMResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignReleaseCoRIMResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SignReleaseCoRIM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PutAttestationEndorsement(ctx context.Context, in *PutAttestationEndorsementRequest, opts ...grpc.CallOption) (*AttestationEndorsement, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttestationEndorsement)
@@ -3654,6 +3668,9 @@ type KeystoreServiceServer interface {
 	// image's repository and pushes the DSSE attestation to the registry as an
 	// OCI 1.1 referrer and to the image's cosign ".att" tag.
 	SignImage(context.Context, *SignImageRequest) (*SignedImage, error)
+	// SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+	// caller tenant's release key unless a binding names another.
+	SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error)
 	// PutAttestationEndorsement stores a trust anchor.
 	PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error)
 	// ListAttestationEndorsements lists the trust anchors, optionally by kind.
@@ -4308,6 +4325,9 @@ func (UnimplementedKeystoreServiceServer) SignCoRIM(context.Context, *SignCoRIMR
 }
 func (UnimplementedKeystoreServiceServer) SignImage(context.Context, *SignImageRequest) (*SignedImage, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignImage not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SignReleaseCoRIM not implemented")
 }
 func (UnimplementedKeystoreServiceServer) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutAttestationEndorsement not implemented")
@@ -7810,6 +7830,24 @@ func _KeystoreService_SignImage_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_SignReleaseCoRIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignReleaseCoRIMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SignReleaseCoRIM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SignReleaseCoRIM(ctx, req.(*SignReleaseCoRIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PutAttestationEndorsement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PutAttestationEndorsementRequest)
 	if err := dec(in); err != nil {
@@ -9456,6 +9494,10 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SignImage",
 			Handler:    _KeystoreService_SignImage_Handler,
+		},
+		{
+			MethodName: "SignReleaseCoRIM",
+			Handler:    _KeystoreService_SignReleaseCoRIM_Handler,
 		},
 		{
 			MethodName: "PutAttestationEndorsement",

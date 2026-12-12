@@ -47,7 +47,6 @@ func TestSigningKeyClassOf(t *testing.T) {
 		{&xkms.CoRIMSignError{Repository: "acme/app", KeyID: "release-signing", Err: refvalue.ErrMalformed}, ClassInvalidArgument},
 		{&xkms.CoRIMSignError{Repository: "acme/app", KeyID: "release-signing", Err: refvalue.ErrMeta}, ClassInvalidArgument},
 		{&xkms.CoRIMSignError{Repository: "acme/app", KeyID: "release-signing", Err: refvalue.ErrSignerKey}, ClassFailedPrecondition},
-		{xkms.ErrKeyNotFound, ClassFailedPrecondition},
 		{xkms.ErrSystemTenantImageSigning, ClassFailedPrecondition},
 		{&xkms.ImageSignError{Reference: "registry.example/acme/app:1", KeyID: "release-signing", Err: image.ErrRegistryCredentials}, ClassInvalidArgument},
 		{&xkms.ImageSignError{Reference: "registry.example/acme/app:1", KeyID: "release-signing", Err: image.ErrManifestNotFound}, ClassNotFound},
@@ -58,6 +57,14 @@ func TestSigningKeyClassOf(t *testing.T) {
 		{&keypolicy.PolicyDeniedError{KeyID: "release-signing", Operation: keypolicy.OpSign, Reason: "caller not allowed"}, ClassPermissionDenied},
 		{&keypolicy.KeyUnavailableError{KeyID: "release-signing", Status: keypolicy.StatusDisabled}, ClassFailedPrecondition},
 		{&keypolicy.KeyUnavailableError{KeyID: "release-signing", Status: keypolicy.StatusRevoked}, ClassFailedPrecondition},
+		{fmt.Errorf("resolve: %w", xkms.ErrKeyNotFound), ClassNotFound},
+		{refvalue.ErrMalformed, ClassInvalidArgument},
+		{refvalue.ErrUnsupportedKey, ClassFailedPrecondition},
+		// A repository signer admits its key under key policy on every Sign.
+		{&keypolicy.KeyUnavailableError{KeyID: "release", Status: keypolicy.StatusDisabled}, ClassFailedPrecondition},
+		{fmt.Errorf("sign: %w", &keypolicy.PolicyDeniedError{}), ClassPermissionDenied},
+		// A retained signer whose key moved to a newer version is refused.
+		{&xkms.KeyVersionMissingError{KeyID: "release", Version: 1}, ClassFailedPrecondition},
 	}
 	for _, tt := range tests {
 		got, ok := SigningKeyClassOf(tt.err)

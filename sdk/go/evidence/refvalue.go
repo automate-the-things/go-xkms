@@ -56,7 +56,7 @@ var VerifySignedCoRIM = refvalue.VerifySigned
 
 // SignCoRIM wraps an unsigned CoRIM in the COSE_Sign1 signed-corim of
 // draft-ietf-rats-corim-11 §4.2, signed with a crypto.Signer.
-var SignCoRIM = refvalue.Sign
+var SignCoRIM = refvalue.SignWithMeta
 
 // CoRIMMeta is the corim-meta-map SignCoRIM puts in the protected header,
 // §4.2.3: the signer and an optional signature validity.

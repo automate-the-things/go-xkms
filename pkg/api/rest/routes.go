@@ -496,6 +496,9 @@ func Routes() []RouteSpec {
 	permIf("GET", "/attestation/signing-keys/resolve", auth.ResourceAttestationSigningKeys, auth.ActionGet, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.ResolveHandler })
 	permIf("POST", "/attestation/signing-keys/sign-corim", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignCoRIMHandler })
 	permIf("POST", "/attestation/signing-keys/sign-image", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignImageHandler })
+	// A release CoRIM is caller data, signed whole: the sign route takes the
+	// data-plane bound.
+	permBulkIf("POST", "/attestation/signing-keys/sign", auth.ResourceAttestationSigningKeys, auth.ActionSign, hasSigningKeys, func(s *Server) http.HandlerFunc { return s.signingKeyHandlers.SignHandler })
 	// The attestation Verifier (go-xkms#1660): a tenant's endorsements and
 	// reference values, and quote appraisal. Served only when the server
 	// wires the appraisal handlers.

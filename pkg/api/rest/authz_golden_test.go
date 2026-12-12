@@ -282,6 +282,7 @@ var goldenRESTPermissions = map[string]string{
 	"GET /api/v1/attestation/signing-keys/resolve":      "attestation_signing_keys:get",
 	"POST /api/v1/attestation/signing-keys/sign-corim":  "attestation_signing_keys:sign",
 	"POST /api/v1/attestation/signing-keys/sign-image":  "attestation_signing_keys:sign",
+	"POST /api/v1/attestation/signing-keys/sign":        "attestation_signing_keys:sign",
 	"PUT /api/v1/attestation/endorsements":              "attestation_endorsements:create",
 	"GET /api/v1/attestation/endorsements":              "attestation_endorsements:list",
 	"DELETE /api/v1/attestation/endorsements":           "attestation_endorsements:delete",

@@ -403,6 +403,8 @@ type SignedCoRIM = pkgtransport.SignedCoRIM
 type SignImageRequest = pkgtransport.SignImageRequest
 type ImageRegistryCredentials = pkgtransport.ImageRegistryCredentials
 type SignedImage = pkgtransport.SignedImage
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
 type OIDCDeviceLogin = pkgtransport.OIDCDeviceLogin
 type OIDCAccessToken = pkgtransport.OIDCAccessToken
 

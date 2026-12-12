@@ -1483,3 +1483,7 @@ func (*mockXKMSService) SignCoRIM(context.Context, *transport.SignCoRIMRequest) 
 func (*mockXKMSService) SignImage(context.Context, *transport.SignImageRequest) (*transport.SignedImage, error) {
 	return nil, nil
 }
+
+func (*mockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

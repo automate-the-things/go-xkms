@@ -1479,3 +1479,7 @@ func (*TestXKMSService) SignCoRIM(context.Context, *xkms.SignAttestationCoRIMReq
 func (*TestXKMSService) SignImage(context.Context, *xkms.SignAttestationImageRequest) (*xkms.SignedAttestationImage, error) {
 	return nil, nil
 }
+
+func (*TestXKMSService) SignReleaseCoRIM(context.Context, *xkms.SignReleaseCoRIMRequest) (*xkms.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

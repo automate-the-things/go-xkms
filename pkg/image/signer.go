@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +67,9 @@ type Signer struct {
 	registry        RegistryClient
 	timestamper     Timestamper
 	transparencyLog TransparencyLog
+	// repository, when set, is the only repository whose images this
+	// signer signs and pushes attestations for (NewRepositorySigner).
+	repository string
 }
 
 // SignOptions shapes the statement an image is attested with.
@@ -159,6 +163,9 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	reference, err := ParseReference(ref)
 	if err != nil {
 		return nil, err
+	}
+	if s.repository != "" && reference.Repository != s.repository {
+		return nil, fmt.Errorf("%w: %q is not %q", ErrRepositoryMismatch, reference.Repository, s.repository)
 	}
 	predicateType, predicate, err := opts.predicate(time.Now())
 	if err != nil {

@@ -444,6 +444,7 @@ var mockToolMethods = []string{
 	"attestation.signing_key.resolve",
 	"attestation.signing_key.sign_corim",
 	"attestation.signing_key.sign_image",
+	"attestation.signing_key.sign",
 	"attestation.endorsement.put",
 	"attestation.endorsement.list",
 	"attestation.endorsement.delete",
