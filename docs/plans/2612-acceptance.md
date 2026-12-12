@@ -6,15 +6,15 @@ go-qrdb. `bindTenantIAM` and the gRPC `CreateUser` forwarding
 tenant's users and roles; go-xkms keeps no roles, permissions or
 authorization checks beside go-qrdb's one IAM/RBAC model.
 
-Audit of the row branch (main at d4d4ea932b merged in).
+Audit of the row branch (rebuilt on main at 5d811ab1c4).
 
 | # | Item | State | Evidence |
 |---|---|---|---|
-| 1 | ACME admin tenant IAM methods carry no go-xkms admission rule: `bindTenantIAM` only binds the target tenant and go-qrdb decides the call | MET | pkg/acme/admin/tenant_binding.go:122; `TestBindTenantIAM_ForeignTenantLeftToQRDB` pkg/acme/admin/tenant_binding_test.go:818 |
-| 2 | A system-tenant admin cannot create, read, update, delete or list another tenant's roles and users through the ACME admin service, and that tenant is left intact | MET | `TestTenantBinding_SystemTenantAdminRefusedTenantIAM` pkg/acme/admin/tenant_binding_test.go:426 (this branch); `TestTenantBinding_ForeignRoleAndUserUnderOwnTenant` :274 |
-| 3 | A tenant-bound caller naming another tenant's users and roles is refused by go-qrdb, answered as Tenant not found on REST | MET | `TestTenantBinding_ForeignTenantRefusedAsNotFound` pkg/acme/admin/tenant_binding_test.go:131; `TestTenantHandlers_ForeignTenantAnswersNotFound` :714 |
-| 4 | `CreateUser` in a named foreign tenant is go-qrdb's decision on that tenant, on every path, refused when no target authorizer is wired | MET | pkg/xkms/servicer_user.go:102 (`authorizeAudited`, pkg/xkms/service.go:441); pkg/xkms/servicer_user_tenant_authz_test.go:20, :35, :62 |
-| 5 | gRPC `CreateUser` forwarding `req.TenantId` (pkg/api/grpc/service_user.go:60) does not let a system-tenant admin create a user in another tenant, and answers go-qrdb's refusal as the caller's | MET | `createUserErrorCode` pkg/api/grpc/service_user.go:258 maps `CrossTenantDeniedError` to `PermissionDenied` (this branch; was `Internal`); `TestCreateUser_CrossTenantDeniedIsPermissionDenied` pkg/api/grpc/service_user_cross_tenant_test.go:47 |
+| 1 | ACME admin tenant IAM methods carry no go-xkms admission rule: `bindTenantIAM` only binds the target tenant and go-qrdb decides the call | MET | pkg/acme/admin/tenant_binding.go:122; `TestBindTenantIAM_ForeignTenantLeftToQRDB` pkg/acme/admin/tenant_binding_test.go:828 |
+| 2 | A system-tenant admin cannot create, read, update, delete or list another tenant's roles and users through the ACME admin service, and that tenant is left intact | MET | `TestTenantBinding_SystemTenantAdminRefusedTenantIAM` pkg/acme/admin/tenant_binding_test.go:436 (this branch); `TestTenantBinding_ForeignRoleAndUserUnderOwnTenant` :274 |
+| 3 | A tenant-bound caller naming another tenant's users and roles is refused by go-qrdb, answered as Tenant not found on REST | MET | `TestTenantBinding_ForeignTenantRefusedAsNotFound` pkg/acme/admin/tenant_binding_test.go:131; `TestTenantHandlers_ForeignTenantAnswersNotFound` :724 |
+| 4 | `CreateUser` in a named foreign tenant is go-qrdb's decision on that tenant, on every path, refused when no target authorizer is wired | MET | pkg/xkms/servicer_user.go:158 (`authorizeAudited`, pkg/xkms/service.go:441); pkg/xkms/servicer_user_tenant_authz_test.go:20, :35, :62 |
+| 5 | gRPC `CreateUser` forwarding `req.TenantId` (pkg/api/grpc/service_user.go:61) does not let a system-tenant admin create a user in another tenant, and answers go-qrdb's refusal as the caller's | MET | `createUserErrorCode` pkg/api/grpc/service_user.go:258 maps `CrossTenantDeniedError` to `PermissionDenied` (this branch; was `Internal`); `TestCreateUser_CrossTenantDeniedIsPermissionDenied` pkg/api/grpc/service_user_cross_tenant_test.go:47 |
 | 6 | The same holds over REST on a real node | MET | `TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant` pkg/server/hsm_device_tenant_test.go:32; `TestHandleCreateUser_CrossTenantDeniedIsForbidden` pkg/api/rest/user_handlers_invite_authz_test.go:65 |
 | 7 | go-xkms keeps no roles, permissions or authorization checks beside go-qrdb's model | UNMET | the permission vocabulary pkg/auth/permissions.go, the peer-credential role mapping pkg/acme/api/server/role_mapper.go, `auth.AdmitTenant` pkg/auth/auth.go:145 (still used for tenant CRUD, CA and EAB admission) and the shared-password override pkg/xkms/servicer_password.go remain |
 
