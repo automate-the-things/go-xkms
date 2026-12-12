@@ -3138,11 +3138,32 @@ endif
 # `up -d devcontainer` built it again: 4 to 27 min per shard.
 INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
+# The devcontainer target of build/docker/devcontainer/Dockerfile reads only
+# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
+# definitions in compose.yaml and compose.ci.yaml (context, target and the one
+# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
+# its content. CI keeps it in the handoff repository as dev-<hash>-main,
+# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
+# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
+# `ci-registry.sh handoff find` printed for it, makes integration-images pull
+# it instead of building it. Empty (a miss, or any local run) builds it, as
+# before.
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
+INTEGRATION_DEV_REF ?=
+
+.PHONY: integration-dev-ci-image
+## integration-dev-ci-image: Print the devcontainer image's content tag (go-xkms-ci-dev:<toolchain hash>)
+integration-dev-ci-image:
+	@echo $(INTEGRATION_DEV_CI_IMAGE)
+
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(DOCKER_COMPOSE) build devcontainer softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_DEV_REF)),INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use go-xkms-dev=$(strip $(INTEGRATION_DEV_REF)))
+	$(DOCKER_COMPOSE) build $(if $(strip $(INTEGRATION_DEV_REF)),,devcontainer) softhsm swtpm xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
@@ -3164,7 +3185,7 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
 		if ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
 			$(MAKE) --no-print-directory integration-dev-image; \
