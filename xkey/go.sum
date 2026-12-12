@@ -348,8 +348,8 @@ github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 h1:njuLRcjAuMKr7
 github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1/go.mod h1:alcuEEnZsY1WQsagKhZDsoPCRoOijYqhZvPwLG0kzVs=
 github.com/jeremyhahn/go-codec v1.5.1-alpha h1:XglYDVdpXbZmdOQbchouptw5vlPKaBD/ZlrH3tH8qDs=
 github.com/jeremyhahn/go-codec v1.5.1-alpha/go.mod h1:hIVpkPvrNnxTlnw8wBf56A6h+TOYTLuT7ItJc1UaG8o=
-github.com/jeremyhahn/go-enclave v0.12.0-alpha h1:8ImzEqtD8W3zrLEwkDrF/VoW6F9CSn7UZjYZG+l4iCk=
-github.com/jeremyhahn/go-enclave v0.12.0-alpha/go.mod h1:loMqT+rTHb8Kdqr6VpQL+fzR1wk4lot5LaFMyVA9Ln0=
+github.com/jeremyhahn/go-enclave v0.13.0-alpha h1:cbamjel0Hr4x/lkpyOLGK1bXWcsmmf8cBmIOUDNIMSk=
+github.com/jeremyhahn/go-enclave v0.13.0-alpha/go.mod h1:loMqT+rTHb8Kdqr6VpQL+fzR1wk4lot5LaFMyVA9Ln0=
 github.com/jeremyhahn/go-frost v0.3.1-alpha h1:CBloLu/j0GxziGshUJSC6vJz2BOHkgG55Nz/Tp1lW8s=
 github.com/jeremyhahn/go-frost v0.3.1-alpha/go.mod h1:Dzz/o3XUPo+jruOoojc9SG3zFpF2v46kSLLz1vq/90U=
 github.com/jeremyhahn/go-luks2 v1.0.3-rc.1 h1:iRL1N8dXaeY/xkLUndye+XcPvy7Tix6tqBZ6/HoknhI=
