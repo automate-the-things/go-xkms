@@ -495,11 +495,6 @@ func (b *Backend) removeMetadata(ctx context.Context, cn string, observed []byte
 	return nil
 }
 
-type cnLock struct {
-	sync.Mutex
-	refs int
-}
-
 // Close releases any resources held by the backend. Config.KeyStorage's
 // lifecycle belongs to the caller that constructed it (it may be shared, or
 // outlive this backend across a restart), so Close never closes it -- only
