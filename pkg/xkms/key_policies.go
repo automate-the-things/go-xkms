@@ -434,6 +434,25 @@ func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypo
 	return s.gateKeyMetered(ctx, k, op, mode, func() string { return keyUseVersions(k, []keyUse{use}) }, &use, nil, nil, sizes...)
 }
 
+// admitKeyAt is admitKey for a caller bound to one version of the key. A
+// non-zero expect is checked inside the decision, after any re-resolve and
+// before anything is charged: when the key's current version is no longer
+// expect, the use is a denial with a *KeyVersionMissingError and no
+// version's counters move. Zero follows the key to its current version, as
+// admitKey does.
+func (s *XKMSService) admitKeyAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, expect uint32, sizes ...uint64) error {
+	if expect == 0 {
+		return s.admitKey(ctx, k, op, sizes...)
+	}
+	use := keyUse{check: func(v keyVersion) error {
+		if v.number != expect {
+			return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
+		}
+		return nil
+	}}
+	return s.admitKeyUse(ctx, k, op, use, sizes...)
+}
+
 // keyUse names the key versions one use may run with.
 type keyUse struct {
 	// requested is the version the request names; 0 names none.
