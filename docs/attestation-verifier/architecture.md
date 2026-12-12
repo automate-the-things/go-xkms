@@ -31,7 +31,7 @@ expired) and, when trust anchors are configured, against those anchors.
 `VerifyChainAnchored` is the fail-closed form: called with zero anchors it
 returns `ErrNoTrustAnchors` rather than falling back to structural-only
 validation, because a self-consistent chain the caller minted must never
-satisfy an attestation gate (`verifier.go:233`). `Verify` additionally checks
+satisfy an attestation gate (`verifier.go:307`). `Verify` additionally checks
 a cryptographic signature over attestation data and, optionally, freshness
 (timestamp/nonce) and TPM PCR values — the full flow for a self-contained
 `AttestationStatement` produced by `AttestKey`.
@@ -107,27 +107,27 @@ IDevID against the trust store's anchors for a certificate purpose. Until
 go-xkms#1548 that was a second `Verifier` in `xkey/pkg/attestation`. It now
 lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 
-- `WithTrustStore(store, embeddedLoader)` (`purpose.go:83`) is a
-  `NewVerifier` option (`verifier.go:67`). It backs the purpose-pooled checks
+- `WithTrustStore(store, embeddedLoader)` (`purpose.go:84`) is a
+  `NewVerifier` option (`verifier.go:79`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
   certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
-  refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:166`)
+  refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:175`)
   and checks every certificate of the presented and the verified chain, the
-  pool anchor included (`purpose.go:204`); a listed certificate fails with
+  pool anchor included (`purpose.go:213`); a listed certificate fails with
   `ErrChainVerificationFailed` wrapping `android.ErrCertificateRevoked`.
-- `BuildTrustPool(purpose)` (`purpose.go:314`) merges the store's anchors for
+- `BuildTrustPool(purpose)` (`purpose.go:356`) merges the store's anchors for
   the purpose with the embedded roots.
   - It refuses a non-anchor purpose (`ErrUnsupportedPurpose`,
-    `purpose.go:318`). Neither an unknown purpose nor the synced quarantine
+    `purpose.go:361`). Neither an unknown purpose nor the synced quarantine
     that a paired device's certificates land in ever yields anchors. A root
     synced in that way cannot vouch for a phone, even one claiming Google's
     name.
   - It refuses an empty pool (`ErrNoTrustAnchors`).
   - It refuses a verifier built without a store (`ErrNilTrustStore`).
-- `VerifyTPMAttestation` (`purpose.go:93`), `VerifyAndroidAttestation`
-  (`purpose.go:141`), `VerifyIDevID` (`purpose.go:223`) and
-  `VerifyPurposeChain` (`purpose.go:259`) return a `VerificationResult` with a
+- `VerifyTPMAttestation` (`purpose.go:114`), `VerifyAndroidAttestation`
+  (`purpose.go:167`), `VerifyIDevID` (`purpose.go:265`) and
+  `VerifyPurposeChain` (`purpose.go:301`) return a `VerificationResult` with a
   `TrustLevel`. Chain failures wrap `ErrChainVerificationFailed`.
 
 xkey reaches these only through the SDK aliases in
@@ -136,41 +136,41 @@ xkey reaches these only through the SDK aliases in
 (`sdk/go/attestation_revocation.go`), `AttestationVerificationResult` and the
 `AttestationTrustLevel*` constants. The callers are:
 
-- `xkey/pkg/attestation/device.go:260` (`LoadTrust`, the pairing attestation
+- `xkey/pkg/attestation/device.go:266` (`LoadTrust`, the pairing attestation
   pool);
-- `xkey/cmd/xkey/cmd/device_attest.go:260`;
-- `xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:73`;
-- `xkey/cmd/xkey/cmd/tpm_ek.go:401`.
+- `xkey/cmd/xkey/cmd/device_attest.go:262`;
+- `xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:74`;
+- `xkey/cmd/xkey/cmd/tpm_ek.go:402`.
 
 ## Android device keys: the hardware bar
 
-`VerifyAndroidDeviceKey` (`android_device.go:67`) verifies a DER chain as a
+`VerifyAndroidDeviceKey` (`android_device.go:80`) verifies a DER chain as a
 hardware-held device key against an `AndroidDeviceTrust`, which holds the
 roots, an `android.ApplicationMatcher` and the `Revocation` status list
 source. It also moved out of xkey in go-xkms#1548. A trust without a
 `Revocation` source is refused with `ErrNoRevocationSource`
-(`android_device.go:81`, ruling 180). In order it calls:
+(`android_device.go:86`, ruling 180). In order it calls:
 
-- `ParseDERChain` (`android_device.go:104`);
+- `ParseDERChain` (`android_device.go:124`);
 - `android.VerifyKeyAttestation` with `android.DeviceVerifyOptions`
-  (`android/device.go:84`): the chain anchors in the roots, the key is at
+  (`android/device.go:110`): the chain anchors in the roots, the key is at
   least TEE-held, and boot is not reported unverified. No nonce is checked,
   because the leaf carries the key's genesis challenge (#129). With
   `Revocation` set it checks every certificate of the presented and the
-  verified chain against the status list (`android/extension.go:748`,
-  `CheckRevocation` at `android/revocation.go:295`;
+  verified chain against the status list (`android/extension.go:853`,
+  `CheckRevocation` at `android/revocation.go:303`;
   `docs/references/android-key-attestation.md` §Certificate revocation status
   list): `REVOKED` and `SUSPENDED` fail with `android.ErrCertificateRevoked`,
   and a list that cannot be read or fetched fresh (RFC 9111 §4.2) fails closed
   with `android.ErrStatusListUnavailable`;
-- `VerifiedTrustAnchor` (`android_device.go:122`): the anchor is read off the
+- `VerifiedTrustAnchor` (`android_device.go:142`): the anchor is read off the
   verified path, so a certificate the peer appended can never be named as it;
-- `android.RequireAttestedBootState` (`android/device.go:95`): a
+- `android.RequireAttestedBootState` (`android/device.go:121`): a
   hardware-enforced `RootOfTrust` must be present, locked and VERIFIED;
-- `android.RequireAttestedKeyOrigin` (`android/device.go:115`): the
+- `android.RequireAttestedKeyOrigin` (`android/device.go:141`): the
   hardware-enforced claims must be `Origin` GENERATED and `Purpose` including
   SIGN (#132);
-- `android.RequireAttestedApplication` (`android/device.go:131`): the
+- `android.RequireAttestedApplication` (`android/device.go:231`): the
   `attestationApplicationId` must satisfy the matcher (#1305).
 
 It returns an `AndroidDeviceKey` holding the chain, the description, the root
@@ -263,7 +263,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:190-194`).
+  the whole chain is caller-supplied" (`verifier.go:248-252`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -326,7 +326,7 @@ manifest that verification returned.
 - **Refusals.** A PCR given both a final value and a component is
   `ErrConflictingReference`, a PCR given more than one final value
   `ErrAmbiguousReference`, and a CoRIM covering none of the selected PCRs
-  `ErrNoReferencedPCR` (`pkg/attestation/errors.go:107-115`).
+  `ErrNoReferencedPCR` (`pkg/attestation/errors.go:117-125`).
 
 ## Appraisal: the RFC 9334 Verifier
 

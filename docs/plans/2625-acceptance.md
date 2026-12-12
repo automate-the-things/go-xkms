@@ -1,8 +1,8 @@
 # Acceptance: verifier-appraisal-seam (#2625)
 
-Row: `docs/SPEC.md:150` on main `dc3d7809b7` (`:149` at this branch's main
-base `641922fa2`). Every cited code and test file is identical at both, and
-at main `d4d4ea932`. The items are the clauses of the row text. Issue #2625
+Row: `docs/SPEC.md:152` on main `d6b71cd10`, merged into this branch. Every
+cited code and test file is identical there and at the earlier main bases
+`641922fa2`, `d4d4ea932` and `dc3d7809b7`. The items are the clauses of the row text. Issue #2625
 quotes the same row text and carries no checklist; its one other demand, the
 row plan in `docs/plans/2625.md`, is on this branch. Line numbers are 1-based.
 
@@ -23,7 +23,7 @@ row plan in `docs/plans/2625.md`, is on this branch. Line numbers are 1-based.
 
 - `store.go:84` is now `store.go:87` (`NewStore`).
 - `architecture.md:319` / `:320` are now `docs/attestation-verifier/architecture.md:333-337`.
-- `docs/plans/2625.md:3` cites the row as `docs/SPEC.md:148`; it is `:150` on main.
+- `docs/plans/2625.md:3` cites the row as `docs/SPEC.md:148`; it is `:152` on main.
 
 Merged slices: #2694 (`sdk/go` re-exports every appraisal symbol, item 8).
 
