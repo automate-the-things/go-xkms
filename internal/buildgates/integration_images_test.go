@@ -80,6 +80,18 @@ func TestIntegrationImagesTargetBuildsTheThreeImagesOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("Makefile has no integration-images: rule")
 	}
+	// softhsm and swtpm are named by their content: the build names them
+	// through $(INTEGRATION_CONTENT_BUILD), which drops one only when
+	// INTEGRATION_CONTENT_REFS hands it over (pulled, not built), so each
+	// image is still built at most once.
+	contentServices := map[string]bool{}
+	if m := regexp.MustCompile(`(?m)^INTEGRATION_CONTENT_SERVICES[ \t]*:?=(.*)$`).FindStringSubmatch(makefile); m != nil {
+		for _, pair := range strings.Fields(m[1]) {
+			if _, svc, ok := strings.Cut(pair, "="); ok {
+				contentServices[svc] = true
+			}
+		}
+	}
 	builds := 0
 	for _, line := range recipe {
 		rest, found := strings.CutPrefix(line, "$(DOCKER_COMPOSE) build ")
@@ -88,10 +100,15 @@ func TestIntegrationImagesTargetBuildsTheThreeImagesOnce(t *testing.T) {
 		}
 		builds++
 		fields := strings.Fields(rest)
+		viaContent := slices.Contains(fields, "$(INTEGRATION_CONTENT_BUILD)")
 		for _, svc := range []string{"softhsm", "swtpm", "xkms-server"} {
-			if !slices.Contains(fields, svc) {
-				t.Errorf("integration-images build %q does not name %s", line, svc)
+			if slices.Contains(fields, svc) {
+				continue
 			}
+			if viaContent && contentServices[svc] && svc != "xkms-server" {
+				continue
+			}
+			t.Errorf("integration-images build %q does not name %s", line, svc)
 		}
 	}
 	if builds != 1 {
