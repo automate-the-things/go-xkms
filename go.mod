@@ -40,7 +40,7 @@ require (
 	github.com/jeremyhahn/go-qrdb v0.58.7-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
-	github.com/jeremyhahn/go-xkms/sdk/go v0.64.0-alpha
+	github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/mark3labs/mcp-go v1.6.0
 	github.com/miekg/dns v1.1.73
@@ -62,9 +62,9 @@ require (
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78
 	github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321
 	github.com/zmap/zlint/v3 v3.7.3
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0

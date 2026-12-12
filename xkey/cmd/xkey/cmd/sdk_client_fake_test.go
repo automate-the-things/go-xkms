@@ -20,7 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -71,6 +71,10 @@ type baseSDKClient struct {
 	// SigningKeyService and AttestationAppraisalService complete
 	// transport.Client; these tests never call them.
 	transport.SigningKeyService
+
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
 	transport.AttestationAppraisalService
 }
 
