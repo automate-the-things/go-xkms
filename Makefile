@@ -88,9 +88,14 @@ SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio 
 # All tags for integration testing (includes all possible build tags)
 ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
 
+# The core tag set: what build-minimal compiles (every WITH_* off), that is
+# only the codec tags the go-qrdb DAO layer always needs. build-core builds
+# with exactly this set; every other tag is outside the core (ci-tag-scope).
+CORE_TAGS := codec_cbor codec_json codec_msgpack
+
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
-BUILD_TAGS := codec_cbor codec_json codec_msgpack
+BUILD_TAGS := $(CORE_TAGS)
 ifeq ($(WITH_PKCS8),1)
 	BUILD_TAGS += pkcs8
 endif
@@ -134,11 +139,6 @@ endif
 ifeq ($(WITH_AZURE_ARCHIVE),1)
 	BUILD_TAGS += azurearchive
 endif
-
-# The core tag set: what build-minimal compiles (every WITH_* off), that is
-# only the codec tags the go-qrdb DAO layer always needs. build-core builds
-# with exactly this set; every other tag is outside the core (ci-tag-scope).
-CORE_TAGS := codec_cbor codec_json codec_msgpack
 
 
 # Build tag flags for go commands
