@@ -62,6 +62,33 @@ var (
 	// errors.Is. A consumer that receives it must not read the section.
 	ErrPolicyUnverifiable = errors.New("config: sealed policy cannot be verified")
 
+	// ErrDeviceSharePolicyCacheMissing: no backend device-share policy is
+	// cached on this host.
+	ErrDeviceSharePolicyCacheMissing = errors.New("config: no cached device-share policy")
+
+	// ErrDeviceSharePolicyCacheInvalid: the cached device-share policy is
+	// malformed or is not a statement for this host's tenant.
+	ErrDeviceSharePolicyCacheInvalid = errors.New("config: cached device-share policy is invalid")
+
+	// ErrDeviceSharePolicySignature: the device-share policy is not signed by
+	// the backend key the host trusts.
+	ErrDeviceSharePolicySignature = errors.New("config: device-share policy signature does not verify")
+
+	// ErrDeviceSharePolicyRollback: the device-share policy is older than the
+	// one already cached, and an older policy never replaces a newer one.
+	ErrDeviceSharePolicyRollback = errors.New("config: device-share policy is older than the cached one")
+
+	// ErrDeviceSharePolicyAnchorInvalid: the policy section names the
+	// backend's device-share policy key without the tenant, or the other way
+	// round, or a key that is not standard base64 of an Ed25519 public key.
+	ErrDeviceSharePolicyAnchorInvalid = errors.New("config: device-share policy anchor is invalid")
+
+	// ErrDeviceSharePolicyUnavailable: the policy section names a backend
+	// whose device-share policy caps this host, and no cached statement from
+	// that backend for this tenant verifies. The host refuses rather than
+	// act as though no backend policy applied.
+	ErrDeviceSharePolicyUnavailable = errors.New("config: the backend's device-share policy is unavailable")
+
 	// ErrBarrierCloudKMSConfigInvalid is returned when a cloud KMS barrier
 	// strategy (aws_kms, gcp_kms, azure_kv, vault) is missing required
 	// configuration or combines fields inconsistently (e.g. a partial
