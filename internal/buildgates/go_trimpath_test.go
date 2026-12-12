@@ -250,7 +250,20 @@ func TestCIFullTierOnBuildFiles(t *testing.T) {
 
 	ifRe := regexp.MustCompile(`(?m)^    if:\s*(.*)$`)
 	needsRe := regexp.MustCompile(`(?m)^    needs:\s*(.*)$`)
-	for _, id := range []string{"integration", "nested-module-test", "build-raft", "race", "tpm2-simulator"} {
+	fullJobs := []string{"integration-images", "integration", "nested-module-test", "build-raft", "hsm-device", "race", "tpm2-simulator", "enclaveprovider-swtpm"}
+	listed := map[string]bool{}
+	for _, id := range fullJobs {
+		listed[id] = true
+	}
+	// Every job whose if: reads full_paths is in the list above (and in the
+	// changelog's job list), so a new full-tier job cannot go unnamed.
+	for _, m := range regexp.MustCompile(`(?m)^  ([a-z0-9-]+):\s*$`).FindAllStringSubmatch(ci, -1) {
+		cond := ifRe.FindStringSubmatch(ciJobBlock(t, ci, m[1]))
+		if cond != nil && strings.Contains(cond[1], "needs.preflight.outputs.full_paths") && !listed[m[1]] {
+			t.Errorf("job %s selects on full_paths but is not in the full-tier job list", m[1])
+		}
+	}
+	for _, id := range fullJobs {
 		block := ciJobBlock(t, ci, id)
 		cond := ifRe.FindStringSubmatch(block)
 		if cond == nil || !strings.Contains(cond[1], "needs.preflight.outputs.full_paths == 'true'") {
@@ -308,4 +321,71 @@ func TestCIFullTierFailsClosed(t *testing.T) {
 	if strings.Contains(after, "full_paths=true") {
 		t.Error("diff step still sets full_paths=true after the git diff (fail open)")
 	}
+
+	// The clear's enclosing conditions, not only its text (review of #2322):
+	// it runs on an unlabelled same-repository pull request, in a block of
+	// its own, never inside a CI_FULL_TIER = true (ci:full) block, and the
+	// fork case keeps the ci:full label as its gate (ruling 1041(4)).
+	clearAt := diffAt + strings.Index(after, "full_paths=false")
+	outer := shellEnclosingIfs(step[:clearAt])
+	if len(outer) == 0 {
+		t.Fatal("full_paths=false is not inside any if block")
+	}
+	for _, c := range outer {
+		if strings.Contains(c, `"$CI_FULL_TIER" = true`) {
+			t.Errorf("full_paths is cleared inside a CI_FULL_TIER = true block: %s", c)
+		}
+		if strings.Contains(c, "MERGE_QUEUE") {
+			t.Errorf("full_paths is cleared inside the merge-queue scope block: %s", c)
+		}
+	}
+	top := outer[0]
+	for _, want := range []string{`"$EVENT" = pull_request`, `"$CI_FULL_TIER" != true`, `"$HEAD_REPO" = "$BASE_REPO"`} {
+		if !strings.Contains(top, want) {
+			t.Errorf("the block clearing full_paths does not test %s: %s", want, top)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^\s+full_paths=true\n`).MatchString(step[strings.Index(step, top):clearAt]) {
+		t.Error("the block clearing full_paths does not first set it true")
+	}
+	for _, env := range []string{
+		"HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}",
+		"BASE_REPO: ${{ github.repository }}",
+	} {
+		if !strings.Contains(step, env) {
+			t.Errorf("diff step env lacks %q", env)
+		}
+	}
+}
+
+// shellEnclosingIfs returns the `if` lines that are open at the end of
+// script, outermost first, by matching each `if` with the `fi` at its
+// indentation.
+func shellEnclosingIfs(script string) []string {
+	type open struct {
+		indent int
+		line   string
+	}
+	var stack []open
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		indent := len(line) - len(trimmed)
+		switch {
+		case strings.HasPrefix(trimmed, "if "):
+			stack = append(stack, open{indent, trimmed})
+		case trimmed == "fi":
+			for len(stack) > 0 && stack[len(stack)-1].indent >= indent {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if top.indent == indent {
+					break
+				}
+			}
+		}
+	}
+	out := make([]string, len(stack))
+	for i, o := range stack {
+		out[i] = o.line
+	}
+	return out
 }
