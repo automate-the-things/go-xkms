@@ -92,6 +92,7 @@ var goldenRPCPermissions = map[string]string{
 	"SafetyCheck":                "keys:get",
 	"SafetyReport":               "keys:get",
 	"EnrollDevice":               "certs:issue",
+	"CompleteDeviceEnrollment":   "certs:issue",
 	"ExportKey":                  "keys:export",
 	"ExportKeyMaterial":          "keys:export",
 	"ExportPIVCertificate":       "piv:read",
