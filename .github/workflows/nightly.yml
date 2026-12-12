@@ -124,7 +124,7 @@ permissions:
 # `stable`: an unpinned toolchain is what moved a green head to red once
 # already, which is why ci.yml carries that pin and this comment.
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   trivy:

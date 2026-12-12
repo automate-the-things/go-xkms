@@ -160,7 +160,7 @@ CLI_TAGS := $(filter-out pkcs11,$(BUILD_TAGS)) gms_pure_go
 #
 # The module declares the Go it needs in go.mod's `go` directive, and the
 # fleet pins GOTOOLCHAIN=local on hosts, under which a host go older than that
-# directive refuses every target ("go: go.mod requires go >= 1.27.4 (running
+# directive refuses every target ("go: go.mod requires go >= 1.27.5 (running
 # go 1.26.4; GOTOOLCHAIN=local)") while the Docker builder, which runs with
 # GOTOOLCHAIN=auto, quietly downloads the right one. Select the declared
 # toolchain explicitly for every recipe: the host go then acts only as the
@@ -3679,7 +3679,7 @@ integration-test-cli-local:
 .PHONY: integration-test-signing
 ## integration-test-signing: Run signing package integration tests (runs in devcontainer)
 integration-test-signing:
-	$(call run_in_devcontainer,$(GO) test -v -tags=$(call go_tags,integration) ./test/integration/signing/... -timeout 5m,integration-test-signing)
+	$(call run_in_devcontainer,$(GO) test -v -count=1 -tags='$(call go_tags,integration$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)' ./test/integration/signing/... -timeout 10m,integration-test-signing)
 
 .PHONY: integration-test-opaque
 ## integration-test-opaque: Run opaque key package integration tests (runs in devcontainer)
