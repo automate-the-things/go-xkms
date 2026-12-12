@@ -59,6 +59,14 @@ var WithAttestationSigningKeySource = appraisal.WithSigningKeySource
 // anchors no attestation key. Pass the service's TrustRootStore.
 var WithAttestationPlatformRoots = appraisal.WithPlatformRoots
 
+// AttestationResultIssuer signs the per-layer attestation results of an
+// appraisal.
+type AttestationResultIssuer = appraisal.ResultIssuer
+
+// WithAttestationResultIssuer makes the Appraiser issue signed per-layer
+// attestation results after each quote appraisal.
+var WithAttestationResultIssuer = appraisal.WithResultIssuer
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
