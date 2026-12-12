@@ -123,11 +123,13 @@ paths:
         - Tenants
       summary: Update tenant status
       description: |
-        Refused: the pinned go-qrdb v0.51.0-alpha has no tenant status, so any
-        status answers 400 with problem type
-        urn:trusted-ca:error:tenant-status-unsupported and the tenant record is
-        not changed. The 200 response applies once go-qrdb carries a tenant
-        status. Requires super-admin role.
+        Moves the tenant's go-qrdb status (active, suspended or disabled);
+        go-qrdb owns it. A platform (system-tenant) operation: a tenant-scoped
+        caller is refused 403 for its own tenant and answered 404 for another.
+        A status go-qrdb does not know answers 400 with problem type
+        urn:trusted-ca:error:tenant-status-invalid; a move go-qrdb does not
+        allow from the current status answers 409 with problem type
+        urn:trusted-ca:error:tenant-status-transition.
       operationId: updateTenantStatus
       parameters:
         - $ref: '#/components/parameters/TenantIdParam'
@@ -156,6 +158,12 @@ paths:
           $ref: '#/components/responses/ProblemForbidden'
         '404':
           $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The tenant cannot move from its current status to the one asked
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
         '500':
           $ref: '#/components/responses/ProblemInternalError'
 
