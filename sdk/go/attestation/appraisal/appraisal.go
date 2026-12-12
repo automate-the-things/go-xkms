@@ -34,6 +34,7 @@ var (
 	NewAppraiser         = xkmsappraisal.NewAppraiser
 	WithClock            = xkmsappraisal.WithClock
 	WithPlatformRoots    = xkmsappraisal.WithPlatformRoots
+	WithResultIssuer     = xkmsappraisal.WithResultIssuer
 	WithResults          = xkmsappraisal.WithResults
 	WithSigningKeySource = xkmsappraisal.WithSigningKeySource
 )
@@ -60,6 +61,9 @@ type (
 	ListSigningKeyBindingsResponse = xkmsappraisal.ListSigningKeyBindingsResponse
 	DeleteSigningKeyBindingRequest = xkmsappraisal.DeleteSigningKeyBindingRequest
 	ResolveSigningKeyRequest       = xkmsappraisal.ResolveSigningKeyRequest
+	ResultIssuer                   = xkmsappraisal.ResultIssuer
+	SignReleaseCoRIMRequest        = xkmsappraisal.SignReleaseCoRIMRequest
+	SignReleaseCoRIMResponse       = xkmsappraisal.SignReleaseCoRIMResponse
 	SigningKeyResolution           = xkmsappraisal.SigningKeyResolution
 	SigningKeySource               = xkmsappraisal.SigningKeySource
 	TenantSigningKeys              = xkmsappraisal.TenantSigningKeys
