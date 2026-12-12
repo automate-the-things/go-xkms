@@ -362,40 +362,57 @@ func TestUpdateTenant_InternalError(t *testing.T) {
 	}
 }
 
-func TestUpdateTenantStatus_Unsupported(t *testing.T) {
-	service := &mockTenantService{
-		updateTenantStatusFunc: func(ctx context.Context, tenantID string, status string) error {
-			return &UnsupportedFieldError{Field: "status", Reason: tenantStatusUnsupportedReason}
-		},
-	}
-	handlers := NewTenantHandlers(service, slog.Default())
+func TestUpdateTenantStatus_ServiceErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		code    int
+		problem string
+	}{
+		"moved":      {err: nil, code: http.StatusOK},
+		"invalid":    {err: &InvalidTenantStatusError{Value: "deleted"}, code: http.StatusBadRequest, problem: ProblemTypeTenantStatusInvalid},
+		"transition": {err: &TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "active"}, code: http.StatusConflict, problem: ProblemTypeTenantStatusTransition},
+		"forbidden":  {err: &PlatformScopeError{Op: "update tenant status", CallerTenantID: "tenant-1"}, code: http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got string
+			service := &mockTenantService{
+				updateTenantStatusFunc: func(ctx context.Context, tenantID string, status string) error {
+					got = status
+					return tc.err
+				},
+			}
+			handlers := NewTenantHandlers(service, slog.Default())
 
-	body := `{"status": "suspended"}`
-	req := httptest.NewRequest("PUT", "/api/v1/tenants/tenant-1/status", bytes.NewBufferString(body))
-	req = mux.SetURLVars(req, map[string]string{"id": "tenant-1"})
-	req = addUserToRequest(req, createAdminUser("tenant-1"))
-	w := httptest.NewRecorder()
+			req := httptest.NewRequest("PUT", "/api/v1/tenants/tenant-1/status", bytes.NewBufferString(`{"status": "suspended"}`))
+			req = mux.SetURLVars(req, map[string]string{"id": "tenant-1"})
+			req = addUserToRequest(req, createAdminUser("tenant-1"))
+			w := httptest.NewRecorder()
 
-	handlers.UpdateTenantStatus(w, req)
+			handlers.UpdateTenantStatus(w, req)
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
-	}
-	if !bytes.Contains(w.Body.Bytes(), []byte(ProblemTypeTenantStatusUnsupported)) {
-		t.Errorf("problem type %q missing from body %s", ProblemTypeTenantStatusUnsupported, w.Body.String())
+			if got != "suspended" {
+				t.Errorf("service saw status %q", got)
+			}
+			if w.Code != tc.code {
+				t.Fatalf("expected status %d, got %d: %s", tc.code, w.Code, w.Body.String())
+			}
+			if tc.problem != "" && !bytes.Contains(w.Body.Bytes(), []byte(tc.problem)) {
+				t.Errorf("problem type %q missing from body %s", tc.problem, w.Body.String())
+			}
+		})
 	}
 }
 
-// TestUpdateTenantStatus_AnyValueRefusedByService proves the handler does
-// not judge the status value itself: every value reaches the service
-// refusal and is answered with the stable tenant-status problem type.
-func TestUpdateTenantStatus_AnyValueRefusedByService(t *testing.T) {
+// TestUpdateTenantStatus_ValueJudgedByService proves the handler does not
+// judge the status value itself: every value reaches the service, and its
+// invalid-status refusal is answered with the stable problem type.
+func TestUpdateTenantStatus_ValueJudgedByService(t *testing.T) {
 	for _, value := range []string{"invalid", "active", "deleted"} {
 		var got string
 		service := &mockTenantService{
 			updateTenantStatusFunc: func(ctx context.Context, tenantID string, status string) error {
 				got = status
-				return TenantStatusUnsupported()
+				return &InvalidTenantStatusError{Value: status}
 			},
 		}
 		handlers := NewTenantHandlers(service, slog.Default())
@@ -414,8 +431,8 @@ func TestUpdateTenantStatus_AnyValueRefusedByService(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("%s: expected status %d, got %d", value, http.StatusBadRequest, w.Code)
 		}
-		if !bytes.Contains(w.Body.Bytes(), []byte(ProblemTypeTenantStatusUnsupported)) {
-			t.Errorf("%s: problem type %q missing from body %s", value, ProblemTypeTenantStatusUnsupported, w.Body.String())
+		if !bytes.Contains(w.Body.Bytes(), []byte(ProblemTypeTenantStatusInvalid)) {
+			t.Errorf("%s: problem type %q missing from body %s", value, ProblemTypeTenantStatusInvalid, w.Body.String())
 		}
 	}
 }
