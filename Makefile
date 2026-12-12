@@ -160,7 +160,7 @@ CLI_TAGS := $(filter-out pkcs11,$(BUILD_TAGS)) gms_pure_go
 #
 # The module declares the Go it needs in go.mod's `go` directive, and the
 # fleet pins GOTOOLCHAIN=local on hosts, under which a host go older than that
-# directive refuses every target ("go: go.mod requires go >= 1.27.4 (running
+# directive refuses every target ("go: go.mod requires go >= 1.27.5 (running
 # go 1.26.4; GOTOOLCHAIN=local)") while the Docker builder, which runs with
 # GOTOOLCHAIN=auto, quietly downloads the right one. Select the declared
 # toolchain explicitly for every recipe: the host go then acts only as the
@@ -1178,16 +1178,38 @@ test-buildgates:
 UNIT_TEST_SCOPE := ./pkg/... ./cmd/... ./sdk/...
 UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smartcardhsm)
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope)
+# GO_TEST_PKGS selects the packages unit-test-pkgs, test-go and race run, and
+# (through GO_LINT_PKGS) the root-module packages lint runs: CI's
+# affected-package selection (ci-template v1.86) hands it the packages a PR
+# touches, as space-separated import paths or ./ patterns. Unset (the
+# default), every target runs every package exactly as before. The selection
+# is still filtered by UNIT_TEST_EXCLUDE; a selection it empties fails test-go.
+# The coverage gates (coverage, coverage-unit-shard, coverage-total) never
+# honour it: they always measure every package and judge COVERAGE_THRESHOLD.
+GO_TEST_PKGS ?=
+# unit_test_list is the shell pipeline printing the unit-test packages of the
+# patterns $(1), less UNIT_TEST_EXCLUDE.
+unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
+# unit_test_full_pkg_list prints the full list the coverage gates measure.
+unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+
+## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+	@$(unit_test_pkg_list)
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
+	pkgs=$$($(unit_test_pkg_list)); \
+	if [ -z "$$pkgs" ]; then \
+		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
+		exit 1; \
+	fi; \
 	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$pkgs \
 		2>&1 | tee $(COVERAGE_DIR)/test.log; \
 	EXIT_CODE=$${PIPESTATUS[0]}; \
 	if [ $$EXIT_CODE -eq 0 ]; then \
@@ -1260,7 +1282,7 @@ test-all: test test-importexport
 ## race: Run tests with race detector on all backends (matches GitHub Actions)
 race:
 	@echo "$(CYAN)$(BOLD)→ Running race detector tests with all backends...$(RESET)"
-	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" ./... || \
+	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),./...) || \
 		(echo "$(RED)$(BOLD)✗ Race detector found issues$(RESET)" && exit 1)
 	@echo "$(GREEN)$(BOLD)✓ Race detector tests passed!$(RESET)"
 
@@ -1269,10 +1291,14 @@ race:
 # GOMEMLIMIT and -p=2 bound the suite's memory: under -race the Argon2-heavy
 # REST/MCP packages exhaust a runner's memory without them. Under CI the suite
 # must leave the tree as it found it (#454). The per-package report is
-# advisory (#704).
+# advisory (#704). The suite always runs on every package and the
+# COVERAGE_THRESHOLD floor is always judged: make test runs with GO_TEST_PKGS
+# cleared, so a selection in the environment or on the command line never
+# narrows it.
 coverage: export GOMEMLIMIT := 10GiB
 coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
-coverage: test
+coverage:
+	@$(MAKE) --no-print-directory test GO_TEST_PKGS=
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
@@ -1297,11 +1323,12 @@ coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOFLAG
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
-## packages with test-go's flags and write its coverprofile and package list
-## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
+## full package list (GO_TEST_PKGS never narrows it) with test-go's flags and
+## write its coverprofile and package list to $(COVERAGE_SHARD_DIR)
+## (scripts/coverage-shard-pkgs.sh picks the packages)
 coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
+	@$(unit_test_full_pkg_list) \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
 	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
 		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
@@ -3652,7 +3679,7 @@ integration-test-cli-local:
 .PHONY: integration-test-signing
 ## integration-test-signing: Run signing package integration tests (runs in devcontainer)
 integration-test-signing:
-	$(call run_in_devcontainer,$(GO) test -v -tags=$(call go_tags,integration) ./test/integration/signing/... -timeout 5m,integration-test-signing)
+	$(call run_in_devcontainer,$(GO) test -v -count=1 -tags='$(call go_tags,integration$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)' ./test/integration/signing/... -timeout 10m,integration-test-signing)
 
 .PHONY: integration-test-opaque
 ## integration-test-opaque: Run opaque key package integration tests (runs in devcontainer)
@@ -4800,6 +4827,14 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
+# affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
+# runs on those packages in the root module, under each of its tag sets. It
+# never drops a module: every other LINT_MODULES module is linted whole either
+# way. Unset, lint runs every module as before. actionlint runs either way.
+GO_LINT_PKGS ?= $(GO_TEST_PKGS)
+lint_pkgs = $(strip $(GO_LINT_PKGS))
+
 # LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
 # parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
 # root module under its own and its backend tags, 2 is sdk/go, xkey,
@@ -4820,9 +4855,10 @@ $(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
 endif
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half; GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
 		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
@@ -4847,9 +4883,10 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
+		if [ "$$m" = . ]; then pkgs="$(lint_pkgs)"; else pkgs=""; fi; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
+		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $$pkgs ); then \
 			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
 			exit 1; \
 		fi; \
@@ -4858,7 +4895,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
+		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags" $(lint_pkgs); then \
 			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
 			exit 1; \
 		fi; \
