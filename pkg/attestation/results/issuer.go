@@ -135,7 +135,7 @@ func probe(signer jose.Signer, pub crypto.PublicKey, alg jose.SignatureAlgorithm
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
 	}
-	parsed, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{alg})
+	parsed, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
 	}
@@ -205,7 +205,7 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 	if err != nil {
 		return nil, err
 	}
-	obj, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{alg})
+	obj, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
 	}
