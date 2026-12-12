@@ -24,10 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	software "github.com/jeremyhahn/go-xkms/pkg/backend/software"
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
@@ -43,12 +41,12 @@ const (
 func startShareXKMSd(t *testing.T) {
 	t.Helper()
 
-	sw, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	sw, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: xkms.NewStorageMemory()})
 	require.NoError(t, err)
-	be, err := pkgxkms.New(&pkgxkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
+	be, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: sw, CertStorage: xkms.NewStorageMemory()})
 	require.NoError(t, err)
-	svc, err := pkgxkms.NewService(&pkgxkms.ServiceConfig{
-		Backends:       map[string]pkgxkms.Backend{"software": be},
+	svc, err := xkms.NewXKMSService(&xkms.ServiceConfig{
+		Backends:       map[string]xkms.ServiceBackend{"software": be},
 		DefaultBackend: "software",
 	})
 	require.NoError(t, err)
