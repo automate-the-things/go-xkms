@@ -185,6 +185,11 @@ func (s *Server) clusterLeases() (leaselock.Leases, error) {
 	if coord == nil {
 		return nil, nil
 	}
+	// The lease calls are xkms's own: over the embedded node they run as its
+	// service principal, which the authentication chain admits.
+	if s.qrdbNode != nil {
+		return leaselock.Bound(coord, s.qrdbNode.ServiceContext), nil
+	}
 	return coord, nil
 }
 

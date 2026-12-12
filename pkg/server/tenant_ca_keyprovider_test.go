@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -40,7 +40,7 @@ func newTenantCAKeyTestFactory(t *testing.T, tenants ...string) (*tenantCAKeyFac
 	t.Cleanup(func() { _ = base.Close() })
 
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(base, storage.New()))
+	require.NoError(t, f.Bind(base, storage.New(), nil))
 	for _, id := range tenants {
 		require.NoError(t, f.EnsureTenant(context.Background(), id))
 	}
@@ -117,7 +117,7 @@ func TestTenantCAKeyFactory_Unbound(t *testing.T) {
 	require.Error(t, err)
 	_, err = f.TenantIDs(context.Background())
 	require.Error(t, err)
-	require.Error(t, f.Bind(nil, storage.New()))
+	require.Error(t, f.Bind(nil, storage.New(), nil))
 }
 
 func TestTenantCAKeyFactory_TenantIDs(t *testing.T) {
@@ -244,12 +244,13 @@ func TestTenantCAKeyFactory_ConcurrentNodesConverge(t *testing.T) {
 	ctx := context.Background()
 	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New() // shared by the nodes, as the server's shared storage is
+	leases := leaselocktest.New()
 	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(baseA, claims))
+	require.NoError(t, a.Bind(baseA, claims, leases))
 	b := newTenantCAKeyFactory()
 	stale := &staleListBackend{Backend: baseB}
 	stale.hide.Store(1)
-	require.NoError(t, b.Bind(stale, claims))
+	require.NoError(t, b.Bind(stale, claims, leases))
 
 	// Node A provisions first; node B had looked before A generated the key,
 	// so its generate collides with A's key.
@@ -303,7 +304,7 @@ func TestTenantCAKeyFactory_RetryAfterSaveCertFailure(t *testing.T) {
 	flaky := &failSaveCertBackend{Backend: base}
 	flaky.fail.Store(1)
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(flaky, storage.New()))
+	require.NoError(t, f.Bind(flaky, storage.New(), nil))
 
 	require.Error(t, f.EnsureTenant(ctx, "tenant-a"), "a failed certificate save must fail provisioning")
 	before := tenantSignerPublic(t, base, "tenant-a").(*ecdsa.PublicKey)
@@ -326,7 +327,7 @@ func TestTenantCAKeyFactory_LazyRetryAfterSaveCertFailure(t *testing.T) {
 	flaky := &failSaveCertBackend{Backend: base}
 	flaky.fail.Store(1)
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(flaky, storage.New()))
+	require.NoError(t, f.Bind(flaky, storage.New(), nil))
 	f.TrackTenants(&fakeTenantService{tenants: []string{"tenant-a"}})
 
 	_, err := f.ProviderForTenant("tenant-a")
@@ -374,7 +375,7 @@ func TestTenantCAKeyFactory_BackendWithoutPublicKeyAtGeneration(t *testing.T) {
 	t.Cleanup(func() { _ = base.Close() })
 
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(base, storage.New()))
+	require.NoError(t, f.Bind(base, storage.New(), nil))
 	tenants := []string{"tenant-a", "tenant-b"}
 	f.TrackTenants(&fakeTenantService{tenants: tenants})
 
@@ -433,7 +434,7 @@ func TestTenantCAKeyFactory_ProviderListsKeysWithoutTenant(t *testing.T) {
 	t.Cleanup(func() { _ = base.Close() })
 
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(base, storage.New()))
+	require.NoError(t, f.Bind(base, storage.New(), nil))
 	tenants := []string{"tenant-a", "tenant-b"}
 	f.TrackTenants(&fakeTenantService{tenants: tenants})
 
@@ -483,7 +484,7 @@ func TestTenantCAKeyFactory_RecoversAfterFailedProvenanceSave(t *testing.T) {
 	flaky := &failProvenanceSaveBackend{Backend: base}
 	flaky.fail.Store(1)
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(flaky, storage.New()))
+	require.NoError(t, f.Bind(flaky, storage.New(), nil))
 
 	require.Error(t, f.EnsureTenant(ctx, "tenant-a"), "a failed provenance save must fail the pass")
 	before := tenantSignerPublic(t, base, "tenant-a").(*ecdsa.PublicKey)
@@ -528,7 +529,7 @@ func TestTenantCAKeyFactory_RefusesFixedSlotBackend(t *testing.T) {
 		return ok, ok
 	}))
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(piv, storage.New()))
+	require.NoError(t, f.Bind(piv, storage.New(), nil))
 
 	for _, tenant := range []string{"tenant-a", "tenant-b"} {
 		err := f.EnsureTenant(context.Background(), tenant)
@@ -592,42 +593,6 @@ func TestTenantCAKeyProviderOptions_NoCA(t *testing.T) {
 	}
 }
 
-// A pass that loses the provisioning claim must not generate: while the
-// claim holder has made no key, the pass reports the held claim and the
-// backend stays without a login CA key for the tenant.
-func TestTenantCAKeyFactory_HeldClaimWithoutKeyDoesNotGenerate(t *testing.T) {
-	ctx := context.Background()
-	f, base := newTenantCAKeyTestFactory(t)
-	held := []byte(time.Now().UTC().Format(time.RFC3339Nano))
-	stored, err := f.claims.PutIfAbsent(ctx, tenantLoginCAClaimKey("tenant-a"), held)
-	require.NoError(t, err)
-	require.True(t, stored)
-
-	err = f.EnsureTenant(ctx, "tenant-a")
-	require.ErrorIs(t, err, errTenantLoginCAClaimHeld)
-	_, lookupErr := tenantLoginCAKeyAttrs(ctx, base, "tenant-a")
-	assert.Error(t, lookupErr, "a pass without the claim generated a key")
-}
-
-// A claim older than the lease with no key behind it was left by a pass that
-// stopped before generating; a later pass takes it over and provisions.
-func TestTenantCAKeyFactory_TakesOverStaleClaim(t *testing.T) {
-	ctx := context.Background()
-	f, _ := newTenantCAKeyTestFactory(t)
-	key := tenantLoginCAClaimKey("tenant-a")
-	stale := []byte(time.Now().Add(-2 * tenantLoginCAClaimLease).UTC().Format(time.RFC3339Nano))
-	stored, err := f.claims.PutIfAbsent(ctx, key, stale)
-	require.NoError(t, err)
-	require.True(t, stored)
-
-	require.NoError(t, f.EnsureTenant(ctx, "tenant-a"))
-	pub, cert := tenantLoginCA(t, f, "tenant-a")
-	assert.True(t, pub.(*ecdsa.PublicKey).Equal(cert.PublicKey))
-	current, err := f.claims.Get(ctx, key)
-	require.NoError(t, err)
-	assert.NotEqual(t, stale, current, "the stale claim must be replaced by the pass that took it over")
-}
-
 // listFailBackend fails every ListKeys with err, the way a key store that is
 // down or refuses the caller does, and counts what the provisioning path
 // writes through it.
@@ -661,7 +626,7 @@ func TestTenantCAKeyFactory_LookupFailureIsNotAbsence(t *testing.T) {
 	outage := errors.New("key store unavailable")
 	broken := &listFailBackend{Backend: base, err: outage}
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(broken, storage.New()))
+	require.NoError(t, f.Bind(broken, storage.New(), nil))
 
 	err := f.EnsureTenant(ctx, "tenant-a")
 	require.ErrorIs(t, err, outage)
@@ -707,7 +672,7 @@ func TestTenantCAKeyFactory_PartialListingIsNotAbsence(t *testing.T) {
 
 	partial := &omittingListBackend{Backend: base}
 	g := newTenantCAKeyFactory()
-	require.NoError(t, g.Bind(partial, f.claims))
+	require.NoError(t, g.Bind(partial, f.claims, nil))
 	got, err := tenantLoginCAKeyAttrs(ctx, partial, "tenant-a")
 	require.NoError(t, err, "an omitted key must be found by the exact lookup")
 	assert.Equal(t, want.CN, got.CN)
@@ -723,73 +688,14 @@ func TestTenantCAKeyFactory_ExactLookupFailureIsNotAbsence(t *testing.T) {
 	outage := errors.New("token attribute read failed")
 	partial := &omittingListBackend{Backend: base, signerErr: outage}
 	g := newTenantCAKeyFactory()
-	require.NoError(t, g.Bind(partial, storage.New()))
+	require.NoError(t, g.Bind(partial, storage.New(), nil))
 
 	require.ErrorIs(t, g.EnsureTenant(ctx, "tenant-a"), outage)
 	assert.Zero(t, partial.generated.Load(), "a pass that could not prove absence generated a key")
 }
 
-// delayedProvisionerBackend stalls its provisioner after the claim: on the
-// first intent record it runs pause, the way a process that is descheduled
-// past the claim lease does, and it counts the keys generated through it.
-type delayedProvisionerBackend struct {
-	xkms.Backend
-	pause     func()
-	once      sync.Once
-	generated atomic.Int32
-}
-
-func (b *delayedProvisionerBackend) SaveCert(ctx context.Context, keyID string, cert *x509.Certificate) error {
-	if strings.HasSuffix(keyID, tenantLoginCAIntentID) {
-		b.once.Do(b.pause)
-	}
-	return b.Backend.SaveCert(ctx, keyID, cert)
-}
-
-func (b *delayedProvisionerBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	b.generated.Add(1)
-	return b.Backend.GenerateECDSA(ctx, attrs)
-}
-
-// A claim older than the lease does not prove its owner stopped: a
-// provisioner delayed past the lease, whose claim another node took over,
-// must not generate once it resumes, and converges on the key the new
-// owner made (Codex P1, review 5972263613).
-func TestTenantCAKeyFactory_FencesDelayedProvisioner(t *testing.T) {
-	ctx := context.Background()
-	baseA, baseB := sharedTenantCABackends(t)
-	claims := storage.New() // shared by the nodes, as the server's shared storage is
-	key := tenantLoginCAClaimKey("tenant-a")
-	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(baseB, claims))
-	var errB error
-	delayed := &delayedProvisionerBackend{Backend: baseA}
-	delayed.pause = func() {
-		// A's claim ages past the lease while A is stalled.
-		held, err := claims.Get(ctx, key)
-		require.NoError(t, err)
-		owner := ""
-		if i := strings.IndexByte(string(held), ' '); i >= 0 {
-			owner = string(held[i:])
-		}
-		aged := time.Now().Add(-2*tenantLoginCAClaimLease).UTC().Format(time.RFC3339Nano) + owner
-		require.NoError(t, claims.Put(ctx, key, []byte(aged)))
-		errB = b.EnsureTenant(ctx, "tenant-a")
-	}
-	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(delayed, claims))
-
-	require.NoError(t, a.EnsureTenant(ctx, "tenant-a"))
-	require.NoError(t, errB, "the node that took over the stale claim must provision")
-	assert.Zero(t, delayed.generated.Load(), "the provisioner whose claim was taken over generated a key")
-	pubA, certA := tenantLoginCA(t, a, "tenant-a")
-	pubB, certB := tenantLoginCA(t, b, "tenant-a")
-	assert.True(t, pubA.(*ecdsa.PublicKey).Equal(pubB), "both nodes must resolve the one persisted key")
-	assert.True(t, certA.Equal(certB))
-}
-
 // stalledGenerateBackend stalls its provisioner inside the generate call,
-// after the claim's lease was renewed: the first GenerateECDSA runs pause
+// while it holds the tenant's lock: the first GenerateECDSA runs pause
 // before it generates, and it ignores its context, the way a PKCS#11
 // generate waiting on the token's mutex does. It counts the keys generated
 // through it.
@@ -808,185 +714,110 @@ func (b *stalledGenerateBackend) GenerateECDSA(_ context.Context, attrs *types.K
 	return b.Backend.GenerateECDSA(context.Background(), attrs)
 }
 
-// A pass that renewed its lease and then stalls in a generate that ignores
-// its context may still make its key: however long the stall, no other node
-// takes the claim over and generates a second key beside it (Codex P1,
-// review 5985869980).
-func TestTenantCAKeyFactory_NoTakeoverWhileGenerateInFlight(t *testing.T) {
+// shortTenantLoginCALockTTL shortens the provisioning lock's lease TTL for
+// the factories bound after it, so a dead holder's lease expires in the test.
+func shortTenantLoginCALockTTL(t *testing.T) time.Duration {
+	t.Helper()
+	prev := tenantLoginCALockTTL
+	tenantLoginCALockTTL = 150 * time.Millisecond
+	t.Cleanup(func() { tenantLoginCALockTTL = prev })
+	return tenantLoginCALockTTL
+}
+
+// A node that died holding a tenant's provisioning lock stops renewing its
+// lease: the next pass waits until the lease expires, takes the lock over
+// with no operator step and makes the one key (review finding 1).
+func TestTenantCAKeyFactory_DeadHolderIsTakenOver(t *testing.T) {
 	ctx := context.Background()
-	baseA, baseB := sharedTenantCABackends(t)
-	claims := storage.New() // shared by the nodes, as the server's shared storage is
-	key := tenantLoginCAClaimKey("tenant-a")
-	nodeB := &stalledGenerateBackend{Backend: baseB}
-	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(nodeB, claims))
-	var errB error
-	nodeA := &stalledGenerateBackend{Backend: baseA}
-	nodeA.pause = func() {
-		// A's renewed claim ages past the lease while A's generate is
-		// stuck, and no key is visible yet.
-		held, err := claims.Get(ctx, key)
-		require.NoError(t, err)
-		_, rest, _ := strings.Cut(string(held), " ")
-		aged := time.Now().Add(-2*tenantLoginCAClaimLease).UTC().Format(time.RFC3339Nano) + " " + rest
-		require.NoError(t, claims.Put(ctx, key, []byte(aged)))
-		errB = b.EnsureTenant(ctx, "tenant-a")
-	}
-	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claims))
-
-	require.NoError(t, a.EnsureTenant(ctx, "tenant-a"))
-	require.ErrorIs(t, errB, errTenantLoginCAClaimHeld, "the claim of a pass whose generate is in flight must stay held")
-	assert.Zero(t, nodeB.generated.Load(), "a node took over the claim of a pass whose generate was in flight and generated a second key")
-	assert.EqualValues(t, 1, nodeA.generated.Load())
-
-	require.NoError(t, b.EnsureTenant(ctx, "tenant-a"))
-	pubA, certA := tenantLoginCA(t, a, "tenant-a")
-	pubB, certB := tenantLoginCA(t, b, "tenant-a")
-	assert.True(t, pubA.(*ecdsa.PublicKey).Equal(pubB), "both nodes must resolve the one persisted key")
-	assert.True(t, certA.Equal(certB))
-}
-
-// renewFailingClaims is a node's view of the shared claim storage that, once
-// cut, refuses every compare-and-swap: the node lost access to claim storage.
-type renewFailingClaims struct {
-	storage.Backend
-	cut atomic.Bool
-}
-
-func (s *renewFailingClaims) CompareAndSwap(ctx context.Context, key string, expected, newValue []byte) (bool, []byte, error) {
-	if s.cut.Load() {
-		return false, nil, errors.New("claim storage unreachable")
-	}
-	return s.Backend.(storage.CompareAndSwapper).CompareAndSwap(ctx, key, expected, newValue)
-}
-
-// TestTenantCAKeyFactory_NoTakeoverWhileRenewalsFailDuringGenerate: a live
-// pass whose generate is in flight loses access to claim storage, so its
-// renewals fail for longer than the lease. Its unchanged claim proves
-// nothing about its generate, which may still make the key: another node
-// must not take the claim over and generate a second key beside it.
-func TestTenantCAKeyFactory_NoTakeoverWhileRenewalsFailDuringGenerate(t *testing.T) {
-	ctx := context.Background()
-	baseA, baseB := sharedTenantCABackends(t)
-	claims := storage.New() // shared by the nodes, as the server's shared storage is
-	key := tenantLoginCAClaimKey("tenant-a")
-	nodeB := &stalledGenerateBackend{Backend: baseB}
-	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(nodeB, claims))
-	claimsA := &renewFailingClaims{Backend: claims}
-	var errB error
-	nodeA := &stalledGenerateBackend{Backend: baseA}
-	nodeA.pause = func() {
-		// A's renewals now fail, and its claim ages past the lease while
-		// its generate is still in flight.
-		claimsA.cut.Store(true)
-		held, err := claims.Get(ctx, key)
-		require.NoError(t, err)
-		_, rest, _ := strings.Cut(string(held), " ")
-		aged := time.Now().Add(-2*tenantLoginCAClaimLease).UTC().Format(time.RFC3339Nano) + " " + rest
-		require.NoError(t, claims.Put(ctx, key, []byte(aged)))
-		errB = b.EnsureTenant(ctx, "tenant-a")
-	}
-	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claimsA))
-
-	_ = a.EnsureTenant(ctx, "tenant-a")
-	require.ErrorIs(t, errB, errTenantLoginCAClaimHeld, "the claim of a pass whose generate is in flight must stay held while its renewals fail")
-	assert.Zero(t, nodeB.generated.Load(), "a node took over the claim of a pass whose generate was in flight and generated a second key")
-	assert.EqualValues(t, 1, nodeA.generated.Load())
-}
-
-// TestTenantLoginCAHolderStopped: only the holder's own host proves its pass
-// stopped.
-func TestTenantLoginCAHolderStopped(t *testing.T) {
-	host, err := os.Hostname()
-	require.NoError(t, err)
-	if tenantLoginCAProcessSpace != "" {
-		place := tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace)
-		assert.True(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), place)), "an earlier process under this PID in this PID namespace is gone")
-	}
-	assert.False(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), host)), "a bare hostname does not prove a shared PID namespace")
-	assert.False(t, tenantLoginCAHolderStopped(tenantLoginCAClaimOwner("t", "earlier-process", os.Getpid(), host+"-other")), "a holder on another host is never proven stopped")
-	assert.False(t, tenantLoginCAHolderStopped("bare-token"), "an owner without process and host proves nothing")
-	live := tenantLoginCAClaimOwner("t", tenantLoginCAProcess, os.Getpid(), host)
-	tenantLoginCALiveOwners.Store(live, struct{}{})
-	assert.False(t, tenantLoginCAHolderStopped(live), "a running pass of this process is live")
-	tenantLoginCALiveOwners.Delete(live)
-	assert.True(t, tenantLoginCAHolderStopped(live), "a returned pass of this process is stopped")
-}
-
-// TestTenantCAKeyFactory_ReconcilesGeneratingClaimOfGoneHolder: a pass that
-// died after marking its claim generating, before its key was made, leaves a
-// generating claim whose lease is never renewed again. The next provisioning
-// pass (the next boot) must take it over and make the one key, not refuse it
-// forever.
-func TestTenantCAKeyFactory_ReconcilesGeneratingClaimOfGoneHolder(t *testing.T) {
-	ctx := context.Background()
+	ttl := shortTenantLoginCALockTTL(t)
 	base, _ := sharedTenantCABackends(t)
-	claims := storage.New()
-	key := tenantLoginCAClaimKey("tenant-a")
-	// The holder ran in an earlier process on this host, which this process
-	// replaced under its PID (a restarted container): it provably stopped.
-	host, err := os.Hostname()
-	require.NoError(t, err)
-	if tenantLoginCAProcessSpace == "" {
-		t.Skip("no procfs: a gone holder's PID cannot be probed")
-	}
-	goneHolder := tenantLoginCAClaimOwner("gone-holder", "earlier-process", os.Getpid(), tenantLoginCAClaimPlace(host, tenantLoginCAProcessSpace))
-	gone := tenantLoginCAGeneratingClaim(goneHolder, time.Now().Add(-2*tenantLoginCAClaimLease))
-	stored, err := claims.PutIfAbsent(ctx, key, gone)
-	require.NoError(t, err)
-	require.True(t, stored)
+	leases := leaselocktest.New()
 	node := &stalledGenerateBackend{Backend: base}
 	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(node, claims))
+	require.NoError(t, f.Bind(node, storage.New(), leases))
 
-	require.NoError(t, f.EnsureTenant(ctx, "tenant-a"), "a generating claim whose holder is gone must not block provisioning")
-	assert.EqualValues(t, 1, node.generated.Load(), "the pass that took the claim over makes exactly one key")
+	// The dead node took the lease and never renews or releases it.
+	key := f.locks.Key("tenant-a")
+	_, err := leases.AcquireLease(ctx, key, ttl)
+	require.NoError(t, err)
+
+	// While the dead holder's lease is live, no pass provisions.
+	short, cancel := context.WithTimeout(ctx, ttl/3)
+	defer cancel()
+	require.ErrorIs(t, f.EnsureTenant(short, "tenant-a"), context.DeadlineExceeded)
+	assert.Zero(t, node.generated.Load(), "a pass generated under a live holder's lock")
+
+	start := time.Now()
+	require.NoError(t, f.EnsureTenant(ctx, "tenant-a"), "a dead holder's lock must be taken over once its lease expires")
+	assert.Less(t, time.Since(start), 20*ttl, "the takeover waits about one lease TTL")
+	assert.EqualValues(t, 1, node.generated.Load())
+	assert.EqualValues(t, 2, leases.Acquired(key), "the pass took the dead holder's lease over")
+	assert.False(t, leases.Held(key), "the pass released the lock")
 	pub, cert := tenantLoginCA(t, f, "tenant-a")
 	assert.True(t, pub.(*ecdsa.PublicKey).Equal(cert.PublicKey))
-	current, err := claims.Get(ctx, key)
-	require.NoError(t, err)
-	_, owner, err := parseTenantLoginCAClaim(current)
-	require.NoError(t, err)
-	assert.NotEqual(t, goneHolder, owner, "the gone holder's claim must be taken over")
-
-	require.NoError(t, f.EnsureTenant(ctx, "tenant-a"))
-	assert.EqualValues(t, 1, node.generated.Load(), "a later pass adopts the key")
 }
 
-// TestTenantCAKeyFactory_NoTakeoverOfRenewingGeneratingClaim: a generating
-// claim read past its lease is not taken over while its holder still renews
-// it: the holder is alive and its generate may yet make the key.
-func TestTenantCAKeyFactory_NoTakeoverOfRenewingGeneratingClaim(t *testing.T) {
+// Several nodes provisioning one tenant at once, over the shared lease, make
+// exactly one key and all resolve it.
+func TestTenantCAKeyFactory_FactoriesMakeOneKey(t *testing.T) {
 	ctx := context.Background()
-	base, _ := sharedTenantCABackends(t)
+	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New()
-	key := tenantLoginCAClaimKey("tenant-a")
-	aged := tenantLoginCAGeneratingClaim("live-holder", time.Now().Add(-2*tenantLoginCAClaimLease))
-	require.NoError(t, claims.Put(ctx, key, aged))
-	renewed := make(chan struct{})
-	go func() {
-		defer close(renewed)
-		// The live holder renews its generating claim, as it does while
-		// its generate is in flight, within its renewal interval.
-		time.Sleep(500 * time.Millisecond)
-		_ = claims.Put(ctx, key, tenantLoginCAGeneratingClaim("live-holder", time.Now()))
-	}()
-	node := &stalledGenerateBackend{Backend: base}
-	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(node, claims))
+	leases := leaselocktest.New()
+	nodes := []*stalledGenerateBackend{{Backend: baseA}, {Backend: baseB}, {Backend: baseA}, {Backend: baseB}}
+	factories := make([]*tenantCAKeyFactory, len(nodes))
+	for i, node := range nodes {
+		factories[i] = newTenantCAKeyFactory()
+		require.NoError(t, factories[i].Bind(node, claims, leases))
+	}
+	errs := make([]error, len(factories))
+	var wg sync.WaitGroup
+	for i, f := range factories {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f.EnsureTenant(ctx, "tenant-a")
+		}()
+	}
+	wg.Wait()
+	var generated int32
+	for i := range factories {
+		require.NoError(t, errs[i])
+		generated += nodes[i].generated.Load()
+	}
+	assert.EqualValues(t, 1, generated, "the nodes made more than one key")
+	pub0, cert0 := tenantLoginCA(t, factories[0], "tenant-a")
+	for _, f := range factories[1:] {
+		pub, cert := tenantLoginCA(t, f, "tenant-a")
+		assert.True(t, pub0.(*ecdsa.PublicKey).Equal(pub))
+		assert.True(t, cert0.Equal(cert))
+	}
+}
 
-	err := f.EnsureTenant(ctx, "tenant-a")
-	<-renewed
-	require.ErrorIs(t, err, errTenantLoginCAClaimHeld, "the claim of a live, renewing holder must stay held")
-	assert.Zero(t, node.generated.Load(), "a pass took over the claim of a live holder and generated a second key")
-	current, err := claims.Get(ctx, key)
-	require.NoError(t, err)
-	_, owner, err := parseTenantLoginCAClaim(current)
-	require.NoError(t, err)
-	assert.Equal(t, "live-holder", owner)
+// A pass whose lease is lost while its generate runs reports the loss: the
+// next holder adopts the key it made, and makes no second one.
+func TestTenantCAKeyFactory_LostLeaseDuringGenerateMakesOneKey(t *testing.T) {
+	ctx := context.Background()
+	shortTenantLoginCALockTTL(t)
+	baseA, baseB := sharedTenantCABackends(t)
+	claims := storage.New()
+	leases := leaselocktest.New()
+	nodeB := &stalledGenerateBackend{Backend: baseB}
+	b := newTenantCAKeyFactory()
+	require.NoError(t, b.Bind(nodeB, claims, leases))
+	a := newTenantCAKeyFactory()
+	nodeA := &stalledGenerateBackend{Backend: baseA}
+	nodeA.pause = func() {
+		// A's node is partitioned from the lease service mid-generate.
+		leases.Kill(a.locks.Key("tenant-a"))
+		require.Eventually(t, func() bool { return !leases.Held(a.locks.Key("tenant-a")) }, 5*time.Second, 5*time.Millisecond)
+	}
+	require.NoError(t, a.Bind(nodeA, claims, leases))
+
+	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), leaselock.ErrLost)
+	require.NoError(t, b.EnsureTenant(ctx, "tenant-a"))
+	assert.EqualValues(t, 1, nodeA.generated.Load())
+	assert.Zero(t, nodeB.generated.Load(), "the next holder made a second key beside the lost holder's")
 }
 
 // Removing a tenant releases its claim, so the tenant can be provisioned
@@ -1047,15 +878,21 @@ func TestTenantCAKeyFactory_TeardownFencesLateProvisioningWrites(t *testing.T) {
 	ctx := context.Background()
 	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New() // shared by the nodes, as the server's shared storage is
+	leases := leaselocktest.New()
+	shortTenantLoginCALockTTL(t)
 	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(baseB, claims))
+	require.NoError(t, b.Bind(baseB, claims, leases))
 	var removeErr error
 	nodeA := &pausingProvenanceBackend{Backend: baseA}
-	// Node B tears the tenant down while node A's pass has made the key and
-	// is about to save its provenance and certificate.
-	nodeA.pause = func() { removeErr = b.RemoveTenant(ctx, "tenant-a") }
 	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claims))
+	// Node B tears the tenant down while node A's pass has made the key and
+	// is about to save its provenance and certificate: A stalled past its
+	// lease, so B takes the lock.
+	nodeA.pause = func() {
+		leases.Kill(a.locks.Key("tenant-a"))
+		removeErr = b.RemoveTenant(ctx, "tenant-a")
+	}
+	require.NoError(t, a.Bind(nodeA, claims, leases))
 
 	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), errTenantLoginCARemoved, "a pass that raced teardown must report the removal")
 	require.NoError(t, removeErr)
@@ -1072,17 +909,21 @@ func TestTenantCAKeyFactory_TeardownFencesLateWritesAcrossRevive(t *testing.T) {
 	ctx := context.Background()
 	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New()
+	leases := leaselocktest.New()
+	shortTenantLoginCALockTTL(t)
 	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(baseB, claims))
+	require.NoError(t, b.Bind(baseB, claims, leases))
 	var removeErr, reviveErr, reprovisionErr error
 	nodeA := &pausingProvenanceBackend{Backend: baseA}
+	a := newTenantCAKeyFactory()
 	nodeA.pause = func() {
+		// A stalled past its lease.
+		leases.Kill(a.locks.Key("tenant-a"))
 		removeErr = b.RemoveTenant(ctx, "tenant-a")
 		reviveErr = b.ReviveTenant(ctx, "tenant-a")
 		reprovisionErr = b.EnsureTenant(ctx, "tenant-a")
 	}
-	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claims))
+	require.NoError(t, a.Bind(nodeA, claims, leases))
 
 	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), errTenantLoginCARemoved, "a pass of the removed tenant must not report success")
 	require.NoError(t, removeErr)
@@ -1119,12 +960,17 @@ func TestTenantCAKeyFactory_LateLoginCACertSaveAfterReviveRestoresPublished(t *t
 	ctx := context.Background()
 	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New()
+	leases := leaselocktest.New()
+	shortTenantLoginCALockTTL(t)
 	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(baseB, claims))
+	require.NoError(t, b.Bind(baseB, claims, leases))
 	var removeErr, reviveErr, reprovisionErr error
 	var revivedDER []byte
 	nodeA := &pausingLoginCACertBackend{Backend: baseA}
+	a := newTenantCAKeyFactory()
 	nodeA.pause = func() {
+		// A stalled past its lease.
+		leases.Kill(a.locks.Key("tenant-a"))
 		removeErr = b.RemoveTenant(ctx, "tenant-a")
 		reviveErr = b.ReviveTenant(ctx, "tenant-a")
 		reprovisionErr = b.EnsureTenant(ctx, "tenant-a")
@@ -1132,8 +978,7 @@ func TestTenantCAKeyFactory_LateLoginCACertSaveAfterReviveRestoresPublished(t *t
 			revivedDER = cert.Raw
 		}
 	}
-	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claims))
+	require.NoError(t, a.Bind(nodeA, claims, leases))
 
 	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), errTenantLoginCARemoved, "a pass of the removed tenant must not report success")
 	require.NoError(t, removeErr)
@@ -1190,7 +1035,7 @@ func TestTenantLoginCAFenceWrite_RefusesAfterRevive(t *testing.T) {
 	f := newTenantCAKeyFactory()
 	_, base := sharedTenantCABackends(t)
 	claims := storage.New()
-	require.NoError(t, f.Bind(base, claims))
+	require.NoError(t, f.Bind(base, claims, nil))
 	gen, err := f.tenantLoginCAGeneration(ctx, "tenant-a")
 	require.NoError(t, err)
 	fence := &tenantLoginCAFence{check: func(ctx context.Context) error {
@@ -1203,58 +1048,41 @@ func TestTenantLoginCAFenceWrite_RefusesAfterRevive(t *testing.T) {
 	require.ErrorIs(t, tenantLoginCAFenceWrite(fenced), errTenantLoginCARemoved)
 }
 
+// Teardown takes the tenant's lock, so it waits for a generate in flight on
+// another node and then removes the key that generate made.
 func TestTenantCAKeyFactory_TeardownWaitsForGenerateInFlight(t *testing.T) {
 	ctx := context.Background()
 	baseA, baseB := sharedTenantCABackends(t)
 	claims := storage.New()
+	leases := leaselocktest.New()
 	b := newTenantCAKeyFactory()
-	require.NoError(t, b.Bind(baseB, claims))
+	require.NoError(t, b.Bind(baseB, claims, leases))
 	var removeErr error
+	removed := make(chan struct{})
 	nodeA := &stalledGenerateBackend{Backend: baseA}
-	nodeA.pause = func() { removeErr = b.RemoveTenant(ctx, "tenant-a") }
+	nodeA.pause = func() {
+		go func() {
+			defer close(removed)
+			removeErr = b.RemoveTenant(ctx, "tenant-a")
+		}()
+		select {
+		case <-removed:
+			t.Error("teardown ran while a generate was in flight")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 	a := newTenantCAKeyFactory()
-	require.NoError(t, a.Bind(nodeA, claims))
+	require.NoError(t, a.Bind(nodeA, claims, leases))
 
 	require.NoError(t, a.EnsureTenant(ctx, "tenant-a"))
-	require.ErrorIs(t, removeErr, errTenantLoginCAClaimHeld, "teardown must not delete under a generate in flight")
-
-	require.NoError(t, b.RemoveTenant(ctx, "tenant-a"), "teardown proceeds once the generate returned")
+	<-removed
+	require.NoError(t, removeErr, "teardown proceeds once the generate returned")
+	assert.EqualValues(t, 1, nodeA.generated.Load())
 	assertNoTenantLoginCA(t, baseB, "tenant-a")
+	require.ErrorIs(t, a.EnsureTenant(ctx, "tenant-a"), errTenantLoginCARemoved)
 }
-
-func TestTenantCAKeyFactory_FencedHolderReleasesLostHostClaim(t *testing.T) {
-	ctx := context.Background()
-	base, _ := sharedTenantCABackends(t)
-	claims := storage.New()
-	key := tenantLoginCAClaimKey(tenantLoginCASystemTestID)
-	// A node on another host died after marking the claim generating.
-	lostHolder := tenantLoginCAClaimOwner("lost-holder", "lost-process", 4242, "lost-host")
-	stored, err := claims.PutIfAbsent(ctx, key, tenantLoginCAGeneratingClaim(lostHolder, time.Now().Add(-2*tenantLoginCAClaimLease)))
-	require.NoError(t, err)
-	require.True(t, stored)
-	node := &stalledGenerateBackend{Backend: base}
-	f := newTenantCAKeyFactory()
-	require.NoError(t, f.Bind(node, claims))
-
-	err = f.EnsureTenant(ctx, tenantLoginCASystemTestID)
-	require.ErrorIs(t, err, errTenantLoginCAClaimHeld, "no host proves a lost host's generate stopped")
-	assert.Contains(t, err.Error(), lostHolder, "the error names the holder the operator fences")
-	require.ErrorIs(t, f.RemoveTenant(ctx, tenantLoginCASystemTestID), errTenantLoginCAClaimHeld)
-	assert.Zero(t, node.generated.Load())
-
-	// The operator fenced the lost host and names its holder.
-	f.FenceHolders([]string{" " + lostHolder + " "})
-	require.NoError(t, f.EnsureTenant(ctx, tenantLoginCASystemTestID))
-	assert.EqualValues(t, 1, node.generated.Load(), "the fenced holder's claim is taken over and one key made")
-	pub, cert := tenantLoginCA(t, f, tenantLoginCASystemTestID)
-	assert.True(t, pub.(*ecdsa.PublicKey).Equal(cert.PublicKey))
-}
-
-// tenantLoginCASystemTestID is the system tenant, whose claim no tenant
-// deletion clears.
-const tenantLoginCASystemTestID = qrdbsdk.SystemTenantID
 
 func TestTenantCAKeyFactory_BindRequiresClaimStorage(t *testing.T) {
 	_, base := newTenantCAKeyTestFactory(t)
-	require.Error(t, newTenantCAKeyFactory().Bind(base, nil))
+	require.Error(t, newTenantCAKeyFactory().Bind(base, nil, nil))
 }
