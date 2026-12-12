@@ -202,6 +202,7 @@ func validate(c Claim) error {
 			return fmt.Errorf("%w %q", ErrUnknownLevel, l)
 		}
 	}
+	// rank is meaningful only because the loop above refused unknown levels.
 	if c.Floor.rank() > c.Default.rank() {
 		return fmt.Errorf("%w: floor %q, default %q", ErrFloorAboveDefault, c.Floor, c.Default)
 	}
@@ -237,6 +238,9 @@ func (r *Registry) ByLayer(layer Layer) []Claim {
 func (r *Registry) Check(name string, class Class) error {
 	if !slices.Contains(classes, class) {
 		return &ClaimError{Name: name, Err: fmt.Errorf("%w %q", ErrUnknownClass, class)}
+	}
+	if name == "" {
+		return &ClaimError{Name: name, Err: fmt.Errorf("%w: empty claim name", ErrUnregistered)}
 	}
 	c, ok := r.Lookup(name)
 	if !ok {
