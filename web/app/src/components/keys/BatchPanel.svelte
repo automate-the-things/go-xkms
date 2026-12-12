@@ -117,7 +117,7 @@
   {#if results.length > 0}
     <ol class="list-decimal pl-6 space-y-1 text-xs font-mono break-all">
       {#each results as r, i (i)}
-        <li class:text-error={!r.ok}>{r.text}</li>
+        <li class:text-wax-text={!r.ok}>{r.text}</li>
       {/each}
     </ol>
   {/if}
