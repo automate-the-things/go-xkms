@@ -1144,6 +1144,12 @@ var BASE13 = "/xkms/v1/ssh";
 function keyPath2(scope, owner, name, suffix = "") {
   return `${BASE13}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
 }
+function keyReadPath(scope, owner, name, suffix = "") {
+  if (owner === "") {
+    return `${BASE13}/caller/keys/${encodePathSegment(scope)}/${encodePathSegment(name)}${suffix}`;
+  }
+  return keyPath2(scope, owner, name, suffix);
+}
 function authorizedPath(scope, owner, name) {
   return `${BASE13}/authorized-keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}`;
 }
@@ -1168,7 +1174,7 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} */
   getKey(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name));
+    return this.http.request("GET", keyReadPath(scope, owner, name));
   }
   /** DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} (204). */
   async deleteKey(scope, owner, name) {
@@ -1176,11 +1182,11 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public */
   exportPublic(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
+    return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope, owner, name, req) {
-    const res = await this.http.request("POST", keyPath2(scope, owner, name, "/sign"), {
+    const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
       body: req
     });
     if (req.algorithm && res.format !== req.algorithm) {
