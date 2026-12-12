@@ -299,7 +299,7 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		},
 		"admin.tenant.ca/updateIntermediateCAStatus": {
 			Method:      MethodPUT,
-			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
+			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
 			ExtractID:   true,
 		},
 	}
