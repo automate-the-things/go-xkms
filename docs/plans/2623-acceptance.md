@@ -1,7 +1,7 @@
 # Acceptance: ota-image-keys (SPEC row, issue #2623)
 
 Row: docs/SPEC.md:121, audited against main at d4d4ea932b (after slice
-#2684), merged into row/2623-ota-image-keys. One item per clause of the row text. Every checklist item of issue
+#2684) and re-checked at c11a0fa558, merged into row/2623-ota-image-keys. One item per clause of the row text. Every checklist item of issue
 #2623 is checked, so the row text is the whole acceptance.
 
 Line numbers are 1-based.
