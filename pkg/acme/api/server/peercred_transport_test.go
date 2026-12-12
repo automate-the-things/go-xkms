@@ -222,7 +222,6 @@ func TestUnaryAuthorizationInterceptor_RealPeerCredentials_RoleNameConfersNothin
 
 	roleMapping := &RoleMapping{AdminUIDs: []uint32{realCreds.UID}}
 	gate, rbac := newTestGate()
-	rbac.idsOnly = true
 	interceptor := UnaryAuthorizationInterceptor(roleMapping, gate, testLogger())
 	info := &grpc.UnaryServerInfo{FullMethod: adminv1.AdminService_RevokeCertificate_FullMethodName}
 
