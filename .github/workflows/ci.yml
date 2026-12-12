@@ -1128,9 +1128,9 @@ env:
   IN_IMAGE_MEMORY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '24g' || '' }}
   # The bigdisk path only (lint-gates and the other native pool steps): setup-go installs this Go
   # where the hosted path takes it from the toolchain image. Keep it equal to
-  # GO_IMAGE in scripts/tool-pins.sh line 13 (golang:1.27.4-bookworm@sha256:...),
+  # GO_IMAGE in scripts/tool-pins.sh line 13 (golang:1.27.5-bookworm@sha256:...),
   # the FROM ${GO_IMAGE} of build/docker/devcontainer/Dockerfile.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   COVERAGE_THRESHOLD: 90      # CUSTOMIZE: per testing-guidelines.md
   # CUSTOMIZE (v1.9.2): the repo's full build-tag set, SPACE separated — the go
   # tool's own form. Leave EMPTY if no package is tag-gated. Every analysis step
@@ -1914,7 +1914,7 @@ jobs:
       # commit otherwise. A ci:full PR needs it too: its integration_paths
       # filter reads the same BASE...HEAD diff. No credential is left in the
       # checkout.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
@@ -2319,7 +2319,7 @@ jobs:
       # whatever preflight picks; their take step reads it on a hosted runner.
       hosted_toolchain_ref: ${{ steps.publish.outputs.toolchain_ref || steps.resolve.outputs.toolchain_ref }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the forge credentials
         run: |
@@ -2502,7 +2502,7 @@ jobs:
       # on main, so it writes main's set too.
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2658,7 +2658,7 @@ jobs:
       # v1.22: the cache volumes' trust class (see lint).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2848,7 +2848,7 @@ jobs:
       # v1.22: the cache volumes' trust class (see lint).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
       # any other step. The runner injects them as plain environment
@@ -2974,7 +2974,7 @@ jobs:
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
         if: ${{ !cancelled() && matrix.part != 'extras' && matrix.part != 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.part }}
           path: |
@@ -2988,7 +2988,7 @@ jobs:
       # in the Makefile), for coverage-total's per-package report.
       - name: Upload the coverage lanes' profiles
         if: ${{ !cancelled() && matrix.part == 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lanes
           path: |
@@ -3039,7 +3039,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the forge credentials
         run: |
@@ -3086,7 +3086,7 @@ jobs:
       # Two steps, one per forge, so neither can download on the pool.
       - name: Download the shard coverprofiles (GitHub-hosted)
         if: runner.environment == 'github-hosted'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-shard-*
           merge-multiple: true
@@ -3094,7 +3094,7 @@ jobs:
 
       - name: Download the shard coverprofiles (Gitea, LAN)
         if: github.server_url != 'https://github.com'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-shard-*
           merge-multiple: true
@@ -3102,14 +3102,14 @@ jobs:
 
       - name: Download the coverage lanes' profiles (GitHub-hosted)
         if: runner.environment == 'github-hosted'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-lanes
           path: build/coverage
 
       - name: Download the coverage lanes' profiles (Gitea, LAN)
         if: github.server_url != 'https://github.com'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-lanes
           path: build/coverage
@@ -3163,10 +3163,10 @@ jobs:
       # v1.22: the cache volumes' trust class (as in the Devcontainer jobs).
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: runner.environment == 'github-hosted'
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: runner.environment == 'self-hosted'
         with:
           persist-credentials: false
@@ -3269,7 +3269,7 @@ jobs:
       # pool's GOPROXY, the LAN proxy first (ruling 862); GOTOOLCHAIN=local
       # and XKMS_NATIVE_BUILD=1 as the image sets them, so make runs in place
       # and never shells out to Docker.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ !cancelled() && runner.environment == 'self-hosted' && steps.probe.outputs.has_target == 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -3433,6 +3433,9 @@ jobs:
       packages: write
     outputs:
       refs: ${{ steps.handoff.outputs.refs }}
+      # CUSTOMIZE (go-xkms): the content tags of the images that read no
+      # source tree, so every shard tags them as this job named them.
+      content_tags: ${{ steps.content.outputs.tags }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-images
@@ -3441,7 +3444,7 @@ jobs:
       # (dockerignored, read by no step here) is a third of its bytes: a
       # sparse checkout without it, whose blob:none fetch takes only the
       # checked-out files' blobs.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
         with:
           sparse-checkout-cone-mode: false
@@ -3489,15 +3492,19 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
-      # >>> CUSTOMIZE (go-xkms): the devcontainer image (go-xkms-dev) is built
-      # from the toolchain inputs and its compose service alone, so its
-      # content tag (`make -s integration-dev-ci-image`) names it across runs.
-      # A run of inputs a push to main already built pulls main's copy,
-      # dev-<hash>-main (make integration-images with INTEGRATION_DEV_REF),
-      # instead of building it; a miss prints nothing and the run builds it
-      # (scripts/ci-registry.sh handoff find).
-      - name: Look up the devcontainer image by its content
-        timeout-minutes: 5
+      # >>> CUSTOMIZE (go-xkms): the images that read no source tree, the
+      # devcontainer image (go-xkms-dev), go-xkms-softhsm and go-xkms-swtpm,
+      # are named by the content of their inputs (`make -s
+      # integration-content-images`; the softhsm and swtpm tags hash their
+      # Alpine package index as well, scripts/apk-index-sum.sh). A run of
+      # inputs a push to main already built pulls main's copy,
+      # <family>-<hash>-main (make integration-images with
+      # INTEGRATION_CONTENT_REFS), instead of building it; a miss prints
+      # nothing and the run builds that image (scripts/ci-registry.sh
+      # handoff find).
+      - name: Look up the images that read no source tree by their content
+        id: content
+        timeout-minutes: 10
         if: ${{ github.server_url == 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           CI_REGISTRY_USER: ${{ github.actor }}
@@ -3505,10 +3512,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dev=$(make -s integration-dev-ci-image)
-          echo "INTEGRATION_DEV_CONTENT_TAG=$dev" >> "$GITHUB_ENV"
-          ref=$(scripts/ci-registry.sh handoff find "$dev")
-          echo "INTEGRATION_DEV_REF=$ref" >> "$GITHUB_ENV"
+          softhsm_sum=$(scripts/apk-index-sum.sh test/docker/softhsm/Dockerfile)
+          swtpm_sum=$(scripts/apk-index-sum.sh test/docker/swtpm/Dockerfile)
+          tags=$(make -s integration-content-images INTEGRATION_SOFTHSM_APK_SUM="$softhsm_sum" INTEGRATION_SWTPM_APK_SUM="$swtpm_sum")
+          refs=
+          for t in $tags; do
+            ref=$(scripts/ci-registry.sh handoff find "$t")
+            family=${t%%:*}
+            [ -z "$ref" ] || refs="${refs:+$refs }go-xkms-${family#go-xkms-ci-}=$ref"
+          done
+          echo "INTEGRATION_CONTENT_TAGS=$tags" >> "$GITHUB_ENV"
+          echo "INTEGRATION_CONTENT_REFS=$refs" >> "$GITHUB_ENV"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       # <<< CUSTOMIZE
 
       # >>> CUSTOMIZE (go-xkms)
@@ -3521,7 +3536,7 @@ jobs:
         id: buildx
         if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
@@ -3553,12 +3568,12 @@ jobs:
       - name: make integration-images
         timeout-minutes: 90
         # CUSTOMIZE (go-xkms): DS-11365, the job's builder for these builds alone.
-        # The run token reads a devcontainer image found by its content.
+        # The run token reads the images found by their content.
         env:
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_DEV_REF="${INTEGRATION_DEV_REF:-}"
+        run: make integration-images IMAGES_BUILDER="$IT_BUILDER" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"} INTEGRATION_CONTENT_REFS="${INTEGRATION_CONTENT_REFS:-}"
 
       # CUSTOMIZE (go-xkms): the size of each image the shards pull, in the
       # job summary (the measure for the runner pool's disk).
@@ -3648,12 +3663,18 @@ jobs:
     # runs them as integration-test-shard-<n> does: clean-test-containers and
     # integration-images-pull first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the ten groups run
+    # images integration-images built (#2266). Together the eight groups run
     # every suite of `make integration-test`, each once: bootstrap stays first
     # in its group (ruling 981); pkcs11-compat-all and pkcs11-openssl-all stay
     # together, since both name integration-test-pkcs11-openssl and one make
-    # runs it once; challenges runs alone; each api group starts with
-    # integration-test-api-kill, as api-all does.
+    # runs it once; challenges runs alone. integration-test-cli runs
+    # ./test/integration/api/... with the tags and compose stack of
+    # integration-test-api-unix, -rest, -grpc and -quic, so those four do not
+    # run again (they did in two more groups, the same 11 tests with the same
+    # subtests); integration-test-api-ssh, whose xkey build and backend set
+    # differ, runs after cli on cli's stack images (merge_group runs
+    # 48892162938 and 48892159502: cli group 15.5 and 18.7 min, ssh suite 8.6
+    # and 4.5 min, longest group 30.8 and 24.7 min).
     # Groups by measured suite time (merge_group run 48770753644, minutes from
     # each suite's start line to the next, images already on the host):
     # bootstrap 2.3, software 1.5, pkcs8 1.3, pkcs11 1.0, pkcs11-barrier 1.8,
@@ -3680,14 +3701,10 @@ jobs:
           - shard: 5
             suites: integration-test-frost integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage
           - shard: 6
-            suites: integration-test-cli
+            suites: integration-test-cli integration-test-api-ssh
           - shard: 7
-            suites: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc
-          - shard: 8
-            suites: integration-test-api-kill integration-test-api-quic integration-test-api-ssh
-          - shard: 9
             suites: integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-pkcs11-module-external integration-test-pkcs11-conformance
-          - shard: 10
+          - shard: 8
             suites: integration-test-utils integration-test-quantum integration-test-webauthn integration-test-fido2
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
@@ -3721,7 +3738,7 @@ jobs:
     # the job's 180. The values are conservative, about 2x a typical run or
     # more, pending measured step durations.
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
@@ -3819,7 +3836,7 @@ jobs:
         id: buildx
         if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 10
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
           driver-opts: |
@@ -3852,11 +3869,13 @@ jobs:
           SUITES: ${{ matrix.suites }}
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
           INTEGRATION_IMAGE_REFS: ${{ needs.integration-images.outputs.refs }}
+          # CUSTOMIZE (go-xkms): the content tags the images job named.
+          INTEGRATION_CONTENT_TAGS: ${{ needs.integration-images.outputs.content_tags }}
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # shellcheck disable=SC2086
-          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS"
+          make clean-test-containers integration-images-pull $SUITES IMAGES_BUILDER="$IT_BUILDER" XKMS_SERVER_UP_BUILD= SUITE_BUILD= MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" INTEGRATION_IMAGE_REFS="$INTEGRATION_IMAGE_REFS" ${INTEGRATION_CONTENT_TAGS:+INTEGRATION_CONTENT_TAGS="$INTEGRATION_CONTENT_TAGS"}
 
       # Ruling 888: no image this run built carries a private address in its
       # history or config, whatever the suite's result.
@@ -3922,7 +3941,7 @@ jobs:
       XKMS_COMPOSE_SERVER: "1"
       # <<< CUSTOMIZE
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.21.1: mask the forge credentials before any other step (as above).
       - name: Mask the forge credentials
@@ -4109,7 +4128,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4182,7 +4201,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' && needs.preflight.outputs.docs_only != 'true' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4249,7 +4268,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4352,7 +4371,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4417,7 +4436,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4487,7 +4506,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4607,7 +4626,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2   # CUSTOMIZE (go-xkms): HEAD^1, the pull request's base, for the module scope below
@@ -4690,7 +4709,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4743,7 +4762,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -4815,7 +4834,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -4857,14 +4876,14 @@ jobs:
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Mask the LAN addresses
         run: scripts/ci-mask-lan.sh
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -4924,7 +4943,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5014,7 +5033,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5071,7 +5090,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5135,7 +5154,7 @@ jobs:
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
       # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
       # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5172,7 +5191,7 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -5224,7 +5243,7 @@ jobs:
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
 
       # The bigdisk pool (m2475): the same command natively, as in TPM2 Simulator Tests.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -5280,7 +5299,7 @@ jobs:
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false

@@ -160,7 +160,7 @@ CLI_TAGS := $(filter-out pkcs11,$(BUILD_TAGS)) gms_pure_go
 #
 # The module declares the Go it needs in go.mod's `go` directive, and the
 # fleet pins GOTOOLCHAIN=local on hosts, under which a host go older than that
-# directive refuses every target ("go: go.mod requires go >= 1.27.4 (running
+# directive refuses every target ("go: go.mod requires go >= 1.27.5 (running
 # go 1.26.4; GOTOOLCHAIN=local)") while the Docker builder, which runs with
 # GOTOOLCHAIN=auto, quietly downloads the right one. Select the declared
 # toolchain explicitly for every recipe: the host go then acts only as the
@@ -1178,16 +1178,38 @@ test-buildgates:
 UNIT_TEST_SCOPE := ./pkg/... ./cmd/... ./sdk/...
 UNIT_TEST_EXCLUDE := (pkg/tpm2$$|/mocks|/testutil|/proto|pkcs11test|yubikey|smartcardhsm)
 
-## unit-test-pkgs: Print test-go's package list (batch.yml's race scope)
+# GO_TEST_PKGS selects the packages unit-test-pkgs, test-go and race run, and
+# (through GO_LINT_PKGS) the root-module packages lint runs: CI's
+# affected-package selection (ci-template v1.86) hands it the packages a PR
+# touches, as space-separated import paths or ./ patterns. Unset (the
+# default), every target runs every package exactly as before. The selection
+# is still filtered by UNIT_TEST_EXCLUDE; a selection it empties fails test-go.
+# The coverage gates (coverage, coverage-unit-shard, coverage-total) never
+# honour it: they always measure every package and judge COVERAGE_THRESHOLD.
+GO_TEST_PKGS ?=
+# unit_test_list is the shell pipeline printing the unit-test packages of the
+# patterns $(1), less UNIT_TEST_EXCLUDE.
+unit_test_list = go list -e $(1) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+# unit_test_pkg_list prints test-go's package list (GO_TEST_PKGS narrows it);
+# unit_test_full_pkg_list prints the full list the coverage gates measure.
+unit_test_pkg_list = $(call unit_test_list,$(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),$(UNIT_TEST_SCOPE)))
+unit_test_full_pkg_list = $(call unit_test_list,$(UNIT_TEST_SCOPE))
+
+## unit-test-pkgs: Print test-go's package list (batch.yml's race scope; GO_TEST_PKGS narrows it)
 unit-test-pkgs:
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)"
+	@$(unit_test_pkg_list)
 
 test-go: check-insecure-tls
 	@echo "$(CYAN)$(BOLD)→ Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@bash -c 'set -o pipefail; \
+	pkgs=$$($(unit_test_pkg_list)); \
+	if [ -z "$$pkgs" ]; then \
+		echo "$(RED)$(BOLD)✗ $(if $(strip $(GO_TEST_PKGS)),GO_TEST_PKGS selects no unit-test packages once UNIT_TEST_EXCLUDE filters it: $(strip $(GO_TEST_PKGS)),no unit-test packages in $(UNIT_TEST_SCOPE))$(RESET)"; \
+		exit 1; \
+	fi; \
 	$(GO) test $(TEST_FLAGS) -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)") \
+		$$pkgs \
 		2>&1 | tee $(COVERAGE_DIR)/test.log; \
 	EXIT_CODE=$${PIPESTATUS[0]}; \
 	if [ $$EXIT_CODE -eq 0 ]; then \
@@ -1260,7 +1282,7 @@ test-all: test test-importexport
 ## race: Run tests with race detector on all backends (matches GitHub Actions)
 race:
 	@echo "$(CYAN)$(BOLD)→ Running race detector tests with all backends...$(RESET)"
-	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" ./... || \
+	@CGO_ENABLED=1 $(GO) test -race -tags="$(call go_tags,pkcs8$(comma)awskms$(comma)gcpkms$(comma)azurekv$(comma)pkcs11$(comma)vault$(comma)codec_cbor$(comma)codec_json$(comma)codec_msgpack)" $(if $(strip $(GO_TEST_PKGS)),$(GO_TEST_PKGS),./...) || \
 		(echo "$(RED)$(BOLD)✗ Race detector found issues$(RESET)" && exit 1)
 	@echo "$(GREEN)$(BOLD)✓ Race detector tests passed!$(RESET)"
 
@@ -1269,10 +1291,14 @@ race:
 # GOMEMLIMIT and -p=2 bound the suite's memory: under -race the Argon2-heavy
 # REST/MCP packages exhaust a runner's memory without them. Under CI the suite
 # must leave the tree as it found it (#454). The per-package report is
-# advisory (#704).
+# advisory (#704). The suite always runs on every package and the
+# COVERAGE_THRESHOLD floor is always judged: make test runs with GO_TEST_PKGS
+# cleared, so a selection in the environment or on the command line never
+# narrows it.
 coverage: export GOMEMLIMIT := 10GiB
 coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
-coverage: test
+coverage:
+	@$(MAKE) --no-print-directory test GO_TEST_PKGS=
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
@@ -1297,11 +1323,12 @@ coverage-unit-shard coverage-extras coverage-total coverage-lanes: export GOFLAG
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
-## packages with test-go's flags and write its coverprofile and package list
-## to $(COVERAGE_SHARD_DIR) (scripts/coverage-shard-pkgs.sh picks the packages)
+## full package list (GO_TEST_PKGS never narrows it) with test-go's flags and
+## write its coverprofile and package list to $(COVERAGE_SHARD_DIR)
+## (scripts/coverage-shard-pkgs.sh picks the packages)
 coverage-unit-shard: check-insecure-tls
 	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@go list -e $(UNIT_TEST_SCOPE) 2>/dev/null | grep -v -E "$(UNIT_TEST_EXCLUDE)" \
+	@$(unit_test_full_pkg_list) \
 		> $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs
 	@bash scripts/coverage-shard-pkgs.sh $(COVERAGE_SHARD) $(COVERAGE_SHARDS) \
 		< $(COVERAGE_SHARD_DIR)/all-$(COVERAGE_SHARD).pkgs > $(COVERAGE_SHARD_DIR)/shard-$(COVERAGE_SHARD).pkgs
@@ -2080,7 +2107,15 @@ coverage-xkmsctl:
 # softhsm, swtpm and xkms-server compose images once for the run, and the
 # target-specific XKMS_SERVER_UP_BUILD below makes every PKCS#11 suite start
 # those prebuilt tags instead of rebuilding all three (7-14 min each).
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-all integration-test-sdk-go integration-test-sshagent integration-test-initceremony
+#
+# integration-test-cli runs every test under ./test/integration/api/..., the
+# unix, rest, grpc and quic packages included, with the tags and against the
+# compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
+# run takes only integration-test-api-ssh from integration-test-api-all: its
+# xkey binary (built with the three codec tags) and its backend set
+# (XKMS_SSH_TEST_BACKENDS) differ from the cli run's. integration-test-api-all
+# stays a target of its own.
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-api-ssh integration-test-sdk-go integration-test-sshagent integration-test-initceremony
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2097,7 +2132,7 @@ INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-all
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-api-ssh
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
@@ -3177,36 +3212,68 @@ endif
 # `up -d devcontainer` built it again: 4 to 27 min per shard.
 INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
 
-# The devcontainer target of build/docker/devcontainer/Dockerfile reads only
-# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
-# definitions in compose.yaml and compose.ci.yaml (context, target and the one
-# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
-# its content. CI keeps it in the handoff repository as dev-<hash>-main,
-# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
-# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
-# `ci-registry.sh handoff find` printed for it, makes integration-images pull
-# it instead of building it. Empty (a miss, or any local run) builds it, as
-# before.
+# Three images of integration-images read no source tree, so each is named by
+# the content of its inputs, go-xkms-ci-<family>:<hash>:
+#   dev      the devcontainer target of build/docker/devcontainer/Dockerfile:
+#            TOOLCHAIN_INPUTS, the service definitions compose builds it from
+#            (compose.yaml and compose.ci.yaml: context, target and the one
+#            build argument) and GO_IMAGE's value.
+#   softhsm  test/docker/softhsm: its Dockerfile and softhsm2.conf (the whole
+#            context), the two files of the scripts context it reads
+#            (apk-mirror.sh, build-softhsm.sh), its service definition in
+#            compose.yaml, and INTEGRATION_SOFTHSM_APK_SUM.
+#   swtpm    test/docker/swtpm: its Dockerfile (the whole context; libtpms
+#            and swtpm are cloned at pinned commits), apk-mirror.sh, its
+#            service definition in compose.yaml, and INTEGRATION_SWTPM_APK_SUM.
+# The two APK sums are scripts/apk-index-sum.sh over each Dockerfile: the
+# Alpine base image's name and package index, which its `apk upgrade` and
+# `apk add` resolve against, so a new Alpine package release names a new
+# image. Unset, as on a local build, the tag hashes the files alone.
+# The other images copy the source tree (the root Dockerfile and
+# test/integration/Dockerfile.suite), so no input short of the tree names
+# them.
+# CI keeps each in the handoff repository as <family>-<hash>-main, which a
+# push to main alone writes (scripts/ci-registry.sh handoff), and on each
+# runner host as its content tag; INTEGRATION_CONTENT_REFS, the
+# <image>=<digest ref> pairs `ci-registry.sh handoff find` printed, makes
+# integration-images pull those images instead of building them. An image
+# with no pair (a miss, or any local run) is built, as before.
 INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
 INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
-INTEGRATION_DEV_REF ?=
+INTEGRATION_SOFTHSM_APK_SUM ?=
+INTEGRATION_SWTPM_APK_SUM ?=
+INTEGRATION_SOFTHSM_INPUTS = test/docker/softhsm/Dockerfile test/docker/softhsm/softhsm2.conf scripts/apk-mirror.sh scripts/build-softhsm.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SWTPM_INPUTS = test/docker/swtpm/Dockerfile scripts/apk-mirror.sh $(DEVCONTAINER_COMPOSE)
+INTEGRATION_SOFTHSM_CI_IMAGE = go-xkms-ci-softhsm:$(shell { cat $(INTEGRATION_SOFTHSM_INPUTS); \
+	$(if $(INTEGRATION_SOFTHSM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SOFTHSM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_SWTPM_CI_IMAGE = go-xkms-ci-swtpm:$(shell { cat $(INTEGRATION_SWTPM_INPUTS); \
+	$(if $(INTEGRATION_SWTPM_APK_SUM),printf 'APK_INDEX_SUM=%s\n' '$(INTEGRATION_SWTPM_APK_SUM)';) } | sha256sum | cut -c1-16)
+INTEGRATION_CONTENT_TAGS = $(INTEGRATION_DEV_CI_IMAGE) $(INTEGRATION_SOFTHSM_CI_IMAGE) $(INTEGRATION_SWTPM_CI_IMAGE)
+INTEGRATION_CONTENT_REFS ?=
+# The devcontainer compose services of the content-named images: each is
+# built unless INTEGRATION_CONTENT_REFS hands it over.
+INTEGRATION_CONTENT_SERVICES := go-xkms-dev=devcontainer go-xkms-softhsm=softhsm go-xkms-swtpm=swtpm
+INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(filter $(firstword $(subst =, ,$(p)))=%,$(INTEGRATION_CONTENT_REFS)),,$(lastword $(subst =, ,$(p)))))
 
-.PHONY: integration-dev-ci-image
-## integration-dev-ci-image: Print the devcontainer image's content tag (go-xkms-ci-dev:<toolchain hash>)
-integration-dev-ci-image:
-	@echo $(INTEGRATION_DEV_CI_IMAGE)
+.PHONY: integration-content-images
+## integration-content-images: Print the content tags of the images that read no source tree (go-xkms-ci-<dev|softhsm|swtpm>:<hash>)
+integration-content-images:
+	@echo $(INTEGRATION_CONTENT_TAGS)
 
+# The api compose build names xkms-server and integration-tests alone: its
+# softhsm and swtpm are the same images, from the same definitions, as the
+# devcontainer build's, which built or pulled them.
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(if $(strip $(INTEGRATION_DEV_REF)),INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use go-xkms-dev=$(strip $(INTEGRATION_DEV_REF)))
-	$(DOCKER_COMPOSE) build $(if $(strip $(INTEGRATION_DEV_REF)),,devcontainer) softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_CONTENT_REFS)),INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' INTEGRATION_CONTENT_REFS='$(strip $(INTEGRATION_CONTENT_REFS))' scripts/ci-registry.sh handoff use $(strip $(INTEGRATION_CONTENT_REFS)))
+	$(DOCKER_COMPOSE) build $(INTEGRATION_CONTENT_BUILD) xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
-	$(API_COMPOSE) build
+	$(API_COMPOSE) build xkms-server integration-tests
 
 # The images integration-images built for this run, one <repository>:<tag> per
 # line: the integration-images CI job hands these to the shards (#2525).
@@ -3282,7 +3349,7 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' INTEGRATION_PULL_IMAGES='$(IT_PULL_IMAGES)' INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
 		if [ -n "$(filter go-xkms-dev,$(IT_PULL_IMAGES))" ] && ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
 			$(MAKE) --no-print-directory integration-dev-image; \
@@ -4760,6 +4827,14 @@ build-cross-check:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
+# GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
+# affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
+# runs on those packages in the root module, under each of its tag sets. It
+# never drops a module: every other LINT_MODULES module is linted whole either
+# way. Unset, lint runs every module as before. actionlint runs either way.
+GO_LINT_PKGS ?= $(GO_TEST_PKGS)
+lint_pkgs = $(strip $(GO_LINT_PKGS))
+
 # LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
 # parallel jobs (the six in series took 15 to 21 min): 1 is actionlint and the
 # root module under its own and its backend tags, 2 is sdk/go, xkey,
@@ -4780,9 +4855,10 @@ $(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
 endif
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half; GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
 	@GOLANGCI_LINT_BIN=$$(command -v golangci-lint 2>/dev/null || echo "$$HOME/go/bin/golangci-lint"); \
 	if [ ! -x "$$GOLANGCI_LINT_BIN" ]; then \
 		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
@@ -4807,9 +4883,10 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 			web/desktop) tags="$(call go_tags,)" ;; \
 			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
 		esac; \
+		if [ "$$m" = . ]; then pkgs="$(lint_pkgs)"; else pkgs=""; fi; \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
+		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} $$pkgs ); then \
 			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
 			exit 1; \
 		fi; \
@@ -4818,7 +4895,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
 		lint_ci_before "$$tags"; \
 		echo "$(CYAN)  → golangci-lint (.) [tags: $$tags]$(RESET)"; \
-		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags"; then \
+		if ! CGO_ENABLED=1 $$GOLANGCI_LINT_BIN run --build-tags "$$tags" $(lint_pkgs); then \
 			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
 			exit 1; \
 		fi; \
