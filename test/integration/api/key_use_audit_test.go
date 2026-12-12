@@ -114,7 +114,7 @@ func assertKeyUseEvent(t *testing.T, ev qrdbsdk.NodeAuditEvent, keyID string, op
 	}
 }
 
-// TestCLIKeyUseAudit_EveryTransport drives one allowed and one denied key use per remote transport and reads both events back from the daemon's audit file.
+// TestCLIKeyUseAudit_EveryTransport drives one allowed and one denied key use per remote transport (unix, REST, gRPC, QUIC through the CLI; MCP through the MCP client) and reads both events back from the daemon's audit file.
 func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 	cfg := LoadTestConfig()
 	requireCLI(t, cfg)
@@ -124,7 +124,8 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 
 	keyDir := t.TempDir()
 	// The CLI's key verbs run on the four CLI transports; MCP is not one of
-	// them (SDK transport / server protocol mismatch, commands.CLIProtocols).
+	// them (SDK transport / server protocol mismatch, commands.CLIProtocols),
+	// so the mcp subtest drives the daemon's MCP endpoint directly.
 	for _, proto := range getAvailableProtocols(t, cfg) {
 		t.Run(string(proto), func(t *testing.T) {
 			if !cfg.IsProtocolAvailable(t, proto) {
@@ -171,5 +172,54 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Errorf("[%s] denied event principal/tenant %q/%q differ from allowed %q/%q", proto, denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
 			}
 		})
+	}
+	t.Run(string(ProtocolMCP), func(t *testing.T) { keyUseAuditMCP(t, cfg) })
+}
+
+// keyUseAuditMCP makes the same allowed and denied key use over MCP, through
+// the suite's MCP client on the daemon's MCP endpoint (the CLI's key verbs do
+// not run over MCP), and reads both events back from the daemon's audit file.
+func keyUseAuditMCP(t *testing.T, cfg *TestConfig) {
+	if !isMCPServerAvailable(t, cfg) {
+		t.Fatal("MCP server required for integration tests. Run: make integration-test (uses Docker)")
+	}
+	client, err := NewMCPClient(cfg.MCPAddr)
+	assertNoError(t, err, "Failed to create MCP client")
+	defer client.Close()
+
+	keyID := fmt.Sprintf("audit-key-use-%s-%d", ProtocolMCP, testTimestamp())
+	_, err = client.Call("xkms.generateKey", map[string]interface{}{
+		"key_id":   keyID,
+		"backend":  "software",
+		"key_type": "rsa",
+		"key_size": 2048,
+	})
+	assertNoError(t, err, "[mcp] key generate")
+	defer client.Call("xkms.deleteKey", map[string]interface{}{
+		"key_id":  keyID,
+		"backend": "software",
+	})
+
+	_, err = client.Call("xkms.sign", map[string]interface{}{
+		"key_id":  keyID,
+		"backend": "software",
+		"data":    []byte("key-use audit payload"),
+		"hash":    "SHA256",
+	})
+	assertNoError(t, err, "[mcp] allowed sign failed")
+	allowed := readKeyUseEvent(t, keyID, keypolicy.OpSign)
+	assertKeyUseEvent(t, allowed, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
+
+	// The key was generated without exportable, so its policy refuses export.
+	if resp, err := client.Call("xkms.exportKeyMaterial", map[string]interface{}{
+		"key_id":  keyID,
+		"backend": "software",
+	}); err == nil {
+		t.Fatalf("[mcp] export of a non-exportable key succeeded: %v", resp)
+	}
+	denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
+	assertKeyUseEvent(t, denied, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
+	if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
+		t.Errorf("[mcp] denied event principal/tenant %q/%q differ from allowed %q/%q", denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
 	}
 }
