@@ -339,9 +339,12 @@ func TestDelete_StorageDeleteError(t *testing.T) {
 	}
 
 	attrs := &types.KeyAttributes{CN: "some-key", StoreType: backend.STORE_AWSKMS}
+	if err := storage.SaveKey(context.Background(), fs.Backend, attrs.CN, []byte(`{"key_id":"some-key-id"}`)); err != nil {
+		t.Fatalf("SaveKey: %v", err)
+	}
 
-	if err := b.Delete(attrs); err == nil {
-		t.Fatal("Delete() with a failing underlying store (not a not-found) must return an error")
+	if err := b.Delete(attrs); !errors.Is(err, errStorageUnavailable) {
+		t.Fatalf("Delete() with a failing underlying store (not a not-found) = %v, want %v", err, errStorageUnavailable)
 	}
 }
 

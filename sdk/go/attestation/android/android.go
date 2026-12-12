@@ -25,7 +25,9 @@ const (
 
 type (
 	SecurityLevel = android.SecurityLevel
-	StatusList    = android.StatusList
+
+	// StatusList is an Android key attestation revocation status list.
+	StatusList = android.StatusList
 )
 
 var (
