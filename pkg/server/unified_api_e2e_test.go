@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	apitransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	mcptransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/mcp"
@@ -39,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 
 	"google.golang.org/grpc"
@@ -205,7 +207,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	}, []apimodule.AdminRoute{
 		{Method: http.MethodGet, Path: "/admin/accounts", Permission: "acme_accounts:list"},
 		{Method: http.MethodGet, Path: "/api/v1/tenants", Permission: qrdbsdk.PermissionTenantsListCross, SelfPermission: "tenants:list"},
-	})
+	}, apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer { return e2eAdminService{} }))
 	require.NoError(t, err)
 
 	ports.Release(t)
@@ -257,11 +259,12 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	// A session JWT as xkmsd's login plane mints it: signed by the key the
 	// configured authenticator verifies against.
 	session := mintTestSessionJWT(t, server)
+	unprivilegedSession := mintTestSessionJWTForSubject(t, "e2e-no-roles")
 
 	// Admin plane: the node's chain refuses an anonymous caller before the
 	// admin router runs, over HTTP/1.1-2 and over HTTP/3 alike; the session
-	// JWT is let through to it. gRPC and MCP carry no admin routes and refuse
-	// anonymous callers outright (below).
+	// JWT is let through to it. The same plane is served as the AdminService
+	// over gRPC TCP and the unix socket and as admin.* MCP tools (below).
 	h3 := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}
 	t.Cleanup(func() { _ = h3.Close() })
 	adminClients := map[string]*http.Client{
@@ -272,6 +275,12 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 		for _, path := range []string{"/admin/accounts", "/api/v1/tenants"} {
 			assert.Equal(t, http.StatusUnauthorized, adminStatus(t, c, base+path, ""),
 				"%s %s: an anonymous admin-plane call must be refused", name, path)
+			if path == "/admin/accounts" {
+				// /api/v1/tenants is self-scoped (SelfPermission): any
+				// session reaches it for its own tenant.
+				assert.Equal(t, http.StatusForbidden, adminStatus(t, c, base+path, unprivilegedSession),
+					"%s %s: a session without the route permission must be denied", name, path)
+			}
 			assert.Equal(t, http.StatusOK, adminStatus(t, c, base+path, session),
 				"%s %s: a session JWT must reach the admin router", name, path)
 		}
@@ -299,6 +308,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	backends, err := keystore.ListBackends(authed, &pb.ListBackendsRequest{})
 	require.NoError(t, err, "a session JWT must reach the module RPC over gRPC")
 	assert.NotEmpty(t, backends.GetBackends())
+	assertAdminServiceServed(ctx, t, "gRPC", grpcConn, session)
 
 	// Unix surface: the node's TLS unix listener carries the same chain.
 	// gRPC dials a unix target with the authority "localhost", which the
@@ -320,6 +330,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	unixBackends, err := unixKeystore.ListBackends(authed, &pb.ListBackendsRequest{})
 	require.NoError(t, err, "a session JWT must reach the module RPC over the unix socket")
 	assert.NotEmpty(t, unixBackends.GetBackends())
+	assertAdminServiceServed(ctx, t, "unix", unixConn, session)
 
 	// QUIC surface: qrdb's REST server serves the identical handler over an
 	// HTTP/3 listener on the same port, and xkms's QUIC wire IS HTTP/3 with
@@ -362,6 +373,59 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	mcpAlgs, err := mcpClient.Algorithms(ctx)
 	require.NoError(t, err, "module MCP tool must serve")
 	assert.NotNil(t, mcpAlgs)
+
+	// The AdminService methods are MCP tools on the same server: a session
+	// whose roles grant no admin permission is refused the tool, and the
+	// admin session JWT drives admin.getStatus to the configured service.
+	unprivilegedConfig := *mcpConfig
+	unprivilegedConfig.JWTToken = mintTestSessionJWTForSubject(t, "e2e-no-roles")
+	unprivilegedMCP := mcptool.NewClient(&unprivilegedConfig)
+	require.NoError(t, unprivilegedMCP.Connect(ctx), "any valid session opens an MCP session")
+	t.Cleanup(func() { _ = unprivilegedMCP.Close() })
+	assert.Error(t, unprivilegedMCP.Call(ctx, "admin.getStatus", map[string]any{}, nil),
+		"admin.getStatus must refuse a session without the admin permission")
+
+	adminMCP := mcptool.NewClient(mcpConfig)
+	require.NoError(t, adminMCP.Connect(ctx), "a session JWT must open an MCP session for the admin tools")
+	t.Cleanup(func() { _ = adminMCP.Close() })
+	var mcpStatus map[string]any
+	require.NoError(t, adminMCP.Call(ctx, "admin.getStatus", map[string]any{}, &mcpStatus),
+		"the admin.getStatus MCP tool must serve over the unified MCP port")
+	assert.Equal(t, e2eAdminIdentity, mcpStatus["identity"])
+}
+
+// e2eAdminIdentity is the CA identity e2eAdminService reports, so a caller
+// can tell the configured AdminService answered.
+const e2eAdminIdentity = "unified-e2e-admin"
+
+// e2eAdminService is the AdminService the unified e2e test mounts through
+// apimodule.WithAdminGRPCService. Only GetStatus answers.
+type e2eAdminService struct {
+	adminv1.UnimplementedAdminServiceServer
+}
+
+func (e2eAdminService) GetStatus(context.Context, *emptypb.Empty) (*adminv1.CAStatus, error) {
+	return &adminv1.CAStatus{Identity: e2eAdminIdentity, Initialized: true}, nil
+}
+
+// assertAdminServiceServed calls AdminService.GetStatus over conn: an
+// anonymous call is refused by the node's chain, a session whose roles
+// grant no admin permission is denied, and the admin session JWT reaches
+// the configured service.
+func assertAdminServiceServed(ctx context.Context, t *testing.T, name string, conn *grpc.ClientConn, session string) {
+	t.Helper()
+	admin := adminv1.NewAdminServiceClient(conn)
+	_, err := admin.GetStatus(ctx, &emptypb.Empty{})
+	assert.Equal(t, codes.Unauthenticated, status.Code(err), "%s: an anonymous AdminService call must be refused: %v", name, err)
+
+	unprivileged := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+mintTestSessionJWTForSubject(t, "e2e-no-roles"))
+	_, err = admin.GetStatus(unprivileged, &emptypb.Empty{})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "%s: a session without the admin permission must be denied: %v", name, err)
+
+	authed := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+session)
+	st, err := admin.GetStatus(authed, &emptypb.Empty{})
+	require.NoError(t, err, "%s: a session JWT must reach the AdminService", name)
+	assert.Equal(t, e2eAdminIdentity, st.GetIdentity(), name)
 }
 
 // adminStatus issues GET url through c, as bearer when token is set, and
