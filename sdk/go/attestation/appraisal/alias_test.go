@@ -84,6 +84,9 @@ var aliasTypes = []struct {
 	{"RemoteEvidenceRefusedError", typeOf[RemoteEvidenceRefusedError](), typeOf[xkmsappraisal.RemoteEvidenceRefusedError]()},
 	{"RepositoryError", typeOf[RepositoryError](), typeOf[xkmsappraisal.RepositoryError]()},
 	{"ResolveSigningKeyRequest", typeOf[ResolveSigningKeyRequest](), typeOf[xkmsappraisal.ResolveSigningKeyRequest]()},
+	{"ResultIssuer", typeOf[ResultIssuer](), typeOf[xkmsappraisal.ResultIssuer]()},
+	{"SignReleaseCoRIMRequest", typeOf[SignReleaseCoRIMRequest](), typeOf[xkmsappraisal.SignReleaseCoRIMRequest]()},
+	{"SignReleaseCoRIMResponse", typeOf[SignReleaseCoRIMResponse](), typeOf[xkmsappraisal.SignReleaseCoRIMResponse]()},
 	{"ResultRecord", typeOf[ResultRecord](), typeOf[xkmsappraisal.ResultRecord]()},
 	{"ResultStore", typeOf[ResultStore](), typeOf[xkmsappraisal.ResultStore]()},
 	{"Results", typeOf[Results](), typeOf[xkmsappraisal.Results]()},
@@ -120,6 +123,7 @@ var aliasFuncs = []struct {
 	{"VerifyMeasurementLog", VerifyMeasurementLog, xkmsappraisal.VerifyMeasurementLog},
 	{"WithClock", WithClock, xkmsappraisal.WithClock},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
+	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
 	{"WithResults", WithResults, xkmsappraisal.WithResults},
 	{"WithSigningKeySource", WithSigningKeySource, xkmsappraisal.WithSigningKeySource},
 }
