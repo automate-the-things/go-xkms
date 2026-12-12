@@ -1,1 +1,0 @@
-- GenerateKey, ImportKey and CreateOTAImageKey with no TenantID now create the key in the caller's own tenant, the tenant Sign, GetPublicKey, SignOTAImage and ExportOTAImagePublicKey resolve; a caller naming another tenant is refused.
