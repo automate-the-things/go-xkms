@@ -28,6 +28,18 @@ var (
 	// ErrUpdateConflict is returned by Store.Update when the record kept
 	// changing underneath every compare-and-swap it tried.
 	ErrUpdateConflict = errors.New("keypolicy: record kept changing during update")
+
+	// ErrDeletionWindowTooShort is returned for a deletion window under MinDeletionWindow.
+	ErrDeletionWindowTooShort = errors.New("keypolicy: deletion window is shorter than the minimum")
+
+	// ErrDeletionPending is returned when scheduling the deletion of a key already pending deletion.
+	ErrDeletionPending = errors.New("keypolicy: key is already pending deletion")
+
+	// ErrNotPendingDeletion is returned when cancelling the deletion of a key not pending deletion.
+	ErrNotPendingDeletion = errors.New("keypolicy: key is not pending deletion")
+
+	// ErrDeletionInProgress is returned when another purge or cancellation holds the key's claim.
+	ErrDeletionInProgress = errors.New("keypolicy: a purge or cancellation of the key is in progress")
 )
 
 // KeyUnavailableError reports a key whose record is disabled or revoked, so
