@@ -4876,7 +4876,7 @@ jobs:
     needs: [preflight, ci-images, nested-module-test]
     # The full tier's if: the implicit success() runs it only when every
     # nested-module-test leg passed.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
+    if: ${{ (github.event_name != 'pull_request' || needs.preflight.outputs.full_paths == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft }}
     timeout-minutes: 30
     permissions:
       contents: read
