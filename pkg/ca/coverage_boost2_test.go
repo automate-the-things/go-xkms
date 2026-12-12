@@ -239,27 +239,7 @@ func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
 // service_adapter.go — IssueAKCertificateRaw (87% → exercise the happy path)
 // =============================================================================
 
-func TestIssueAKCertificateRaw_Success_B2(t *testing.T) {
-	ca := setupTestCA(t)
-
-	akKey := generateTestECDSAKey(t)
-	akPubDER, err := x509.MarshalPKIXPublicKey(&akKey.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak-raw", "Test Org", akPubDER, testTenant)
-	require.NoError(t, err)
-	assert.NotEmpty(t, certDER)
-
-	cert, err := x509.ParseCertificate(certDER)
-	require.NoError(t, err)
-	assert.Equal(t, "test-ak-raw", cert.Subject.CommonName)
-}
-
-func TestIssueAKCertificateRaw_InvalidDER_B2(t *testing.T) {
-	ca := createTestCAForTCG(t)
-	_, err := ca.IssueAKCertificateRaw(context.Background(), "test-ak", "Test Org", []byte("bad"), testTenant)
-	assert.Error(t, err)
-}
+// AK Raw issuance is covered by TestAKActivationRaw_* in tcg_ak_activation_test.go.
 
 // =============================================================================
 // service_adapter.go — SignTCGCSRIDevIDRaw (0% → error path)

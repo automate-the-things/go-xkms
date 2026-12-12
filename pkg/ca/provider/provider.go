@@ -108,9 +108,16 @@ type TCGCA interface {
 	// ekPubDER is DER-encoded public key bytes.
 	IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error)
 
-	// IssueAKCertificateRaw issues an Attestation Key certificate.
-	// pubDER is DER-encoded public key bytes.
-	IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error)
+	// ChallengeAKCertificateRaw starts Attestation Key certification: it
+	// verifies the EK chain and the AK public area (a marshalled
+	// TPMT_PUBLIC) and returns a TPM2_MakeCredential challenge. Nothing is
+	// signed.
+	ChallengeAKCertificateRaw(ctx context.Context, commonName, organization string, akPublicArea, ekCertChain []byte, tenantID string) (challengeID string, credentialBlob, encryptedSecret []byte, err error)
+
+	// ActivateAKCertificateRaw completes Attestation Key certification with
+	// the secret recovered by TPM2_ActivateCredential and returns the
+	// certificate DER. The challenge is consumed on every call.
+	ActivateAKCertificateRaw(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (certDER []byte, err error)
 
 	// SignTCGCSRIDevIDRaw signs a packed TCG-CSR-IDEVID.
 	// packedCSR is the binary-marshalled TCG_CSR_IDEVID bytes.

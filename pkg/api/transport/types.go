@@ -1557,11 +1557,36 @@ type IssueEKCertificateResponse struct {
 	SerialNumber   string `json:"serial_number"`
 }
 
-// IssueAKCertificateRequest contains parameters for issuing an AK certificate.
-type IssueAKCertificateRequest struct {
+// ChallengeAKCertificateRequest starts AK certification. The CA verifies the
+// EK certificate chain and the AK public area, then answers with a
+// TPM2_MakeCredential challenge; it signs nothing in this step.
+type ChallengeAKCertificateRequest struct {
 	CommonName   string `json:"common_name"`
 	Organization string `json:"organization,omitempty"`
-	PublicKey    []byte `json:"public_key"` // DER-encoded public key
+	// AKPublicArea is the AK's marshalled TPMT_PUBLIC. It must be a
+	// restricted signing key with fixedTPM and fixedParent.
+	AKPublicArea []byte `json:"ak_public_area"`
+	// EKCertificate is the EK certificate in DER, or PEM with any
+	// intermediates after the leaf.
+	EKCertificate []byte `json:"ek_certificate"`
+	// TenantID optionally scopes this operation to a specific tenant.
+	TenantID string `json:"tenant_id,omitempty"`
+}
+
+// ChallengeAKCertificateResponse carries the credential challenge the device
+// answers with TPM2_ActivateCredential.
+type ChallengeAKCertificateResponse struct {
+	ChallengeID     string `json:"challenge_id"`
+	CredentialBlob  []byte `json:"credential_blob"`
+	EncryptedSecret []byte `json:"encrypted_secret"`
+}
+
+// IssueAKCertificateRequest completes AK certification: ActivatedSecret is
+// the secret the device's TPM recovered from the challenge with
+// TPM2_ActivateCredential. The challenge is consumed on every call.
+type IssueAKCertificateRequest struct {
+	ChallengeID     string `json:"challenge_id"`
+	ActivatedSecret []byte `json:"activated_secret"`
 	// TenantID optionally scopes this operation to a specific tenant.
 	TenantID string `json:"tenant_id,omitempty"`
 }

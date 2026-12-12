@@ -67,16 +67,21 @@ func (s *XKMSService) IssueEKCertificate(ctx context.Context, req *transport.Iss
 	}, nil
 }
 
-// IssueAKCertificate issues a TCG Attestation Key certificate.
-func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+// ChallengeAKCertificate starts TCG Attestation Key certification: the CA
+// verifies the EK chain and the AK public area and returns a
+// TPM2_MakeCredential challenge. Nothing is signed.
+func (s *XKMSService) ChallengeAKCertificate(ctx context.Context, req *transport.ChallengeAKCertificateRequest) (*transport.ChallengeAKCertificateResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
 	if req.CommonName == "" {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "common name required"}
 	}
-	if len(req.PublicKey) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "public key required"}
+	if len(req.AKPublicArea) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "ak public area required"}
+	}
+	if len(req.EKCertificate) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "ek certificate required"}
 	}
 
 	tcg, err := s.getTCGCA()
@@ -84,7 +89,37 @@ func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.Iss
 		return nil, err
 	}
 
-	certDER, err := tcg.IssueAKCertificateRaw(ctx, req.CommonName, req.Organization, req.PublicKey, callerTenant(ctx))
+	id, blob, encSecret, err := tcg.ChallengeAKCertificateRaw(ctx, req.CommonName, req.Organization, req.AKPublicArea, req.EKCertificate, callerTenant(ctx))
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "challenge ak certificate", Err: err}
+	}
+	return &transport.ChallengeAKCertificateResponse{
+		ChallengeID:     id,
+		CredentialBlob:  blob,
+		EncryptedSecret: encSecret,
+	}, nil
+}
+
+// IssueAKCertificate completes TCG Attestation Key certification: it issues
+// the AK certificate only when the activated secret answers the challenge
+// from ChallengeAKCertificate.
+func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	if req.ChallengeID == "" {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "challenge id required"}
+	}
+	if len(req.ActivatedSecret) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "activated secret required"}
+	}
+
+	tcg, err := s.getTCGCA()
+	if err != nil {
+		return nil, err
+	}
+
+	certDER, err := tcg.ActivateAKCertificateRaw(ctx, req.ChallengeID, req.ActivatedSecret, callerTenant(ctx))
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue ak certificate", Err: err}
 	}

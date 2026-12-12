@@ -449,6 +449,30 @@ var (
 	// than skipping the check.
 	ErrTCGEKCertUntrusted = errors.New("ca: endorsement key certificate is not chained to a trusted tpm manufacturer root")
 
+	// ErrTCGAKResidencyUnverified indicates an attestation key certificate was
+	// requested from a bare public key. The tcg-ak profile asserts TPM
+	// residency, so issuance goes through ChallengeAKCertificate and
+	// ActivateAKCertificate instead.
+	ErrTCGAKResidencyUnverified = errors.New("ca: attestation key tpm residency not verified; use the credential activation challenge")
+
+	// ErrTCGAKInvalidPublicArea indicates the AK public area is not a
+	// restricted signing key with fixedTPM and fixedParent.
+	ErrTCGAKInvalidPublicArea = errors.New("ca: invalid attestation key public area")
+
+	// ErrTCGAKChallengeUnknown indicates the AK challenge ID is unknown,
+	// already used, or belongs to another tenant.
+	ErrTCGAKChallengeUnknown = errors.New("ca: unknown attestation key challenge")
+
+	// ErrTCGAKChallengeExpired indicates the AK challenge expired.
+	ErrTCGAKChallengeExpired = errors.New("ca: attestation key challenge expired")
+
+	// ErrTCGAKActivationFailed indicates the activated secret does not match
+	// the secret bound to the AK challenge.
+	ErrTCGAKActivationFailed = errors.New("ca: attestation key credential activation failed")
+
+	// ErrTCGAKChallengeLimit indicates too many AK challenges are pending.
+	ErrTCGAKChallengeLimit = errors.New("ca: too many pending attestation key challenges")
+
 	// ErrTCGLAKEvidenceRequired indicates IssueLAKCertificate was called with
 	// no LAKCertificationEvidence, or evidence missing the IAK certificate the
 	// TPM2_Certify evidence must be verified against (go-xkms#715).

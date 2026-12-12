@@ -202,15 +202,12 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 	return cert.Raw, nil
 }
 
-// IssueAKCertificateRaw issues an AK certificate using primitive types.
-// pubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
+// ChallengeAKCertificateRaw is ChallengeAKCertificate with primitive types.
+// akPublicArea is the AK's marshalled TPMT_PUBLIC; ekCertChain is the EK
+// certificate in DER, or PEM with intermediates. tenantID is the caller's
+// tenant and binds the challenge.
 // Thread-safe: Yes
-func (ca *CA) IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error) {
-	pubKey, err := x509.ParsePKIXPublicKey(pubDER)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "parse AK public key", Err: err}
-	}
-
+func (ca *CA) ChallengeAKCertificateRaw(ctx context.Context, commonName, organization string, akPublicArea, ekCertChain []byte, tenantID string) (challengeID string, credentialBlob, encryptedSecret []byte, err error) {
 	request := &CertificateRequest{
 		Subject: Subject{
 			CommonName:   commonName,
@@ -219,11 +216,21 @@ func (ca *CA) IssueAKCertificateRaw(ctx context.Context, commonName, organizatio
 		TenantID: tenantID,
 	}
 
-	cert, err := ca.IssueAKCertificate(ctx, request, pubKey)
+	ch, err := ca.ChallengeAKCertificate(ctx, request, akPublicArea, ekCertChain)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return ch.ID, ch.CredentialBlob, ch.EncryptedSecret, nil
+}
+
+// ActivateAKCertificateRaw is ActivateAKCertificate with primitive types. It
+// returns the DER of the AK certificate once the activated secret verifies.
+// Thread-safe: Yes
+func (ca *CA) ActivateAKCertificateRaw(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (certDER []byte, err error) {
+	cert, err := ca.ActivateAKCertificate(ctx, challengeID, tenantID, activatedSecret)
 	if err != nil {
 		return nil, err
 	}
-
 	return cert.Raw, nil
 }
 

@@ -933,7 +933,26 @@ type TCGCA interface {
 	// Returns ErrTCGInvalidIssuer if Signer is set without IssuerCert.
 	//
 	// Thread-safe: Yes
+	// The tcg-ak profile asserts TPM residency, which a bare public key
+	// cannot prove: this method never signs and returns
+	// ErrTCGAKResidencyUnverified. Use ChallengeAKCertificate then
+	// ActivateAKCertificate.
 	IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error)
+
+	// ChallengeAKCertificate verifies the EK certificate chain and the AK
+	// public area (a marshalled TPMT_PUBLIC: restricted signing, fixedTPM,
+	// fixedParent) and returns a TPM2_MakeCredential challenge. Nothing is
+	// signed and the plain secret stays in the CA.
+	//
+	// Thread-safe: Yes
+	ChallengeAKCertificate(ctx context.Context, request *CertificateRequest, akPublicArea, ekCertChain []byte) (*AKChallenge, error)
+
+	// ActivateAKCertificate issues the AK certificate once the secret the
+	// device recovered with TPM2_ActivateCredential matches the challenge.
+	// The challenge is consumed on every call.
+	//
+	// Thread-safe: Yes
+	ActivateAKCertificate(ctx context.Context, challengeID, tenantID string, activatedSecret []byte) (*x509.Certificate, error)
 
 	// SignTCGCSRIDevID verifies and signs a TCG-CSR-IDEVID for device identity
 	// enrollment. Verifies the CSR signature, extracts IAK/IDevID public keys,
