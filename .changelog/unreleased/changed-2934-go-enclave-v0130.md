@@ -1,0 +1,1 @@
+- **go-enclave v0.12.0-alpha -> v0.13.0-alpha in every module (root, sdk/go, web/desktop, xkey).** No go-xkms call site changes: the release adds no deprecations, and its sealing fixes (a nil context never ends, an empty `SealFrom` source is refused with `ErrEmptyEnclave`) and stricter `providertest` residue sweep apply as they are (#2934).
