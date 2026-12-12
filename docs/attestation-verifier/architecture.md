@@ -491,15 +491,20 @@ configuration and hands it to the composed appraiser
 attestation:
   results:
     issuer: xkms-verifier            # the "iss" of every result
-    key_file: /etc/xkms/results.key  # PEM private key: PKCS#8, SEC 1 or PKCS#1
+    backend: pkcs11                  # optional; the default backend when empty
+    key_id: verifier-results         # the key's name in that backend
     signature_algorithm: ECDSA-SHA256
     lifetime: 5m                     # optional; 5m by default
 ```
 
-`issuer`, `key_file` and `signature_algorithm` are all required once the
-section is present. A key that cannot be read, or that does not fit the
-algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key under
-`ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
+The result-signing key is configured by reference, never as a file: it is
+a system key in one of xkmsd's key store backends, and every result is
+signed through that backend's `crypto.Signer`, so the private key never
+enters xkmsd's memory from a file and a core dump or a readable file cannot
+leak it. `issuer`, `key_id` and `signature_algorithm` are all required once
+the section is present. A key the backend does not hold, or one that does
+not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
+under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
 payload before it returns. Without the section the Verifier appraises as
 before and issues no results.
 
