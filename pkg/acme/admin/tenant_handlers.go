@@ -202,14 +202,19 @@ func (h *TenantHandlers) UpdateTenantStatus(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// The value is not judged here: the service refuses every tenant
-	// status (go-qrdb carries none, SPEC.md:129) and that refusal is the
-	// answer.
-
+	// The value is judged by the service against go-qrdb's tenant statuses,
+	// which own it (SPEC row tenant-status).
 	if err := h.service.UpdateTenantStatus(ctx, tenantID, req.Status); err != nil {
-		var unsupported *UnsupportedFieldError
-		if errors.As(err, &unsupported) {
-			writeProblem(w, http.StatusBadRequest, ProblemTypeTenantStatusUnsupported, unsupported.Error())
+		if errors.Is(err, ErrTenantStatusInvalid) {
+			writeProblem(w, http.StatusBadRequest, ProblemTypeTenantStatusInvalid, err.Error())
+			return
+		}
+		if errors.Is(err, ErrTenantStatusTransition) {
+			writeProblem(w, http.StatusConflict, ProblemTypeTenantStatusTransition, err.Error())
+			return
+		}
+		if errors.Is(err, ErrForbidden) {
+			writePermissionDenied(w)
 			return
 		}
 		if errors.Is(err, ErrTenantNotFound) {
