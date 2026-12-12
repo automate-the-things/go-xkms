@@ -32,40 +32,109 @@ import (
 // its own tenant's events. Should a cross-tenant read reappear upstream this
 // fails, and the service's own-tenant confinement must be revisited.
 func TestAudit_NoCrossTenantRead(t *testing.T) {
-	assert.False(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.Permission(ResourceAudit+":read:cross")))
-	assert.True(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.Permission(ResourceAudit+":"+ActionRead)))
-	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, qrdbsdk.Permission(ResourceAudit+":"+ActionRead)))
+	assert.False(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.PermissionAuditRead+":cross"))
+	assert.True(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.PermissionAuditRead))
+	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionAuditRead))
 }
 
-// TestVocabulary_NoResourceGoQRDBReExports proves permissions.go declares no
-// Resource* name for a family go-qrdb's SDK re-exports whole (row #2610):
-// every users:*, roles:*, pin:*, piv:*, ssh:*, passwords:* and certs:* gate names a
-// qrdbsdk.Permission* constant, so a local resource for one of those
-// families could only drift from go-qrdb's own vocabulary. The check reads the source, so a
+// TestVocabulary_NoGoQRDBFamilyNames proves permissions.go declares no
+// Resource* or Action* name that belongs to a permission family go-qrdb's
+// SDK re-exports (row #2610). Every keys:*, certs:*, users:*, roles:*,
+// passwords:*, ssh:*, pin:*, piv:*, audit:* and admin:status gate names a
+// qrdbsdk.Permission* constant, so a local name for one of them could only
+// drift from go-qrdb's own vocabulary. The check reads the source, so a
 // re-added constant fails here even before any gate uses it.
-func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
-	reExported := map[string]bool{
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionUsersList):     true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionRolesList):     true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionPINRead):       true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionPIVRead):       true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionSSHRead):       true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionPasswordsRead): true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionCertsRead):     true,
-		qrdbsdk.PermissionResource(qrdbsdk.PermissionKeysGet):       true,
+func TestVocabulary_NoGoQRDBFamilyNames(t *testing.T) {
+	families := []qrdbsdk.Permission{
+		qrdbsdk.PermissionKeysSign, qrdbsdk.PermissionKeysVerify, qrdbsdk.PermissionKeysEncrypt,
+		qrdbsdk.PermissionKeysDecrypt, qrdbsdk.PermissionKeysWrap, qrdbsdk.PermissionKeysUnwrap,
+		qrdbsdk.PermissionKeysCreate, qrdbsdk.PermissionKeysRotate, qrdbsdk.PermissionKeysDelete,
+		qrdbsdk.PermissionKeysList, qrdbsdk.PermissionKeysGet, qrdbsdk.PermissionKeysImport,
+		qrdbsdk.PermissionKeysExport, qrdbsdk.PermissionKeysDerive,
+		qrdbsdk.PermissionPasswordsRead, qrdbsdk.PermissionPasswordsWrite, qrdbsdk.PermissionPasswordsDelete,
+		qrdbsdk.PermissionPasswordsGenerate, qrdbsdk.PermissionPasswordsLock, qrdbsdk.PermissionPasswordsUnlock,
+		qrdbsdk.PermissionPasswordsOverrideOwnership,
+		qrdbsdk.PermissionCertsIssue, qrdbsdk.PermissionCertsEnroll, qrdbsdk.PermissionCertsDelegate,
+		qrdbsdk.PermissionCertsRevoke, qrdbsdk.PermissionCertsList, qrdbsdk.PermissionCertsRead,
+		qrdbsdk.PermissionUsersCreate, qrdbsdk.PermissionUsersRead, qrdbsdk.PermissionUsersUpdate,
+		qrdbsdk.PermissionUsersDelete, qrdbsdk.PermissionUsersList, qrdbsdk.PermissionUsersEnable,
+		qrdbsdk.PermissionUsersDisable, qrdbsdk.PermissionUsersInvite,
+		qrdbsdk.PermissionRolesCreate, qrdbsdk.PermissionRolesRead, qrdbsdk.PermissionRolesUpdate,
+		qrdbsdk.PermissionRolesDelete, qrdbsdk.PermissionRolesList, qrdbsdk.PermissionRolesAssign,
+		qrdbsdk.PermissionRolesUnassign,
+		qrdbsdk.PermissionPINRead, qrdbsdk.PermissionPINWrite,
+		qrdbsdk.PermissionPIVRead, qrdbsdk.PermissionPIVWrite, qrdbsdk.PermissionPIVUse, qrdbsdk.PermissionPIVDelete,
+		qrdbsdk.PermissionSSHRead, qrdbsdk.PermissionSSHWrite, qrdbsdk.PermissionSSHDelete,
+		qrdbsdk.PermissionAuditRead, qrdbsdk.PermissionAuditQuery, qrdbsdk.PermissionAuditStream,
+		qrdbsdk.PermissionAdminStatus,
+	}
+	familyResources := map[string]bool{}
+	familyActions := map[string]bool{}
+	for _, p := range families {
+		familyResources[qrdbsdk.PermissionResource(p)] = true
+		familyActions[qrdbsdk.PermissionAction(p)] = true
+	}
+	// admin is a go-qrdb family, but admin:capabilities is xkms's own, so
+	// permissions.go keeps the admin resource for it; admin:status is not
+	// declared (no "status" action), so it cannot be spelled locally.
+	xkmsOwnedFamilyResources := map[string]bool{keptAdminResource: true}
+	// A generic verb a go-qrdb family also uses stays declared only for the
+	// xkms-owned resource it serves; the resource must be declared too.
+	sharedVerbs := map[string]string{
+		"sign":    "attestation_signing_keys",
+		"verify":  "tpm_policy",
+		"create":  "ca",
+		"rotate":  "tpm_policy",
+		"delete":  "acme_eab",
+		"list":    "ca",
+		"get":     "tpm_policy",
+		"import":  "trust_roots",
+		"revoke":  "tpm_policy",
+		"read":    "ca",
+		"update":  "ca",
+		"disable": "acme_accounts",
 	}
 
+	resources, actions := declaredVocabulary(t)
+	require.NotEmpty(t, resources, "permissions.go must still declare the xkms-owned resources")
+	declared := map[string]bool{}
+	for name, value := range resources {
+		declared[value] = true
+		assert.False(t, familyResources[value] && !xkmsOwnedFamilyResources[name],
+			"%s = %q duplicates a go-qrdb permission family: gate on the qrdbsdk.Permission* constant instead", name, value)
+	}
+	for name, value := range actions {
+		if !familyActions[value] {
+			continue
+		}
+		owner, ok := sharedVerbs[value]
+		if assert.True(t, ok, "%s = %q is a go-qrdb family action no xkms-owned resource uses: gate on the qrdbsdk.Permission* constant instead", name, value) {
+			assert.True(t, declared[owner], "%s = %q is kept for %s, which permissions.go no longer declares", name, value, owner)
+		}
+	}
+	assert.NotContains(t, actions, "ActionStatus", "admin:status is go-qrdb's: gate on qrdbsdk.PermissionAdminStatus")
+	assert.NotContains(t, resources, "ResourceAudit", "audit:* is go-qrdb's: gate on qrdbsdk.PermissionAudit*")
+}
+
+// keptAdminResource names the one go-qrdb family resource permissions.go
+// keeps, for the xkms-owned admin:capabilities.
+const keptAdminResource = "ResourceAdmin"
+
+// declaredVocabulary parses permissions.go and returns its Resource* and
+// Action* string constants by name.
+func declaredVocabulary(t *testing.T) (resources, actions map[string]string) {
+	t.Helper()
+	resources, actions = map[string]string{}, map[string]string{}
 	file, err := parser.ParseFile(token.NewFileSet(), "permissions.go", nil, parser.SkipObjectResolution)
 	require.NoError(t, err)
 
-	var resources int
 	ast.Inspect(file, func(n ast.Node) bool {
 		spec, ok := n.(*ast.ValueSpec)
 		if !ok {
 			return true
 		}
 		for i, name := range spec.Names {
-			if !strings.HasPrefix(name.Name, "Resource") || i >= len(spec.Values) {
+			if i >= len(spec.Values) {
 				continue
 			}
 			lit, ok := spec.Values[i].(*ast.BasicLit)
@@ -74,11 +143,14 @@ func TestVocabulary_NoResourceGoQRDBReExports(t *testing.T) {
 			}
 			value, err := strconv.Unquote(lit.Value)
 			require.NoError(t, err)
-			resources++
-			assert.False(t, reExported[value],
-				"%s = %q duplicates a go-qrdb permission family: gate on the qrdbsdk.Permission* constant instead", name.Name, value)
+			switch {
+			case strings.HasPrefix(name.Name, "Resource"):
+				resources[name.Name] = value
+			case strings.HasPrefix(name.Name, "Action"):
+				actions[name.Name] = value
+			}
 		}
 		return false
 	})
-	require.NotZero(t, resources, "permissions.go must still declare the xkms-owned resources")
+	return resources, actions
 }

@@ -163,11 +163,11 @@ func adminRoutes() []route[*Handlers] {
 		adminRoute("GET", "/orders/{id}", auth.ResourceACMEOrders, auth.ActionRead, (*Handlers).GetOrder),
 
 		// Audit trail.
-		adminRoute("GET", "/audit", auth.ResourceAudit, auth.ActionRead, (*Handlers).ListAuditLogs),
+		adminPermissionRoute("GET", "/audit", qrdbsdk.PermissionAuditRead, (*Handlers).ListAuditLogs),
 
 		// CA status and statistics.
-		adminRoute("GET", "/status", auth.ResourceAdmin, auth.ActionStatus, (*Handlers).GetStatus),
-		adminRoute("GET", "/stats", auth.ResourceAdmin, auth.ActionStatus, (*Handlers).GetStats),
+		adminPermissionRoute("GET", "/status", qrdbsdk.PermissionAdminStatus, (*Handlers).GetStatus),
+		adminPermissionRoute("GET", "/stats", qrdbsdk.PermissionAdminStatus, (*Handlers).GetStats),
 
 		// Algorithm capability discovery.
 		adminRoute("GET", "/algorithms", auth.ResourceAdmin, auth.ActionCapabilities, (*Handlers).GetAlgorithms),

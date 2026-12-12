@@ -244,8 +244,8 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_ListOrders_FullMethodName, auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_GetOrder_FullMethodName, auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 }
 
 // TestUnaryAuthorizationInterceptor_RequestsExactPermission verifies each method

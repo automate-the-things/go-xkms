@@ -101,7 +101,7 @@ func TestCrossSurface_UsesCanonicalVocabulary(t *testing.T) {
 		"roles":                   true,
 		"users":                   true,
 		auth.ResourceAdmin:        true,
-		auth.ResourceAudit:        true,
+		"audit":                   true,
 		auth.ResourceSeal:         true,
 		auth.ResourceBarrier:      true,
 		auth.ResourceCA:           true,
@@ -112,7 +112,7 @@ func TestCrossSurface_UsesCanonicalVocabulary(t *testing.T) {
 	canonicalActions := map[string]bool{
 		auth.ActionCreate: true, auth.ActionRead: true, auth.ActionUpdate: true,
 		auth.ActionDelete: true, auth.ActionList: true, auth.ActionRevoke: true,
-		auth.ActionDisable: true, auth.ActionStatus: true, auth.ActionCapabilities: true,
+		auth.ActionDisable: true, "status": true, auth.ActionCapabilities: true,
 	}
 
 	assertCanonical := func(surface, method string, perm qrdbsdk.Permission) {

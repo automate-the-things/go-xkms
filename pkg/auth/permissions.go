@@ -44,14 +44,22 @@ package auth
 // every pin:*, piv:*, ssh:* and passwords:* gate (REST, gRPC and MCP)
 // names qrdbsdk.PermissionPIN*/PermissionPIV*/PermissionSSH*/
 // PermissionPasswords*, and every certs:* gate (REST, gRPC, MCP and the ACME
-// admin certificate routes) names qrdbsdk.PermissionCerts*, so this file
-// declares no users, roles, pin, piv, ssh, passwords or certs resource.
-// pkg/xkms declares the xkms-owned certs:issue_service.
+// admin certificate routes) names qrdbsdk.PermissionCerts*, every keys:*
+// gate names qrdbsdk.PermissionKeys*, and the ACME admin audit and status
+// routes name qrdbsdk.PermissionAuditRead and qrdbsdk.PermissionAdminStatus.
+// This file therefore declares no keys, users, roles, pin, piv, ssh,
+// passwords, certs or audit resource, and none of those families' own
+// actions (TestVocabulary_NoGoQRDBFamilyNames).
+//
+// The xkms-only permissions in those families stay module registrations
+// that xkms declares itself, because go-qrdb's SDK has no constant for them:
+// pkg/xkms declares keys:update and certs:issue_service and
+// passwords:administer_shared, pkg/ssh/tenancy declares ssh:service, and
+// this file keeps admin:capabilities (ResourceAdmin, ActionCapabilities).
 const (
 	// Resources.
 	ResourceBackends = "backends"
 	ResourceTenants  = "tenants"
-	ResourceAudit    = "audit"
 	ResourceAdmin    = "admin"
 	ResourceSeal     = "seal"
 	ResourceBarrier  = "barrier"
@@ -181,39 +189,23 @@ const (
 	// local xkms scoping declaration (pkg/apimodule/module_scopes.go).
 	ResourceBackup = "backup"
 
-	// Key actions.
-	ActionSign    = "sign"
-	ActionVerify  = "verify"
-	ActionEncrypt = "encrypt"
-	ActionDecrypt = "decrypt"
-	ActionCreate  = "create"
-	ActionRotate  = "rotate"
-	ActionDelete  = "delete"
-	ActionList    = "list"
-	ActionGet     = "get"
-	ActionImport  = "import"
-	ActionExport  = "export"
-
-	// Key-transport and key-agreement actions. Wrapping and unwrapping move
-	// key material under a wrapping key; deriving produces new key material
-	// from an existing one (ECDH / KDF). None of them is implied by
-	// encrypt/decrypt, which act on caller data rather than on key material.
-	ActionWrap   = "wrap"
-	ActionUnwrap = "unwrap"
-	ActionDerive = "derive"
-
-	// Certificate actions, mirroring qrdb's certs:* vocabulary: issue signs a
-	// certificate (from a CSR or a TCG enrollment), enroll stores a
-	// certificate the caller already holds, revoke withdraws one.
-	ActionIssue  = "issue"
-	ActionEnroll = "enroll"
+	// Generic verbs the xkms-owned resources pair with (ca:create,
+	// tpm_policy:get, trust_roots:import, attestation_signing_keys:sign, ...).
+	// The go-qrdb families' own actions — keys:encrypt, keys:wrap,
+	// keys:derive, keys:export, passwords:write, passwords:generate,
+	// passwords:lock/unlock, certs:issue/enroll, piv:use, users:enable — are
+	// not declared here: their gates name the qrdbsdk.Permission* constant.
+	ActionSign   = "sign"
+	ActionVerify = "verify"
+	ActionCreate = "create"
+	ActionRotate = "rotate"
+	ActionDelete = "delete"
+	ActionList   = "list"
+	ActionGet    = "get"
+	ActionImport = "import"
 	ActionRevoke = "revoke"
 
-	// ActionGenerate produces new secret material that is not a key, such as
-	// a password (passwords:generate).
-	ActionGenerate = "generate"
-
-	// Shared read/update actions for certs, backends, and users.
+	// Shared read/update actions.
 	ActionRead   = "read"
 	ActionUpdate = "update"
 
@@ -252,10 +244,6 @@ const (
 	// from oidc_credentials:get, which returns metadata only.
 	ActionToken = "token"
 
-	// ActionWrite is the coarse mutating action of the resource families that
-	// do not model create/update separately (passwords:write).
-	ActionWrite = "write"
-
 	// ActionBind changes which key signs a repository: setting or removing a
 	// per-repository signing-key binding (attestation_signing_keys:bind,
 	// go-xkms#1697). A binding redirects every image and CoRIM verification
@@ -264,23 +252,13 @@ const (
 	// it and declares its scope (pkg/apimodule/module_scopes.go).
 	ActionBind = "bind"
 
-	// ActionUse authorizes a cryptographic operation with a slot key whose
-	// material never leaves the card (piv:use). It is deliberately distinct
-	// from piv:read, which returns only slot metadata and certificates.
-	ActionUse = "use"
-
-	// ActionDisable deactivates a principal or registration (users:disable,
-	// acme_accounts:disable).
+	// ActionDisable deactivates a registration (acme_accounts:disable).
 	ActionDisable = "disable"
 
-	// ActionEnable (re)activates a principal or registration (users:enable).
-	// Mirrors go-qrdb permission.UsersEnable verbatim.
-	ActionEnable = "enable"
-
-	// Admin service actions. ActionStatus mirrors go-qrdb's AdminStatus
-	// permission verbatim. Raft status, membership and peers are go-qrdb's own
-	// AdminService surface, served on its control plane, not re-hosted here.
-	ActionStatus       = "status"
+	// ActionCapabilities is the xkms-owned admin:capabilities: algorithm and
+	// API discovery on the ACME admin surface. go-qrdb's admin family has no
+	// such permission, so xkms declares it; admin:status, which go-qrdb does
+	// own, is gated on qrdbsdk.PermissionAdminStatus.
 	ActionCapabilities = "capabilities"
 
 	// Barrier / seal lifecycle actions.
@@ -322,10 +300,6 @@ const (
 	// ActionChallenge issues a single-use challenge nonce the caller must
 	// answer (peer_attestation:challenge).
 	ActionChallenge = "challenge"
-
-	// Password vault actions.
-	ActionLock   = "lock"
-	ActionUnlock = "unlock"
 
 	// ActionRestore overwrites live state from a backup (backup:restore). It
 	// is the most destructive backup action, so qrdb grants it separately

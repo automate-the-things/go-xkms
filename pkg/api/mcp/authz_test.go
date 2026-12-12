@@ -870,7 +870,7 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		"piv": {}, "ssh": {}, auth.ResourceSeal: {},
 		auth.ResourceBarrier: {}, auth.ResourceCeremony: {},
 		auth.ResourceCredentials: {}, "passwords": {},
-		auth.ResourceAudit: {}, auth.ResourceBootstrap: {},
+		"audit": {}, auth.ResourceBootstrap: {},
 		auth.ResourceTPMPolicy:                  {},
 		auth.ResourceOIDCCredentials:            {},
 		auth.ResourceAttestationSigningKeys:     {},

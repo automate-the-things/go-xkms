@@ -70,8 +70,8 @@ type mcpAuthzCase struct {
 }
 
 var mcpAuthzCases = []mcpAuthzCase{
-	{"admin.getStatus", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{"admin.getStats", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"admin.getStatus", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"admin.getStats", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 
 	{"admin.listCertificates", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{"admin.getCertificate", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},

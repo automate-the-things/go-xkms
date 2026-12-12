@@ -56,9 +56,9 @@ var adminRouteCases = []routeCase{
 	{"disable account", http.MethodDelete, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"list orders", http.MethodGet, "/admin/orders", auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{"get order", http.MethodGet, "/admin/orders/1", auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"list audit logs", http.MethodGet, "/admin/audit", auth.ResourceAudit, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"get status", http.MethodGet, "/admin/status", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{"get stats", http.MethodGet, "/admin/stats", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"list audit logs", http.MethodGet, "/admin/audit", "audit", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"get status", http.MethodGet, "/admin/status", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"get stats", http.MethodGet, "/admin/stats", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{"get algorithms", http.MethodGet, "/admin/algorithms", auth.ResourceAdmin, auth.ActionCapabilities, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 }
 
