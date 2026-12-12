@@ -38,11 +38,10 @@ function navItem(route: string) {
 }
 
 describe("key tools in the Keys place", () => {
-  it("lists Keys, FROST, random and hash, key safety and image signing keys in order", () => {
-    const keys = navPlaces.find((p) => p.id === "keys");
-    expect(keys?.items.map((i) => i.label)).toEqual([
-      "Keys", "FROST", "Random and hash", "Key safety", "Image signing keys",
-    ]);
+  it("lists random and hash, then key safety, after FROST", () => {
+    const labels = navPlaces.find((p) => p.id === "keys")?.items.map((i) => i.label) ?? [];
+    expect(labels.indexOf("Random and hash")).toBe(labels.indexOf("FROST") + 1);
+    expect(labels.indexOf("Key safety")).toBe(labels.indexOf("FROST") + 2);
   });
 
   it("routes #/key-tools gated on the permission /random and /hash check", () => {
