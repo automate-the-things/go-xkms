@@ -260,7 +260,10 @@ func TestGoTestPkgsLintLintsEveryModule(t *testing.T) {
 	}
 	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, sel := range []string{"GO_LINT_PKGS=", "GO_TEST_PKGS="} {
-		out := runGoTestPkgsMake(t, "-n", "lint", sel+goTestPkgsPair)
+		// The actionlint recipe is one shell line naming $(MAKE), so make -n
+		// runs all of it, version probe included, even with MAKE echoed:
+		// -o actionlint keeps make from building that prerequisite at all.
+		out := runGoTestPkgsMake(t, "-n", "-o", "actionlint", "lint", sel+goTestPkgsPair, noRecursiveMake)
 		if calls, err := os.ReadFile(called); err == nil {
 			t.Fatalf("make -n lint %s%q ran actionlint:\n%s", sel, goTestPkgsPair, calls)
 		}
