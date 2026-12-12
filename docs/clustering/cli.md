@@ -45,7 +45,7 @@ Table output:
 
 ```
 Shard:   1
-Leader:  replica 1 (10.0.0.1:63001)
+Leader:  replica 1 (192.0.2.1:63001)
 Members: 3
 ```
 
@@ -57,7 +57,7 @@ JSON output:
   "leader_id": 1,
   "has_leader": true,
   "member_count": 3,
-  "members": [ { "replica_id": 1, "address": "10.0.0.1:63001", "is_leader": true, "api_endpoints": {"rest": "10.0.0.1:8443"} } ]
+  "members": [ { "replica_id": 1, "address": "192.0.2.1:63001", "is_leader": true, "api_endpoints": {"rest": "192.0.2.1:8443"} } ]
 }
 ```
 
@@ -81,8 +81,8 @@ Table output:
 ```
 REPLICA ID   RAFT ADDRESS              LEADER   API ENDPOINTS
 ------------------------------------------------------------------------
-1            10.0.0.1:63001            true     rest=10.0.0.1:8443
-2            10.0.0.2:63001            false    rest=10.0.0.2:8443
+1            192.0.2.1:63001           true     rest=192.0.2.1:8443
+2            192.0.2.2:63001           false    rest=192.0.2.2:8443
 ```
 
 ## `xkmsctl cluster add`
@@ -94,7 +94,7 @@ REPLICA ID   RAFT ADDRESS              LEADER   API ENDPOINTS
 | `--raft-address` | string | `""` (**required**) | the new replica's Raft peer address (`host:port`) |
 
 ```
-xkmsctl cluster add --replica-id 2 --raft-address 10.0.0.2:63001
+xkmsctl cluster add --replica-id 2 --raft-address 192.0.2.2:63001
 ```
 
 Rejected on a standalone node — there is no Raft group to reconfigure.

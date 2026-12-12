@@ -28,7 +28,7 @@ auto-unseal.
 Pin the listeners to one address for this run, whatever the file says:
 
 ```sh
-xkmsd --config /etc/xkms/xkmsd.yaml --host 10.0.0.5
+xkmsd --config /etc/xkms/xkmsd.yaml --host 192.0.2.5
 ```
 
 Serve on every interface although the file pins a host:
@@ -40,7 +40,7 @@ xkmsd --config /etc/xkms/xkmsd.yaml --host ""
 Set the host from the environment instead (a unit file, a container spec):
 
 ```sh
-XKMS_SERVER_HOST=10.0.0.5 xkmsd --config /etc/xkms/xkmsd.yaml
+XKMS_SERVER_HOST=192.0.2.5 xkmsd --config /etc/xkms/xkmsd.yaml
 ```
 
 `xkmsd init` has its own flag set; see

@@ -673,7 +673,7 @@ func TestSSHConsole_SessionCRUD(t *testing.T) {
 		t.Fatalf("record not stamped: %+v", saved)
 	}
 
-	second, err := svc.SaveSession(sshclient.ConsoleSessionRecord{Title: "omega", ProfileID: "omega-id"})
+	second, err := svc.SaveSession(sshclient.ConsoleSessionRecord{Title: "jumphost", ProfileID: "jumphost-id"})
 	if err != nil {
 		t.Fatalf("SaveSession (profile origin): %v", err)
 	}

@@ -134,3 +134,8 @@ gomodauth.env
 # xkey ssh store written into the repo root by a manual run with the data
 # directory set to "ssh" (#453). Runtime state, never source.
 /ssh/
+# The same store written under xkey/ by a manual run started there, and the
+# page captures the playwright CLI writes beside the directory it runs in.
+# Runtime state, never source.
+/xkey/ssh/
+.playwright-cli/

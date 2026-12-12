@@ -45,13 +45,13 @@ cluster:
   enabled: true
   node_id: 1
   shard_id: 1
-  raft_address: "10.0.0.1:63001"
-  listen_address: "10.0.0.1:63001"
+  raft_address: "192.0.2.1:63001"
+  listen_address: "192.0.2.1:63001"
   # Optional: host clients use to reach THIS node's xkms APIs. Defaults to
   # the host portion of raft_address; set it when the API and Raft planes
   # are reached over different addresses.
-  advertise_host: "10.0.0.1"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  advertise_host: "192.0.2.1"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Required on every multi-node replica: go-quicraft admits a Raft member by
   # its identity and nothing else. "spki:" + hex SHA-256 of each OTHER
   # member's Raft certificate SubjectPublicKeyInfo (this node's own entry is
@@ -73,7 +73,7 @@ Nodes 2 and 3 use identical YAML except:
 ```yaml
 cluster:
   node_id: 2  # or 3 for node3
-  advertise_host: "10.0.0.2"  # or 10.0.0.3
+  advertise_host: "192.0.2.2"  # or 192.0.2.3
   join: true
 ```
 
@@ -174,21 +174,21 @@ No shared CA private key is ever distributed.
 cluster:
   enabled: true
   node_id: 1
-  raft_address: 10.0.0.1:63001
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  raft_address: 192.0.2.1:63001
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   raft_enrollment:
     trust_domain: prod.cluster
     key_backend: tpm2
     acme:
       enabled: true
-      directory_url: https://10.0.0.1:8443/acme/directory  # joining nodes only
+      directory_url: https://192.0.2.1:8443/acme/directory  # joining nodes only
     cluster_ca_cn: "Cluster Intermediate CA"
     ca_key_protection: ""   # auto: TPM/HSM -> passphrase -> refuse
-    advertise_noise_host: 10.0.0.1
+    advertise_noise_host: 192.0.2.1
     advertise_noise_port: 63006
     bootstrap:
       spki_pin: <base64 SPKI pin>
-      server_addr: 10.0.0.1:8443
+      server_addr: 192.0.2.1:8443
 ```
 
 A joining node is named a cluster member only if two things hold:

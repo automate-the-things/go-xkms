@@ -1808,7 +1808,7 @@ func TestResolveAuthLoginKey_RefusesANonEmailKey(t *testing.T) {
 		// value verbatim as an index key.
 		{"display-name form", "Alice <alice@example.com>"},
 		{"no domain", "alice@"},
-		{"os account name", "jhahn"},
+		{"os account name", "jdoe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := &cobra.Command{}
