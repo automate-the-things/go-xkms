@@ -24,6 +24,7 @@ package connect
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -274,6 +275,15 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 		_ = agentSess.Stop(context.Background())
 		return nil, errors.Join(&LaunchError{Op: "write known_hosts", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
 	}
+	// IdentitiesOnly=yes stops ssh offering every key the agent holds, so it
+	// offers only keys an IdentityFile names. Name the agent-held key by its
+	// public half: ssh then asks the agent to sign with it, and no private
+	// material ever touches disk.
+	idFile, werr := writeIdentityFile(workDir, ssh.MarshalAuthorizedKey(req.Signer.PublicKey()))
+	if werr != nil {
+		_ = agentSess.Stop(context.Background())
+		return nil, errors.Join(&LaunchError{Op: "write identity", Err: werr}, cleanupDir(removeAll, ownsWorkDir, workDir))
+	}
 
 	strict := req.StrictHostKeyChecking
 	if strict == "" {
@@ -281,6 +291,7 @@ func Start(ctx context.Context, req Request) (*Session, error) {
 	}
 	args := []string{
 		"-o", "IdentitiesOnly=yes",
+		"-i", idFile,
 		"-o", "UserKnownHostsFile=" + khFile,
 		"-o", "StrictHostKeyChecking=" + strict,
 	}
@@ -748,6 +759,37 @@ func cleanupDir(remove func(string) error, owns bool, dir string) error {
 		return remove(dir)
 	}
 	return nil
+}
+
+// identityFileName is the fixed name, inside the session's WorkDir, of the
+// public key the ssh IdentityFile option names.
+const identityFileName = "identity.pub"
+
+// writeIdentityFile writes data, owner-only, as identityFileName inside
+// workDir and returns its path. The write goes through an os.Root opened on
+// workDir, so it cannot land outside it; a temp name renamed into place keeps
+// the file whole for the ssh client that reads it.
+func writeIdentityFile(workDir string, data []byte) (path string, err error) {
+	root, err := os.OpenRoot(filepath.Clean(workDir))
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+
+	const tmpName = identityFileName + ".tmp"
+	removeTmp := func() error {
+		if rerr := root.Remove(tmpName); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return rerr
+		}
+		return nil
+	}
+	if err := root.WriteFile(tmpName, data, 0o600); err != nil {
+		return "", errors.Join(err, removeTmp())
+	}
+	if err := root.Rename(tmpName, identityFileName); err != nil {
+		return "", errors.Join(err, removeTmp())
+	}
+	return filepath.Join(root.Name(), identityFileName), nil
 }
 
 // mirrorKnownHosts appends host-key lines present in src but not in dst,
