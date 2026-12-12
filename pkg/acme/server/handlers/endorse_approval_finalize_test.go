@@ -87,14 +87,6 @@ func nextEndorse01Order(t *testing.T, f *endorse01Fixture) {
 	f.mockCA.lastEKRequest = nil
 }
 
-// endorse01EKDigest returns the SHA-256 of the fixture order's EK PKIX DER.
-func endorse01EKDigest(t *testing.T, f *endorse01Fixture) [sha256.Size]byte {
-	t.Helper()
-	der, err := base64.RawURLEncoding.DecodeString(f.order.Identifiers[0].Value)
-	require.NoError(t, err)
-	return sha256.Sum256(der)
-}
-
 // approvalFor builds an approval of the fixture's EK by "admin-1" of tenant.
 func approvalFor(t *testing.T, f *endorse01Fixture, tenant string) *endorsement.Approval {
 	t.Helper()

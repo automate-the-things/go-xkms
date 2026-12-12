@@ -126,7 +126,7 @@ func TestRequestEndorsementKeyCertificate_SendsTheEndorsementRequest(t *testing.
 
 	_, body := server.recorded()
 	require.NotEmpty(t, body, "finalize was not posted")
-	jws, err := jose.ParseSigned(string(body), []jose.SignatureAlgorithm{jose.ES256})
+	jws, err := jose.ParseSignedJSON(string(body), []jose.SignatureAlgorithm{jose.ES256})
 	require.NoError(t, err)
 	require.Len(t, jws.Signatures, 1)
 	protected := jws.Signatures[0].Protected

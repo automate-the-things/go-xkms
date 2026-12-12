@@ -124,7 +124,7 @@ func (c *Client) fetchNonce(ctx context.Context, nonceURL string) (string, error
 	if err != nil {
 		return "", err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	nonce := res.Header.Get("Replay-Nonce")
 	if nonce == "" {
 		return "", errNoReplayNonce
@@ -165,7 +165,7 @@ func (c *Client) postFinalize(ctx context.Context, url, kid, nonce string, paylo
 	if err != nil {
 		return "", err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxFinalizeResponse))
 	if err != nil {
 		return "", err
