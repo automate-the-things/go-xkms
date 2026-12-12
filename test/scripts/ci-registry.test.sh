@@ -89,6 +89,13 @@ case "$1" in
     esac
     ;;
   image)
+    # handoff use's look-up by digest (--format): FAKE_PRESENT lists the
+    # digest references this host holds; any other is absent.
+    if [ "$3" = --format ] && [ "$4" = '{{.Id}}' ]; then
+      case " ${FAKE_PRESENT:-} " in *" $5 "*) echo "$FAKE_IMAGE_ID"; exit 0 ;; esac
+      echo "Error: No such image: $5" >&2
+      exit 1
+    fi
     case "$4" in
       *RepoDigests*)
         case "${FAKE_REPO_DIGEST:-pushed}" in
@@ -160,6 +167,12 @@ case "$1" in
   # concurrent consumer untagged it after this pull) and creates the marker;
   # "always" makes every tag find its source removed.
   tag)
+    # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
+    # refuses this tag; the name then names the same image).
+    if [ -n "${FAKE_TAG_RACE:-}" ] && [ "$3" = "$FAKE_TAG_RACE" ]; then
+      echo "Error response from daemon: failed to create an image $3: already exists" >&2
+      exit 1
+    fi
     if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
       [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
       echo "Error response from daemon: No such image: $2" >&2
@@ -167,6 +180,8 @@ case "$1" in
     fi
     ;;
   create) exit "${FAKE_CREATE_RC:-0}" ;;
+  # FAKE_BUILDX_RC: the exit code of every `docker buildx` call.
+  buildx) exit "${FAKE_BUILDX_RC:-0}" ;;
 esac
 exit 0
 FAKE
@@ -1144,7 +1159,12 @@ run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]
 stdout_lines_are 2
 stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
 go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
-stderr_has "push of $HANDOFF_T1 failed (attempt 1 of 3); retrying"
+# The pushes run in parallel, so either one may be the one refused once.
+if grep -qE "push of $HANDOFF_REPO:run-42-3-[12] failed \(attempt 1 of 3\); retrying" "$WORK_DIR/stderr"; then
+  pass "one push was refused once and retried"
+else
+  fail "no push was retried"
+fi
 
 start_case "handoff publish: no RepoDigests entry in the handoff repository"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
@@ -1157,11 +1177,26 @@ stdout_lines_are 0
 stderr_has "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
 not_called "docker push"
 
-start_case "handoff use: tags the pulled image and untags the digest reference"
+HANDOFF_KEEP="go-xkms-ci-handoff:${DIGEST#sha256:}"
+start_case "handoff use: a missing digest is pulled, tagged for the job and kept on the host"
 run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+called "docker image inspect --format {{.Id}} $HANDOFF_REF"
 called "docker pull --quiet $HANDOFF_REF"
 called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
-called "docker rmi $HANDOFF_REF"
+called "docker tag $HANDOFF_REF $HANDOFF_KEEP"
+not_called "docker rmi"
+stderr_has "go-xkms-ci-it: pulled in"
+
+start_case "handoff use: a digest this host holds is not pulled again"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="$HANDOFF_REF"
+not_called "docker pull"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker tag $HANDOFF_REF $HANDOFF_KEEP"
+stderr_has "go-xkms-ci-it: on this host in"
+
+start_case "handoff use: a tag naming the image is not proof; only the digest reference is looked up"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="go-xkms-ci-it:ci $HANDOFF_KEEP"
+called "docker pull --quiet $HANDOFF_REF"
 
 start_case "handoff use: a concurrent consumer untags the reference between pull and tag"
 rm -f "$WORK_DIR/tag-gone"
@@ -1181,6 +1216,37 @@ stdout_is ""
 start_case "handoff use: gives up when the reference keeps disappearing"
 run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_TAG_GONE=always
 stderr_has "cannot pull and tag $HANDOFF_REF"
+
+HANDOFF_REF2="$HANDOFF_REPO@sha256:$(printf '%064d' 8)"
+HANDOFF_NAMES="INTEGRATION_IMAGE_NAMES=go-xkms-ci-it go-xkms-ci-tpm"
+start_case "handoff use: only the images of the shard's suites are pulled"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" INTEGRATION_PULL_IMAGES=go-xkms-ci-tpm
+called "docker pull --quiet $HANDOFF_REF2"
+called "docker tag $HANDOFF_REF2 go-xkms-ci-tpm:ci"
+not_called "docker pull --quiet $HANDOFF_REF"
+not_called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+stderr_has "go-xkms-ci-it: not started by this shard's suites; not pulled"
+stderr_has "handoff use: 1 of 2 handed-over images in"
+
+start_case "handoff use: every image the suites start is pulled, in parallel"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+called "docker tag $HANDOFF_REF go-xkms-ci-it:ci"
+called "docker tag $HANDOFF_REF2 go-xkms-ci-tpm:ci"
+stderr_has "handoff use: 2 of 2 handed-over images in"
+
+start_case "handoff use: a handed-over image INTEGRATION_IMAGE_NAMES does not name fails before any pull"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-new=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" INTEGRATION_PULL_IMAGES=go-xkms-ci-it
+stderr_has "handed over go-xkms-ci-new, which INTEGRATION_IMAGE_NAMES does not name"
+not_called "docker pull"
+
+start_case "handoff use: an image the suites start that was not handed over fails before any pull"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+stderr_has "this shard's suites start go-xkms-ci-tpm, which the integration-images job did not hand over"
+not_called "docker pull"
+
+start_case "handoff use: one failed pull of several fails the shard"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm" FAKE_TAG_GONE=always
+stderr_has "cannot pull and tag"
 
 start_case "an unknown command"
 run_script 1 push toolchain
@@ -1461,8 +1527,9 @@ else
   fail "printed '$(cat "$WORK_DIR/stdout")', want TOOLCHAIN_IMAGE=$IMAGE_ID"
 fi
 
-# handoff find/publish of the devcontainer image by its content: main's copy,
-# dev-<hash>-main, is read by every run and written by a push to main alone.
+# handoff find/publish of the content-named images: main's copy,
+# <family>-<hash>-main, is read by every run and written by a push to main
+# alone.
 DEV_TAG="go-xkms-ci-dev:0123456789abcdef"
 start_case "handoff find: reads main's dev-<hash>-main"
 run_script 0 handoff find "$DEV_TAG" -- "${RUN_TOKEN[@]}"
@@ -1476,14 +1543,125 @@ stderr_has "no $HANDOFF_REPO:dev-0123456789abcdef-main yet"
 
 for ev in pull_request merge_group; do
   start_case "handoff publish: a $ev run never writes dev-<hash>-main"
-  run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
   not_called "docker push $HANDOFF_REPO:dev-"
   stderr_has "only a push to main saves go-xkms-dev:ci under its content"
 done
 
 start_case "handoff publish: a push to main saves dev-<hash>-main"
-run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_DEV_CONTENT_TAG="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+run_script 0 handoff publish go-xkms-dev:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 called "docker push $HANDOFF_REPO:dev-0123456789abcdef-main"
+
+start_case "handoff use: a concurrent job that tagged the dev content tag first is not a failure"
+DEV_CT="go-xkms-ci-dev:0123456789abcdef"
+run_script 0 handoff use "go-xkms-dev=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_CONTENT_TAGS="$DEV_CT" FAKE_TAG_RACE="$DEV_CT"
+stderr_has "$DEV_CT was tagged by a concurrent job; it names the same image"
+
+SOFTHSM_TAG="go-xkms-ci-softhsm:fedcba9876543210"
+SWTPM_TAG="go-xkms-ci-swtpm:00112233445566ff"
+start_case "handoff find: reads main's softhsm-<hash>-main"
+run_script 0 handoff find "$SOFTHSM_TAG" -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/softhsm-fedcba9876543210-main"
+stdout_lines_are 1
+
+start_case "handoff find: a softhsm miss names the image the run builds"
+run_script 0 handoff find "$SOFTHSM_TAG" -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stdout_lines_are 0
+stderr_has "no $HANDOFF_REPO:softhsm-fedcba9876543210-main yet; this run builds go-xkms-softhsm"
+
+start_case "handoff find: refuses a content tag of no known family"
+run_script 1 handoff find "go-xkms-ci-server:0123456789abcdef" -- "${RUN_TOKEN[@]}"
+stderr_has "usage: handoff find go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
+
+start_case "handoff publish: a push to main saves each content-named image under its own family"
+run_script 0 handoff publish go-xkms-softhsm:ci go-xkms-swtpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG $SOFTHSM_TAG $SWTPM_TAG" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+called "docker push $HANDOFF_REPO:softhsm-fedcba9876543210-main"
+called "docker push $HANDOFF_REPO:swtpm-00112233445566ff-main"
+not_called "docker push $HANDOFF_REPO:dev-"
+
+start_case "handoff publish: an image pulled by its content is handed over by that reference, never pushed"
+run_script 0 handoff publish go-xkms-softhsm:ci go-xkms-swtpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG $SWTPM_TAG" INTEGRATION_CONTENT_REFS="go-xkms-softhsm=$HANDOFF_REF" GITHUB_EVENT_NAME=merge_group GITHUB_REF=refs/heads/main
+not_called "docker push $HANDOFF_REPO:run-42-3-1 go-xkms-softhsm"
+stderr_has "handed over go-xkms-softhsm:ci as $HANDOFF_REF (its content, $SOFTHSM_TAG)"
+if grep -qx "go-xkms-softhsm=$HANDOFF_REF" "$WORK_DIR/stdout"; then
+  pass "prints the content reference for go-xkms-softhsm"
+else
+  fail "printed '$(cat "$WORK_DIR/stdout")', want go-xkms-softhsm=$HANDOFF_REF"
+fi
+called "docker push $HANDOFF_REPO:run-42-3-1"
+
+start_case "handoff publish: refuses a content tag of no known family"
+run_script 1 handoff publish go-xkms-softhsm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="go-xkms-ci-server:0123456789abcdef"
+stderr_has "INTEGRATION_CONTENT_TAGS names 'go-xkms-ci-server:0123456789abcdef'"
+not_called "docker push"
+
+start_case "handoff publish: refuses a content reference for an image with no content tag"
+run_script 1 handoff publish go-xkms-softhsm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG" INTEGRATION_CONTENT_REFS="go-xkms-swtpm=$HANDOFF_REF"
+stderr_has "INTEGRATION_CONTENT_REFS names 'go-xkms-swtpm'"
+not_called "docker push"
+
+start_case "handoff use: a content-named image keeps its content tag on the host"
+run_script 0 handoff use "go-xkms-softhsm=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG"
+called "docker tag go-xkms-softhsm:ci $SOFTHSM_TAG"
+
+# --------------------------------------------------------------------------
+# buildcache: the xkms-server image's Go build cache, gocache-<key> in the
+# handoff repository, restored into the job's builder before the build and
+# saved after it by a merge_group run or a push to main alone.
+CACHE_KEY=$(cd "$REPO_ROOT" && grep -E '^FROM ' Dockerfile | sha256sum | cut -c1-16)
+CACHE_TARGET="$HANDOFF_REPO:gocache-$CACHE_KEY-main"
+
+start_case "buildcache restore: a hit loads the cache image into the job's builder"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}"
+called "/v2/example-ci-images/go-xkms-ci-handoff/manifests/gocache-$CACHE_KEY-main"
+called "docker buildx build --builder xkms-img-1 --output type=cacheonly"
+stderr_has "restored the Go build cache from $HANDOFF_REPO@"
+stdout_lines_are 0
+
+start_case "buildcache restore: a miss is a cold build, nothing loaded"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=missing
+stderr_has "no $CACHE_TARGET yet; the xkms-server image compiles cold"
+not_called "docker buildx"
+
+start_case "buildcache restore: an unreadable registry warns and builds cold"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_MANIFEST=error
+stderr_has "::warning::ci-registry: buildcache restore:"
+not_called "docker buildx"
+
+start_case "buildcache restore: a failed load warns and builds cold"
+run_script 0 buildcache restore xkms-img-1 -- "${RUN_TOKEN[@]}" FAKE_BUILDX_RC=1
+stderr_has "cannot load $HANDOFF_REPO@"
+
+for ev in pull_request merge_group; do
+  start_case "buildcache save: a $ev run never writes the cache"
+  run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  stderr_has "only a push to main saves the Go build cache"
+  not_called "docker buildx"
+  not_called "docker login"
+done
+
+start_case "buildcache save: a push to main pushes the cache from the job's builder"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+called "docker buildx build --builder xkms-img-1 --no-cache --provenance=false --output type=image,name=$CACHE_TARGET,push=true"
+stderr_has "saved the Go build cache of xkms-img-1 as $CACHE_TARGET"
+
+start_case "buildcache save: a refused push warns; the run goes on"
+run_script 0 buildcache save xkms-img-1 -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main FAKE_BUILDX_RC=1
+stderr_has "cannot push $CACHE_TARGET; the next run reads the cache an earlier run saved"
+
+start_case "buildcache: refuses a builder name that is not one"
+run_script 1 buildcache restore 'x;y' -- "${RUN_TOKEN[@]}"
+stderr_has "is not a buildx builder name"
+
+start_case "handoff publish: CI_REGISTRY_PUSH_JOBS=1 pushes one at a time, same refs in order"
+run_script 0 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" CI_REGISTRY_PUSH_JOBS=1
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-ci-tpm=$HANDOFF_REPO@$HANDOFF_D2"
+
+start_case "handoff publish: refuses a CI_REGISTRY_PUSH_JOBS that is not a positive number"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 CI_REGISTRY_PUSH_JOBS=0
+stderr_has "CI_REGISTRY_PUSH_JOBS is not a positive number"
+not_called "docker push"
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
