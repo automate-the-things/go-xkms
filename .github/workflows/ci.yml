@@ -2919,7 +2919,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
-        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_LINT_PKGS
+        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var "${{ github.event_name == 'pull_request' && 'GO_LINT_PKGS' || '' }}"
 
       - name: make lint
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
@@ -2943,7 +2943,7 @@ jobs:
           PART: ${{ matrix.part }}
           PKGS: ${{ steps.affected.outputs.pkgs }}
           TAGS: ${{ steps.affected.outputs.tags }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$TAGS' ${{ github.event_name == 'pull_request' && 'GO_LINT_PKGS=''$PKGS''' || '' }}"
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only
@@ -3270,7 +3270,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
-        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_TEST_PKGS
+        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var "${{ github.event_name == 'pull_request' && 'GO_TEST_PKGS' || '' }}"
 
       # CUSTOMIZE: nested modules (sdk/go, xkey) and variants (FIPS) are built
       # by `make build` itself, never by an extra step here.
