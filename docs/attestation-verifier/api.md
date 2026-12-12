@@ -94,7 +94,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
-`sdk/go/attestation_appraisal.go:36`). A write sent to a follower is answered
+`sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
