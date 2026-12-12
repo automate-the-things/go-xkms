@@ -603,21 +603,29 @@ func SealingCommands() []CommandDefinition {
 // "tpm policy" verb group, served on every transport. Every command but
 // tpm-policy-create depends on the "it-tpm-policy" policy that command
 // creates, so they carry RequiresSetup like the sealing workflow's
-// unseal/can-seal above.
+// unseal/can-seal above. The policy has a current and a next branch, as the
+// row's image-update flow uses, and verify expects both to match and be
+// approved.
+//
+// "tpm policy update" is not listed: a pcr policy moves only through a CoRIM
+// signed under the server's reference signer, and the integration xkmsd has
+// neither a signer nor a CoRIM. The signed update is proved against the TPM
+// simulator in pkg/tpm2/policy (TestService_UpdateBranchFromReferenceValues)
+// and xkey (TestTPMPolicyCommands_LocalSignedBranchUpdate).
 func PolicyCommands() []CommandDefinition {
 	return []CommandDefinition{
 		{
 			Name:           "tpm-policy-create",
 			Category:       CategoryPolicy,
 			Command:        []string{"tpm", "policy", "create"},
-			Description:    "Create a TPM policy over the live PCR values",
+			Description:    "Create a two-branch TPM policy (current, next) over the live PCR values",
 			RequiresServer: true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
 			},
 			OptionalArgs: []ArgDefinition{
-				{Flag: "bank", Value: "sha256", Description: "PCR bank"},
-				{Flag: "pcrs", Value: "23", Description: "Comma-separated PCR indices"},
+				{Flag: "branch", Value: "name=current;pcr=sha256:23", Description: "Current branch"},
+				{Flag: "branch", Value: "name=next;pcr=sha256:23", Description: "Next branch"},
 			},
 			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
@@ -652,18 +660,10 @@ func PolicyCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
 			},
-		},
-		{
-			Name:           "tpm-policy-update",
-			Category:       CategoryPolicy,
-			Command:        []string{"tpm", "policy", "update"},
-			Description:    "Re-capture a TPM policy and re-approve it",
-			RequiresServer: true,
-			RequiresSetup:  true,
-			RequiredArgs: []ArgDefinition{
-				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
+			ExpectedOutputContains: []string{
+				"Branch current: PCRs match, approved: true",
+				"Branch next: PCRs match, approved: true",
 			},
-			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
 		{
 			Name:           "tpm-policy-objects",

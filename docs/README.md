@@ -75,6 +75,18 @@ cross-reference them instead of repeating them:
 - [`key-management/cli.md`](key-management/cli.md) §"Global flags" — the
   `xkmsctl` flags every command group inherits.
 
+## Upgrading
+
+Steps for a release with a **BREAKING** changelog entry. Each links the
+feature folder that holds the full migration note.
+
+- **tpm-policies: live PCR re-capture removed** (#2184). A policy with a pcr
+  condition is updated one branch at a time from a signed CoRIM, and
+  `Service.UpdatePolicy` is gone: configure the reference signer, then replace
+  `tpm policy update <name>` with `--branch` and `--reference-values`, and
+  `UpdatePolicy` with `UpdateBranch` or `ReapprovePolicy`. See
+  [tpm-policies/user.md](tpm-policies/user.md#migrating-from-live-re-capture).
+
 Everything below this section predates the feature-folder convention. It is
 **unconverted debt, not a precedent**.
 
