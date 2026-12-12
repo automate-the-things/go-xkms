@@ -2112,12 +2112,13 @@ jobs:
           # CUSTOMIZE (go-xkms): the gate's keys; image is image-build here,
           # and every job below coverage is this repository's own. ci-images
           # is not a key: the other jobs read its outputs, so it always runs.
+          # lint is not a key either (#2801): a pull_request lint covers only
+          # the touched packages, so it cannot prove the whole-module lint.
           # nested-module-test is not a key: a pull request run scopes it to
           # the modules its diff reaches (scripts/nested-module-scope.sh), so
           # its green result proves nothing for the queue, which runs it in
           # full (internal/buildgates/mq_proof_jobs_test.go).
           MQ_PROOF_JOBS: |
-            lint=Devcontainer lint [
             image-build=Devcontainer build [
             coverage=Devcontainer coverage [
             coverage-total=Devcontainer coverage total [
@@ -2470,7 +2471,7 @@ jobs:
   # the v1.48 runner_docker routing and needs image-build, so a failed build
   # skips it (#2240). Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
-    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Devcontainer lint [" prefix
+    name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): not an MQ proof key (#2801): a pull_request lint is scoped
     # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
     # in series for 23 to 32 min, the pull request run's longest path
     # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
@@ -2488,8 +2489,9 @@ jobs:
     # v1.29.3: on a schedule run, only on the schedule guard's `run`.
     # v1.30: only on the guard's `run` (not `refused`, not `proven`). It is
     # Lint, so unlike the template's image job it runs on a docs-only PR (header).
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
+    # CUSTOMIZE (go-xkms, #2801): no v1.80 merge_group skip: a pull_request run
+    # lints only the touched packages, so it never proves the whole-module lint.
+    if: ${{ needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 90       # CUSTOMIZE (go-xkms): the old Lint job's bound
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
@@ -2586,6 +2588,41 @@ jobs:
       - name: Trim the CI caches
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
+
+      # >>> CUSTOMIZE (go-xkms#2801, owner ruling 1931: build speed)
+      # A pull request lints its diff's scope: `make lint` reads LINT_BASE
+      # from the git directory's ci-lint-base (Makefile LINT_BASE_FILE) and
+      # lints what scripts/lint-scope.sh prints for that base..HEAD, the
+      # packages scripts/touched-packages.sh selects for unit tests (each
+      # changed package and its direct importers) plus the nested modules the
+      # diff reaches, or every module when the selector cannot scope it
+      # (go.mod, .golangci.yml, a top-level file, a package that does not
+      # load). The base is the first parent of the pull request's merge
+      # commit, so the scope is exactly what the merge adds to the base
+      # branch. Every other event, merge_group and push included, removes
+      # the file and lints every module; so does a pull request whose merge
+      # commit is not read. The file carries HEAD, and make lint ignores a
+      # file naming another HEAD (a reused runner's leftover).
+      - name: Lint scope (pull request only)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          f=$(git rev-parse --git-path ci-lint-base)
+          rm -f "$f"
+          if [ "$EVENT" != pull_request ]; then
+            echo "$EVENT: every module is linted"
+            exit 0
+          fi
+          head=$(git rev-parse HEAD)
+          if git fetch --no-tags --quiet --depth=2 origin "$head" &&
+            [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            printf '%s %s\n' "$head" "$(git rev-parse HEAD^1)" >"$f"
+            echo "pull request: lint scope from the base $(git rev-parse --short HEAD^1)"
+          else
+            echo "pull request: the merge commit's base is not read; every module is linted"
+          fi
+      # <<< CUSTOMIZE
 
       # make lint: gofmt, vet, golangci-lint, actionlint with shellcheck
       # (devops.md §4). .golangci.yml enables staticcheck, errcheck, unused,
