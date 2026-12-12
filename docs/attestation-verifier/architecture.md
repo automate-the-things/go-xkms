@@ -110,6 +110,12 @@ lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 - `WithTrustStore(store, embeddedLoader)` (`purpose.go:83`) is a
   `NewVerifier` option (`verifier.go:67`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
+- `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
+  certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
+  refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:166`)
+  and checks every certificate of the presented and the verified chain, the
+  pool anchor included (`purpose.go:204`); a listed certificate fails with
+  `ErrChainVerificationFailed` wrapping `android.ErrCertificateRevoked`.
 - `BuildTrustPool(purpose)` (`purpose.go:314`) merges the store's anchors for
   the purpose with the embedded roots.
   - It refuses a non-anchor purpose (`ErrUnsupportedPurpose`,
@@ -126,7 +132,8 @@ lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 
 xkey reaches these only through the SDK aliases in
 `sdk/go/attestation_verifier.go`: `NewAttestationVerifier`,
-`WithAttestationTrustStore`, `AttestationVerificationResult` and the
+`WithAttestationTrustStore`, `WithAttestationRevocation`
+(`sdk/go/attestation_revocation.go`), `AttestationVerificationResult` and the
 `AttestationTrustLevel*` constants. The callers are:
 
 - `xkey/pkg/attestation/device.go:260` (`LoadTrust`, the pairing attestation
@@ -139,14 +146,23 @@ xkey reaches these only through the SDK aliases in
 
 `VerifyAndroidDeviceKey` (`android_device.go:67`) verifies a DER chain as a
 hardware-held device key against an `AndroidDeviceTrust`, which holds the
-roots and an `android.ApplicationMatcher`. It also moved out of xkey in
-go-xkms#1548. In order it calls:
+roots, an `android.ApplicationMatcher` and the `Revocation` status list
+source. It also moved out of xkey in go-xkms#1548. A trust without a
+`Revocation` source is refused with `ErrNoRevocationSource`
+(`android_device.go:81`, ruling 180). In order it calls:
 
 - `ParseDERChain` (`android_device.go:104`);
 - `android.VerifyKeyAttestation` with `android.DeviceVerifyOptions`
   (`android/device.go:84`): the chain anchors in the roots, the key is at
   least TEE-held, and boot is not reported unverified. No nonce is checked,
-  because the leaf carries the key's genesis challenge (#129);
+  because the leaf carries the key's genesis challenge (#129). With
+  `Revocation` set it checks every certificate of the presented and the
+  verified chain against the status list (`android/extension.go:748`,
+  `CheckRevocation` at `android/revocation.go:295`;
+  `docs/references/android-key-attestation.md` §Certificate revocation status
+  list): `REVOKED` and `SUSPENDED` fail with `android.ErrCertificateRevoked`,
+  and a list that cannot be read or fetched fresh (RFC 9111 §4.2) fails closed
+  with `android.ErrStatusListUnavailable`;
 - `VerifiedTrustAnchor` (`android_device.go:122`): the anchor is read off the
   verified path, so a certificate the peer appended can never be named as it;
 - `android.RequireAttestedBootState` (`android/device.go:95`): a
@@ -353,49 +369,77 @@ requires go-xkms v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:137`, `:142`, `:147`). The SDK re-exports the
   package as `sdk/go/attestation_appraisal.go`.
+- **Transports.** The eight endorsement, reference-value and quote verbs are
+  `transport.AttestationAppraisalService`
+  (`pkg/api/transport/types_attestation_appraisal.go:26`), part of the
+  transport `Client` (`pkg/api/transport/client.go:713`). The server routes
+  are REST (`pkg/api/rest/routes.go:475`), gRPC
+  (`pkg/api/grpc/service_attestation_appraisal.go:63`) and MCP
+  (`pkg/api/mcp/server.go:546`). Each gates on the verb's permission and maps
+  the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
+  (`pkg/api/apierrors/attestation_appraisal.go:44`). A server with no
+  Appraiser answers unavailable. The client transports carry the verbs over
+  unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
+  eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
+  the signing-key verbs, because the service binds every call to the
+  caller's tenant. See [`api.md`](api.md#attestation-verifier).
 
 ## Repository signing keys
 
 A tenant's images and signed CoRIM verify under its release key,
 `appraisal.ReleaseSigningKeyID` (`"release-signing"`,
-`pkg/attestation/appraisal/signing_keys.go:31`), unless a binding names
+`pkg/attestation/appraisal/signing_keys.go:30`), unless a binding names
 another tenant key for the repository (#1697, owner ruling 134). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
-- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:125`) stores a
+- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:147`) stores a
   `SigningKeyBinding` — repository, key ID, optional backend — in the
   `signingKeys` collection of the same qrdb DAO database `attestation`
   (`pkg/attestation/appraisal/store.go:94`). A repository is an OCI
   repository path of at most 255 bytes (`ValidateRepository`,
-  `signing_keys.go:101`). Setting a repository again replaces its binding;
+  `signing_keys.go:123`). Setting a repository again replaces its binding;
   `DeleteSigningKeyBinding` (`:168`) returns it to the release key.
-- **Resolution.** `ResolveSigningKey` (`signing_keys.go:178`) answers with
+- **Resolution.** `ResolveSigningKey` (`signing_keys.go:200`) answers with
   the bound key, or with the release key and `Default: true` when no binding
   names the repository. Resolution never fails for an unbound repository.
 - **Public keys only.** The Appraiser holds no keys. `WithSigningKeySource`
-  (`signing_keys.go:202`) gives it a `SigningKeySource`, and
+  (`signing_keys.go:224`) gives it a `SigningKeySource`, and
   `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:136`)
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:136`, `:155`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:247`), on store (`verifier.go:384`) and again on
-  appraisal (`verifier.go:680`, `host.go:114`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:384`) and again on
+  appraisal (`verifier.go:680`, `host.go:119`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:62`) takes a `SigningKeyResolver`;
-  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:226`) is one.
+  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
   `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots.
-- **Service and transports.** `XKMSService` serves the five verbs (set,
-  get, list, delete, resolve) on the caller's tenant
-  (`pkg/xkms/servicer_signing_keys.go`). Each verb checks its
+- **Signing.** The same key is the default signer.
+  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
+  `attestation_signing_keys:sign`, resolves the caller tenant's key for the
+  repository and returns the tenant-scoped backend's `crypto.Signer`, so the
+  private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
+  unsigned CoRIM with it through `refvalue.Sign`
+  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  header). `image.NewRepositorySigner`
+  (`pkg/image/repository_signer.go:21`) builds an image signer over it when
+  the config names no `Signer`. `sdk/go` re-exports both as
+  `SignReleaseCoRIMRequest` and `NewRepositoryImageSigner`.
+- **Service and transports.** `XKMSService` serves six verbs (set, get,
+  list, delete, resolve, sign) on the caller's tenant. The first five live in
+  `pkg/xkms/servicer_signing_keys.go`; `sign` is
+  `XKMSService.SignReleaseCoRIM` (`pkg/xkms/release_signing.go`), which SDK
+  and `xkmsctl` callers reach through `Client.SignReleaseCoRIM` on any
+  transport. Each verb checks its
   `attestation_signing_keys:*` permission in the service as well as at the
   wire gate, so an in-process caller composing through `sdk/go` is refused
   the same way a remote caller is. Changing a binding redirects every later
@@ -403,6 +447,74 @@ certificate chains to.
   caller which key signs the repository, so it needs `:get` or `:list`. The
   verbs are served on REST, gRPC, Unix, QUIC, MCP and embedded; see
   [`api.md`](api.md#repository-signing-keys).
+
+## Signed per-layer attestation results
+
+`pkg/attestation/results` turns an appraisal into signed attestation
+results (RFC 9334 section 8.4), one per attester layer the appraisal
+covered:
+
+| Layer | Checks it rests on | Trust-vector claims |
+|-------|--------------------|---------------------|
+| `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
+| `boot` | `quote`, `event-log`, `baseline` | `instance-identity` (quote), `executables` (event log, baseline), `configuration` (baseline) |
+
+Each result carries:
+
+- **a trust vector** of claims valued by tier: 0 makes no claim, 2
+  affirms (the check passed), 32 warns (the evidence was absent, so the
+  check could not judge), 96 contraindicates (the evidence was present and
+  wrong). A skipped check makes no claim. The result's `status` is the
+  worst tier of its claims;
+- **a class**, the attester class of the evidence format (`tpm2` or
+  `android-key-attestation`);
+- **a basis**: the layer's checks with their outcomes and the
+  endorsements and reference values they used (trust anchor, boot state;
+  reference values name, manifest ID, signer, baseline source).
+
+`results.Issuer` signs each result as a compact JWS of type `ar+jwt`
+with the Verifier's key; the algorithm is a `pkg/cryptoagility` signature
+name mapped to its JOSE `alg` (ES256/384/512, EdDSA, PS/RS256-512; ML-DSA
+is refused until the JWS signer implements it). A result is valid for
+five minutes by default (`WithLifetime`). `results.Verify` checks the
+signature under the expected algorithm, the type, the validity window and
+that `status` matches the vector.
+
+An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
+each `AppraiseQuote` and returns them in `AttestationResult.Results`,
+hardware first. A result it cannot sign fails the appraisal call rather
+than returning an unsigned verdict. Without an issuer no results are
+issued.
+
+xkmsd builds the issuer from the `attestation.results` section of its
+configuration and hands it to the composed appraiser
+(`compose.Deps.ResultIssuer`):
+
+```yaml
+attestation:
+  results:
+    issuer: xkms-verifier            # the "iss" of every result
+    backend: pkcs11                  # optional; the default backend when empty
+    key_id: verifier-results         # the key's name in that backend
+    signature_algorithm: ECDSA-SHA256
+    lifetime: 5m                     # optional; 5m by default
+```
+
+The result-signing key is configured by reference, never as a file: it is
+a system key in one of xkmsd's key store backends, and every result is
+signed through that backend's `crypto.Signer`, so the private key never
+enters xkmsd's memory from a file and a core dump or a readable file cannot
+leak it. Each result signature is admitted as a `Sign` call is: the key is
+resolved again, checked against its key state and its key policy for the
+sign operation, and signed with its current version. A results key that is
+disabled, revoked or outside its policy after startup signs no further
+result.
+`issuer`, `key_id` and `signature_algorithm` are all required once
+the section is present. A key the backend does not hold, or one that does
+not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
+under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
+payload before it returns. Without the section the Verifier appraises as
+before and issues no results.
 
 ## What this feature deliberately does not do
 
@@ -420,7 +532,7 @@ certificate chains to.
 - **It does not distribute or fetch trust anchors** — `pkg/attestation/truststore`
   loads what the operator configured (embedded well-known roots or local PEM
   files); nothing here walks AIA or ships vendor roots.
-- **It does not yet expose the appraisal verbs on a transport.** The service
-  layer and its permissions exist; the REST, gRPC and MCP routes are open
-  work under #1608. The repository signing-key verbs above are the
-  exception: they are on every transport. See [`cli.md`](cli.md) and [`api.md`](api.md).
+- **It does not appraise hosts or containers over a transport.** The
+  transports carry quote appraisal only. `AppraiseHost` and
+  `AppraiseContainer` are called in-process by the embedder that admits the
+  host or launches the container.

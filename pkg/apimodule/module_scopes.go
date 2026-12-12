@@ -154,6 +154,10 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionList),
 
+		// attestation_signing_keys:sign signs a CoRIM with the key resolved
+		// for one of the caller's own tenant's repositories (pkg/xkms
+		// SignReleaseCoRIM), bound like bind; xkms owns this name too.
+		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionSign),
 		// attestation_endorsements:*, attestation_reference_values:* and
 		// attestation_verifier:verify are the attestation Verifier's verbs
 		// (pkg/attestation/appraisal, go-xkms#1660): storing, reading,
@@ -169,6 +173,13 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
+
+		// passwords:administer_shared overrides ownership of a shared
+		// password-vault entry. The vault is the caller's tenant's store, so
+		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
+		// like qrdb's own passwords:* verbs. qrdb does not declare this
+		// name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
 	}
 }
 
