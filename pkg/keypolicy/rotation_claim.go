@@ -22,8 +22,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
-// claimEntityType is the DAO entity type of a rotation claim.
-const claimEntityType = "key_rotation_claims"
+// rotationClaimEntityType is the DAO entity type of a rotation claim.
+const rotationClaimEntityType = "key_rotation_claims"
 
 // RotationClaim is the DAO entity of the rotation lease of one key. Name is
 // its natural key, so every node contends for the same record; Owner names
@@ -51,8 +51,8 @@ func (c *RotationClaim) SetEntityID(id uint64) { c.ID = id }
 
 func newRotationClaim() *RotationClaim { return &RotationClaim{} }
 
-func newClaimDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*RotationClaim], error) {
-	return dao.New(daos, DatabaseName, claimEntityType, newRotationClaim,
+func newRotationClaimDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*RotationClaim], error) {
+	return dao.New(daos, DatabaseName, rotationClaimEntityType, newRotationClaim,
 		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
 }
 
@@ -61,7 +61,7 @@ const claimAttempts = 8
 
 // loadClaim returns the stored lease of a key, or nil when there is none.
 func (s *Store) loadClaim(ctx context.Context, name string) (*RotationClaim, error) {
-	stored, err := s.claims.GetByNaturalKey(ctx, name)
+	stored, err := s.rotationClaims.GetByNaturalKey(ctx, name)
 	if qrdbsdk.IsDAONotFound(err) {
 		return nil, nil
 	}
@@ -83,7 +83,7 @@ func (s *Store) ClaimRotation(ctx context.Context, tenant, backend, keyID, owner
 	}
 	expires := now.Add(lease).Unix()
 	for attempt := 0; attempt < claimAttempts; attempt++ {
-		created, err := s.claims.SaveIfAbsent(ctx, &RotationClaim{Name: name, Owner: owner, ExpiresAt: expires})
+		created, err := s.rotationClaims.SaveIfAbsent(ctx, &RotationClaim{Name: name, Owner: owner, ExpiresAt: expires})
 		if err != nil {
 			return false, &StoreError{Op: "claim rotation", Key: name, Err: err}
 		}
@@ -101,7 +101,7 @@ func (s *Store) ClaimRotation(ctx context.Context, tenant, backend, keyID, owner
 			return false, nil
 		}
 		taken := &RotationClaim{ID: stored.ID, Name: name, Owner: owner, ExpiresAt: expires}
-		swapped, err := s.claims.CompareAndSwap(ctx, stored, taken)
+		swapped, err := s.rotationClaims.CompareAndSwap(ctx, stored, taken)
 		if err != nil {
 			return false, &StoreError{Op: "take over rotation claim", Key: name, Err: err}
 		}
@@ -137,7 +137,7 @@ func (s *Store) ReleaseRotation(ctx context.Context, tenant, backend, keyID, own
 	if err != nil || stored == nil || stored.Owner != owner {
 		return err
 	}
-	if _, err := s.claims.DeleteIfMatch(ctx, stored); err != nil {
+	if _, err := s.rotationClaims.DeleteIfMatch(ctx, stored); err != nil {
 		return &StoreError{Op: "release rotation", Key: name, Err: err}
 	}
 	return nil
