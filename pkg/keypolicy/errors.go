@@ -25,6 +25,10 @@ var (
 	// ErrNilRecord is returned by Store.Put for a nil record.
 	ErrNilRecord = errors.New("keypolicy: record is nil")
 
+	// ErrUpdateConflict is returned by Store.Update when the record kept
+	// changing underneath every compare-and-swap it tried.
+	ErrUpdateConflict = errors.New("keypolicy: record kept changing during update")
+
 	// ErrDeletionWindowTooShort is returned for a deletion window under MinDeletionWindow.
 	ErrDeletionWindowTooShort = errors.New("keypolicy: deletion window is shorter than the minimum")
 

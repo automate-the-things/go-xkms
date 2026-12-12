@@ -144,6 +144,27 @@ type CryptoConfig struct {
 	// In FIPS mode it is ignored, and it never re-admits RSAES_OAEP_SHA_1,
 	// which stays refused in both postures.
 	AllowLegacyKeyWrap bool `yaml:"allow_legacy_key_wrap"`
+
+	// KeyRotationTick is how often xkmsd runs the key rotator over keys whose
+	// rotation policy sets AutoRotate. Unset selects
+	// DefaultKeyRotationTick; zero disables the rotator and Validate refuses a
+	// negative value.
+	KeyRotationTick *time.Duration `yaml:"key_rotation_tick,omitempty"`
+}
+
+// DefaultKeyRotationTick is the key rotator's interval when
+// crypto.key_rotation_tick is unset.
+const DefaultKeyRotationTick = time.Minute
+
+// KeyRotationInterval returns the key rotator's interval, zero when disabled.
+func (c CryptoConfig) KeyRotationInterval() time.Duration {
+	if c.KeyRotationTick == nil {
+		return DefaultKeyRotationTick
+	}
+	if *c.KeyRotationTick <= 0 {
+		return 0
+	}
+	return *c.KeyRotationTick
 }
 
 // BarrierConfig configures the barrier (seal/unseal) subsystem. The barrier is
@@ -1632,6 +1653,10 @@ func (c *Config) Validate() error {
 
 	if _, err := c.Barrier.SealedWindowTimeoutDuration(); err != nil {
 		return err
+	}
+
+	if t := c.Crypto.KeyRotationTick; t != nil && *t < 0 {
+		return &errs.Message{Msg: fmt.Sprintf("crypto.key_rotation_tick: %q must not be negative (0s disables the rotator)", t.String())}
 	}
 
 	// credentials.seal_strategy "barrier" is refused unless this deployment

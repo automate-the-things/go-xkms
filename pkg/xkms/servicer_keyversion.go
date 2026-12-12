@@ -194,7 +194,23 @@ func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, keyID
 	if err != nil {
 		return nil, err
 	}
-	k, err := s.resolveKey(ctx, b, resolvedName, keyID)
+	return s.updateVersionsAt(ctx, b, resolvedName, keyID, viewTenant(b), change, then)
+}
+
+// updateVersionsOf is updateVersions for the key of tenant ("" is the system
+// tenant), as resolveKeyOf, without a caller's tenant binding.
+func (s *XKMSService) updateVersionsOf(ctx context.Context, backendName, tenant, keyID string, change func(*versionedKey) (bool, error)) (*versionedKey, error) {
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, tenant)
+	if err != nil {
+		return nil, err
+	}
+	return s.updateVersionsAt(ctx, b, resolvedName, keyID, tenant, change, nil)
+}
+
+// updateVersionsAt runs change and then on the record of tenant's key keyID
+// in the resolved backend b.
+func (s *XKMSService) updateVersionsAt(ctx context.Context, b Backend, resolvedName, keyID, tenant string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
+	k, err := s.resolveKeyOf(ctx, b, resolvedName, keyID, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +221,7 @@ func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, keyID
 
 	unlock := store.Lock(k.tenant, resolvedName, keyID)
 	defer unlock()
-	if k, err = s.resolveKey(ctx, b, resolvedName, keyID); err != nil {
+	if k, err = s.resolveKeyOf(ctx, b, resolvedName, keyID, tenant); err != nil {
 		return nil, err
 	}
 	// read is the record as read above (nil when none is stored), a copy,

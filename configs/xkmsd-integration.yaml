@@ -168,6 +168,9 @@ default_backend: "software"
 crypto:
   allow_weak_hashes: true
   allow_legacy_key_wrap: true
+  # How often the key rotator runs over AutoRotate policies (default 1m; 0s
+  # disables it; a negative value is refused at startup).
+  # key_rotation_tick: 1m
 
 backends:
   software:

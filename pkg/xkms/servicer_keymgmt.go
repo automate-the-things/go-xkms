@@ -526,6 +526,8 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			Enabled:         req.Policy.Enabled,
 			IntervalSeconds: req.Policy.IntervalSeconds,
 			NextRotation:    next,
+			RetainVersions:  req.Policy.RetainVersions,
+			AutoRotate:      req.Policy.AutoRotate,
 		}
 		return nil
 	})
@@ -535,25 +537,28 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 	return &transport.KeyRotationPolicyResponse{KeyID: k.keyID, Policy: rotationPolicyOf(rec.Rotation), Timestamp: time.Now().Unix()}, nil
 }
 
-// checkRotationPolicy refuses a rotation policy the service cannot store or
-// enforce. Rotation happens through RotateKey: the service runs no rotation
-// scheduler and retires no versions by itself, so a policy asking for
-// either is refused rather than stored and ignored.
+// checkRotationPolicy refuses an invalid rotation policy. AutoRotate and
+// RetainVersions are enforced by the KeyRotator the host ticks.
 func checkRotationPolicy(keyID string, p *transport.RotationPolicy) error {
 	switch {
-	case p.AutoRotate:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "auto_rotate", Reason: "the service runs no rotation scheduler; rotate with RotateKey"}
-	case p.RetainVersions != 0:
-		return &UnenforceablePolicyError{KeyID: keyID, Field: "retain_versions", Reason: "the service retires no versions by itself; disable them with UpdateKeyStatus"}
+	case p.RetainVersions < 0:
+		return &InvalidKeyPolicyError{Field: "retain_versions", Reason: "negative"}
 	case p.IntervalSeconds < 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "negative"}
 	case p.Enabled && p.IntervalSeconds == 0:
 		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "an enabled policy needs an interval"}
+	case p.Enabled && p.AutoRotate && p.IntervalSeconds < int64(MinAutoRotateInterval/time.Second):
+		return &InvalidKeyPolicyError{Field: "interval_seconds", Reason: "an auto-rotate interval must be at least " + MinAutoRotateInterval.String()}
 	case p.NextRotation < 0:
 		return &InvalidKeyPolicyError{Field: "next_rotation", Reason: "negative"}
 	}
 	return nil
 }
+
+// MinAutoRotateInterval is the shortest interval an auto-rotating policy may
+// set. It is the daemon's default rotation tick: a shorter interval would make
+// every tick create a new backend key, without bound when RetainVersions is 0.
+const MinAutoRotateInterval = time.Minute
 
 // GetKeyRotationPolicy returns a key's rotation policy, nil when it has
 // none.
@@ -1061,6 +1066,8 @@ func rotationPolicyOf(r *keypolicy.Rotation) *transport.RotationPolicy {
 		Enabled:         r.Enabled,
 		IntervalSeconds: r.IntervalSeconds,
 		NextRotation:    r.NextRotation,
+		RetainVersions:  r.RetainVersions,
+		AutoRotate:      r.AutoRotate,
 	}
 }
 
