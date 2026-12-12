@@ -219,6 +219,18 @@ service KeystoreService {
     option (qrdb.v1.permission) = "keys:rotate";
   }
 
+  // ScheduleKeyDeletion puts a key in pending deletion until its deletion
+  // date.
+  rpc ScheduleKeyDeletion(ScheduleKeyDeletionRequest) returns (KeyDeletionResponse) {
+    option (qrdb.v1.permission) = "keys:delete";
+  }
+
+  // CancelKeyDeletion takes a key out of pending deletion and restores its
+  // earlier state.
+  rpc CancelKeyDeletion(CancelKeyDeletionRequest) returns (KeyDeletionResponse) {
+    option (qrdb.v1.permission) = "keys:delete";
+  }
+
   // GetKeyMetadata retrieves metadata for a key without exposing key material.
   rpc GetKeyMetadata(GetKeyMetadataRequest) returns (GetKeyMetadataResponse) {
     option (qrdb.v1.permission) = "keys:get";
@@ -1028,6 +1040,12 @@ service KeystoreService {
   // ResolveSigningKey returns the key that signs a repository.
   rpc ResolveSigningKey(ResolveSigningKeyRequest) returns (SigningKeyResolution) {
     option (qrdb.v1.permission) = "attestation_signing_keys:get";
+  }
+
+  // SignReleaseCoRIM signs a CoRIM with the key of a repository: the
+  // caller tenant's release key unless a binding names another.
+  rpc SignReleaseCoRIM(SignReleaseCoRIMRequest) returns (SignReleaseCoRIMResponse) {
+    option (qrdb.v1.permission) = "attestation_signing_keys:sign";
   }
 
   // ==================== Attestation Verifier ====================
@@ -2014,6 +2032,24 @@ message UpdateKeyStatusResponse {
   int64 timestamp = 4;
 }
 
+message ScheduleKeyDeletionRequest {
+  string key_id = 1;
+  string backend = 2;
+  int64 window_seconds = 3; // Optional: 0 takes the default window
+}
+
+message CancelKeyDeletionRequest {
+  string key_id = 1;
+  string backend = 2;
+}
+
+message KeyDeletionResponse {
+  string key_id = 1;
+  KeyStatus status = 2;
+  int64 deletion_date = 3; // Unix timestamp, 0 when none is set
+  int64 timestamp = 4;
+}
+
 message GetKeyMetadataRequest {
   string key_id = 1;
   string backend = 2;
@@ -2031,6 +2067,9 @@ message UpdateKeyMetadataRequest {
   map<string, string> tags = 4;
   repeated string remove_tags = 5;
   string backend = 6;
+  // Sets (true) or clears (false) the key's deletion protection; absent
+  // leaves it unchanged.
+  optional bool deletion_protection = 7;
 }
 
 message UpdateKeyMetadataResponse {
@@ -2281,6 +2320,18 @@ message KeyMetadata {
   RotationPolicy rotation_policy = 13;
   map<string, string> tags = 14;
   string owner = 15;
+  int64 deletion_date = 16; // Unix timestamp, 0 when none is set
+  KeyUsageStats usage_stats = 17;
+}
+
+// KeyUsageStats reports a key's usage counters and its safety level.
+message KeyUsageStats {
+  uint64 uses = 1;
+  map<string, uint64> operations = 2;
+  uint64 safety_operations = 3;
+  uint64 bytes = 4;
+  string safety_level = 5;
+  double usage_percent = 6;
 }
 
 // KeyPolicy defines access control and usage policies.
@@ -4672,6 +4723,22 @@ message SigningKeyResolution {
   // default is true when no binding names the repository, so the key is
   // the tenant's release key.
   bool default = 4;
+}
+
+// SignReleaseCoRIMRequest is an unsigned CoRIM (CBOR) of a repository.
+message SignReleaseCoRIMRequest {
+  string repository = 1;
+  bytes corim = 2;
+  // The signer entity of the COSE envelope is the repository.
+  reserved 3;
+  reserved "signer_name";
+}
+
+// SignReleaseCoRIMResponse is the COSE_Sign1 signed CoRIM and its key.
+message SignReleaseCoRIMResponse {
+  bytes signed_corim = 1;
+  string key_id = 2;
+  string backend = 3;
 }
 
 // AttestationEndorsement is a Verifier trust anchor: an attestation-key root

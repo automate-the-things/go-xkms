@@ -347,7 +347,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
 	}
-	if st.AttestationAppraiser != nil {
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if st.AttestationAppraiser != nil && svc.AttestationAppraiser() == nil {
 		svc.SetAttestationAppraiser(st.AttestationAppraiser)
 	}
 	if st.OIDCCredentials != nil {
