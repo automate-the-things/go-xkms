@@ -48,7 +48,7 @@ describe("SignServerView", () => {
 
   it("shows the consumer's PKCS#11 module settings", () => {
     render(SignServerView);
-    const config = screen.getByLabelText("Consumer configuration");
+    const config = screen.getByLabelText("Consumer environment");
     expect(config.textContent).toContain("XKMS_PKCS11_STORAGE_TYPE=remote");
     expect(config.textContent).toContain("XKMS_PKCS11_TARGET=unix://");
     expect(screen.getByText(/CKM_ECDSA/)).toBeInTheDocument();
