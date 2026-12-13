@@ -402,8 +402,12 @@ func TestAKChallenge_LimitRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	issuer, err := f.ca.akIssuerID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range maxPendingAKChallenges {
-		if err := f.ca.revocationStore.Put(ctx, akChallengeKey(fmt.Sprintf("%032x", i)), live); err != nil {
+		if err := f.ca.revocationStore.Put(ctx, akChallengeKey(issuer, fmt.Sprintf("%032x", i)), live); err != nil {
 			t.Fatal(err)
 		}
 	}
