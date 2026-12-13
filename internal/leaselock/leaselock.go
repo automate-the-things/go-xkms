@@ -93,7 +93,7 @@ func (l *Locker) Lock(ctx context.Context, name string) (*Held, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Held{release: release, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
+	h := &Held{release: release, ttl: l.ttl, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 	lease, err := l.acquire(ctx, l.Key(name))
 	if err != nil {
 		release()
@@ -268,7 +268,10 @@ type Held struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
-	// renewMu serialises the renewer's calls with Confirm's.
+	// ttl is the lease's TTL; a renewal call gets ttl/3 to complete.
+	ttl time.Duration
+	// renewMu serialises renewals, the renewer's and Confirm's, with the
+	// loss check before each and the loss each failure records.
 	renewMu sync.Mutex
 }
 
@@ -286,13 +289,7 @@ func (h *Held) renew(ttl time.Duration) {
 			h.markLost()
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), ttl/3)
-			h.renewMu.Lock()
-			err := h.lease.Renew(ctx)
-			h.renewMu.Unlock()
-			cancel()
-			if err != nil {
-				h.markLost()
+			if h.renewOnce(context.Background()) != nil {
 				return
 			}
 		}
@@ -318,7 +315,23 @@ func (h *Held) Check() error {
 // interval; a holder about to act on a long step it ran under the lock
 // confirms first. A process-local lock is always held.
 func (h *Held) Confirm(ctx context.Context) error {
-	if err := h.Check(); err != nil || h.lease == nil {
+	if h.lease == nil {
+		return h.Check()
+	}
+	return h.renewOnce(ctx)
+}
+
+// renewOnce renews the lease once. Under renewMu it checks for a recorded
+// loss, renews, and records a failed renewal as a loss, so no renewal
+// succeeds after another recorded a loss. The call gets ttl/3, timed from
+// when it holds the lock: a renewal that waited for another keeps its whole
+// budget, and a lease service that never answers cannot hold the lock, or a
+// caller without a deadline, past it. A renewal ended by ctx itself returns
+// ctx's error and records no loss.
+func (h *Held) renewOnce(ctx context.Context) error {
+	h.renewMu.Lock()
+	defer h.renewMu.Unlock()
+	if err := h.Check(); err != nil {
 		return err
 	}
 	select {
@@ -327,10 +340,9 @@ func (h *Held) Confirm(ctx context.Context) error {
 		return ErrLost
 	default:
 	}
-	h.renewMu.Lock()
-	err := h.lease.Renew(ctx)
-	h.renewMu.Unlock()
-	if err != nil {
+	callCtx, cancel := context.WithTimeout(ctx, h.ttl/3)
+	defer cancel()
+	if err := h.lease.Renew(callCtx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
