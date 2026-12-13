@@ -4,6 +4,7 @@
   // plaintext never reaches the browser. The target defaults to this key,
   // which re-seals under its current version after a rotation.
   import { isB64 } from "$lib/b64.ts";
+  import { isSymmetric } from "$lib/keyDetailTabs.ts";
   import { rewrap, type Sealed } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
@@ -18,7 +19,7 @@
   // can open again with Decrypt.
   const targets = $derived([
     keyInfo,
-    ...allKeys.filter((k) => k.key_type === "symmetric" && k.key_id !== keyInfo.key_id),
+    ...allKeys.filter((k) => isSymmetric(k) && k.key_id !== keyInfo.key_id),
   ]);
 
   let ciphertext = $state("");
