@@ -48,6 +48,9 @@ set -euo pipefail
 ACME_DIR="${ACME_DIR:-https://${BOARD}/acme/directory}"
 WORK="${WORK:-$(mktemp -d)}"
 CA_PEM="$WORK/board-ca.pem"
+# CAPATH stays an empty directory: curl's only CA is CA_PEM.
+CAPATH="$WORK/capath"
+mkdir -p -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
 CA_TRUSTED=0
@@ -73,12 +76,21 @@ fail() {
 	FAILS=$((FAILS + 1))
 }
 
-# curl_board trusts the board CA once step 0 has saved it.
+# curl_board trusts the board CA once step 0 has saved it, and nothing
+# else: -q (it must come first) skips every curl startup configuration
+# (.curlrc), which could turn verification off or add a CA, and --capath
+# points the CA directory at an empty private one, so neither curl's
+# built-in directory nor a configured one adds an issuer. Once step 0 has
+# authenticated the board, a missing CA file stops the call: it never falls
+# back to -k.
 curl_board() {
-	if [[ -s "$CA_PEM" ]]; then
-		curl -s --max-time 15 --cacert "$CA_PEM" "$@"
+	if [[ -s "$CA_PEM" && -d "$CAPATH" ]]; then
+		curl -q -s --max-time 15 --cacert "$CA_PEM" --capath "$CAPATH" "$@"
+	elif ((CA_TRUSTED == 1)); then
+		echo "the board CA ${CA_PEM} is gone: no call goes out without it" >&2
+		return 1
 	else
-		curl -sk --max-time 15 "$@"
+		curl -q -sk --max-time 15 "$@"
 	fi
 }
 
