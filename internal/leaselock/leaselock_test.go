@@ -329,7 +329,6 @@ func TestHold_ConfirmsBeforeRunning(t *testing.T) {
 	}
 }
 
-
 // hookLeases runs renew before each renewal of a lease it grants; a non-nil
 // result is returned instead of renewing.
 type hookLeases struct {

@@ -816,7 +816,6 @@ func TestTenantCAKeyFactory_LostLeaseDuringGenerateMakesOneKey(t *testing.T) {
 	assert.Zero(t, nodeB.generated.Load(), "the next holder made a second key beside the lost holder's")
 }
 
-
 // A pass whose lease is lost while its generate stalls, and whose generate
 // then collides with the key the next holder made, reports the loss: it
 // never adopts the collision as its own success.
