@@ -42,8 +42,8 @@ func newStubServerForPKCS11(pkcs11Cfg *config.PKCS11Config) *Server {
 func TestInitPKCS11BackendStub_RefusesEnabled(t *testing.T) {
 	s := newStubServerForPKCS11(&config.PKCS11Config{Enabled: true, Library: "/nonexistent/lib.so"})
 	err := s.initPKCS11Backend()
-	if !errors.Is(err, errPKCS11NotCompiledIn) {
-		t.Fatalf("initPKCS11Backend() = %v, want %v", err, errPKCS11NotCompiledIn)
+	if !errors.Is(err, ErrPKCS11NotCompiledIn) {
+		t.Fatalf("initPKCS11Backend() = %v, want %v", err, ErrPKCS11NotCompiledIn)
 	}
 	wrapped := &ErrBackendInit{Backend: "PKCS#11", Err: err}
 	if got, want := wrapped.Error(), "failed to initialize PKCS#11 backend: PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)"; got != want {
@@ -67,4 +67,43 @@ func TestInitPKCS11BackendStub_DisabledOrAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRefusePKCS11NotCompiledIn_Stub proves a binary built without -tags
+// pkcs11 refuses an enabled backends.pkcs11 or rng.mode pkcs11 with the one
+// shared sentinel, before any backend-PIN step, and passes a configuration
+// that enables neither.
+func TestRefusePKCS11NotCompiledIn_Stub(t *testing.T) {
+	enabled := newStubServerForPKCS11(&config.PKCS11Config{Enabled: true})
+	if err := enabled.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
+		t.Fatalf("backends.pkcs11 enabled: refusePKCS11NotCompiledIn() = %v, want %v", err, ErrPKCS11NotCompiledIn)
+	}
+
+	rng := newStubServerForPKCS11(nil)
+	rng.config.RNG.Mode = "pkcs11"
+	if err := rng.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
+		t.Fatalf("rng.mode pkcs11: refusePKCS11NotCompiledIn() = %v, want %v", err, ErrPKCS11NotCompiledIn)
+	}
+
+	for _, s := range []*Server{
+		newStubServerForPKCS11(nil),
+		newStubServerForPKCS11(&config.PKCS11Config{Enabled: false}),
+	} {
+		if err := s.refusePKCS11NotCompiledIn(); err != nil {
+			t.Fatalf("refusePKCS11NotCompiledIn() = %v, want nil", err)
+		}
+	}
+
+	if _, err := enabled.defaultPKCS11PINOpener(nil); !errors.Is(err, ErrPKCS11NotCompiledIn) {
+		t.Fatalf("defaultPKCS11PINOpener() = %v, want %v", err, ErrPKCS11NotCompiledIn)
+	}
+}
+
+// configurePINPolicyPKCS11 gives cfg a PKCS#11 PIN the backend-PIN policy
+// acts on. A build without pkcs11 refuses an enabled backends.pkcs11 before
+// the PIN step, so the PIN sits on the auto-mode PKCS#11 RNG, which this
+// build does not refuse.
+func configurePINPolicyPKCS11(cfg *config.Config, pin *types.SecretValue) {
+	cfg.RNG.Mode = "auto"
+	cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: pin}
 }

@@ -19,7 +19,8 @@ go build -tags pkcs11 ./cmd/xkmsd
 ```
 
 cgo is required. Without the tag, an `xkmsd` whose configuration enables
-`pkcs11` refuses to start once its backends load: it logs `Failed to create
+`pkcs11` (or sets `rng.mode: pkcs11`) refuses to start before it asks for a
+backend PIN: it logs `Failed to create
 server` with `PKCS#11 backend enabled in config but not compiled in (use -tags
 pkcs11)` and exits non-zero.
 

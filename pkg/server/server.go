@@ -900,6 +900,12 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// a refused strategy never waits on a PIN reference resolution cannot
 	// serve. An interrupted TPM custody migration of the PIN is completed
 	// before, so resolution finds credential://name.
+	// A PKCS#11 backend this binary was built without is refused first, so
+	// the PIN step never asks for a PIN it could not use.
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		abortAfterStorage("backends")
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
 	if err := s.recoverBackendPINCustody(s.ctx); err != nil {
 		abortAfterStorage("backend PIN custody recovery")
 		return nil, &ErrServiceInit{Service: "backend PIN custody recovery", Err: err}
