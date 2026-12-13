@@ -143,6 +143,8 @@ type XKMSService struct {
 	tokenIssuer *token.Issuer
 
 	credentialService subsystem[*credentialspkg.Service]
+	// backendPINStrategy reports the resolved backend PIN strategy (#2262).
+	backendPINStrategy subsystem[func() string]
 
 	// authorizer is the process's single qrdb-backed Authorizer, the same one
 	// every transport gates on. The service consults it only where a decision
@@ -328,6 +330,9 @@ func (s *XKMSService) SetPlatformStore(p seal.PlatformStore) { s.platformStore.s
 // SetDEKStatusSource wires the tenant DEK keyring status source SafetyReport
 // counts; nil wires none.
 func (s *XKMSService) SetDEKStatusSource(src DEKStatusSource) { s.dekStatus.store(src) }
+
+// DEKStatusSource returns the source SetDEKStatusSource wired, nil when none was.
+func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.load() }
 
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
@@ -1147,7 +1152,7 @@ func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // Certificate retrieves a certificate by key attributes.
@@ -1320,7 +1325,7 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 		return err
 	}
 
-	return b.DeleteKey(ctx, attrs)
+	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
 // ListKeys lists all keys across all backends or from a specific backend

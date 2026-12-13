@@ -184,14 +184,15 @@ done < <(dk ps -a --filter "name=^$prefix" \
   --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}')
 
 # Content-addressed integration images (v2, above). CUSTOMIZE (go-xkms): and
-# the devcontainer image's content tag, <prefix>dev:<toolchain hash>, and a
-# handed-over image's host tag, <prefix>handoff:<digest hex> (both
-# scripts/ci-registry.sh handoff), under the same age rule. A handed-over
+# the content tags of the integration images that read no source tree,
+# <prefix>dev:, <prefix>softhsm: and <prefix>swtpm:<hash>, and a handed-over
+# image's host tag, <prefix>handoff:<digest hex> (all scripts/ci-registry.sh
+# handoff), under the same age rule. A handed-over
 # image also carries the digest reference it was pulled by, which is removed
 # with its host tag so the image itself is reclaimed.
 images=0
-for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --filter "reference=${prefix}handoff" --format '{{.Repository}}:{{.Tag}}'); do
-  case $ref in "${prefix}it:"* | "${prefix}dev:"* | "${prefix}handoff:"*) ;; *) continue ;; esac
+for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --filter "reference=${prefix}softhsm" --filter "reference=${prefix}swtpm" --filter "reference=${prefix}handoff" --format '{{.Repository}}:{{.Tag}}'); do
+  case $ref in "${prefix}it:"* | "${prefix}dev:"* | "${prefix}softhsm:"* | "${prefix}swtpm:"* | "${prefix}handoff:"*) ;; *) continue ;; esac
   in_budget || break
   # The inspect's own exit status decides: an image whose inspect fails or
   # does not answer in time is kept, like a container whose inspect fails.

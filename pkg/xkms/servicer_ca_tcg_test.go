@@ -54,8 +54,8 @@ type mockTCGCA struct {
 	lakCertDER []byte
 	lakCertErr error
 
-	// tenant records the tenantID the last EK, AK, IDevID or enrollment
-	// call was asked to stamp.
+	// tenant records the tenantID the last EK, AK, IDevID, enrollment or
+	// LAK call was asked to stamp.
 	tenant string
 }
 

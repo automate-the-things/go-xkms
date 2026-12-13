@@ -1042,3 +1042,7 @@ func (*noopClient) DeleteAttestationReferenceValues(context.Context, *transport.
 func (*noopClient) AppraiseAttestationQuote(context.Context, *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	return nil, nil
 }
+
+func (*noopClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return nil, nil
+}

@@ -48,6 +48,11 @@ export default defineConfig({
     // Vite's default condition list instead of extending it, which silently
     // changes how every dependency resolves.
     ...(process.env.VITEST !== undefined ? { conditions: ["browser"] } : {}),
+    // @go-xkms/svelte-auth is a file: link whose source imports its peer
+    // @go-xkms/sdk; Vite 8 resolves that import from the link's real path
+    // (sdk/ts/svelte-auth), where no copy exists. Dedupe resolves it from
+    // this app, which provides the peer.
+    dedupe: ["@go-xkms/sdk"],
     alias: {
       $lib: "/src/lib",
       $stores: "/src/stores",
