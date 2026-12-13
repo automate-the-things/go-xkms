@@ -277,10 +277,19 @@ const unskippedCheckJob = "integration"
 // runner when integration-images handed over no image refs.
 func refusesHostedWithoutRefs(s checkStep) bool {
 	cond := strings.ReplaceAll(s.If, " ", "")
-	return strings.Contains(cond, "runner.environment=='github-hosted'") &&
-		strings.Contains(cond, "needs.integration-images.outputs.refs==''") &&
-		!strings.Contains(cond, "||") &&
-		strings.Contains(s.Run, "exit 1")
+	if !strings.Contains(cond, "runner.environment=='github-hosted'") ||
+		!strings.Contains(cond, "needs.integration-images.outputs.refs==''") ||
+		strings.Contains(cond, "||") {
+		return false
+	}
+	// The step must exit non-zero as a command of its own, not mention it
+	// in an echo.
+	for _, line := range strings.Split(s.Run, "\n") {
+		if strings.TrimSpace(line) == "exit 1" {
+			return true
+		}
+	}
+	return false
 }
 
 // checkStep is the part of a workflow step poolCheckProblems reads.
@@ -422,6 +431,7 @@ func TestPoolBuildsCheckTheirImages(t *testing.T) {
 		"a refusal that does not fail":             good(step("Refuse", noRefsHosted, "echo no refs"), suite, checkAll, down),
 		"a refusal not on hosted runners":          good(step("Refuse", "${{ needs.integration-images.outputs.refs == '' }}", "exit 1"), suite, checkAll, down),
 		"a refusal whatever the refs":              good(step("Refuse", "${{ runner.environment == 'github-hosted' }}", "exit 1"), suite, checkAll, down),
+		"a refusal that only echoes exit 1":        good(step("Refuse", noRefsHosted, "echo exit 1"), suite, checkAll, down),
 		"a refusal widened by an or":               good(step("Refuse", "${{ needs.integration-images.outputs.refs == '' && runner.environment == 'github-hosted' || false }}", "exit 1"), suite, checkAll, down),
 	} {
 		if len(poolCheckProblems(bad)) == 0 {
@@ -487,6 +497,28 @@ func handedCheckProblems(body []byte) []string {
 	if strings.Contains(run, imageHistoryScript) {
 		problems = append(problems, "the handed images' check reads digest references that handoff use has untagged")
 	}
+	// #2690: the shards may run on a hosted runner, so the checks that gate
+	// them run on every runner kind. The pulled digests are checked whenever
+	// the builder pushed them; the images built on this host are checked
+	// whenever they are handed over from the local daemon or not at all.
+	cond := strings.ReplaceAll(job.Steps[i].If, " ", "")
+	if strings.Contains(cond, "runner.environment") {
+		problems = append(problems, "the handed images' check runs under "+job.Steps[i].If+"; it may not be skipped for the runner kind")
+	}
+	if !strings.Contains(cond, "steps.handoff.outputs.pushed=='1'") || strings.Contains(cond, "&&") {
+		problems = append(problems, "the handed images' check runs under "+job.Steps[i].If+"; want steps.handoff.outputs.pushed == '1' alone")
+	}
+	local := slices.IndexFunc(job.Steps[:i], func(s checkStep) bool {
+		return strings.Contains(s.Run, checkRunImagesCall)
+	})
+	switch {
+	case local < 0:
+		problems = append(problems, "integration-images never checks the images it built before the handoff")
+	case strings.Contains(job.Steps[local].If, "runner.environment"):
+		problems = append(problems, "the built images' check runs under "+job.Steps[local].If+"; it may not be skipped for the runner kind")
+	case !strings.Contains(strings.ReplaceAll(job.Steps[local].If, " ", ""), "steps.buildx.outputs.name==''||env.IT_HANDOFF!='1'"):
+		problems = append(problems, "the built images' check runs under "+job.Steps[local].If+"; want steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1'")
+	}
 	return problems
 }
 
@@ -494,22 +526,33 @@ func TestHandedImagesCheckReadsTheRunTags(t *testing.T) {
 	for _, p := range handedCheckProblems([]byte(readCacheFile(t, ".github/workflows/ci.yml"))) {
 		t.Error(p)
 	}
-	wf := func(run string) []byte {
-		return []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        run: |\n" + run)
+	const localIf = "${{ steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1' }}"
+	const handedIf = "${{ steps.handoff.outputs.pushed == '1' }}"
+	steps := func(local, handed, run string) []byte {
+		return []byte("jobs:\n  integration-images:\n    steps:\n" +
+			"      - name: Check the images\n        if: " + local + "\n        run: " + checkRunImagesCall + " IT_IMAGE=\"$IT_IMAGE\"\n" +
+			"      - name: Check\n        if: " + handed + "\n        run: |\n" + run)
 	}
+	wf := func(run string) []byte { return steps(localIf, handedIf, run) }
 	const pull = "          make integration-images-pull INTEGRATION_IMAGE_REFS=\"$REFS\" IT_PROJECT=\"$IT_PROJECT\"\n"
 	const check = "          " + checkRunImagesCall + " IT_PROJECT=\"$IT_PROJECT\" IT_IMAGE=\"$IT_IMAGE\"\n"
 	if p := handedCheckProblems(wf(pull + check)); len(p) != 0 {
 		t.Fatalf("a correct check fails: %v", p)
 	}
+	const hosted = " && runner.environment != 'github-hosted' }}"
 	for name, bad := range map[string][]byte{
-		"no pull":               []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        run: " + checkRunImagesCall + "\n"),
-		"no check":              wf(pull),
-		"check before pull":     wf(check + pull),
-		"another project":       wf(pull + "          " + checkRunImagesCall + " IT_IMAGE=\"$IT_IMAGE\"\n"),
-		"digest refs read":      wf(pull + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
-		"digest refs and make":  wf(pull + check + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
-		"no integration-images": []byte("jobs:\n  other:\n    steps:\n      - run: " + pull),
+		"no pull":                  []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        run: " + checkRunImagesCall + "\n"),
+		"no check":                 wf(pull),
+		"check before pull":        wf(check + pull),
+		"another project":          wf(pull + "          " + checkRunImagesCall + " IT_IMAGE=\"$IT_IMAGE\"\n"),
+		"digest refs read":         wf(pull + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
+		"digest refs and make":     wf(pull + check + "          " + imageHistoryScript + " \"${images[@]}\"\n"),
+		"no integration-images":    []byte("jobs:\n  other:\n    steps:\n      - run: " + pull),
+		"handed check not hosted":  steps(localIf, strings.TrimSuffix(handedIf, " }}")+hosted, pull+check),
+		"handed check other cause": steps(localIf, "${{ env.IT_HANDOFF == '1' }}", pull+check),
+		"built check not hosted":   steps("${{ (steps.buildx.outputs.name == '' || env.IT_HANDOFF != '1')"+hosted, handedIf, pull+check),
+		"built check narrowed":     steps("${{ env.IT_HANDOFF != '1' }}", handedIf, pull+check),
+		"no built check":           []byte("jobs:\n  integration-images:\n    steps:\n      - name: Check\n        if: " + handedIf + "\n        run: |\n" + pull + check),
 	} {
 		if len(handedCheckProblems(bad)) == 0 {
 			t.Errorf("%s passed", name)
