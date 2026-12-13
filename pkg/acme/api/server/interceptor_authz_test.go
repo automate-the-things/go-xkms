@@ -209,6 +209,19 @@ type grpcAuthzCase struct {
 	deniedRole  string
 }
 
+// grpcPermCase builds a grpcAuthzCase for a method gated on one whole qrdb
+// permission constant, split into its resource and action the way qrdb
+// splits it.
+func grpcPermCase(method string, p qrdbsdk.Permission, allowedRole, deniedRole string) grpcAuthzCase {
+	return grpcAuthzCase{
+		method:      method,
+		resource:    qrdbsdk.PermissionResource(p),
+		action:      qrdbsdk.PermissionAction(p),
+		allowedRole: allowedRole,
+		deniedRole:  deniedRole,
+	}
+}
+
 var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_CreateTenant_FullMethodName, auth.ResourceTenants, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{adminv1.AdminService_UpdateTenant_FullMethodName, auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
@@ -216,10 +229,10 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_GetTenant_FullMethodName, auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenants_FullMethodName, auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_CreateEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{adminv1.AdminService_DeleteEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{adminv1.AdminService_GetEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListEABs_FullMethodName, auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	grpcPermCase(adminv1.AdminService_CreateEAB_FullMethodName, qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	grpcPermCase(adminv1.AdminService_DeleteEAB_FullMethodName, qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	grpcPermCase(adminv1.AdminService_GetEAB_FullMethodName, qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_ListEABs_FullMethodName, qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
 	{adminv1.AdminService_CreateTenantRole_FullMethodName, "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_UpdateTenantRole_FullMethodName, "roles", auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
@@ -237,12 +250,12 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_GetCertificate_FullMethodName, "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListCertificates_FullMethodName, "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_ListAccounts_FullMethodName, auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_GetAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_DisableAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	grpcPermCase(adminv1.AdminService_ListAccounts_FullMethodName, qrdbsdk.PermissionACMEAccountsList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_GetAccount_FullMethodName, qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_DisableAccount_FullMethodName, qrdbsdk.PermissionACMEAccountsDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
-	{adminv1.AdminService_ListOrders_FullMethodName, auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_GetOrder_FullMethodName, auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	grpcPermCase(adminv1.AdminService_ListOrders_FullMethodName, qrdbsdk.PermissionACMEOrdersList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_GetOrder_FullMethodName, qrdbsdk.PermissionACMEOrdersRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
 	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},

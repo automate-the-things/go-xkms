@@ -81,18 +81,17 @@ func TestVocabulary_NoGoQRDBFamilyNames(t *testing.T) {
 	// A generic verb a go-qrdb family also uses stays declared only for the
 	// xkms-owned resource it serves; the resource must be declared too.
 	sharedVerbs := map[string]string{
-		"sign":    "attestation_signing_keys",
-		"verify":  "tpm_policy",
-		"create":  "ca",
-		"rotate":  "tpm_policy",
-		"delete":  "acme_eab",
-		"list":    "ca",
-		"get":     "tpm_policy",
-		"import":  "trust_roots",
-		"revoke":  "tpm_policy",
-		"read":    "ca",
-		"update":  "ca",
-		"disable": "acme_accounts",
+		"sign":   "attestation_signing_keys",
+		"verify": "tpm_policy",
+		"create": "tpm_policy",
+		"rotate": "tpm_policy",
+		"delete": "tpm_policy",
+		"list":   "tpm_policy",
+		"get":    "tpm_policy",
+		"import": "trust_roots",
+		"revoke": "tpm_policy",
+		"read":   "bootstrap",
+		"update": "tpm_policy",
 	}
 
 	resources, actions := declaredVocabulary(t)

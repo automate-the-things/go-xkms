@@ -28,6 +28,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
+// authorizePermission asks gate for one whole qrdb permission, split into its
+// resource and action the way qrdb splits it.
+func authorizePermission(ctx context.Context, gate *PermissionGate, p qrdbsdk.Permission) error {
+	return gate.Authorize(ctx, qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p))
+}
+
 // TestPermissionGate_AllowsHeldGrant verifies the gate admits a caller whose
 // qrdb role carries the requested resource:action.
 func TestPermissionGate_AllowsHeldGrant(t *testing.T) {
@@ -35,7 +41,7 @@ func TestPermissionGate_AllowsHeldGrant(t *testing.T) {
 	ctx := auth.WithIdentity(context.Background(),
 		identityWithRoles("tenant-a", qrdbsdk.RoleNameAdmin))
 
-	require.NoError(t, gate.Authorize(ctx, auth.ResourceACMEEAB, auth.ActionCreate))
+	require.NoError(t, authorizePermission(ctx, gate, qrdbsdk.PermissionACMEEABCreate))
 	assert.Equal(t, []string{"acme_eab:create"}, client.requests())
 }
 
@@ -47,10 +53,10 @@ func TestPermissionGate_DeniesMissingGrant(t *testing.T) {
 	ctx := auth.WithIdentity(context.Background(),
 		identityWithRoles("tenant-a", qrdbsdk.RoleNameAuditor))
 
-	require.NoError(t, gate.Authorize(ctx, auth.ResourceACMEEAB, auth.ActionList))
+	require.NoError(t, authorizePermission(ctx, gate, qrdbsdk.PermissionACMEEABList))
 
 	client.reset()
-	err := gate.Authorize(ctx, auth.ResourceACMEEAB, auth.ActionCreate)
+	err := authorizePermission(ctx, gate, qrdbsdk.PermissionACMEEABCreate)
 	require.Error(t, err)
 	assert.Equal(t, []string{"acme_eab:create"}, client.requests())
 }
@@ -133,7 +139,7 @@ func TestPermissionGate_WrapStatusCodes(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			served := false
-			h := gate.Wrap(auth.ResourceACMEEAB, auth.ActionCreate, func(w http.ResponseWriter, r *http.Request) {
+			h := gate.WrapPermission(qrdbsdk.PermissionACMEEABCreate, func(w http.ResponseWriter, r *http.Request) {
 				served = true
 				w.WriteHeader(http.StatusOK)
 			})

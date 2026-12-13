@@ -69,6 +69,19 @@ type mcpAuthzCase struct {
 	deniedRole  string
 }
 
+// mcpPermCase builds an mcpAuthzCase for a method gated on one whole qrdb
+// permission constant, split into its resource and action the way qrdb
+// splits it.
+func mcpPermCase(method string, p qrdbsdk.Permission, allowedRole, deniedRole string) mcpAuthzCase {
+	return mcpAuthzCase{
+		method:      method,
+		resource:    qrdbsdk.PermissionResource(p),
+		action:      qrdbsdk.PermissionAction(p),
+		allowedRole: allowedRole,
+		deniedRole:  deniedRole,
+	}
+}
+
 var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.getStatus", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{"admin.getStats", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
@@ -77,9 +90,9 @@ var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.getCertificate", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{"admin.revokeCertificate", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 
-	{"admin.listAccounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.getAccount", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.disableAccount", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	mcpPermCase("admin.listAccounts", qrdbsdk.PermissionACMEAccountsList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.getAccount", qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.disableAccount", qrdbsdk.PermissionACMEAccountsDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
 	{"admin.createTenant", auth.ResourceTenants, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"admin.getTenant", auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
@@ -87,10 +100,10 @@ var mcpAuthzCases = []mcpAuthzCase{
 	{"admin.deleteTenant", auth.ResourceTenants, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"admin.listTenants", auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{"admin.createEAB", auth.ResourceACMEEAB, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"admin.getEAB", auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.deleteEAB", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"admin.listEABs", auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	mcpPermCase("admin.createEAB", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	mcpPermCase("admin.getEAB", qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.deleteEAB", qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	mcpPermCase("admin.listEABs", qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
 	{"admin.createRole", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"admin.getRole", "roles", auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
