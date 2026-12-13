@@ -13,6 +13,7 @@
     type DecryptItem,
   } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   interface Props {
@@ -20,7 +21,15 @@
   }
   let { keyInfo }: Props = $props();
 
-  let direction = $state<"encrypt" | "decrypt">("encrypt");
+  // The tab opens with either permission; each direction needs its own, and
+  // the form starts on one the role holds.
+  const mayEncrypt = can("keys", "encrypt");
+  const mayDecrypt = can("keys", "decrypt");
+  const unavailable = [
+    ...(mayEncrypt ? [] : ["Encrypt is unavailable: your role does not hold the keys encrypt permission."]),
+    ...(mayDecrypt ? [] : ["Decrypt is unavailable: your role does not hold the keys decrypt permission."]),
+  ];
+  let direction = $state<"encrypt" | "decrypt">(mayEncrypt || !mayDecrypt ? "encrypt" : "decrypt");
   let input = $state("");
 
   let busy = $state(false);
@@ -133,15 +142,20 @@
   <label class="form-control">
     <span class="label-text">Direction</span>
     <select class="select select-bordered select-sm" bind:value={direction}>
-      <option value="encrypt">Encrypt each line of text</option>
-      <option value="decrypt">Decrypt each sealed record line</option>
+      <option value="encrypt" disabled={!mayEncrypt}>Encrypt each line of text</option>
+      <option value="decrypt" disabled={!mayDecrypt}>Decrypt each sealed record line</option>
     </select>
   </label>
+  {#each unavailable as why (why)}<p class="text-xs text-base-content/60">{why}</p>{/each}
   <label class="form-control">
     <span class="label-text">Items, one per line</span>
     <textarea class="textarea textarea-bordered font-mono text-xs" rows="5" bind:value={input}></textarea>
   </label>
-  <button class="btn btn-primary btn-sm" onclick={run} disabled={busy}>Run batch</button>
+  <button
+    class="btn btn-primary btn-sm"
+    onclick={run}
+    disabled={busy || (direction === "encrypt" ? !mayEncrypt : !mayDecrypt)}>Run batch</button
+  >
 
   {#if err}<Alert kind="error"><span>{err}</span></Alert>{/if}
 

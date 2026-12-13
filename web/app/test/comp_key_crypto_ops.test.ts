@@ -19,6 +19,11 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 import type { KeyInfo } from "@go-xkms/sdk";
 
 const request = vi.fn();
+let grants = new Set<string>();
+
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: (resource: string, action: string) => grants.has(`${resource}:${action}`),
+}));
 
 vi.mock("../src/stores/sdkClient.ts", () => ({
   getSDKClient: () => ({ http: { request } }),
@@ -38,6 +43,54 @@ const b64 = (s: string) => btoa(s);
 
 beforeEach(() => {
   request.mockReset();
+  grants = new Set(["keys:sign", "keys:verify", "keys:encrypt", "keys:decrypt"]);
+});
+
+describe("per-action permissions", () => {
+  it("lets a verify-only role check a MAC but not generate one, and says why", async () => {
+    grants = new Set(["keys:verify"]);
+    render(HmacPanel, { props: { keyInfo: aesKey } });
+    const gen = screen.getByRole("button", { name: "Generate MAC" });
+    expect(gen).toBeDisabled();
+    expect(gen).toHaveAccessibleDescription("Your role does not hold the keys sign permission.");
+    expect(screen.getByRole("button", { name: "Verify MAC" })).toBeEnabled();
+  });
+
+  it("lets a sign-only role generate a MAC but not check one", () => {
+    grants = new Set(["keys:sign"]);
+    render(HmacPanel, { props: { keyInfo: aesKey } });
+    expect(screen.getByRole("button", { name: "Generate MAC" })).toBeEnabled();
+    const ver = screen.getByRole("button", { name: "Verify MAC" });
+    expect(ver).toBeDisabled();
+    expect(ver).toHaveAccessibleDescription("Your role does not hold the keys verify permission.");
+  });
+
+  it("starts a decrypt-only role's batch on decrypt and explains why encrypt is off", async () => {
+    grants = new Set(["keys:decrypt"]);
+    request.mockResolvedValue({ results: [{ plaintext: b64("alpha") }] });
+    render(BatchPanel, { props: { keyInfo: aesKey } });
+    const dir = screen.getByLabelText("Direction") as HTMLSelectElement;
+    expect(dir.value).toBe("decrypt");
+    expect((dir.options[0] as HTMLOptionElement).disabled).toBe(true);
+    expect(
+      screen.getByText("Encrypt is unavailable: your role does not hold the keys encrypt permission."),
+    ).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText("Items, one per line"), { target: { value: "QzE=.TjE=.VDE=" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Run batch" }));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(request.mock.calls[0]?.[1]).toBe("/api/v1/keys/vault%2Faes/decrypt-batch");
+  });
+
+  it("offers an encrypt-only role encryption only", () => {
+    grants = new Set(["keys:encrypt"]);
+    render(BatchPanel, { props: { keyInfo: aesKey } });
+    const dir = screen.getByLabelText("Direction") as HTMLSelectElement;
+    expect(dir.value).toBe("encrypt");
+    expect((dir.options[1] as HTMLOptionElement).disabled).toBe(true);
+    expect(
+      screen.getByText("Decrypt is unavailable: your role does not hold the keys decrypt permission."),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("HMAC panel", () => {
