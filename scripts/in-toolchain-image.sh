@@ -236,7 +236,7 @@ read -r _ || :'
     state=
     if [ -n "$lockfifo" ] && mkfifo "$lockfifo/$v.in" "$lockfifo/$v.out" 2>/dev/null; then
       docker run -i --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-        --user "$uid:$uid" -v "$vols-$v:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -s \
+        --user "$uid:$uid" -v "$vols-$v:/c" --entrypoint sh "$image" -c "$hold" ci-cache-lock /c -sn \
         <"$lockfifo/$v.in" >"$lockfifo/$v.out" 2>/dev/null &
       lockpids+=("$!")
       exec {lockfd}>"$lockfifo/$v.in"
