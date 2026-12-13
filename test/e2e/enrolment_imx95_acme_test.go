@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // acmeBoardMode selects what the stub client's cert request does.
@@ -63,7 +64,8 @@ const (
 
 // stubClient is the headless acme-client stand-in: account show succeeds;
 // cert request checks the script wrote the e2e spec for STUB_IDENT, with it
-// as a DNS SAN, and http-01 on STUB_PORT, then deploys STUB_CERT/STUB_KEY beside the config or,
+// as a DNS SAN, and http-01 on STUB_PORT, sleeps STUB_SLEEP seconds when
+// set, then deploys STUB_CERT/STUB_KEY beside the config or,
 // with STUB_FAIL, prints it as its last log line and exits 1.
 const stubClient = `#!/usr/bin/env bash
 cfg=""
@@ -82,6 +84,7 @@ case "$1 $2" in
 		if [[ "$conf" != *"$want"* ]]; then echo "config lacks $want" >&2; exit 2; fi
 	done
 	if [[ "$conf" != *$'sans:\n      dns:\n        - '"$STUB_IDENT"* ]]; then echo "config lacks the dns san" >&2; exit 2; fi
+	if [[ -n "${STUB_SLEEP:-}" ]]; then sleep "$STUB_SLEEP"; fi
 	if [[ -n "${STUB_FAIL:-}" ]]; then echo "$STUB_FAIL" >&2; exit 1; fi
 	dir=$(dirname "$cfg")
 	cp "$STUB_CERT" "$dir/e2e.crt"
@@ -282,6 +285,31 @@ func TestEnrolmentScript_ACMEPathAuthorizationFailureStopsAtStep4(t *testing.T) 
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)
 		}
+	}
+}
+
+// An order that does not finish within ORDER_TIMEOUT seconds stops at step 3
+// with the deadline, and the certificate-authority path runs next.
+func TestEnrolmentScript_ACMEPathOrderTimeoutStops(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeIssues)
+	start := time.Now()
+	out, code := runScript(t, board, append(env, "ORDER_TIMEOUT=1", "STUB_SLEEP=60")...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
+		t.Errorf("the run took %s: the order was not bounded", elapsed)
+	}
+	for _, want := range []string{
+		"STOP step 3: acme-client cert request e2e did not finish within 1 s",
+		"NOT REACHED step 4", "NOT REACHED step 6", "== CA path", "BOUNDARY ca:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "OK step 3") {
+		t.Errorf("a timed-out order reports step 3 OK\n%s", out)
 	}
 }
 
