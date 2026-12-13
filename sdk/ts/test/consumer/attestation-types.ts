@@ -1,5 +1,6 @@
 // attestation-types.ts — compile-only consumer of the attestation wire types,
-// type-checked by src/consumer-types.test.ts. Each literal carries a field
+// type-checked by src/consumer-types.test.ts. It imports through the
+// package's ESM entry (dist/index.d.ts), as a consumer does. Each literal carries a field
 // the Go structs (pkg/attestation/appraisal/verifier.go) put on the wire, so
 // a type that drops one fails the check.
 
@@ -7,8 +8,9 @@ import type {
   AppraiseAttestationQuoteRequest,
   AttestationResult,
   EndorsementKind,
+  MeasurementLogEntry,
   PutAttestationEndorsementRequest,
-} from '../../src/types/attestationAppraisal.js';
+} from '@go-xkms/sdk';
 
 export const kinds: EndorsementKind[] = ['ak-root', 'reference-signer', 'android-root', 'ek-root'];
 
@@ -61,7 +63,7 @@ export const measuredLaunch: AppraiseAttestationQuoteRequest = {
       policy_digest: '',
       pcr: 16,
       bank: 'sha256',
-      measurement: '',
+      measurement: null,
       recorded_at: '2026-01-01T00:00:00Z',
       chain: '00',
     },
@@ -80,6 +82,22 @@ export const measuredLaunch: AppraiseAttestationQuoteRequest = {
       chain: '01',
     },
   ],
+};
+
+/** A launch always extends a measurement: null is an anchor's alone. */
+// @ts-expect-error a launch entry's measurement is a base64 string, never null
+export const launchWithoutMeasurement: MeasurementLogEntry = {
+  sequence: 2,
+  kind: 'launch',
+  image: 'registry.example.com/app:2',
+  image_digest: 'sha256:03',
+  config_digest: 'sha256:04',
+  policy_digest: 'sha256:05',
+  pcr: 16,
+  bank: 'sha256',
+  measurement: null,
+  recorded_at: '2026-01-01T00:00:02Z',
+  chain: '02',
 };
 
 export const signedResult: AttestationResult = {
