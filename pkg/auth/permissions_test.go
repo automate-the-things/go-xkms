@@ -43,7 +43,7 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 // Resource* or Action* name that belongs to a permission family go-qrdb's
 // SDK re-exports (row #2610). Every keys:*, certs:*, users:*, roles:*,
 // passwords:*, ssh:*, pin:*, piv:*, audit:*, acme_accounts:*, acme_orders:*,
-// acme_eab:*, ca:* and admin:status gate names a
+// acme_eab:*, ca:*, backup:* and admin:status gate names a
 // qrdbsdk.Permission* constant, so a local name for one of them could only
 // drift from go-qrdb's own vocabulary. The check reads the source, so a
 // re-added constant fails here even before any gate uses it.
@@ -75,6 +75,8 @@ func TestVocabulary_NoGoQRDBFamilyNames(t *testing.T) {
 		qrdbsdk.PermissionACMEEABList, qrdbsdk.PermissionACMEEABRead, qrdbsdk.PermissionACMEEABCreate,
 		qrdbsdk.PermissionACMEEABDelete,
 		qrdbsdk.PermissionCACreate, qrdbsdk.PermissionCAList, qrdbsdk.PermissionCARead, qrdbsdk.PermissionCAUpdate,
+		qrdbsdk.PermissionBackupCreate, qrdbsdk.PermissionBackupDelete, qrdbsdk.PermissionBackupList,
+		qrdbsdk.PermissionBackupRead, qrdbsdk.PermissionBackupRestore, qrdbsdk.PermissionBackupVerify,
 	}
 	familyResources := map[string]bool{}
 	familyActions := map[string]bool{}
