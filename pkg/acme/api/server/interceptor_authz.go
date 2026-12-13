@@ -75,7 +75,6 @@ func methodPermission(method protoreflect.MethodDescriptor) (qrdbsdk.Permission,
 	return qrdbsdk.Permission(perm), true
 }
 
-
 // callerPermission returns the permission the caller on ctx needs to call
 // rpc, and false when rpc declares none. It is the rpc's declared
 // permission, except for ListTenants, which names no tenant: a caller
