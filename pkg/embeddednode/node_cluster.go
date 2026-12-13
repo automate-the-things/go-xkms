@@ -69,6 +69,15 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 		}
 		result.Advertiser = adv
 		nodeOpts = append(nodeOpts, qrdbnode.WithRaftMTLS(mtls))
+
+		deliveryOpts, deliveryErr := keyDeliveryOptions(ctx, opts.KeyDeliveryResolver, mtls)
+		if deliveryErr != nil {
+			if adv != nil {
+				adv.Stop()
+			}
+			return nil, deliveryErr
+		}
+		nodeOpts = append(nodeOpts, deliveryOpts...)
 	}
 
 	opts.Logger.Info("Hosting clustered qrdb engine via NewClusteredNode",
