@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,11 +28,14 @@ import (
 // as a CreateTenantUser request, whose fields the transport renames before the
 // call, it parks the request after it has leased a pooled connection and
 // before it reaches the wire, so Close lands while the request is in flight.
+// entered records that the encoding began, which is after the lease.
 type heldRequest struct {
 	release <-chan struct{}
+	entered *atomic.Bool
 }
 
 func (h heldRequest) MarshalJSON() ([]byte, error) {
+	h.entered.Store(true)
 	<-h.release
 	return []byte("{}"), nil
 }
@@ -42,15 +46,18 @@ func (h heldRequest) MarshalJSON() ([]byte, error) {
 //
 // The request is given time to lease its connection by sleeping, not by a
 // signal back to the test: a signal would order the request's reads before
-// Close and hide an unlocked read from the race detector.
+// Close and hide an unlocked read from the race detector. That the request
+// did lease a connection (and so did not fail on a closed transport before
+// leasing one) is asserted from heldRequest.entered once it has returned.
 func TestAdminRequest_CloseDuringPooledRequest(t *testing.T) {
 	tr := serveAdminServer(t, statusAdmin{}, transport.Config{PoolEnabled: true})
 
 	release := make(chan struct{})
 	done := make(chan struct{})
+	var entered atomic.Bool
 	go func() {
 		defer close(done)
-		_, _ = tr.Request(context.Background(), "admin.user", "create", heldRequest{release: release})
+		_, _ = tr.Request(context.Background(), "admin.user", "create", heldRequest{release: release, entered: &entered})
 	}()
 
 	time.Sleep(200 * time.Millisecond)
@@ -62,4 +69,5 @@ func TestAdminRequest_CloseDuringPooledRequest(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the in-flight request did not return after Close")
 	}
+	require.True(t, entered.Load(), "the request never leased a connection: Close won the race, so no in-flight release was exercised")
 }
