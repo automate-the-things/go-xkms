@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import Pairing from './Pairing.svelte';
 import { setupEventListeners } from '$lib/stores/events';
 import { pairedDevices, setDevices } from '$lib/stores/pairing';
+import { notifications, notificationsState } from '$lib/stores/notifications';
 import type { PairedDevice } from '$lib/stores/pairing';
 import type { BackendPairedDevice } from '$lib/api/backend';
 
@@ -154,5 +155,128 @@ describe('Pairing view opened in the desktop app', () => {
     const devices = get(pairedDevices);
     expect(devices.map((d) => d.type).sort()).toEqual(['extension', 'phone']);
     expect(view.getByText(`Extension (${origin})`)).toBeInTheDocument();
+  });
+});
+
+describe('Pairing view row actions and refresh in the desktop app', () => {
+  const origin = 'chrome-extension://abcdefghijklmnop';
+  const extName = `Extension (${origin})`;
+  const listedPhone: BackendPairedDevice = {
+    name: 'Pixel',
+    address: 'AA:BB:CC:DD:EE:FF',
+    security_level: 'TEE',
+    paired_at: '2026-01-01T00:00:00Z',
+    last_seen: '2026-01-02T00:00:00Z',
+    connected: true,
+    is_backend: false,
+    type: 'phone',
+  };
+
+  function fullStatus(origins: string[]) {
+    return {
+      ipc_running: true,
+      ipc_socket_path: '',
+      manifests: [],
+      paired_extensions: origins.map((o) => ({ paired: true, origin: o, paired_at: '2026-01-03T00:00:00Z' })),
+    };
+  }
+
+  let svc: {
+    PhoneService: Record<string, ReturnType<typeof vi.fn>>;
+    PairingService: Record<string, ReturnType<typeof vi.fn>>;
+  };
+
+  beforeEach(() => {
+    notificationsState.set({ items: [] });
+    svc = {
+      PhoneService: {
+        ListDevices: vi.fn(async () => [listedPhone]),
+        Connect: vi.fn(async () => null),
+        Disconnect: vi.fn(async () => null),
+        Unpair: vi.fn(async () => null),
+      },
+      PairingService: {
+        GetExtensionFullStatus: vi.fn(async () => fullStatus([origin])),
+        Unpair: vi.fn(async () => null),
+      },
+    };
+    (window as any).go = { services: svc };
+  });
+
+  afterEach(() => {
+    delete (window as any).go;
+    notificationsState.set({ items: [] });
+  });
+
+  async function openMenu(view: ReturnType<typeof render>, name: string): Promise<HTMLElement> {
+    await vi.waitFor(() => expect(view.getByText(name)).toBeInTheDocument());
+    const row = view.getByText(name).closest('tr') as HTMLElement;
+    await fireEvent.click(within(row).getByLabelText('Actions'));
+    return row;
+  }
+
+  it('offers no phone action on a connected extension', async () => {
+    emit('extension:paired', origin);
+    const view = render(Pairing);
+    const row = await openMenu(view, extName);
+
+    expect(within(row).queryByText('Disconnect')).not.toBeInTheDocument();
+    expect(within(row).queryByText('Connect')).not.toBeInTheDocument();
+    expect(within(row).queryByText('Attest')).not.toBeInTheDocument();
+    expect(within(row).getByText('Unpair')).toBeInTheDocument();
+  });
+
+  it('still offers Disconnect on the connected phone', async () => {
+    const view = render(Pairing);
+    const row = await openMenu(view, 'Pixel');
+    await fireEvent.click(within(row).getByText('Disconnect'));
+    await vi.waitFor(() => expect(svc.PhoneService.Disconnect).toHaveBeenCalledWith('Pixel'));
+  });
+
+  it('unpairs an extension through the pairing service with its origin', async () => {
+    emit('extension:paired', origin);
+    const view = render(Pairing);
+    const row = await openMenu(view, extName);
+    await fireEvent.click(within(row).getByText('Unpair'));
+
+    await vi.waitFor(() => expect(svc.PairingService.Unpair).toHaveBeenCalledWith(origin));
+    expect(svc.PhoneService.Unpair).not.toHaveBeenCalled();
+    expect(svc.PhoneService.Disconnect).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(view.queryByText(extName)).not.toBeInTheDocument());
+  });
+
+  it('drops an extension that was unpaired outside the GUI when the view refreshes', async () => {
+    emit('extension:paired', origin);
+    svc.PairingService.GetExtensionFullStatus = vi.fn(async () => fullStatus([]));
+    const view = render(Pairing);
+
+    await vi.waitFor(() => expect(view.getByText('Pixel')).toBeInTheDocument());
+    await vi.waitFor(() => expect(view.queryByText(extName)).not.toBeInTheDocument());
+  });
+
+  it('lists an extension paired before the GUI started', async () => {
+    const view = render(Pairing);
+    await vi.waitFor(() => expect(view.getByText(extName)).toBeInTheDocument());
+    expect(get(pairedDevices).filter((d) => d.type === 'extension')).toHaveLength(1);
+  });
+
+  it('keeps the listed phones and reports the error when the device list cannot be read', async () => {
+    setDevices([phone(listedPhone.address)]);
+    svc.PhoneService.ListDevices = vi.fn(async () => {
+      throw new Error('phone_service: paired devices could not be read');
+    });
+    const view = render(Pairing);
+
+    await vi.waitFor(() => expect(get(notifications).some((n) => n.type === 'error')).toBe(true));
+    expect(view.getByText('Pixel')).toBeInTheDocument();
+  });
+
+  it('clears the listed phones when the backend lists none', async () => {
+    setDevices([phone(listedPhone.address)]);
+    svc.PhoneService.ListDevices = vi.fn(async () => []);
+    const view = render(Pairing);
+
+    await vi.waitFor(() => expect(view.queryByText('Pixel')).not.toBeInTheDocument());
+    expect(get(notifications).some((n) => n.type === 'error')).toBe(false);
   });
 });
