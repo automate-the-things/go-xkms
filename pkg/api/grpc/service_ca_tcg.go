@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -22,6 +23,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // grpcCAMethodIssueEK issues an Endorsement Key certificate.
@@ -96,6 +98,37 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 // ChallengeAKCertificate starts Attestation Key certification: the CA
 // verifies the EK chain and the AK public area and returns a
 // TPM2_MakeCredential challenge. Nothing is signed.
+// akRefusalSentinels maps each AK credential-activation refusal to the
+// status a client acts on, as REST distinguishes them: InvalidArgument
+// means fix the evidence, PermissionDenied an EK no trusted manufacturer
+// vouches for, FailedPrecondition request a new challenge and
+// ResourceExhausted retry later.
+var akRefusalSentinels = []struct {
+	err  error
+	code codes.Code
+}{
+	{pkgca.ErrTCGAKResidencyUnverified, codes.InvalidArgument},
+	{pkgca.ErrTCGAKInvalidPublicArea, codes.InvalidArgument},
+	{pkgca.ErrTCGMissingEKCert, codes.InvalidArgument},
+	{pkgca.ErrTCGInvalidEKCert, codes.InvalidArgument},
+	{pkgca.ErrTCGEKCertUntrusted, codes.PermissionDenied},
+	{pkgca.ErrTCGAKChallengeUnknown, codes.FailedPrecondition},
+	{pkgca.ErrTCGAKChallengeExpired, codes.FailedPrecondition},
+	{pkgca.ErrTCGAKActivationFailed, codes.FailedPrecondition},
+	{pkgca.ErrTCGAKChallengeLimit, codes.ResourceExhausted},
+}
+
+// akRefusalCode returns the status for an AK challenge or activation
+// failure; anything that is not a credential refusal stays Internal.
+func akRefusalCode(err error) codes.Code {
+	for _, entry := range akRefusalSentinels {
+		if errors.Is(err, entry.err) {
+			return entry.code
+		}
+	}
+	return codes.Internal
+}
+
 func (s *Service) ChallengeAKCertificate(ctx context.Context, req *pb.ChallengeAKCertificateRequest) (*pb.ChallengeAKCertificateResponse, error) {
 	ca := s.ca
 	if ca == nil {
@@ -128,7 +161,7 @@ func (s *Service) ChallengeAKCertificate(ctx context.Context, req *pb.ChallengeA
 		EKCertificate: req.GetEkCertificate(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to challenge AK certificate: %v", err)
+		return nil, status.Errorf(akRefusalCode(err), "failed to challenge AK certificate: %v", err)
 	}
 
 	return &pb.ChallengeAKCertificateResponse{
@@ -168,7 +201,7 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 		ActivatedSecret: req.GetActivatedSecret(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue AK certificate: %v", err)
+		return nil, status.Errorf(akRefusalCode(err), "failed to issue AK certificate: %v", err)
 	}
 
 	return &pb.IssueAKCertificateResponse{

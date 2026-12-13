@@ -44,6 +44,23 @@ import (
 // PermissionDenied. Every
 // other error, including a wrapped *xkms.ErrCAOperation, is internal,
 // matching gRPC's fallback.
+// akRefusalCodes maps each AK credential-activation refusal to its
+// JSON-RPC code, mirroring the REST statuses (400, 403, 429).
+var akRefusalCodes = []struct {
+	err  error
+	code int
+}{
+	{ca.ErrTCGAKResidencyUnverified, ErrCodeInvalidParams},
+	{ca.ErrTCGAKInvalidPublicArea, ErrCodeInvalidParams},
+	{ca.ErrTCGMissingEKCert, ErrCodeInvalidParams},
+	{ca.ErrTCGInvalidEKCert, ErrCodeInvalidParams},
+	{ca.ErrTCGEKCertUntrusted, ErrCodeForbidden},
+	{ca.ErrTCGAKChallengeUnknown, ErrCodeForbidden},
+	{ca.ErrTCGAKChallengeExpired, ErrCodeForbidden},
+	{ca.ErrTCGAKActivationFailed, ErrCodeForbidden},
+	{ca.ErrTCGAKChallengeLimit, ErrCodeResourceExhausted},
+}
+
 func mapCAError(err error) error {
 	if err == nil {
 		return nil
@@ -72,6 +89,16 @@ func mapCAError(err error) error {
 	// A svc SPIFFE kind without certs:issue_service (go-xkms#1659).
 	if errors.Is(err, xkms.ErrSPIFFEKindForbidden) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
+
+	// AK credential activation refusals, as REST tells them apart: bad
+	// evidence is Invalid params, an untrusted EK or a refused answer
+	// (request a new challenge) is Forbidden, the pending limit is
+	// Resource exhausted (retry later).
+	for _, entry := range akRefusalCodes {
+		if errors.Is(err, entry.err) {
+			return &KeyOpError{Code: entry.code, Err: err}
+		}
 	}
 
 	return &KeyOpError{Code: ErrCodeInternalError, Err: err}
