@@ -221,7 +221,8 @@ if [ "$cache" = on ]; then
   # it and keeps it until its stdin, this script's fd, closes at exit. A lock
   # that cannot be taken (mktemp, mkfifo, flock or the holder failing) never
   # blocks the build: it warns and the stage runs on private caches.
-  # hold: the same script as in scripts/trim-ci-caches.sh.
+  # The trim takes the lock in the same container that deletes (its
+  # under_lock), so only stages use a separate holder.
   # shellcheck disable=SC2016
   hold='command -v flock >/dev/null || exit 0
 { exec 3>>"$1/.ci-cache.lock"; } 2>/dev/null || exit 0
