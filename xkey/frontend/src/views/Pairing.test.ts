@@ -208,7 +208,7 @@ describe('Pairing view row actions and refresh in the desktop app', () => {
     notificationsState.set({ items: [] });
   });
 
-  async function openMenu(view: ReturnType<typeof render>, name: string): Promise<HTMLElement> {
+  async function openMenu(view: { getByText: (text: string) => HTMLElement }, name: string): Promise<HTMLElement> {
     await vi.waitFor(() => expect(view.getByText(name)).toBeInTheDocument());
     const row = view.getByText(name).closest('tr') as HTMLElement;
     await fireEvent.click(within(row).getByLabelText('Actions'));

@@ -27,7 +27,9 @@ export default defineConfig({
     // Inject the components' scoped styles into jsdom so a test can assert
     // the computed style a rule yields (Input's focused-error ring).
     css: { include: [/\.svelte$/, /\.svelte\?svelte&type=style/] },
-    include: ['src/**/*.test.ts'],
+    // vite.config.test.ts sits beside the build config it tests, outside the
+    // app's tsconfig (which has no Node types).
+    include: ['src/**/*.test.ts', 'vite.config.test.ts'],
     coverage: {
       provider: 'v8',
       reportsDirectory: './coverage',

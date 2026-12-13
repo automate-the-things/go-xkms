@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import path from 'path';
-import { dependencyFile } from '../vite.config';
+import { dependencyFile } from './vite.config';
 
 /**
  * Vite reports module IDs with forward slashes on every platform. The
