@@ -308,6 +308,13 @@ var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
 // backticks, such as (verifier.go:12).
 var bareGoCitation = regexp.MustCompile(`[\w./-]*\.go:[0-9]+`)
 
+// bareShorthandCitation matches a shorthand line number written without
+// backticks: a colon and a line number at the start of the text or after a
+// space, an opening bracket, a list separator or a closing backtick, as in
+// "`verifier.go` at :12" or "`verifier.go`:12". A time of day such as
+// 12:30 does not match: its colon follows a digit.
+var bareShorthandCitation = regexp.MustCompile("(?:^|[\\s(\\[,;`]):[0-9]+")
+
 // citationProblems returns one problem for each citation in want that the
 // folded section does not carry, and one for each line citation the section
 // carries that no citation in want accounts for, so a second, stale
@@ -325,8 +332,12 @@ func citationProblems(section string, want []string) []string {
 	for _, c := range lineCitation.FindAllString(rest, -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
-	for _, c := range bareGoCitation.FindAllString(lineCitation.ReplaceAllString(rest, ""), -1) {
+	unquoted := lineCitation.ReplaceAllString(rest, "")
+	for _, c := range bareGoCitation.FindAllString(unquoted, -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
+	}
+	for _, c := range bareShorthandCitation.FindAllString(bareGoCitation.ReplaceAllString(unquoted, ""), -1) {
+		problems = append(problems, "carries the unchecked citation "+strings.TrimLeft(c, " \t\n([,;`"))
 	}
 	return problems
 }
@@ -381,13 +392,13 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 		t.Fatalf("citationProblems on the document = %q, want none", problems)
 	}
 	for name, extra := range map[string]string{
-		"file":      " A second `AppraiseQuote` (`verifier.go:1`).",
-		"path":      " See `pkg/attestation/appraisal/verifier.go:1`.",
-		"shorthand": " Also `:1`.",
-		"range":     " See `verifier.go:1-2`.",
-		"bare path": " An extra `AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1).",
-		"bare file": " Also (verifier.go:1).",
-		"bare shorthand": " See also `verifier.go` at :1.",
+		"file":                      " A second `AppraiseQuote` (`verifier.go:1`).",
+		"path":                      " See `pkg/attestation/appraisal/verifier.go:1`.",
+		"shorthand":                 " Also `:1`.",
+		"range":                     " See `verifier.go:1-2`.",
+		"bare path":                 " An extra `AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1).",
+		"bare file":                 " Also (verifier.go:1).",
+		"bare shorthand":            " See also `verifier.go` at :1.",
 		"bare shorthand after code": " See also `verifier.go`:1.",
 	} {
 		t.Run(name, func(t *testing.T) {
