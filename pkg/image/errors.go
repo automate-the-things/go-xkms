@@ -34,9 +34,11 @@ var (
 	// ErrSignerRequired indicates a missing KMS crypto.Signer.
 	ErrSignerRequired = errors.New("image: crypto.Signer is required")
 
-	// ErrSoftwareKey indicates an in-memory software private key, which is
-	// what a parsed key file is, where a KMS crypto.Signer is required.
-	ErrSoftwareKey = errors.New("image: software private key refused, sign with a KMS crypto.Signer")
+	// ErrSoftwareKey indicates a signer whose key is not held by a KMS: a
+	// software private key (what a parsed key file is), a key of the
+	// software backend, or any signer that is not a KMSSigner naming a TPM,
+	// PKCS#11 or cloud KMS store.
+	ErrSoftwareKey = errors.New("image: signer is not a KMS key, sign with a TPM, PKCS#11 or cloud KMS crypto.Signer")
 	// ErrRepositoryRequired indicates a repository signer asked for no
 	// repository.
 	ErrRepositoryRequired = errors.New("image: repository is required")

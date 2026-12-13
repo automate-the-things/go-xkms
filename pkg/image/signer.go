@@ -16,10 +16,7 @@ package image
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -32,14 +29,16 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SignerConfig configures an image Signer.
 type SignerConfig struct {
 	// Signer is the KMS key that signs: a TPM, PKCS#11 or cloud KMS
-	// crypto.Signer. pkg/image never loads a key file, and NewSigner
-	// refuses a software private key (*rsa.PrivateKey, *ecdsa.PrivateKey,
-	// ed25519.PrivateKey) with ErrSoftwareKey.
+	// crypto.Signer. pkg/image never loads a key file: NewSigner accepts
+	// only a KMSSigner whose backend names a KMS key store, and refuses
+	// any other signer, a software private key included, with
+	// ErrSoftwareKey.
 	Signer crypto.Signer
 
 	// Certificate is Signer's code-signing certificate, issued under
@@ -293,15 +292,43 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	return certificate, nil
 }
 
-// checkKMSSigner refuses a software private key: the standard library's
-// RSA, ECDSA and Ed25519 private key types hold their key material in
-// process memory, which is what loading a key file yields. pkg/image signs
-// only through a KMS crypto.Signer (TPM, PKCS#11 or cloud) that keeps its
-// private key out of the process.
+// KMSSigner is a crypto.Signer that names the key store holding its private
+// key. It is the boundary through which a backend vouches for where its key
+// lives: XKMSService.RepositorySigner's signers report the store type of the
+// registered backend that holds the key, and a caller's own TPM, PKCS#11 or
+// cloud KMS signer implements KeyStore to name its store. pkg/image signs only with a KMSSigner whose store is a KMS
+// (IsKMSStore): a signer that names no store, which is what an in-memory
+// private key or a wrapper of one is, is refused like a software key.
+type KMSSigner interface {
+	crypto.Signer
+	// KeyStore returns the store type of the backend that holds the key.
+	KeyStore() types.StoreType
+}
+
+// IsKMSStore reports whether store keeps its private keys out of the
+// process, behind a TPM, a PKCS#11 token or a cloud KMS: the stores SPEC row
+// image-signing allows. The software store, whose keys sign in process
+// memory, and every other store are not KMS stores.
+func IsKMSStore(store types.StoreType) bool {
+	switch store {
+	case types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV:
+		return true
+	}
+	return false
+}
+
+// checkKMSSigner refuses a signer whose key is not held by a KMS: one that
+// is not a KMSSigner (an in-memory private key, or any wrapper that does not
+// name its store) or whose backend names a store IsKMSStore refuses, the
+// software backend's included. Provenance comes from the backend through
+// KMSSigner, never from the signer's concrete type.
 func checkKMSSigner(signer crypto.Signer) error {
-	switch signer.(type) {
-	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey:
-		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T", signer)}
+	kms, ok := signer.(KMSSigner)
+	if !ok {
+		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T names no key store", signer)}
+	}
+	if store := kms.KeyStore(); !IsKMSStore(store) {
+		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("key store %q is not a KMS", store)}
 	}
 	return nil
 }

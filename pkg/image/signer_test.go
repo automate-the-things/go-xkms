@@ -30,6 +30,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // errTestIssuer is the error a refusing testIssuer answers with.
@@ -202,6 +204,47 @@ func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
 		})
 	}
 }
+
+// TestNewSigner_SignsOnlyWithAKMSStore checks that provenance comes from
+// the signer's backend (KMSSigner.KeyStore), not from its concrete type: an
+// opaque signer that names no store, such as pkg/signing's wrapper of a
+// parsed key, is refused, and so is one whose backend names the software
+// store or any other store that is not a TPM, PKCS#11 or cloud KMS.
+func TestNewSigner_SignsOnlyWithAKMSStore(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	key := newECDSAKey(t)
+	certificate := f.pki.codeSigning(t, key.Public())
+	wrapped, err := signing.NewSigner(key)
+	require.NoError(t, err)
+
+	refused := map[string]crypto.Signer{
+		"pkg/signing wrapper of a parsed key": wrapped,
+		"opaque signer naming no store":       storelessSigner{key},
+		"software backend":                    heldIn(key, types.StoreSoftware),
+		"vault":                               heldIn(key, types.StoreVault),
+		"quantum":                             heldIn(key, types.StoreQuantum),
+		"unknown store":                       heldIn(key, types.StoreUnknown),
+		"empty store":                         heldIn(key, ""),
+	}
+	for name, signer := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			s, err := NewSigner(&SignerConfig{Signer: signer, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, s)
+		})
+	}
+	for _, store := range []types.StoreType{types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV} {
+		t.Run("accepts "+string(store), func(t *testing.T) {
+			assert.True(t, IsKMSStore(store))
+			s, err := NewSigner(&SignerConfig{Signer: heldIn(key, store), Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.NotNil(t, s)
+		})
+	}
+}
+
+// storelessSigner hides a key behind a crypto.Signer that names no key store.
+type storelessSigner struct{ crypto.Signer }
 
 func TestSigner_SignImage(t *testing.T) {
 	for name, key := range signerKeys(t) {

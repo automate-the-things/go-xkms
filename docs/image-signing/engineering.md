@@ -53,12 +53,21 @@ proves it at compile time. `SignResult` (`:79`) carries the image digest, the
 envelope, the timestamp and the `PushResult`.
 
 `SignerConfig.Signer` must be a KMS `crypto.Signer` (TPM, PKCS#11 or cloud)
-that keeps its private key out of the process. `NewSigner` and
-`RequestCodeSigningCertificate` refuse the standard library's in-memory
-private keys (`*rsa.PrivateKey`, `*ecdsa.PrivateKey`, `ed25519.PrivateKey`),
-which is what parsing a key file yields, with `ErrSoftwareKey`, before any
-other check; `RequestCodeSigningCertificate` sends no CSR to the issuer
-(`checkKMSSigner`).
+that keeps its private key out of the process. The key's provenance comes
+from the backend that holds it, not from the signer's concrete type: the
+signer must be a `KMSSigner`, whose `KeyStore` names that backend's store,
+and the store must be a TPM, PKCS#11 or cloud KMS store (`IsKMSStore`:
+`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`). `NewSigner` and
+`RequestCodeSigningCertificate` refuse any other signer with
+`ErrSoftwareKey` before any other check: an in-memory private key (what
+parsing a key file yields) or a wrapper of one, such as `pkg/signing`'s,
+names no store, and a key of the software backend names `software`;
+`RequestCodeSigningCertificate` sends no CSR to the issuer
+(`checkKMSSigner`). `XKMSService.RepositorySigner`'s signer reports the
+store type of the registered backend holding the repository key
+(`Backend.Type`), and refuses to sign once a backend of another store is
+registered under that name, so `NewRepositorySigner` refuses a repository
+key the software backend holds.
 
 `SignImage` resolves the image digest, signs the DSSE envelope, adds the RFC
 3161 timestamp when a `Timestamper` is set, and then, when
@@ -153,8 +162,10 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 ## Invariants
 
 - **The key never leaves the KMS.** `SignerConfig.Signer` is a
-  `crypto.Signer`; `pkg/image` takes no key material, and refuses an
-  in-memory software private key with `ErrSoftwareKey`.
+  `crypto.Signer`; `pkg/image` takes no key material, and refuses with
+  `ErrSoftwareKey` every signer that is not a `KMSSigner` naming a TPM,
+  PKCS#11 or cloud KMS store, a software private key and the software
+  backend's keys included.
   `RequestCodeSigningCertificate` sends only a CSR, under
   `ca.ProfileNameCodeSigning` and the caller's tenant, which `TrustedCA`
   stamps as the certificate's first OU and refuses when empty
@@ -224,7 +235,7 @@ prefix.
 |---|---|
 | `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
 | `ErrKeyMismatch` (`:51`), `ErrNotCodeSigning` (`:55`), `ErrCertificateNotValid` (`:59`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
-| `ErrSoftwareKey` | `NewSigner` or `RequestCodeSigningCertificate` is given an in-memory software private key (`*rsa.PrivateKey`, `*ecdsa.PrivateKey`, `ed25519.PrivateKey`) instead of a KMS signer |
+| `ErrSoftwareKey` | `NewSigner`, `NewRepositorySigner` or `RequestCodeSigningCertificate` is given a signer that is not a `KMSSigner` naming a TPM, PKCS#11 or cloud KMS store: an in-memory private key, a wrapper naming no store, or a key of the software backend |
 | `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
 | `ErrUnsupportedKey` (`:62`) | The key is not RSA, ECDSA or Ed25519 |

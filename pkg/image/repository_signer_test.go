@@ -15,6 +15,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // fakeRepositorySigners hands out one signer per repository, like a
@@ -111,6 +115,35 @@ func TestNewRepositorySigner_Refusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrSoftwareKey, "a caller's software key is refused")
 }
 
+// TestNewRepositorySigner_RefusesASoftwareBackedServiceKey checks the row's
+// KMS-only clause through the real boundary: XKMSService.RepositorySigner
+// resolves the tenant's release key held by the software backend, and its
+// opaque signer, which no concrete-type check can see through, names the
+// software store, so NewRepositorySigner refuses it. pkg/signing's wrapper
+// of that signer names no store and is refused too.
+func TestNewRepositorySigner_RefusesASoftwareBackedServiceKey(t *testing.T) {
+	fx := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission)
+	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
+	f := newSignerFixture(t, registryConfig{})
+
+	resolved, err := fx.Service.RepositorySigner(ctx, releasesigningtest.Repository)
+	require.NoError(t, err)
+	held, ok := resolved.(KMSSigner)
+	require.True(t, ok, "the service's repository signer names the store of the backend holding its key")
+	assert.Equal(t, types.StoreSoftware, held.KeyStore())
+	certificate := f.pki.codeSigning(t, resolved.Public())
+
+	signer, err := NewRepositorySigner(ctx, fx.Service, releasesigningtest.Repository, &SignerConfig{Certificate: certificate, Registry: f.client})
+	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key the software backend holds is refused")
+	assert.Nil(t, signer)
+
+	wrapped, err := signing.NewSigner(resolved)
+	require.NoError(t, err)
+	signer, err = NewSigner(&SignerConfig{Signer: wrapped, Certificate: certificate, Registry: f.client})
+	require.ErrorIs(t, err, ErrSoftwareKey, "a wrapper that names no store is refused")
+	assert.Nil(t, signer)
+}
+
 // strictCurveSigner mirrors Azure Key Vault, which signs a P-384 key only
 // as ES384 over a SHA-384 digest (and likewise per curve for P-256/P-521).
 type strictCurveSigner struct {
@@ -119,6 +152,8 @@ type strictCurveSigner struct {
 }
 
 func (s *strictCurveSigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s *strictCurveSigner) KeyStore() types.StoreType { return types.StoreAzureKV }
 
 func (s *strictCurveSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	s.seen = opts.HashFunc()
@@ -224,6 +259,8 @@ type fixedHashSigner struct {
 }
 
 func (s *fixedHashSigner) Public() crypto.PublicKey { return &s.key.PublicKey }
+
+func (s *fixedHashSigner) KeyStore() types.StoreType { return types.StoreGCPKMS }
 
 func (s *fixedHashSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	return rsa.SignPKCS1v15(r, s.key, s.hash, digest)
