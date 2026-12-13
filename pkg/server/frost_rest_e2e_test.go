@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
@@ -321,6 +322,15 @@ func newFrostServerForTest(t *testing.T, secretBackendName string) *Server {
 
 	s.backends = map[string]xkms.Backend{}
 	require.NoError(t, s.initializeKeyStore())
+
+	// xkmsd never serves a key use from a service without its key-use audit
+	// sink: start-up sets the server's audit logger (initializeAuditLogger)
+	// and hands it to the service through the composition root
+	// (composedStores().Wire). Build the fixture the same way.
+	s.auditLogger = &audittest.Recorder{}
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	s.composedStores().Wire(svc)
 
 	return s
 }
