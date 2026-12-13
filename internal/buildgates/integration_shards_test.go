@@ -911,3 +911,113 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 		}
 	}
 }
+
+
+// A compose-backed suite target starts its stack with `<project> run`. Two
+// runs in one shard, in one suite's recipe or in two suites', that share a
+// compose project with no full `down -v` of it between them reuse the first
+// run's containers: the second `run` finds the first stack's swtpm still up
+// and unhealthy, and fails before its tests start (#2961). These events are
+// what composeSuiteProblems reads from a recipe, in order.
+type composeEvent struct {
+	pos     int
+	project string
+	down    bool // `down -v`; otherwise a `run`
+}
+
+var (
+	composeTrap    = regexp.MustCompile(`trap '[^']*'`)
+	composeCallUse = regexp.MustCompile(`\$\(call compose,([A-Za-z0-9_-]+)\)[ \t]+(run|down -v)\b`)
+	composeVarUse  = regexp.MustCompile(`\$\(([A-Za-z0-9_]+)\)[ \t]+(run|down -v)\b`)
+	composeCallDef = regexp.MustCompile(`\$\(call compose,([A-Za-z0-9_-]+)\)`)
+	composeDefCall = regexp.MustCompile(`\$\(call ([A-Za-z0-9_]+)\)`)
+)
+
+// composeEvents returns the compose runs and full teardowns recipe performs,
+// in order. A trap's body runs at exit, not where it stands, so it is dropped;
+// a $(call <define>) is read in place.
+func composeEvents(mk, recipe string) []composeEvent {
+	recipe = composeTrap.ReplaceAllString(recipe, "")
+	recipe = composeDefCall.ReplaceAllStringFunc(recipe, func(m string) string {
+		if body, ok := makeDefine(mk, composeDefCall.FindStringSubmatch(m)[1]); ok {
+			return composeTrap.ReplaceAllString(body, "")
+		}
+		return m
+	})
+	var out []composeEvent
+	for _, m := range composeCallUse.FindAllStringSubmatchIndex(recipe, -1) {
+		out = append(out, composeEvent{pos: m[0], project: recipe[m[2]:m[3]], down: recipe[m[4]:m[5]] != "run"})
+	}
+	for _, m := range composeVarUse.FindAllStringSubmatchIndex(recipe, -1) {
+		def := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recipe[m[2]:m[3]]) + `[ \t]*:?=(.*)$`).FindStringSubmatch(mk)
+		if def == nil {
+			continue
+		}
+		p := composeCallDef.FindStringSubmatch(def[1])
+		if p == nil {
+			continue
+		}
+		out = append(out, composeEvent{pos: m[0], project: p[1], down: recipe[m[4]:m[5]] != "run"})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].pos < out[j].pos })
+	return out
+}
+
+// composeSuiteProblems reports each compose run in a shard that would start
+// on a project an earlier run in the same shard left up.
+func composeSuiteProblems(mk string, shards []string) []string {
+	var problems []string
+	for _, shard := range shards {
+		suites, ok := integrationSuites(mk, "integration-test-shard-"+shard)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("integration-test-shard-%s: no such target", shard))
+			continue
+		}
+		up := map[string]string{} // project -> suite whose run left it up
+		for _, suite := range suites {
+			recipe, ok := makeRecipe(mk, suite)
+			if !ok {
+				continue
+			}
+			for _, e := range composeEvents(mk, recipe) {
+				if e.down {
+					delete(up, e.project)
+					continue
+				}
+				if prev, ok := up[e.project]; ok {
+					problems = append(problems, fmt.Sprintf("shard %s: %s starts compose project %q that %s left up; give it its own project or `down -v` it first", shard, suite, e.project, prev))
+				}
+				up[e.project] = suite
+			}
+		}
+	}
+	return problems
+}
+
+func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
+	for _, p := range composeSuiteProblems(readMakefile(t), wantShards) {
+		t.Error(p)
+	}
+}
+
+func TestComposeSuiteProblems_CanFail(t *testing.T) {
+	mk := "API_COMPOSE := cd x && $(call compose,api)\n" +
+		"SSH_COMPOSE := cd x && $(call compose,api-ssh)\n" +
+		"define kill_api\n\t@$(API_COMPOSE) down -v --remove-orphans || true\nendef\n" +
+		"integration-test-shard-1: clean-test-containers integration-test-a integration-test-b\n"
+	cases := map[string]struct {
+		rules string
+		want  int
+	}{
+		"one project, two runs": {"integration-test-a:\n\t@trap '$(API_COMPOSE) down -v' EXIT; $(API_COMPOSE) run --rm t && $(API_COMPOSE) run --rm t\n", 1},
+		"down -v between":       {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t && $(API_COMPOSE) down -v && $(API_COMPOSE) run --rm t\n", 0},
+		"own project":           {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t && $(API_COMPOSE) down -v && $(SSH_COMPOSE) run --rm t\n", 0},
+		"two suites, no down":   {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,api) run --rm t\n", 1},
+		"two suites, define":    {"integration-test-a:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t$(call kill_api)\n\t@$(API_COMPOSE) run --rm t\n", 0},
+	}
+	for name, c := range cases {
+		if got := len(composeSuiteProblems(mk+c.rules, []string{"1"})); got != c.want {
+			t.Errorf("%s: %d problems, want %d", name, got, c.want)
+		}
+	}
+}

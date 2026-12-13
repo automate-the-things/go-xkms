@@ -5572,26 +5572,38 @@ integration-test-api-ssh:
 API_SSH_TEST_RUN = sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && (cd xkey && go build -tags='$(call go_tags,codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkey ./cmd/xkey) && XKMS_SSH_TEST_BACKENDS=software,tpm2,pkcs11 XKEY_CLI_BIN=/app/build/bin/xkey go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'XkeySSH' -timeout 10m"
 
 .PHONY: integration-test-cli-api-ssh
-## integration-test-cli-api-ssh: Run integration-test-cli, then integration-test-api-ssh, on one api stack (started once)
-# integration-test-cli and integration-test-api-ssh run in the same compose
-# project (COMPOSE_NS-api), and each tore the stack down and started it again
-# (#2961). This runs cli's command, then api-ssh's, unchanged, against one
-# stack: the second `compose run` finds xkms-server and its dependencies up.
-# The SSH suite names its keys per run (sshRunSuffix), so the cli run's keys
-# on the shared server do not collide with them.
+## integration-test-cli-api-ssh: Run integration-test-cli, then integration-test-api-ssh, each on its own api stack
+# integration-test-cli and integration-test-api-ssh run cli's command, then
+# api-ssh's, unchanged, in one shard (#2961). Each starts its own compose
+# project: cli's in COMPOSE_NS-api, api-ssh's in COMPOSE_NS-api-ssh. The cli
+# stack is torn down in full (down -v) before the ssh stack starts: a second
+# `compose run` on the cli project would reuse the cli run's swtpm container,
+# which is unhealthy by then, and fail before its tests start; the two stacks
+# never run at once. The trap tears both down, and on failure prints each
+# one's xkms-server log.
 integration-test-cli-api-ssh:
-	@echo "$(CYAN)$(BOLD)→ Running CLI and SSH multi-protocol integration tests on one api stack...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Running CLI, then SSH multi-protocol, integration tests, each on its own api stack...$(RESET)"
 	@echo "$(CYAN)  Stopping devcontainer to free port 8443...$(RESET)"
 	@$(DOCKER_COMPOSE) down >/dev/null 2>&1 || true
 	@test -d $(API_TEST_DIR) || (echo "$(RED)ERROR: API test directory not found: $(API_TEST_DIR)$(RESET)" && exit 1)
 	$(call kill_integration_containers)
+	@$(API_SSH_COMPOSE) down -v --remove-orphans 2>/dev/null || true
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
-	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
+	$(if $(SUITE_BUILD),@$(API_SSH_COMPOSE) build)
+	@trap 'rc=$$?; $(call api_stack_logs_down,$(API_COMPOSE)); $(call api_stack_logs_down,$(API_SSH_COMPOSE))' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests && \
 		echo "$(GREEN)✓ CLI integration tests complete$(RESET)" && \
-		$(API_COMPOSE) run --rm integration-tests \
+		$(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 && \
+		$(API_SSH_COMPOSE) run --rm integration-tests \
 		$(API_SSH_TEST_RUN)
 	@echo "$(GREEN)✓ SSH multi-protocol integration tests complete$(RESET)"
+
+# The api stack integration-test-cli-api-ssh starts for its ssh run.
+API_SSH_COMPOSE := cd $(API_TEST_DIR) && $(call compose,api-ssh)
+
+# $(call api_stack_logs_down,<compose>) prints the stack's xkms-server log
+# when the shell variable rc is not 0, then tears the stack down in full.
+api_stack_logs_down = if [ "$$rc" -ne 0 ]; then ( $(1) logs --no-color --tail=300 xkms-server ); fi; ( $(1) down -v --remove-orphans >/dev/null 2>&1 )
 
 .PHONY: integration-test-ssh-backends
 ## integration-test-ssh-backends: Confirm SSH key gen+sign+verify on EVERY backend (software/tpm2-sim/pkcs11-SoftHSM2/cloud); AWS via Floci, GCP+Azure via self-consistent mocks
