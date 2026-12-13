@@ -4,12 +4,17 @@
   import { textToB64, isB64 } from "$lib/b64.ts";
   import { hmac, hmacVerify } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
+  import { can } from "$stores/session.svelte.ts";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   interface Props {
     keyInfo: KeyInfo;
   }
   let { keyInfo }: Props = $props();
+
+  // The tab opens with either permission; each action needs its own.
+  const noSign = can("keys", "sign") ? null : "Your role does not hold the keys sign permission.";
+  const noVerify = can("keys", "verify") ? null : "Your role does not hold the keys verify permission.";
 
   let message = $state("");
   let hash = $state("sha256");
@@ -82,7 +87,14 @@
       <option>sha256</option><option>sha384</option><option>sha512</option>
     </select>
   </label>
-  <button class="btn btn-primary btn-sm" onclick={generate} disabled={busy}>Generate MAC</button>
+  <button
+    class="btn btn-primary btn-sm"
+    onclick={generate}
+    disabled={busy || noSign !== null}
+    title={noSign ?? undefined}
+    aria-describedby={noSign !== null ? "hmac-no-sign" : undefined}>Generate MAC</button
+  >
+  {#if noSign}<p id="hmac-no-sign" class="text-xs text-base-content/60">{noSign}</p>{/if}
   {#if shownResult}
     <div>
       <div class="text-xs uppercase text-base-content/60 mb-1">
@@ -96,7 +108,14 @@
     <span class="label-text">MAC to check (base64)</span>
     <input class="input input-bordered input-sm font-mono text-xs" bind:value={mac} />
   </label>
-  <button class="btn btn-sm" onclick={verify} disabled={busy}>Verify MAC</button>
+  <button
+    class="btn btn-sm"
+    onclick={verify}
+    disabled={busy || noVerify !== null}
+    title={noVerify ?? undefined}
+    aria-describedby={noVerify !== null ? "hmac-no-verify" : undefined}>Verify MAC</button
+  >
+  {#if noVerify}<p id="hmac-no-verify" class="text-xs text-base-content/60">{noVerify}</p>{/if}
   {#if shownVerdict}
     <Alert kind={shownVerdict.valid ? "success" : "error"}>
       <span>{shownVerdict.valid ? "MAC is valid." : "MAC is NOT valid."}</span>
