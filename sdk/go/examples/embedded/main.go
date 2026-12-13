@@ -126,6 +126,10 @@ func (m *MockXKMSService) RotateOTAImageKey(ctx context.Context, req *xkms.OTAIm
 	return &xkms.RotateKeyResponse{Success: true, KeyID: "ota-image-" + req.BoardID, KeyVersion: 2}, nil
 }
 
+func (m *MockXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *xkms.OTAImageKeyRequest) (*xkms.OTAImagePublicKeyResponse, error) {
+	return &xkms.OTAImagePublicKeyResponse{KeyID: "ota-image-" + req.BoardID, BoardID: req.BoardID, Version: 1}, nil
+}
+
 func (m *MockXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.SignResponse, error) {
 	return &xkms.SignResponse{Signature: []byte("mock-signature"), KeyVersion: 1}, nil
 }
@@ -829,6 +833,14 @@ func (m *MockXKMSService) UpdateKeyStatus(context.Context, *transport.UpdateKeyS
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
 
+func (m *MockXKMSService) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
+func (m *MockXKMSService) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, &mockUnsupportedError{capability: "key management"}
+}
+
 func (m *MockXKMSService) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, &mockUnsupportedError{capability: "key management"}
 }
@@ -902,5 +914,9 @@ func (*MockXKMSService) DeleteSigningKeyBinding(context.Context, *transport.Dele
 	return nil
 }
 func (*MockXKMSService) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*MockXKMSService) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

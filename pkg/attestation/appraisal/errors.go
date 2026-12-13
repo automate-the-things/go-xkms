@@ -89,7 +89,51 @@ var (
 	// ErrInvalidAKIntermediate indicates evidence whose attestation key
 	// intermediates hold a nil certificate. See AKIntermediateError.
 	ErrInvalidAKIntermediate = errors.New("attestation: invalid attestation key intermediate certificate")
+
+	// ErrEvidenceRefused indicates device evidence (an Android key
+	// attestation chain or a TPM EK certificate) that did not verify under
+	// the tenant's endorsements. See EvidenceRefusedError.
+	ErrEvidenceRefused = errors.New("attestation: evidence refused")
 )
+
+// EvidenceRefusedError refuses device evidence: the chain is empty or does
+// not parse, no endorsement of the check's kind is stored, the chain does not
+// anchor in one, or a policy the evidence must satisfy fails.
+type EvidenceRefusedError struct {
+	// Check names the appraisal that refused, such as
+	// AppraisalCheckAndroidKey or AppraisalCheckEKCertificate.
+	Check string
+	// Cause is the verification failure.
+	Cause error
+}
+
+// Error returns a human-readable description.
+func (e *EvidenceRefusedError) Error() string {
+	return "attestation: " + e.Check + " refused: " + e.Cause.Error()
+}
+
+// Unwrap returns ErrEvidenceRefused and the verification failure.
+func (e *EvidenceRefusedError) Unwrap() []error { return []error{ErrEvidenceRefused, e.Cause} }
+
+// EvidenceRefusedCode is the wire code a server sends with a device evidence
+// refusal, so a remote client can restore ErrEvidenceRefused.
+const EvidenceRefusedCode = "EVIDENCE_REFUSED"
+
+// RemoteEvidenceRefusedError is a device evidence refusal a remote server
+// reported with EvidenceRefusedCode. It matches ErrEvidenceRefused and the
+// transport error that carried it.
+type RemoteEvidenceRefusedError struct {
+	// Cause is the transport error the refusal arrived as.
+	Cause error
+}
+
+// Error returns the transport error's message.
+func (e *RemoteEvidenceRefusedError) Error() string { return e.Cause.Error() }
+
+// Unwrap returns ErrEvidenceRefused and the transport error.
+func (e *RemoteEvidenceRefusedError) Unwrap() []error {
+	return []error{ErrEvidenceRefused, e.Cause}
+}
 
 // AKIntermediateError reports a nil entry in the attestation key
 // intermediates of host or container evidence.
@@ -154,6 +198,23 @@ func (e *SignerRefusedError) Error() string {
 // Unwrap returns ErrSigningKeyRefused and the verification failure.
 func (e *SignerRefusedError) Unwrap() []error { return []error{ErrSigningKeyRefused, e.Cause} }
 
+// ClientReason is the refusal as a caller is shown it: the repository, but
+// neither the key ID it is bound to nor the verifier's text, which stay in
+// the server's log.
+func (e *SignerRefusedError) ClientReason() string {
+	return "reference values of " + e.Repository + " are not signed by the repository's signing key"
+}
+
+// rejectionReason is the reason a caller is shown for rejected reference
+// values: a signer refusal's ClientReason, otherwise the rejection's Reason.
+func rejectionReason(rejected *ReferenceValuesRejectedError) string {
+	var refused *SignerRefusedError
+	if errors.As(rejected.Cause, &refused) {
+		return refused.ClientReason()
+	}
+	return rejected.Reason
+}
+
 // NameError reports an invalid endorsement or reference-values name.
 type NameError struct {
 	Name string
@@ -162,7 +223,7 @@ type NameError struct {
 // Error returns a human-readable description.
 func (e *NameError) Error() string {
 	return "attestation: name " + strconv.Quote(e.Name) + " must be 1-" +
-		strconv.Itoa(maxNameLen) + " bytes without '/'"
+		strconv.Itoa(maxNameLen) + " bytes without '/' or control characters"
 }
 
 // Unwrap returns ErrInvalidName.

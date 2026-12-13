@@ -6,45 +6,106 @@
 @source "../../sdk/ts/svelte-auth/src/**/*.svelte";
 
 @plugin "daisyui" {
-  themes: xkms-dark --default, xkms-light;
+  themes: xkms-light --default, xkms-dark --prefersdark;
+}
+
+/* Palette: ink and porcelain swap between themes; verdigris (healthy,
+ * primary), ochre (waiting) and wax (sealed, quarantined, destructive) stay. */
+:root {
+  --xkms-ink: #16202A;
+  --xkms-porcelain: #F5F7F6;
+  --xkms-mist: #EEF1F0;
+  --xkms-verdigris: #1F6F63;
+  --xkms-ochre: #9C7A2E;
+  --xkms-wax: #A23B2C;
 }
 
 @theme {
-  /* xKMS brand tokens */
-  --color-brand-cyan: oklch(0.72 0.14 210);
-  --color-brand-violet: oklch(0.58 0.2 285);
+  /* Reading text; fonts are self-hosted through @fontsource in main.ts. */
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, monospace;
+  --color-ink: var(--xkms-ink);
+  --color-porcelain: var(--xkms-porcelain);
+  --color-mist: var(--xkms-mist);
+  --color-verdigris: var(--xkms-verdigris);
+  --color-ochre: var(--xkms-ochre);
+  --color-wax: var(--xkms-wax);
+  /* State colours as text; each theme sets a variant that meets WCAG AA. */
+  --color-verdigris-text: var(--xkms-verdigris-text);
+  --color-ochre-text: var(--xkms-ochre-text);
+  --color-wax-text: var(--xkms-wax-text);
 }
 
-/* xKMS Dark Theme */
-[data-theme="xkms-dark"] {
-  --color-primary: oklch(0.68 0.15 235);
-  --color-primary-content: oklch(0.98 0.005 240);
-  --color-secondary: oklch(0.58 0.2 285);
-  --color-accent: oklch(0.72 0.14 210);
-  --color-neutral: oklch(0.2 0.02 260);
-  --color-base-100: oklch(0.15 0.02 260);
-  --color-base-200: oklch(0.13 0.02 260);
-  --color-base-300: oklch(0.1 0.02 260);
-  --color-base-content: oklch(0.9 0.01 240);
-  --color-info: oklch(0.7 0.15 230);
-  --color-success: oklch(0.7 0.18 150);
-  --color-warning: oklch(0.75 0.18 85);
-  --color-error: oklch(0.62 0.22 25);
+/* IDs, fingerprints and times only. */
+.font-id {
+  font-family: "Martian Mono", ui-monospace, monospace;
+  font-size: 0.85em;
+  letter-spacing: -0.01em;
 }
 
-/* xKMS Light Theme */
+/* Light theme */
 [data-theme="xkms-light"] {
-  --color-primary: oklch(0.5 0.18 245);
-  --color-primary-content: oklch(0.98 0.005 240);
-  --color-secondary: oklch(0.52 0.2 285);
-  --color-accent: oklch(0.6 0.14 210);
-  --color-neutral: oklch(0.25 0.02 260);
-  --color-base-100: oklch(0.98 0.005 240);
-  --color-base-200: oklch(0.95 0.005 240);
-  --color-base-300: oklch(0.89 0.01 240);
-  --color-base-content: oklch(0.2 0.02 260);
-  --color-info: oklch(0.55 0.18 240);
-  --color-success: oklch(0.55 0.18 150);
-  --color-warning: oklch(0.6 0.16 85);
-  --color-error: oklch(0.52 0.22 25);
+  color-scheme: light;
+  --color-base-100: var(--xkms-porcelain);
+  --color-base-200: var(--xkms-mist);
+  --color-base-300: #DCE2E0;
+  --color-base-content: var(--xkms-ink);
+  --xkms-verdigris-text: var(--xkms-verdigris);
+  --xkms-ochre-text: #735820;
+  --xkms-wax-text: var(--xkms-wax);
+  --color-primary: var(--xkms-verdigris);
+  --color-primary-content: var(--xkms-porcelain);
+  --color-secondary: var(--xkms-ink);
+  --color-secondary-content: var(--xkms-porcelain);
+  --color-accent: var(--xkms-verdigris);
+  --color-accent-content: var(--xkms-porcelain);
+  --color-neutral: var(--xkms-ink);
+  --color-neutral-content: var(--xkms-porcelain);
+  --color-info: var(--xkms-ink);
+  --color-info-content: var(--xkms-porcelain);
+  --color-success: var(--xkms-verdigris);
+  --color-success-content: var(--xkms-porcelain);
+  --color-warning: var(--xkms-ochre);
+  --color-warning-content: var(--xkms-porcelain);
+  --color-error: var(--xkms-wax);
+  --color-error-content: var(--xkms-porcelain);
+}
+
+/* Dark theme */
+[data-theme="xkms-dark"] {
+  color-scheme: dark;
+  --color-base-100: var(--xkms-ink);
+  --color-base-200: #1D2934;
+  --color-base-300: #283541;
+  --color-base-content: var(--xkms-porcelain);
+  --xkms-verdigris-text: #5FB8A8;
+  --xkms-ochre-text: #D6B160;
+  --xkms-wax-text: #E8806F;
+  --color-primary: var(--xkms-verdigris);
+  --color-primary-content: var(--xkms-porcelain);
+  --color-secondary: var(--xkms-porcelain);
+  --color-secondary-content: var(--xkms-ink);
+  --color-accent: var(--xkms-verdigris);
+  --color-accent-content: var(--xkms-porcelain);
+  --color-neutral: var(--xkms-mist);
+  --color-neutral-content: var(--xkms-ink);
+  --color-info: var(--xkms-mist);
+  --color-info-content: var(--xkms-ink);
+  --color-success: var(--xkms-verdigris);
+  --color-success-content: var(--xkms-porcelain);
+  --color-warning: var(--xkms-ochre);
+  --color-warning-content: var(--xkms-porcelain);
+  --color-error: var(--xkms-wax);
+  --color-error-content: var(--xkms-porcelain);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
