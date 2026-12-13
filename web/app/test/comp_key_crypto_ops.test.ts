@@ -115,11 +115,14 @@ describe("Rewrap panel", () => {
     render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey, aes2, ecKey] } });
     const target = screen.getByLabelText("Target key") as HTMLSelectElement;
     // Only symmetric keys can open what they seal again; this key stays the default.
-    expect(Array.from(target.options).map((o) => o.value)).toEqual(["vault/aes", "aes-2"]);
+    expect(Array.from(target.options).map((o) => o.textContent)).toEqual([
+      "vault/aes on software (this key)",
+      "aes-2 on pkcs11",
+    ]);
     await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QUJD" } });
     await fireEvent.input(screen.getByLabelText("Nonce (base64)"), { target: { value: "TjE=" } });
     await fireEvent.input(screen.getByLabelText("Tag (base64)"), { target: { value: "VDE=" } });
-    await fireEvent.change(target, { target: { value: "aes-2" } });
+    await fireEvent.change(target, { target: { value: target.options[1]?.value } });
     await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
     expect(await screen.findByText("Q1QK")).toBeInTheDocument();
     expect(request).toHaveBeenCalledWith("POST", "/api/v1/keys/rewrap", {
@@ -131,6 +134,45 @@ describe("Rewrap panel", () => {
     });
     expect(screen.getByText("Tk9O")).toBeInTheDocument();
     expect(screen.getByText("VEFH")).toBeInTheDocument();
+  });
+
+  it("tells apart targets with one key ID on different backends", async () => {
+    request.mockResolvedValue({ wrapped: { ciphertext: "Q1QK" } });
+    const sameIdOther = { ...aesKey, backend: "pkcs11" };
+    const twinA = { ...aes2, key_id: "twin", backend: "pkcs11" };
+    const twinB = { ...aes2, key_id: "twin", backend: "tpm2" };
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey, sameIdOther, twinA, twinB] } });
+    const target = screen.getByLabelText("Target key") as HTMLSelectElement;
+    const labels = Array.from(target.options).map((o) => o.textContent);
+    expect(labels).toEqual([
+      "vault/aes on software (this key)",
+      "vault/aes on pkcs11",
+      "twin on pkcs11",
+      "twin on tpm2",
+    ]);
+    await fireEvent.change(target, { target: { value: target.options[3]?.value } });
+    await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QUJD" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("POST", "/api/v1/keys/rewrap", {
+        body: {
+          source: { backend: "software", key_id: "vault/aes", ciphertext: "QUJD" },
+          target_key_id: "twin",
+          target_backend: "tpm2",
+        },
+      }),
+    );
+    await fireEvent.change(target, { target: { value: target.options[1]?.value } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith("POST", "/api/v1/keys/rewrap", {
+        body: {
+          source: { backend: "software", key_id: "vault/aes", ciphertext: "QUJD" },
+          target_key_id: "vault/aes",
+          target_backend: "pkcs11",
+        },
+      }),
+    );
   });
 
   it("sends the source's nonce mode and key version and keeps the new record whole", async () => {

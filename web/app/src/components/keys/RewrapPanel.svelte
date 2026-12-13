@@ -17,10 +17,9 @@
 
   // A symmetric target only: rewrapped output must be something the console
   // can open again with Decrypt.
-  const targets = $derived([
-    keyInfo,
-    ...allKeys.filter((k) => isSymmetric(k) && k.key_id !== keyInfo.key_id),
-  ]);
+  // Lists from every backend are merged, so a key is its backend and ID.
+  const ref = (k: KeyInfo): string => JSON.stringify([k.backend, k.key_id]);
+  const targets = $derived([keyInfo, ...allKeys.filter((k) => isSymmetric(k) && ref(k) !== ref(keyInfo))]);
 
   let ciphertext = $state("");
   let nonce = $state("");
@@ -30,7 +29,7 @@
   let gcmNonceMode = $state("");
   let keyVersion = $state("");
   // Undefined until bound: the select then takes its first option, this key.
-  let targetId = $state<string | undefined>(undefined);
+  let targetRef = $state<string | undefined>(undefined);
 
   let busy = $state(false);
   let err = $state<string | null>(null);
@@ -64,7 +63,7 @@
   async function run(): Promise<void> {
     err = invalid();
     if (err !== null) return;
-    const target = targets.find((k) => k.key_id === targetId) ?? keyInfo;
+    const target = targets.find((k) => ref(k) === targetRef) ?? keyInfo;
     busy = true;
     result = null;
     try {
@@ -124,9 +123,9 @@
   </div>
   <label class="form-control">
     <span class="label-text">Target key</span>
-    <select class="select select-bordered select-sm" bind:value={targetId}>
-      {#each targets as k (k.key_id)}
-        <option value={k.key_id}>{k.key_id === keyInfo.key_id ? `${k.key_id} (this key)` : k.key_id}</option>
+    <select class="select select-bordered select-sm" bind:value={targetRef}>
+      {#each targets as k (ref(k))}
+        <option value={ref(k)}>{k.key_id} on {k.backend}{ref(k) === ref(keyInfo) ? " (this key)" : ""}</option>
       {/each}
     </select>
   </label>
