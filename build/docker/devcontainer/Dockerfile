@@ -378,12 +378,11 @@ RUN . /tmp/tool-pins.sh && \
 FROM ${GO_IMAGE} AS modules
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/opt/go/mod
 WORKDIR /src
-# The root module, sdk/go, xkey and web/desktop replace each other locally,
-# so all four go.mod/go.sum pairs are needed to resolve any one of them.
+# The root module, sdk/go and xkey replace each other locally,
+# so all three go.mod/go.sum pairs are needed to resolve any one of them.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY xkey/go.mod xkey/go.sum ./xkey/
-COPY web/desktop/go.mod web/desktop/go.sum ./web/desktop/
 # In-house modules resolve from forge tags with the read-only fetch token in
 # the gomodauth BuildKit secret (dependency-resolution.md §6); without it
 # everything resolves through the goproxy secret's GO_BUILD_PROXY. Besides each build list this fetches the
@@ -397,13 +396,13 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     else \
         echo "modules: no gomodauth secret; resolving through GO_BUILD_PROXY"; \
     fi && \
-    for m in . sdk/go xkey web/desktop; do \
+    for m in . sdk/go xkey; do \
         (cd "$m" && { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }) || exit 1; \
     done && \
     wails_version=$(cd xkey && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) && \
     GOBIN=/tmp/wails go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}" && \
     rm -rf /tmp/wails
-RUN for m in . sdk/go xkey web/desktop; do (cd "$m" && go mod verify) || exit 1; done
+RUN for m in . sdk/go xkey; do (cd "$m" && go mod verify) || exit 1; done
 
 # ---------------------------------------------------------------------------
 # base: the Go toolchain, every native library and the verified module cache.

@@ -22,7 +22,7 @@ const nestedModuleJob = "nested-module-test"
 const nestedModuleProofPrefix = "Nested Module Tests ("
 
 // nestedModuleModules are the modules the job tests, each by at least one leg.
-var nestedModuleModules = []string{"sdk/go", "web/desktop", "xkey"}
+var nestedModuleModules = []string{"sdk/go", "xkey"}
 
 // nestedModuleBaseline is every go test and go vet command the single
 // nested-module-test job ran before #2837, in the shell a leg uses. The legs
@@ -32,8 +32,6 @@ var nestedModuleModules = []string{"sdk/go", "web/desktop", "xkey"}
 const nestedModuleBaseline = `
 cd sdk/go
 go test -race -timeout 60m -v -tags codec_json ./...
-cd web/desktop
-go test -race -timeout 60m -v ./...
 cd xkey
 go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-1.out -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
 go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-2.out -v -tags codec_json ./pkg/oath/...
@@ -260,8 +258,8 @@ func readNestedModuleJob(t *testing.T) (nestedModuleJobSpec, workflow) {
 }
 
 // TestNestedModuleLegsRunTheSingleJobsSuites (#2837): the nested-module-test
-// legs together run every suite the single job ran, each once, over sdk/go,
-// web/desktop and xkey, and both the toolchain-image and the native step run
+// legs together run every suite the single job ran, each once, over sdk/go
+// and xkey, and both the toolchain-image and the native step run
 // the leg's own shell.
 func TestNestedModuleLegsRunTheSingleJobsSuites(t *testing.T) {
 	spec, _ := readNestedModuleJob(t)
@@ -380,8 +378,8 @@ func TestNestedModuleLegProblemsCatchEachGap(t *testing.T) {
 		{"package in two legs", edit("xkey cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd ./pkg/xhome"), "./pkg/xhome\" runs in"},
 		{"tag dropped", edit("xkey core", `-tags "codec_json tpm_simulator" ./internal`, `-tags codec_json ./internal`), "no leg runs \"xkey: go test -covermode=atomic -coverprofile -race -tags=codec_json,tpm_simulator -timeout=60m -v ./internal/lifecycle/...\""},
 		{"test skipped", edit("sdk/go", "-tags codec_json ./...", "-tags codec_json -skip TestX ./..."), "unexpected argument"},
-		{"failure ignored", edit("web/desktop", "./...", "./... || true"), "unexpected argument"},
-		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "web/desktop" }), "no leg tests module web/desktop"},
+		{"failure ignored", edit("sdk/go", "./...", "./... || true"), "unexpected argument"},
+		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "sdk/go" }), "no leg tests module sdk/go"},
 		{"other shell", edit("xkey core", "go vet -tags ble ./...", "for p in a b; do go vet $p; done"), "neither `cd <module>` nor"},
 	}
 	for _, tc := range cases {

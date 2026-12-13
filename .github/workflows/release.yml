@@ -105,10 +105,10 @@ env:
   #                                          GONOSUMDB=github.com/jeremyhahn/*
   #                                          GOSUMDB=sum.golang.org
   #
-  # That covers every first-party requirement across all four modules:
+  # That covers every first-party requirement across all three modules:
   # go-codec, go-enclave, go-frost, go-luks2, go-objstore, go-qrdb (+sdk/go),
-  # go-quicraft, go-truststrap, and this repo's own sdk/go, xkey and
-  # web/desktop. Every other requirement is a public module in the sum db.
+  # go-quicraft, go-truststrap, and this repo's own sdk/go and xkey. Every
+  # other requirement is a public module in the sum db.
   #
   # This is not a change of resolution behavior for the compiled artifacts.
   # The binaries and images are built INSIDE containers that never received

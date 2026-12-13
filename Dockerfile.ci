@@ -44,8 +44,8 @@ COPY scripts/build-softhsm.sh /tmp/build-softhsm.sh
 RUN sh /tmp/build-softhsm.sh && rm /tmp/build-softhsm.sh
 
 # Install Node.js for the web UI suites. `make test` runs test-web, which
-# no-ops when npm is missing — without Node here the SPA, SDK, and svelte-auth
-# tests would silently skip in CI instead of gating it.
+# no-ops when npm is missing — without Node here the SDK, svelte-auth and xKey
+# frontend tests would silently skip in CI instead of gating it.
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | timeout 300 bash - && \
     timeout 300 apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
