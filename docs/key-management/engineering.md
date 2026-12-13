@@ -723,7 +723,7 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 **Permissions.** OTA activate and confirm are go-qrdb's permissions
 `ota:activate` and `ota:confirm`, not go-xkms's. go-qrdb v0.51.0-alpha
 first registered both; the pin today is
-`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha` (`go.mod:40`), which
+`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha` (`go.mod:41`), which
 grants them to the built-in Admin role only, in go-qrdb's
 `pkg/permission/builtin_role_grants.go` (`registerAdminGrants`). Neither is
 a role of its own, and `pkg/auth/permissions.go` declares no OTA resource,
