@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Key safety in the Keys place: the usage of every key and data key that
-  // carries a usage limit, from GET /safety/report. A key's limit is set
-  // with xkmsctl or PUT /keys/{id}/safety.
+  // Key safety in the Keys place: the usage of every key that carries a usage
+  // limit, from GET /safety/report. A key's limit is set with xkmsctl or
+  // PUT /keys/{id}/safety. The report's total_deks is a different count: the
+  // live (not retired) versions of the tenant's data-key keyring, which carry
+  // no usage limit, so no data key is ever an item or at warning.
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
@@ -38,7 +40,7 @@
   });
 </script>
 
-<PageHeader title="Key safety" subtitle="Usage of each key and data key against its limit">
+<PageHeader title="Key safety" subtitle="Usage of each key against its limit">
   {#snippet actions()}
     <button class="btn btn-sm" onclick={load} disabled={loading}>Refresh</button>
   {/snippet}
@@ -50,12 +52,15 @@
   <Alert kind="error"><span>{error}</span></Alert>
 {:else if report}
   <p class="text-sm mb-4">
-    {plural(report.total_keys, "key", "keys")}, {plural(report.total_deks, "data key", "data keys")} tracked;
-    keys {report.keys_at_warning} at warning, {report.keys_at_critical} at critical; data keys
-    {report.deks_at_warning} at warning, {report.deks_at_critical} at critical.
+    {plural(report.total_keys, "key carries", "keys carry")} a usage limit: {report.keys_at_warning} at
+    warning, {report.keys_at_critical} at critical or over.
+  </p>
+  <p class="text-sm mb-4">
+    {plural(report.total_deks, "live data-key version", "live data-key versions")} in the tenant keyring.
+    Data keys carry no usage limit, so they are not listed below.
   </p>
   {#if items.length === 0}
-    <p class="text-sm text-base-content/60">No key or data key is tracked for usage limits.</p>
+    <p class="text-sm text-base-content/60">No key carries a usage limit.</p>
   {:else}
     <div class="overflow-x-auto">
       <table class="table table-sm">
@@ -79,8 +84,8 @@
               <td>
                 <span
                   class="badge badge-sm"
-                  class:badge-error={item.status === "critical"}
-                  class:badge-warning={item.status === "warning"}>{item.status}</span
+                  class:badge-error={item.status === "critical" || item.status === "exceeded"}
+                  class:badge-warning={item.status === "warning"}>{item.status || "ok"}</span
                 >
               </td>
               <td>{used(item.operations_used, item.max_operations)}</td>

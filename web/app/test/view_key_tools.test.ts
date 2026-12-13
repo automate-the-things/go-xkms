@@ -87,14 +87,17 @@ describe("KeyToolsView", () => {
 });
 
 describe("KeySafetyView", () => {
-  it("shows the totals and each tracked item's usage and status", async () => {
+  it("shows each limited key's usage and the keyring's live data-key versions apart", async () => {
+    // The shape the service returns: items are only keys with a usage limit
+    // (path backend/key ID, status empty below warning); total_deks counts
+    // live keyring versions, which have no limit, so the DEK levels stay 0.
     request.mockResolvedValue({
       all_items: [
-        { type: "key", path: "vault-aes", usage_percent: 91.5, status: "critical", operations_used: 915, bytes_used: 0, max_operations: 1000 },
-        { type: "dek", path: "vault-aes/dek-1", usage_percent: 12, status: "ok", operations_used: 12, bytes_used: 4096 },
+        { type: "key", path: "vault/aes-1", usage_percent: 91.5, status: "critical", operations_used: 915, bytes_used: 0, max_operations: 1000 },
+        { type: "key", path: "vault/aes-2", usage_percent: 12, status: "", operations_used: 0, bytes_used: 4096, max_bytes: 32768 },
       ],
-      total_keys: 1,
-      total_deks: 1,
+      total_keys: 2,
+      total_deks: 3,
       keys_at_warning: 0,
       keys_at_critical: 1,
       deks_at_warning: 0,
@@ -102,13 +105,16 @@ describe("KeySafetyView", () => {
       timestamp: 1797033600,
     });
     render(KeySafetyView);
-    const row = (await screen.findByText("vault-aes")).closest("tr")!;
+    const row = (await screen.findByText("vault/aes-1")).closest("tr")!;
     expect(within(row).getByText("critical")).toBeInTheDocument();
     expect(within(row).getByText("91.5%")).toBeInTheDocument();
     expect(within(row).getByText("915 / 1000")).toBeInTheDocument();
-    expect(screen.getByText("vault-aes/dek-1")).toBeInTheDocument();
-    expect(screen.getByText(/1 key, 1 data key/)).toBeInTheDocument();
-    expect(screen.getByText(/1 at critical/)).toBeInTheDocument();
+    const quiet = screen.getByText("vault/aes-2").closest("tr")!;
+    expect(within(quiet).getByText("ok")).toBeInTheDocument();
+    expect(within(quiet).getByText("4096 / 32768")).toBeInTheDocument();
+    expect(screen.getByText(/2 keys carry a usage limit: 0 at warning, 1 at critical or over/)).toBeInTheDocument();
+    expect(screen.getByText(/3 live data-key versions in the tenant keyring/)).toBeInTheDocument();
+    expect(screen.queryByText(/data keys? tracked/)).toBeNull();
     expect(request).toHaveBeenCalledWith("GET", "/api/v1/safety/report");
   });
 
@@ -118,7 +124,7 @@ describe("KeySafetyView", () => {
       deks_at_warning: 0, deks_at_critical: 0, timestamp: 0,
     });
     render(KeySafetyView);
-    expect(await screen.findByText("No key or data key is tracked for usage limits.")).toBeInTheDocument();
+    expect(await screen.findByText("No key carries a usage limit.")).toBeInTheDocument();
   });
 
   it("shows a server refusal", async () => {
