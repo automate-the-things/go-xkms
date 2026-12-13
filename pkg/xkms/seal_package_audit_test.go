@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -146,4 +147,86 @@ func TestPackageSeal_PasswordProtectedSealingKey(t *testing.T) {
 	plain, err := UnsealWithBackend(ctx, "software", sealed, &types.UnsealOptions{KeyAttributes: keyAttrs()})
 	require.NoError(t, err)
 	assert.Equal(t, data, plain)
+}
+
+// TestPackageSeal_ResolvesTheKeyInTheCallersTenant pins that a package seal
+// resolves its key, and runs the backend operation, in the caller's tenant
+// view: a system key of the same name is never used for a tenant caller,
+// and a key only the tenant holds is found.
+func TestPackageSeal_ResolvesTheKeyInTheCallersTenant(t *testing.T) {
+	svc := admissionService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	genKey(t, svc, "", "shared-seal", "ecdsa", 0)
+	genKey(t, svc, "acme", "shared-seal", "ecdsa", 0)
+	genKey(t, svc, "acme", "acme-only-seal", "ecdsa", 0)
+	data := []byte("tenant secret")
+	tenantOf := func() string {
+		recs := rec.Records()
+		require.NotEmpty(t, recs)
+		return recs[len(recs)-1].TenantID
+	}
+	acme := qrdbsdk.NormalizeTenantID("acme")
+
+	for name, call := range map[string]struct {
+		ctx   context.Context
+		attrs func(cn string) *types.KeyAttributes
+	}{
+		"identity tenant":   {identityCtx("acme"), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn} }},
+		"attribute tenant":  {context.Background(), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn, TenantID: "acme"} }},
+		"both, same tenant": {identityCtx("acme"), func(cn string) *types.KeyAttributes { return &types.KeyAttributes{CN: cn, TenantID: "acme"} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sealed, err := SealWithBackend(call.ctx, "software", data, &types.SealOptions{KeyAttributes: call.attrs("shared-seal")})
+			require.NoError(t, err)
+			assert.Equal(t, acme, tenantOf(), "the tenant's key, not the system key of the same name, sealed")
+			_, err = UnsealWithBackend(context.Background(), "software", sealed, &types.UnsealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal"}})
+			assert.Error(t, err, "the system key of the same name cannot open the tenant's seal")
+			plain, err := UnsealWithBackend(call.ctx, "software", sealed, &types.UnsealOptions{KeyAttributes: call.attrs("shared-seal")})
+			require.NoError(t, err)
+			assert.Equal(t, data, plain)
+
+			sealed, err = SealWithBackend(call.ctx, "software", data, &types.SealOptions{KeyAttributes: call.attrs("acme-only-seal")})
+			require.NoError(t, err, "a key only the tenant holds is found in its view")
+			plain, err = UnsealWithBackend(call.ctx, "software", sealed, &types.UnsealOptions{KeyAttributes: call.attrs("acme-only-seal")})
+			require.NoError(t, err)
+			assert.Equal(t, data, plain)
+			assert.Equal(t, acme, tenantOf())
+		})
+	}
+
+	_, err := SealWithBackend(identityCtx("acme"), "software", data, &types.SealOptions{KeyAttributes: &types.KeyAttributes{CN: "shared-seal", TenantID: "other"}})
+	assert.ErrorIs(t, err, ErrInvalidKeyAttributes, "attributes naming another tenant than the caller's are refused")
+}
+
+// TestPackageSeal_NeverProvisionsADefaultKey pins the package seal's input
+// contract: with no key named and no default sealing key present it is
+// refused before admission, and leaves no key behind, audited or not.
+func TestPackageSeal_NeverProvisionsADefaultKey(t *testing.T) {
+	ctx := context.Background()
+	svc := admissionService(t)
+	b, err := svc.resolveTenantBackend("software", "")
+	require.NoError(t, err)
+	defaults := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	for _, opts := range []*types.SealOptions{nil, {}, {KeyAttributes: &types.KeyAttributes{}}} {
+		_, err = SealWithBackend(ctx, "software", []byte("data"), opts)
+		require.ErrorIs(t, err, ErrInvalidKeyAttributes)
+	}
+	svc.SetKeyUseAuditLogger(nil)
+	_, err = SealWithBackend(ctx, "software", []byte("data"), nil)
+	require.Error(t, err)
+	_, err = svc.resolveKey(ctx, b, "software", defaults.CN)
+	require.ErrorIs(t, err, ErrKeyNotFound, "no default sealing key was created")
+	assert.Empty(t, keyUseEvents(rec, defaults.CN))
+
+	// An existing default sealing key is used, and audited, as before.
+	require.NoError(t, ensureSealingKey(ctx, b, defaults))
+	svc.SetKeyUseAuditLogger(rec)
+	sealed, err := SealWithBackend(ctx, "software", []byte("data"), nil)
+	require.NoError(t, err)
+	require.NotNil(t, sealed)
+	assert.Len(t, keyUseEvents(rec, defaults.CN), 1)
 }
