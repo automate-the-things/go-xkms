@@ -180,6 +180,29 @@ func (ec *EnrollmentConfig) Validate() error {
 // parseDeviceMAC parses the device's MAC address with the rule the server
 // applies (deviceconfig.ParseMAC: EUI-48 in any separator spelling, or
 // none) and refuses any other address with a malformed ErrInvalidMACAddress.
+// NoDeviceConfigurationError ends an enroll-01 enrollment whose device the
+// server holds no configuration for: the order is not finalized and nothing
+// is issued. The client does not start endorse-01 for the device; until the
+// device-endorsement workflow lands, the caller decides what follows. It
+// wraps ErrNoDeviceConfiguration.
+type NoDeviceConfigurationError struct {
+	// MAC is the device's MAC address, in canonical form.
+	MAC string
+	// OrderURL is the enroll-01 order the server refused to configure.
+	OrderURL string
+	// Err is the server's answer, wrapping ErrNoDeviceConfiguration.
+	Err error
+}
+
+// Error implements error.
+func (e *NoDeviceConfigurationError) Error() string {
+	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued: %v", e.MAC, e.OrderURL, e.Err)
+}
+
+// Unwrap returns the server's answer, so errors.Is matches
+// ErrNoDeviceConfiguration.
+func (e *NoDeviceConfigurationError) Unwrap() error { return e.Err }
+
 func parseDeviceMAC(s string) (net.HardwareAddr, error) {
 	mac, err := deviceconfig.ParseMAC(s)
 	if err != nil {
@@ -357,8 +380,9 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, caerrors.InternalServerError("order not ready: order status is %s, expected ready", order.Status)
 	}
 
-	// A device whose tenant defined no configuration for it goes to
-	// endorse-01: ask before finalize, so nothing is issued to it here.
+	// A device whose tenant defined no configuration for it ends here with a
+	// *NoDeviceConfigurationError: ask before finalize, so nothing is issued
+	// to it. Handing it to endorse-01 is the device-endorsement workflow's.
 	if err := c.enrollmentConfigurationDefined(ctx, config, order.URI); err != nil {
 		return nil, err
 	}
@@ -463,8 +487,8 @@ func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *Enro
 
 // enrollmentConfigurationDefined asks the server, before enroll-01 finalize,
 // whether the device named by config.MAC has a configuration. With none, it
-// returns an error wrapping ErrNoDeviceConfiguration that names endorse-01:
-// the device must be endorsed there, and enroll-01 issues nothing. Without
+// returns a *NoDeviceConfigurationError (wrapping ErrNoDeviceConfiguration):
+// the enrollment ends and enroll-01 issues nothing. Without
 // a MAC there is nothing to ask.
 func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *EnrollmentConfig, orderURL string) error {
 	if config.MAC == "" {
@@ -476,7 +500,7 @@ func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *Enr
 	}
 	err = c.DeviceConfigurationDefined(ctx, orderURL, mac)
 	if errors.Is(err, ErrNoDeviceConfiguration) {
-		return caerrors.Wrap(caerrors.NotFound, err, "enrollment: the server holds no configuration for device %s; endorse it with endorse-01", mac)
+		return &NoDeviceConfigurationError{MAC: mac.String(), OrderURL: orderURL, Err: err}
 	}
 	if err != nil {
 		return caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the device configuration check failed")

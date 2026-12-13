@@ -78,19 +78,28 @@ func TestEnrollDevice_DownloadsTheDeviceConfiguration(t *testing.T) {
 // configuration: it exists, and the template waits for finalize.
 func noContentAnswer(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
-func TestEnrollDevice_NoDeviceConfigurationRoutesToEndorse01(t *testing.T) {
+// TestEnrollDevice_NoDeviceConfigurationEndsEnrollment pins the behaviour
+// until the device-endorsement row hands such a device to endorse-01: the
+// enrollment ends, nothing is issued, and the caller gets a typed
+// *NoDeviceConfigurationError naming the device's MAC and the order, so it
+// can tell this outcome from any other failure. No endorsement is started.
+func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
 	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration,
-		"no device configuration for this order; endorse the device with endorse-01")}
+		"no device configuration for this order")}
 
-	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
+	mac := testMAC(t)
+	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, mac.String())
 	require.Error(t, err)
+	var noConfig *NoDeviceConfigurationError
+	require.True(t, errors.As(err, &noConfig), "err = %T %v, want *NoDeviceConfigurationError", err, err)
+	assert.Equal(t, mac.String(), noConfig.MAC)
+	assert.NotEmpty(t, noConfig.OrderURL)
 	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
-	assert.Contains(t, err.Error(), "endorse-01")
 	assert.Nil(t, result, "enroll-01 issues nothing to a device without a configuration")
 	assert.Zero(t, e.server.finalizeCount, "the order is not finalized")
 	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
-	assert.Len(t, e.seen(), 1, "only the probe")
+	assert.Len(t, e.seen(), 1, "only the probe: no endorsement request is started")
 }
 
 func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {
