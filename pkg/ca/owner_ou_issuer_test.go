@@ -1,0 +1,171 @@
+package ca
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"errors"
+	"math/big"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// leafProfileBase holds the ProfileProvider methods the test profiles share:
+// a leaf certificate for digital signatures.
+type leafProfileBase struct{}
+
+func (leafProfileBase) KeyUsage() x509.KeyUsage { return x509.KeyUsageDigitalSignature }
+
+func (leafProfileBase) ExtKeyUsage() []x509.ExtKeyUsage {
+	return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+}
+
+func (leafProfileBase) DefaultValidity() int { return 1 }
+
+func applyLeaf(template *x509.Certificate) {
+	template.IsCA = false
+	template.KeyUsage = x509.KeyUsageDigitalSignature
+	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+}
+
+// passthroughLeafProfile makes a leaf and leaves the subject as it is.
+type passthroughLeafProfile struct{ leafProfileBase }
+
+func (passthroughLeafProfile) Name() string { return "test-passthrough-leaf" }
+
+func (passthroughLeafProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	return nil
+}
+
+// ouRewritingProfile replaces the stamped tenant OU with another tenant's.
+type ouRewritingProfile struct{ leafProfileBase }
+
+func (ouRewritingProfile) Name() string { return "test-ou-rewriting" }
+
+func (ouRewritingProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	template.Subject.OrganizationalUnit = []string{"other-tenant"}
+	return nil
+}
+
+// rawSubjectProfile leaves the stamped Subject alone but sets a RawSubject,
+// which crypto/x509 writes instead, holding only a common name.
+type rawSubjectProfile struct{ leafProfileBase }
+
+func (rawSubjectProfile) Name() string { return "test-raw-subject" }
+
+func (rawSubjectProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	raw, err := asn1.Marshal(pkix.Name{CommonName: "leaf"}.ToRDNSequence())
+	if err != nil {
+		return err
+	}
+	template.RawSubject = raw
+	return nil
+}
+
+// fido2AttestationStubProfile carries the FIDO2 attestation profile name and
+// sets the OU WebAuthn fixes for an attestation certificate.
+type fido2AttestationStubProfile struct{ leafProfileBase }
+
+func (fido2AttestationStubProfile) Name() string { return ProfileNameFIDO2Attestation }
+
+func (fido2AttestationStubProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	template.Subject.OrganizationalUnit = []string{FIDO2AttestationCertificateOU}
+	return nil
+}
+
+func newOwnerOUTestIssuer(t *testing.T) *Issuer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return &Issuer{Signer: key}
+}
+
+func ownerOUTestSpec(subject pkix.Name, profile ProfileProvider, request *CertificateRequest) *CertificateSpec {
+	return &CertificateSpec{
+		Serial:    big.NewInt(1),
+		Subject:   subject,
+		NotBefore: time.Now(),
+		NotAfter:  time.Now().Add(time.Hour),
+		Profile:   profile,
+		Request:   request,
+	}
+}
+
+func tenantLeafSubject() pkix.Name {
+	return pkix.Name{CommonName: "leaf", OrganizationalUnit: []string{"acme"}}
+}
+
+func TestIssuerTemplate_RefusesProfileThatDropsTenantOU(t *testing.T) {
+	iss := newOwnerOUTestIssuer(t)
+	spec := ownerOUTestSpec(tenantLeafSubject(), ouRewritingProfile{}, &CertificateRequest{TenantID: "acme"})
+
+	cert, err := iss.Issue(rand.Reader, spec)
+	assert.Nil(t, cert)
+	assert.True(t, errors.Is(err, ErrOwnerOUMissing), "Issue: %v", err)
+
+	template, err := iss.Template(spec)
+	assert.Nil(t, template)
+	assert.True(t, errors.Is(err, ErrOwnerOUMissing), "Template: %v", err)
+}
+
+func TestIssuerTemplate_RefusesRawSubjectWithoutTenantOU(t *testing.T) {
+	iss := newOwnerOUTestIssuer(t)
+	spec := ownerOUTestSpec(tenantLeafSubject(), rawSubjectProfile{}, &CertificateRequest{TenantID: "acme"})
+
+	cert, err := iss.Issue(rand.Reader, spec)
+	assert.Nil(t, cert)
+	assert.True(t, errors.Is(err, ErrOwnerOUMissing), "Issue: %v", err)
+
+	template, err := iss.Template(spec)
+	assert.Nil(t, template)
+	assert.True(t, errors.Is(err, ErrOwnerOUMissing), "Template: %v", err)
+}
+
+func TestIssuerTemplate_TenantLeafWithTenantOUIssues(t *testing.T) {
+	iss := newOwnerOUTestIssuer(t)
+	spec := ownerOUTestSpec(tenantLeafSubject(), passthroughLeafProfile{}, &CertificateRequest{TenantID: "acme"})
+
+	cert, err := iss.Issue(rand.Reader, spec)
+	require.NoError(t, err)
+	require.NotEmpty(t, cert.Subject.OrganizationalUnit)
+	assert.Equal(t, "acme", cert.Subject.OrganizationalUnit[0])
+}
+
+func TestIssuerTemplate_ExemptKindsIssueWithoutTenantOU(t *testing.T) {
+	t.Run("system root", func(t *testing.T) {
+		iss := newOwnerOUTestIssuer(t)
+		spec := ownerOUTestSpec(pkix.Name{CommonName: "System Root"}, NewCAProfile(), nil)
+
+		cert, err := iss.Issue(rand.Reader, spec)
+		require.NoError(t, err)
+		assert.True(t, cert.IsCA)
+	})
+
+	t.Run("FIDO2 attestation", func(t *testing.T) {
+		iss := newOwnerOUTestIssuer(t)
+		spec := ownerOUTestSpec(tenantLeafSubject(), fido2AttestationStubProfile{}, &CertificateRequest{TenantID: "acme"})
+
+		cert, err := iss.Issue(rand.Reader, spec)
+		require.NoError(t, err)
+		assert.Equal(t, []string{FIDO2AttestationCertificateOU}, cert.Subject.OrganizationalUnit)
+	})
+}
+
+func TestIssuerTemplate_NoTenantRequestIsUnchecked(t *testing.T) {
+	iss := newOwnerOUTestIssuer(t)
+	spec := ownerOUTestSpec(pkix.Name{CommonName: "leaf"}, passthroughLeafProfile{}, nil)
+
+	cert, err := iss.Issue(rand.Reader, spec)
+	require.NoError(t, err)
+	assert.Empty(t, cert.Subject.OrganizationalUnit)
+}
