@@ -281,6 +281,73 @@ func TestAPIComposeForwardsGOFLAGS(t *testing.T) {
 	}
 }
 
+// TestSuiteImageGOFLAGSTrimpath: the compose `test` services built from
+// Dockerfile.suite run go test themselves, outside the Makefile's exported
+// GOFLAGS, so the image sets -trimpath and no suite service replaces GOFLAGS
+// with a value that drops it (Codex #2322).
+func TestSuiteImageGOFLAGSTrimpath(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot, "test/integration/Dockerfile.suite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := regexp.MustCompile(`(?m)^ENV GOFLAGS=(.*)$`).FindAllStringSubmatch(string(data), -1)
+	if len(env) != 1 || !slices.Contains(strings.Fields(strings.Trim(env[0][1], `"`)), "-trimpath") {
+		t.Errorf("Dockerfile.suite: want one ENV GOFLAGS line carrying -trimpath, got %q", env)
+	}
+	users := 0
+	setsGOFLAGS := regexp.MustCompile(`\bGOFLAGS\s*[=:]`)
+	err = filepath.WalkDir(filepath.Join(repoRoot, "test/integration"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yml") && !strings.HasSuffix(p, ".yaml") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil || !strings.Contains(string(b), "Dockerfile.suite") {
+			return err
+		}
+		users++
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") || !setsGOFLAGS.MatchString(line) {
+				continue
+			}
+			if !strings.Contains(line, "-trimpath") && !strings.Contains(line, "${GOFLAGS") {
+				t.Errorf("%s:%d sets GOFLAGS without -trimpath or the caller's GOFLAGS: %q", p, i+1, line)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users == 0 {
+		t.Fatal("no compose file under test/integration builds Dockerfile.suite; the walk is stale")
+	}
+}
+
+// TestDevcontainerGoExecsForwardGOFLAGS: every devcontainer compose exec
+// that runs Go (as integration-test-xkey-ssh does) forwards the caller's
+// GOFLAGS and applies $(devcontainer_goflags), not only the shared helpers.
+func TestDevcontainerGoExecsForwardGOFLAGS(t *testing.T) {
+	const forward = `-e XKMS_CALLER_GOFLAGS="$$GOFLAGS"`
+	runsGo := regexp.MustCompile(`(\$\(GO\)|\bgo) (test|build|run)\b`)
+	checked := 0
+	for _, l := range makeLogical(readMakefile(t)) {
+		parts := strings.Split(l, "$(DOCKER_COMPOSE) exec")
+		for _, p := range parts[1:] {
+			dev := strings.Index(p, " devcontainer ")
+			if dev < 0 || !runsGo.MatchString(p[dev:]) {
+				continue
+			}
+			checked++
+			if !strings.Contains(p[:dev], forward) || !strings.Contains(p, "$(devcontainer_goflags)") {
+				t.Errorf("devcontainer exec runs Go without forwarding GOFLAGS (%s and $(devcontainer_goflags)): %q", forward, p)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no devcontainer compose exec runs Go; the pattern is stale")
+	}
+}
+
 func TestCIWorkflowGOFLAGSTrimpath(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "ci.yml"))
 	if err != nil {
