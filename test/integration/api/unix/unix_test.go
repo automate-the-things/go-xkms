@@ -56,7 +56,12 @@ func TestUnix_AllCommands(t *testing.T) {
 
 	passed := 0
 	failed := 0
+	overSocket := 0
 	for _, r := range results {
+		// Local commands (version, embedded FROST) never touch the socket.
+		if r.Command.RequiresServer {
+			overSocket++
+		}
 		if r.Passed {
 			passed++
 		} else {
@@ -66,7 +71,7 @@ func TestUnix_AllCommands(t *testing.T) {
 	}
 
 	t.Logf("Unix Socket Protocol: %d passed, %d failed", passed, failed)
-	if len(results) == 0 {
-		t.Error("no command ran over the Unix socket protocol")
+	if overSocket == 0 {
+		t.Error("no server command ran over the Unix socket protocol")
 	}
 }
