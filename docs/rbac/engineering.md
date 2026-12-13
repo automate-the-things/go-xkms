@@ -193,7 +193,10 @@ other xkms-owned resources, verbatim from the constants:
 `:disable`), `qrdbsdk.PermissionACMEOrders*` (`acme_orders:list`, `:read`),
 `qrdbsdk.PermissionACMEEAB*` (`acme_eab:list`, `:read`, `:create`,
 `:delete`) and `qrdbsdk.PermissionCA*` (`ca:create`, `:list`, `:read`,
-`:update`); `pkg/auth` declares no constant for them.
+`:update`), and the routes and RPCs gate on those. `pkg/auth` still exports
+`ResourceACMEAccounts`, `ResourceACMEOrders`, `ResourceACMEEAB`, `ResourceCA`,
+`ResourceAudit`, `ActionDisable` and `ActionStatus` for callers outside the
+gates; no gate names them (`TestVocabulary_KeepsTheExportsOutsideTheRow`).
 
 **Actions:** `sign`, `verify`, `create`, `rotate`, `delete`, `list`, `get`,
 `import`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
