@@ -309,6 +309,12 @@ type (
 type (
 	QRDBAuditEvent  = qrdb.AuditEvent
 	QRDBAuditLogger = qrdb.AuditLogger
+
+	// QRDBNodeAuditEvent is one audited service decision.
+	QRDBNodeAuditEvent = qrdb.NodeAuditEvent
+	// QRDBNodeAuditLogger is the sink every audited service decision goes
+	// to; nil leaves auditing off.
+	QRDBNodeAuditLogger = qrdb.NodeAuditLogger
 )
 
 // Identity and RBAC types: the go-qrdb authorizer and the identity it
