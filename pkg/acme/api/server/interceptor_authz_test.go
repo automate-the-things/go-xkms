@@ -140,6 +140,8 @@ func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 		adminv1.AdminService_ListAccounts_FullMethodName:      "acme_accounts:list",
 		adminv1.AdminService_GetAccount_FullMethodName:        "acme_accounts:read",
 		adminv1.AdminService_DisableAccount_FullMethodName:    "acme_accounts:disable",
+		adminv1.AdminService_ListOrders_FullMethodName:        "acme_orders:list",
+		adminv1.AdminService_GetOrder_FullMethodName:          "acme_orders:read",
 		adminv1.AdminService_GetStatus_FullMethodName:         "admin:status",
 		adminv1.AdminService_GetStats_FullMethodName:          "admin:status",
 	}
@@ -216,8 +218,8 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_GetEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListEABs_FullMethodName, auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_CreateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
-	{adminv1.AdminService_UpdateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{adminv1.AdminService_CreateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_UpdateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_DeleteTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 	{adminv1.AdminService_GetTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenantRoles_FullMethodName, auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
@@ -235,6 +237,9 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_ListAccounts_FullMethodName, auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_GetAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_DisableAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+
+	{adminv1.AdminService_ListOrders_FullMethodName, auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_GetOrder_FullMethodName, auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
 
 	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},

@@ -1,0 +1,1 @@
+- Removing a pull request label other than `needs-owner` keeps the required `Code Review (codex)` check as a gate, and only a `needs-owner` removal starts a new review round.

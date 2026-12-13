@@ -207,6 +207,13 @@ func TestExtractEndpoint(t *testing.T) {
 			expected: "cert",
 		},
 		{
+			// RFC 9773 renewalInfo: the certificate identifier is an
+			// unbounded value, so it never becomes part of the label.
+			name:     "renewal info with certificate identifier",
+			path:     "/acme/renewal-info/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
+			expected: "renewal-info",
+		},
+		{
 			name:     "revoke-cert",
 			path:     "/acme/revoke-cert",
 			expected: "revoke-cert",

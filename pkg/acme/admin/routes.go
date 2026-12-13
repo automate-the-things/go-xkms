@@ -90,7 +90,7 @@ func (g *PermissionGate) guardRoute(gr grant, next http.HandlerFunc) http.Handle
 // guardReachRoute is the guardFunc of a host that authorizes every route
 // against its Permission before dispatch and mounts a tenant lifecycle
 // route identity-gated: only the tenant lifecycle routes are authorized
-// here.
+// here; every other route carries the host's go-qrdb answer alone.
 func (g *PermissionGate) guardReachRoute(gr grant, next http.HandlerFunc) http.Handler {
 	if gr.self == "" {
 		return next
