@@ -4,7 +4,9 @@
 # board's configuration, edit the three marked values, restart xkmsd, then run
 # test/e2e/enrolment-imx95.sh from the lab node with
 #   ACME_DIR=https://<board>:8555/acme/directory
-#   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node>
+#   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
+#     localhost, *.local (mDNS), *.test or example.*: the default
+#     blocklist refuses them at new-order>
 #   ACME_CLIENT=<trusted-acme-client built with codec_cbor codec_json codec_msgpack>
 # test/e2e/enrolment_imx95_boardconfig_test.go loads the shipped
 # configuration with this section and checks that xkmsd accepts it.

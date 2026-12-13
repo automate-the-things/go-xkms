@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
@@ -87,5 +88,49 @@ func TestBoardACMESection_LoadsOnShippedConfig(t *testing.T) {
 	}
 	if !a.Audit.IsEnabled() || !a.RateLimit.IsEnabled() {
 		t.Fatal("the board section turns the audit trail or the rate limit off")
+	}
+}
+
+// checkBoardIdentifier applies the identifier policy the board's ACME
+// server builds from the section to a DNS identifier, the way new-order
+// does (pkg/acme/server/handlers/identifier_policy.go
+// checkIdentifierPolicy): the blocklist, then the public-suffix rule.
+func checkBoardIdentifier(t *testing.T, a *config.ACMEConfig, name string) error {
+	t.Helper()
+	cfg := a.Policy.PolicyConfig()
+	bl := policy.NewBlocklist()
+	if err := bl.LoadFromConfig(&cfg.Blocklist); err != nil {
+		t.Fatalf("load blocklist: %v", err)
+	}
+	if err := bl.CheckIdentifier(policy.IdentifierTypeDNS, name); err != nil {
+		return err
+	}
+	if cfg.RequirePublicSuffix {
+		v := &policy.DomainValidator{RequirePublicSuffix: true, AllowWildcards: true}
+		return v.ValidateDomain(name)
+	}
+	return nil
+}
+
+// TestBoardACMESection_AcceptsLabLANIdentifier pins which ACME_IDENTIFIER
+// the board orders for under the section: a lab name under a private
+// suffix passes (the public-suffix rule accepts unknown TLDs), while the
+// default blocklist refuses localhost, .local (mDNS names), .test and the
+// RFC 2606 names at new-order (rejectedIdentifier), so step 3 would stop
+// there. The section keeps the blocklist defaults.
+func TestBoardACMESection_AcceptsLabLANIdentifier(t *testing.T) {
+	cfg, err := config.Load(boardACMEConfig(t))
+	if err != nil {
+		t.Fatalf("config.Load with the board ACME section: %v", err)
+	}
+	for _, name := range []string{"lab-node.lan", "build01.lab.internal"} {
+		if err := checkBoardIdentifier(t, cfg.ACME, name); err != nil {
+			t.Errorf("the board refuses ACME_IDENTIFIER %q at new-order: %v", name, err)
+		}
+	}
+	for _, name := range []string{"localhost", "node.local", "node.test", "www.example.com"} {
+		if err := checkBoardIdentifier(t, cfg.ACME, name); err == nil {
+			t.Errorf("the board accepts the reserved identifier %q", name)
+		}
 	}
 }
