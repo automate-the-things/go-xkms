@@ -100,7 +100,8 @@ Paths: `KD` = `web/app/src/components/KeyDetail.svelte`,
     `web/app/src/App.svelte:66`, `web/app/src/views/SigningKeysView.svelte:16`,
     `:165` (key link). Test: `T-SK:90`, `T-SK:100`, `T-SK:110`, `T-SK:117`.
 18. **A role that may bind can bind a repository to any non-symmetric key from
-    the key list, or unbind it (confirmed by typing the repository name) to
+    the key list (signers are listed per backend, each named by backend and
+    key ID, through the shared symmetric-key classifier), or unbind it (confirmed by typing the repository name) to
     fall back to the tenant release key.** MET (confirm: review fix
     `817b261dd`).
     Code: `web/app/src/views/SigningKeysView.svelte:52` (non-symmetric
