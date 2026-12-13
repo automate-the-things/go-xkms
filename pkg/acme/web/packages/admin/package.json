@@ -17,7 +17,7 @@
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
     "@tailwindcss/vite": "^4.1.0",
     "daisyui": "^5.0.0",
-    "svelte": "^5.0.0",
+    "svelte": "^5.60.2",
     "svelte-check": "^4.0.0",
     "tailwindcss": "^4.1.0",
     "tslib": "^2.6.3",

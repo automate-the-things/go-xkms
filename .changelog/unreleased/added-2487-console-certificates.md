@@ -1,0 +1,3 @@
+- **Certificate detail page.** Opening a certificate shows Overview, Chain and Export tabs at #/certs/<id>, #/certs/<id>/chain and #/certs/<id>/export, so the tab survives a reload; arrow keys move between tabs. Export copies or downloads the PEM and downloads the TLS bundle (go-xkms#2487).
+- **Certificate expiry state.** The certificate list and detail say Valid, Expires in N days (within 30 days) or Expired in the state colours, and the list shows the soonest expiry first (go-xkms#2487).
+- **Certificate key link and delete.** A certificate links to its key at #/keys/<id>, which opens the key list on that key. Delete asks for the certificate id to be typed and is hidden for a role without certificate delete (go-xkms#2487).
