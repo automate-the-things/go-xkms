@@ -252,11 +252,17 @@ func allowPhoneSyncExport(sessionAllowed bool, policy *xkeyconfig.VerifiedPolicy
 // loadPairingAttestationTrust). nil is no backend policy, and the host's
 // answer stands; an error refuses the operation it was asked for.
 //
-// No backend source is wired yet: the remote-mode source, which fetches the
-// backend's signed statement and keeps it in the offline cache
-// (xkeyconfig.LoadDeviceSharePolicyCache), waits on the backend's
-// device-share policy (row device-share-policy, #2617). Until then every host
-// has no backend policy.
-func backendDeviceSharePolicy(_ *xkeyconfig.Config) (*xkeyconfig.DeviceSharePolicy, error) {
-	return nil, nil
+// The policy section's anchor (device_share_policy_key and
+// device_share_policy_tenant) names the backend. With an anchor, the policy
+// is the statement that backend signed for this host's tenant, read from the
+// offline cache in the config directory
+// (xkeyconfig.ResolveBackendDeviceSharePolicy). A missing or unverifiable
+// cache refuses. Nothing fetches the statement into the cache yet: the
+// remote-mode source waits on the backend's device-share policy (row
+// device-share-policy, #2617).
+func backendDeviceSharePolicy(unified *xkeyconfig.Config) (*xkeyconfig.DeviceSharePolicy, error) {
+	if unified == nil {
+		return nil, nil
+	}
+	return xkeyconfig.ResolveBackendDeviceSharePolicy(&unified.Policy, xkeyconfig.ConfigDir())
 }
