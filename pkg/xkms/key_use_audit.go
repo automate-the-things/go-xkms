@@ -72,9 +72,11 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 		// A use that must name a version and did not is refused for the
 		// version it selects, as one naming an unusable version is.
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
-	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive), errors.Is(err, backend.ErrKeyNotExportable):
-		// A sensitive or non-exportable key's export is refused by the
-		// key's own policy.
+	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive), errors.Is(err, backend.ErrKeyNotExportable),
+		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed):
+		// A sensitive or non-exportable key's export, and a plaintext
+		// export of an asymmetric key's private material, are refused by
+		// the key's own policy.
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true
