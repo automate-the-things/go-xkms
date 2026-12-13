@@ -401,3 +401,62 @@ func TestRegisterWebAuthnPINErrors(t *testing.T) {
 		}
 	})
 }
+
+// hookedEnumerator re-installs a response hook on its device after each
+// Enumerate, whose device Reset clears the hook.
+type hookedEnumerator struct {
+	*MockHIDDeviceEnumerator
+	dev  *MockHIDDevice
+	hook func([]byte)
+}
+
+func (e *hookedEnumerator) Enumerate(vendorID, productID uint16) ([]HIDDevice, error) {
+	devices, err := e.MockHIDDeviceEnumerator.Enumerate(vendorID, productID)
+	e.dev.mu.Lock()
+	e.dev.generateResponse = e.hook
+	e.dev.mu.Unlock()
+	return devices, err
+}
+
+// TestRegisterWebAuthn_PreferredResidentKeySurvivesFailedInfoQuery proves a
+// capability query failing after initialization does not silently downgrade
+// residentKey "preferred" to a non-discoverable credential.
+func TestRegisterWebAuthn_PreferredResidentKeySurvivesFailedInfoQuery(t *testing.T) {
+	mockDev := NewMockHIDDevice("/dev/hidraw0")
+	getInfoCalls := 0
+	// Every authenticatorGetInfo after the one NewAuthenticator sends fails.
+	hook := func(packet []byte) {
+		if len(packet) >= 8 && packet[4]&0x7f == CTAPHID_CBOR&0x7f && packet[7] == CmdGetInfo {
+			getInfoCalls++
+			if getInfoCalls > 1 {
+				mockDev.writeCBORError(binary.BigEndian.Uint32(packet[0:4]), StatusOtherError)
+				return
+			}
+		}
+		mockDev.defaultGenerateResponse(packet)
+	}
+	enum := &hookedEnumerator{MockHIDDeviceEnumerator: NewMockHIDDeviceEnumerator(), dev: mockDev, hook: hook}
+	enum.AddDevice(mockDev)
+
+	config := DefaultConfig
+	handler, err := NewHandler(&config, enum)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	opts, err := ParseWebAuthnRegistrationOptions(
+		buildSelectionOptionsJSON(`{"residentKey":"preferred","userVerification":"discouraged"}`),
+		"https://xkms.example.com")
+	if err != nil {
+		t.Fatalf("ParseWebAuthnRegistrationOptions: %v", err)
+	}
+
+	if _, err := handler.RegisterWebAuthn(opts); err != nil {
+		t.Fatalf("RegisterWebAuthn: %v", err)
+	}
+	if getInfoCalls == 0 {
+		t.Fatal("authenticator was never queried for its info")
+	}
+	if rk, ok := mockDev.sim.makeCredentialOptions["rk"].(bool); !ok || !rk {
+		t.Fatalf("MakeCredential options %v: want rk=true from the info cached at initialization", mockDev.sim.makeCredentialOptions)
+	}
+}

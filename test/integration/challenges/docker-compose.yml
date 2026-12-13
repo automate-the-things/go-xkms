@@ -73,8 +73,11 @@ services:
       # acme-server has already generated /data/acme-tls/acme.crt by the time
       # it reports healthy.
       - acme-data:/data:ro
+    # Bound go test to 8 CPUs so a large host's threads are not all taken.
+    cpus: 8
     environment:
       - CGO_ENABLED=1
+      - GOMAXPROCS=${GOMAXPROCS:-8}
       - ACME_SERVER_URL=https://acme-server:8443
       # Trust the acme-server listener's self-signed certificate explicitly
       # (test/integration/challenges/helpers.go's GetTLSConfig already reads
