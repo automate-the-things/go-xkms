@@ -3,7 +3,9 @@
   // limit, from GET /safety/report. A key's limit is set with xkmsctl or
   // PUT /keys/{id}/safety. The report's total_deks is a different count: the
   // live (not retired) versions of the tenant's data-key keyring, which carry
-  // no usage limit, so no data key is ever an item or at warning.
+  // no usage limit, so no data key is ever an item or at warning. A zero
+  // total_deks is also what a server without a DEK status source, or a
+  // caller without dek:status, gets, so zero is shown as unreported.
   import { onMount } from "svelte";
   import PageHeader from "$components/PageHeader.svelte";
   import Alert from "$components/Alert.svelte";
@@ -56,7 +58,13 @@
     warning, {report.keys_at_critical} at critical or over.
   </p>
   <p class="text-sm mb-4">
-    {plural(report.total_deks, "live data-key version", "live data-key versions")} in the tenant keyring.
+    {#if report.total_deks > 0}
+      {plural(report.total_deks, "live data-key version", "live data-key versions")} in the tenant keyring.
+    {:else}
+      No live data-key versions reported. The count is only known when the
+      server has a data-key status source and this role may read it
+      (dek:status); otherwise it reads zero whatever the keyring holds.
+    {/if}
     Data keys carry no usage limit, so they are not listed below.
   </p>
   {#if items.length === 0}
