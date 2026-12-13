@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -251,15 +252,20 @@ func walDaemonClient(t *testing.T, storage string) *http.Client {
 	return walDaemonHTTPClient(cfg)
 }
 
+// walDaemonUnsealTimeout bounds the whole sealed-window unseal, waiting for
+// the listener and the unseal request itself.
+const walDaemonUnsealTimeout = 60 * time.Second
+
 // walDaemonUnseal posts the passphrase to the sealed-window unseal verb,
-// retrying until the listener answers or run() returns.
+// retrying until the listener answers or run() returns. An attempt is retried
+// only when its request never reached the server.
 func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 	t.Helper()
 	body, err := json.Marshal(map[string][]byte{"secret": []byte(walDaemonPassphrase)})
 	if err != nil {
 		t.Fatalf("marshal unseal body: %v", err)
 	}
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(walDaemonUnsealTimeout)
 	for {
 		select {
 		case rc := <-done:
@@ -276,20 +282,59 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		resp, err := walDaemonHTTPClient(cfg).Post(base+"/v1/barrier/unseal", "application/json", bytes.NewReader(body))
+		// The unseal can take seconds on a slow disk (the seal store syncs),
+		// so the client waits out the whole unseal deadline: a shorter client
+		// timeout gives up while the server still unseals, and the retry then
+		// lands on the boot-failure listener that replaced the sealed window.
+		client := walDaemonHTTPClient(cfg)
+		client.Timeout = time.Until(deadline)
+		if client.Timeout <= 0 {
+			t.Fatalf("sealed-window listener never answered the unseal before the deadline")
+		}
+		// Only an attempt whose request never reached the server is retried:
+		// once the request is written, the sealed window may have taken it.
+		var wrote bool
+		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote = true }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace),
+			http.MethodPost, base+"/v1/barrier/unseal", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("build unseal request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			answer, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
+			// The request was written and answered: never retried. The
+			// sealed window always serves the unseal verb (go-qrdb
+			// pkg/api/sealedwindow Decide), so a 503 here is
+			// handleBarrierUnseal mapping a BarrierUnseal error of class
+			// Unavailable (pkg/api/rest/handlers_barrier.go, mapHTTPError),
+			// for which go-qrdb documents no retryable refusal code.
+			if err := walDaemonUnsealAnswer(resp.StatusCode, answer); err != nil {
+				t.Fatal(err)
 			}
-			t.Fatalf("sealed-window unseal answered %d, want 204", resp.StatusCode)
+			return
+		}
+		if wrote {
+			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("sealed-window listener never answered the unseal: %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// walDaemonUnsealAnswer checks the answer to a written unseal request: only
+// 204 passes. Every other answer, any 503 included, is a failure carrying
+// the status and body, so an unseal-path error under load is never hidden
+// by a later attempt.
+func walDaemonUnsealAnswer(status int, body []byte) error {
+	if status == http.StatusNoContent {
+		return nil
+	}
+	return fmt.Errorf("sealed-window unseal answered %d %s, want 204", status, body)
 }
 
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level

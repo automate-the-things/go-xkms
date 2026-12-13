@@ -127,7 +127,7 @@ func TestValidateName(t *testing.T) {
 			t.Errorf("ValidateName(%q) = %v", name, err)
 		}
 	}
-	refused := []string{"", "a/b", "/", strings.Repeat("n", maxNameLen+1)}
+	refused := []string{"", "a/b", "/", ".", "..", strings.Repeat("n", maxNameLen+1)}
 	// Every Unicode control character (C0, DEL, C1): a stored name is
 	// printed on an operator's terminal.
 	for _, r := range []rune{0x00, '\t', '\n', '\r', 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9b, 0x9f} {
@@ -199,6 +199,27 @@ func TestStore_ReferenceValues(t *testing.T) {
 	}
 	if err := store.DeleteReferenceValues(ctx, "acme", "golden"); !errors.Is(err, ErrRecordNotFound) {
 		t.Fatalf("DeleteReferenceValues twice = %v, want ErrRecordNotFound", err)
+	}
+}
+
+// TestStoreReadsUseTheWriteNameRule checks that a read or delete refuses
+// every name a write refuses, "." and ".." included: there is one name rule.
+func TestStoreReadsUseTheWriteNameRule(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	for _, name := range []string{".", "..", "", "a/b"} {
+		if err := store.PutEndorsement(ctx, "acme", &Endorsement{Name: name}); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("PutEndorsement(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if _, err := store.GetReferenceValues(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("GetReferenceValues(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := store.DeleteEndorsement(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("DeleteEndorsement(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := store.DeleteReferenceValues(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("DeleteReferenceValues(%q) = %v, want ErrInvalidName", name, err)
+		}
 	}
 }
 

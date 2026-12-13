@@ -100,6 +100,7 @@ func TestKeyVersions_TPM2TenantKeyRotatesUnderItsPolicy(t *testing.T) {
 
 	// Deleting the key deletes both TPM objects and frees the policy.
 	require.NoError(t, svc.DeleteKey(acme, "tpm2", "signer"))
+	purgeScheduledKeys(t, svc)
 	objects, err = svc.TPMPolicyObjects(acme, &transport.TPMPolicyRequest{Name: "acme-boot"})
 	require.NoError(t, err)
 	assert.Empty(t, objects.Objects)

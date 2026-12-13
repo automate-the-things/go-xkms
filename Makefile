@@ -729,7 +729,7 @@ build-desktop: build-web
 		echo "$(GREEN)✓ xKMS desktop console built: $(BIN_DIR)/xkms-console$(RESET)"
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK, svelte-auth, and SPA
+## test-web: Type-check and unit-test the SDK, svelte-auth, SPA, and xKey GUI frontend
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -743,7 +743,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing web/app...$(RESET)"
 	@cd $(WEB_APP_DIR) && npm ci --silent && npm run check && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Type-checking and testing the xKey GUI frontend...$(RESET)"
-	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm test
+	@cd $(XKEY_FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm run test:coverage
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -1068,6 +1068,19 @@ release-server-noui:
 	@echo "$(CYAN)  Building linux/arm64...$(RESET)"
 	@GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/ || echo "$(YELLOW)⚠ Cross-compilation for linux/arm64 requires aarch64-linux-gnu-gcc$(RESET)"
 	@echo "$(GREEN)✓ headless xkmsd binaries built$(RESET)"
+
+# HSM device node (SPEC row hsm-device-protocol, #1573): the headless xkmsd for
+# linux/arm64 (NXP FRDM-IMX95-PRO). Unlike release-server-noui's arm64 leg it
+# has no fallback: a missing cross compiler or a failed compile fails the target.
+HSM_DEVICE_CC ?= aarch64-linux-gnu-gcc
+
+.PHONY: build-hsm-device
+## build-hsm-device: Build the headless xkmsd (noui) for linux/arm64 HSM device nodes; fails on any cross-compile error
+build-hsm-device:
+	@command -v $(HSM_DEVICE_CC) >/dev/null 2>&1 || { echo "build-hsm-device: cross compiler $(HSM_DEVICE_CC) not found (install gcc-aarch64-linux-gnu or set HSM_DEVICE_CC)" >&2; exit 1; }
+	@mkdir -p $(BIN_DIR)/release
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(HSM_DEVICE_CC) $(GO) build -buildvcs=false -tags="$(call go_tags,$(SERVER_BUILD_TAGS) noui)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/release/xkmsd-noui-linux-arm64 ./cmd/xkmsd/
+	@echo "$(GREEN)✓ $(BIN_DIR)/release/xkmsd-noui-linux-arm64 built$(RESET)"
 
 .PHONY: lib
 ## lib: Build shared library (libxkms-VERSION.so) using Docker for CGO deps
@@ -1811,6 +1824,35 @@ coverage-tpm2-simulator:
 bench-tpm2-simulator:
 	@echo "$(CYAN)→ Running tpm2 simulator benchmarks...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" -bench=. -benchmem -run=^$$ ./pkg/tpm2/...
+
+# pkg/enclaveprovider/tpm on a real TPM 2.0 (swtpm).
+#
+# The `swtpm` build tag guards the conformance tests that the fake device
+# cannot prove: the label binding, the sealed blob length and the handle
+# reclaim on a TPM without a resource manager. The target starts swtpm in
+# socket mode on a temporary state directory, points GO_ENCLAVE_SWTPM at its
+# command socket and stops it on exit, pass or fail. The CI job
+# `enclaveprovider-swtpm` calls it.
+SWTPM ?= swtpm
+ENCLAVEPROVIDER_SWTPM_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-swtpm
+## test-enclaveprovider-swtpm: Run the pkg/enclaveprovider/tpm conformance tests against swtpm
+test-enclaveprovider-swtpm:
+	@echo "$(CYAN)→ Testing enclaveprovider/tpm on swtpm...$(RESET)"
+	@command -v $(SWTPM) >/dev/null 2>&1 || { echo "$(SWTPM) not found: install swtpm (Ubuntu/Debian: swtpm swtpm-tools)"; exit 1; }
+	@state=$$(mktemp -d); pid=; \
+	trap 'if [ -n "$$pid" ]; then kill $$pid 2>/dev/null; wait $$pid 2>/dev/null; fi; rm -rf "$$state"' EXIT; \
+	$(SWTPM) socket --tpm2 --tpmstate dir="$$state" \
+		--server type=unixio,path="$$state/tpm.sock" \
+		--ctrl type=unixio,path="$$state/ctrl.sock" \
+		--flags not-need-init,startup-clear --log file="$$state/swtpm.log" & pid=$$!; \
+	i=0; while [ ! -S "$$state/tpm.sock" ] && [ $$i -lt 100 ]; do sleep 0.1; i=$$((i+1)); done; \
+	[ -S "$$state/tpm.sock" ] || { echo "swtpm did not open its command socket"; exit 1; }; \
+	GO_ENCLAVE_SWTPM="unix:$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_SWTPM_TIMEOUT) \
+		-tags="$(call go_tags,swtpm)" ./pkg/enclaveprovider/tpm/; \
+	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
+	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
@@ -3086,13 +3128,42 @@ devcontainer-server-build:
 IMAGES_BUILDER ?=
 ifneq ($(IMAGES_BUILDER),)
 integration-images: export BUILDX_BUILDER := $(IMAGES_BUILDER)
+integration-dev-image: export BUILDX_BUILDER := $(IMAGES_BUILDER)
 endif
+
+# #2690: the devcontainer service's image (go-xkms-dev at this run's tag) is
+# built here with the rest, so the integration-images CI job hands it to the
+# shards with the others (integration-images-list names every go-xkms-* image
+# of the tag). Before, no shard had it, and each shard's first
+# `up -d devcontainer` built it again: 4 to 27 min per shard.
+INTEGRATION_DEV_IMAGE = go-xkms-dev:$(XKMS_IMAGE_TAG)
+
+# The devcontainer target of build/docker/devcontainer/Dockerfile reads only
+# TOOLCHAIN_INPUTS (no source tree), and compose builds it from the service
+# definitions in compose.yaml and compose.ci.yaml (context, target and the one
+# build argument, GO_IMAGE); INTEGRATION_DEV_INPUTS and GO_IMAGE's value name
+# its content. CI keeps it in the handoff repository as dev-<hash>-main,
+# which a push to main alone writes (scripts/ci-registry.sh handoff), and on
+# each runner host as this tag; INTEGRATION_DEV_REF, the digest reference
+# `ci-registry.sh handoff find` printed for it, makes integration-images pull
+# it instead of building it. Empty (a miss, or any local run) builds it, as
+# before.
+INTEGRATION_DEV_INPUTS = $(TOOLCHAIN_INPUTS) $(DEVCONTAINER_COMPOSE) $(DEVCONTAINER_DIR)/compose.ci.yaml
+INTEGRATION_DEV_TAG = $(shell { cat $(INTEGRATION_DEV_INPUTS); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+INTEGRATION_DEV_CI_IMAGE = go-xkms-ci-dev:$(INTEGRATION_DEV_TAG)
+INTEGRATION_DEV_REF ?=
+
+.PHONY: integration-dev-ci-image
+## integration-dev-ci-image: Print the devcontainer image's content tag (go-xkms-ci-dev:<toolchain hash>)
+integration-dev-ci-image:
+	@echo $(INTEGRATION_DEV_CI_IMAGE)
 
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 integration-images:
 	@$(MAKE) --no-print-directory stage-gomodauth
-	$(DOCKER_COMPOSE) build softhsm swtpm xkms-server
+	$(if $(strip $(INTEGRATION_DEV_REF)),INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use go-xkms-dev=$(strip $(INTEGRATION_DEV_REF)))
+	$(DOCKER_COMPOSE) build $(if $(strip $(INTEGRATION_DEV_REF)),,devcontainer) softhsm swtpm xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
 	cd test/integration/challenges && $(call compose,challenges) build
 	cd test/integration/bootstrap && $(call compose,bootstrap) build xkms-server zone-generator
@@ -3114,11 +3185,23 @@ INTEGRATION_IMAGE_REFS ?=
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
-		scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS); \
+		INTEGRATION_DEV_CONTENT_TAG=$(INTEGRATION_DEV_CI_IMAGE) scripts/ci-registry.sh handoff use $(INTEGRATION_IMAGE_REFS) || exit 1; \
+		if ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
+			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
+			$(MAKE) --no-print-directory integration-dev-image; \
+		fi; \
 	else \
-		echo "$(YELLOW)No handed-over images; building them (integration-images)$(RESET)"; \
+		echo "::notice::No handed-over images; building them here (integration-images)"; \
 		$(MAKE) --no-print-directory integration-images; \
 	fi
+
+# The fallback of integration-images-pull when the handed-over refs carry no
+# devcontainer image (a handoff from a run before #2690): only that image.
+.PHONY: integration-dev-image
+## integration-dev-image: Build the devcontainer service's image (go-xkms-dev at XKMS_IMAGE_TAG)
+integration-dev-image:
+	@$(MAKE) --no-print-directory stage-gomodauth
+	$(DOCKER_COMPOSE) build devcontainer
 
 .PHONY: integration-gocache
 ## integration-gocache: Create the Go build cache volume the suite containers share
@@ -3960,16 +4043,21 @@ IT_CI_IMAGE = go-xkms-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git diff HEAD
 # the checkout; locally it is the file stage-gomodauth writes.
 MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # GO_BUILD_PROXY is the GOPROXY of the image's go install / go mod download
-# stages. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
+# RUNs. CI sets it to <DEVCACHE_GOPROXY>|https://proxy.golang.org, with no
 # `direct` entry, when the runner's Athens answers (ci-template v1.29.4,
-# v1.29.5, v1.34.1); empty, the
-# Dockerfile default applies. The build line quotes it, where an unquoted `|`
-# is a shell pipe (handbook devcontainer.md §4).
+# v1.29.5, v1.34.1); empty, the Dockerfile's https://proxy.golang.org applies.
+# It reaches the build only as the BuildKit secret goproxy, never as a build
+# argument, which BuildKit records in the history of every RUN in its scope
+# (handbook devcontainer.md §4): GOPROXY_SECRET writes it to a private
+# temporary file for each build, which the recipe's EXIT trap deletes.
 GO_BUILD_PROXY ?=
-GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)")
+export GO_BUILD_PROXY
+GOPROXY_SECRET = goproxy_secret=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$goproxy_secret"' EXIT; \
+	printf '%s' "$${GO_BUILD_PROXY:-}" > "$$goproxy_secret";
 DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	--secret id=goproxy,src="$$goproxy_secret" \
 	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
@@ -3986,6 +4074,7 @@ docker-build: docker-build-toolchain docker-build-it
 # the loser with "already exists", which is success once the image is there.
 docker-build-toolchain: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; then \
 		echo "$(TOOLCHAIN_IMAGE) is present"; \
 	else \
@@ -4020,6 +4109,7 @@ docker-build-node-ci:
 # other tag, go-xkms-it:local included, is rebuilt every time.
 docker-build-it: stage-gomodauth
 	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
 	if [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; then \
 		echo "$(IT_IMAGE) is present"; \
 	else \
