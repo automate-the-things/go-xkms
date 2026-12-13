@@ -247,8 +247,10 @@ func TestAKActivation_OtherTenantRefused(t *testing.T) {
 	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-b", f.maker.secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
 		t.Fatalf("other tenant: error = %v, want ErrTCGAKChallengeUnknown", err)
 	}
-	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-a", f.maker.secret); !errors.Is(err, ErrTCGAKChallengeUnknown) {
-		t.Fatalf("after other tenant: error = %v, want ErrTCGAKChallengeUnknown", err)
+	// A foreign tenant that knows the ID cannot consume the owner's
+	// challenge: the owner still activates with the right secret.
+	if _, err := f.ca.ActivateAKCertificate(ctx, ch.ID, "tenant-a", f.maker.secret); err != nil {
+		t.Fatalf("owner after other tenant: error = %v, want the certificate", err)
 	}
 }
 
