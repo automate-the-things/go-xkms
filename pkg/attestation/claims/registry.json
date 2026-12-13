@@ -6,7 +6,7 @@
     {"name": "ak_certificate", "type": "bytes", "layer": "hardware", "classes": ["endorsed", "verified"], "default": "customer", "floor": "member", "mandatory": true},
     {"name": "key_origin", "type": "string", "layer": "hardware", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "quote", "type": "bytes", "layer": "firmware", "classes": ["measured", "verified"], "default": "customer", "floor": "member", "mandatory": true},
-    {"name": "pcrs", "type": "digest", "layer": "firmware", "classes": ["measured"], "default": "customer", "floor": "member", "mandatory": true},
+    {"name": "pcrs", "type": "indexed_digest", "layer": "firmware", "classes": ["measured"], "default": "customer", "floor": "member", "mandatory": true},
     {"name": "event_log", "type": "bytes", "layer": "boot", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},
     {"name": "boot_state", "type": "string", "layer": "boot", "classes": ["measured", "verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "security_events", "type": "bytes", "layer": "os", "classes": ["measured"], "default": "party", "floor": "party", "mandatory": false},

@@ -116,7 +116,6 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 }
 
-
 // TestRequestedBaselineNameIsDeclared: reference_values is the baseline name
 // the requester asked for. The appraiser copies it into the result before it
 // looks the baseline up, so it is present even when no record was found and

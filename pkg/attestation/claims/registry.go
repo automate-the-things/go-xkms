@@ -60,6 +60,9 @@ const (
 	TypeDigest Type = "digest"
 	TypeBytes  Type = "bytes"
 	TypeTime   Type = "time"
+	// TypeIndexedDigest is a set of digests keyed by register index, such
+	// as the PCR values a quote covers.
+	TypeIndexedDigest Type = "indexed_digest"
 )
 
 var (
@@ -67,7 +70,7 @@ var (
 	layers  = []Layer{LayerHardware, LayerFirmware, LayerBoot, LayerOS, LayerNode,
 		LayerVM, LayerUnit, LayerApplication, LayerProperties, LayerDeclarations}
 	levels = []Level{LevelPublic, LevelMember, LevelCustomer, LevelParty}
-	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime}
+	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest}
 )
 
 // Classes returns every claim class.

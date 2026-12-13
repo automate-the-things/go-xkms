@@ -27,7 +27,7 @@ func decodeAs(typ Type, raw json.RawMessage) (any, error) {
 		v = new([]byte)
 	case TypeTime:
 		v = new(time.Time)
-	case "indexed_digest":
+	case TypeIndexedDigest:
 		v = new(map[uint32][]byte)
 	default:
 		return nil, fmt.Errorf("no consumer shape for type %q", typ)
