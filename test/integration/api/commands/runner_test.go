@@ -139,6 +139,17 @@ func TestPolicyCommandsCreateNamedBranches(t *testing.T) {
 	assert.Contains(t, verify.ExpectedOutputContains, "Branch next: PCRs match, approved: true")
 }
 
+// TestPolicyCommandsNeedNoReferenceFixture proves the generic policy commands
+// never pass a signed CoRIM: the integration xkmsd has no reference signer and
+// nothing writes a CoRIM file, so a signed branch update could not succeed.
+func TestPolicyCommandsNeedNoReferenceFixture(t *testing.T) {
+	runner := &TestRunner{}
+	for _, cmd := range PolicyCommands() {
+		assert.NotContains(t, runner.BuildCommandArgs(cmd, nil), "--reference-values", cmd.Name)
+		assert.NotEqual(t, []string{"tpm", "policy", "update"}, cmd.Command, cmd.Name)
+	}
+}
+
 // TestBuildCommandArgsOverrideReplacesValue pins the override path, which is how
 // the suite gives each run unique key identifiers.
 func TestBuildCommandArgsOverrideReplacesValue(t *testing.T) {
