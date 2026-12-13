@@ -880,9 +880,10 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 		}
 		return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
 	}
-	if err := held.Check(); err != nil {
+	if err := held.Confirm(ctx); err != nil {
 		// The lease expired while the generate ran: another pass may hold
-		// the lock now, and it adopts the key this pass made.
+		// the lock now, and it adopts the key this pass made. Confirm asks
+		// the lease service: the renewer may not have seen the expiry yet.
 		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	signer, err := scoped.Signer(ctx, attrs)

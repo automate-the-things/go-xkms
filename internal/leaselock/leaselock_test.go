@@ -256,6 +256,67 @@ func TestBound_EveryLeaseCallRunsOnTheBoundContext(t *testing.T) {
 	}
 }
 
+// The lease service drops a lease before the renewer's next tick: Check still
+// reads held, Confirm asks the service and reports the loss, and Check
+// agrees from then on.
+func TestConfirm_SeesALossTheRenewerHasNotYet(t *testing.T) {
+	inner := leaselocktest.New()
+	l := New(inner, "p/", time.Hour)
+	held, err := l.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	if err := held.Confirm(context.Background()); err != nil {
+		t.Fatalf("a live lease was not confirmed: %v", err)
+	}
+	inner.FailRenewals(errors.New("lease lost"))
+	if err := held.Check(); err != nil {
+		t.Fatalf("the renewer cannot have seen the loss yet: %v", err)
+	}
+	if err := held.Confirm(context.Background()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Confirm = %v, want ErrLost", err)
+	}
+	if err := held.Check(); !errors.Is(err, ErrLost) {
+		t.Fatalf("Check after a failed Confirm = %v, want ErrLost", err)
+	}
+}
+
+// A process-local lock has no lease to lose.
+func TestConfirm_StandaloneIsAlwaysHeld(t *testing.T) {
+	held, err := New(nil, "p/", time.Hour).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Unlock(context.Background()) }()
+	if err := held.Confirm(context.Background()); err != nil {
+		t.Fatalf("Confirm on a process-local lock = %v", err)
+	}
+}
+
+// Hold never runs fn on a lease the service no longer grants, even before
+// the renewer has seen the loss.
+func TestHold_ConfirmsBeforeRunning(t *testing.T) {
+	inner := leaselocktest.New()
+	held, err := New(inner, "p/", time.Hour).Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Unlock(context.Background()) })
+	inner.FailRenewals(errors.New("lease lost"))
+	ran := false
+	err = held.Hold(context.Background(), func(context.Context) error {
+		ran = true
+		return nil
+	})
+	if !errors.Is(err, ErrLost) {
+		t.Fatalf("Hold = %v, want ErrLost", err)
+	}
+	if ran {
+		t.Fatal("Hold ran fn on a lost lease")
+	}
+}
+
 type refusingLeases struct{}
 
 func (refusingLeases) AcquireLease(context.Context, string, time.Duration) (qrdbsdk.Lease, error) {

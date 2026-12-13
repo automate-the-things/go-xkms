@@ -268,6 +268,8 @@ type Held struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
+	// renewMu serialises the renewer's calls with Confirm's.
+	renewMu sync.Mutex
 }
 
 func (h *Held) markLost() { h.lostOnce.Do(func() { close(h.lost) }) }
@@ -285,7 +287,9 @@ func (h *Held) renew(ttl time.Duration) {
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), ttl/3)
+			h.renewMu.Lock()
 			err := h.lease.Renew(ctx)
+			h.renewMu.Unlock()
 			cancel()
 			if err != nil {
 				h.markLost()
@@ -308,10 +312,40 @@ func (h *Held) Check() error {
 	}
 }
 
+// Confirm asks the lease service whether the lease is still held, by
+// renewing it now, and returns ErrLost if it is not. Check reports only what
+// the renewer has seen so far, which trails an expiry by up to a renewal
+// interval; a holder about to act on a long step it ran under the lock
+// confirms first. A process-local lock is always held.
+func (h *Held) Confirm(ctx context.Context) error {
+	if err := h.Check(); err != nil || h.lease == nil {
+		return err
+	}
+	select {
+	case <-h.lease.Done():
+		h.markLost()
+		return ErrLost
+	default:
+	}
+	h.renewMu.Lock()
+	err := h.lease.Renew(ctx)
+	h.renewMu.Unlock()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		h.markLost()
+		return errors.Join(ErrLost, err)
+	}
+	return nil
+}
+
 // Hold runs fn under a context that ends if the lease is lost, and returns
-// ErrLost (joined with fn's error) when it was lost before fn returned.
+// ErrLost (joined with fn's error) when it was lost before fn returned. It
+// confirms the lease with the lease service (see Confirm) before fn runs, so
+// a lease that expired before the renewer noticed never runs fn.
 func (h *Held) Hold(ctx context.Context, fn func(context.Context) error) error {
-	if err := h.Check(); err != nil {
+	if err := h.Confirm(ctx); err != nil {
 		return err
 	}
 	fnCtx, cancel := context.WithCancel(ctx)
