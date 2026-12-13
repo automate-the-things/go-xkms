@@ -47,8 +47,14 @@ package auth
 // gate names qrdbsdk.PermissionKeys*, and the ACME admin audit and status
 // routes name qrdbsdk.PermissionAuditRead and qrdbsdk.PermissionAdminStatus.
 // This file therefore declares no keys, users, roles, pin, piv, ssh,
-// passwords, certs or audit resource, and none of those families' own
+// passwords or certs resource, and none of those eight families' own
 // actions (TestVocabulary_NoGoQRDBFamilyNames).
+//
+// The names of the go-qrdb families outside those eight (audit, the ACME
+// administration objects, the CA hierarchy, backup, admin:status and
+// acme_accounts:disable) stay exported for the callers that use them, even
+// where this module's own gates name the qrdbsdk.Permission* constant
+// (TestVocabulary_KeepsTheExportsOutsideTheRow).
 //
 // The xkms-only permissions in those families stay module registrations
 // that xkms declares itself, because go-qrdb's SDK has no constant for them:
@@ -164,6 +170,35 @@ const (
 	// (pkg/apimodule/module_grants.go).
 	ResourceDevice = "device"
 
+	// ResourceAudit is go-qrdb's audit family (audit:read). The ACME admin
+	// audit route gates on qrdbsdk.PermissionAuditRead; the name stays
+	// exported for callers outside this module.
+	ResourceAudit = "audit"
+
+	// ACME administration resources. RFC 8555 registration objects are
+	// neither certificates (certs:*) nor platform users (users:*); qrdb
+	// models each object family as its own resource so a deployment can mint
+	// a narrow role that holds, for example, only acme_eab:create.
+	ResourceACMEAccounts = "acme_accounts"
+	ResourceACMEOrders   = "acme_orders"
+	ResourceACMEEAB      = "acme_eab"
+
+	// ResourceCA is certificate-authority hierarchy lifecycle: creating a
+	// root or intermediate CA, reading and listing the hierarchy, changing a
+	// CA's status, and selecting the default issuing CA. It is deliberately
+	// distinct from certs:*, which is *leaf* certificate lifecycle —
+	// holding certs:issue must not imply authority to mint a signing CA.
+	ResourceCA = "ca"
+
+	// ResourceBackup is whole-node backup and restore: capturing shard
+	// snapshots of the embedded go-qrdb node's replicated state, listing and
+	// inspecting them, verifying their integrity, and restoring from one.
+	// Mirrors go-qrdb's canonical permission.Backup* family verbatim
+	// (pkg/permission/constants.go), which is ScopeSelf — a tenant's grant
+	// reaches only its own tenant's backups — so this resource carries no
+	// local xkms scoping declaration (pkg/apimodule/module_scopes.go).
+	ResourceBackup = "backup"
+
 	// Generic verbs the xkms-owned resources pair with (ca:create,
 	// tpm_policy:get, trust_roots:import, attestation_signing_keys:sign, ...).
 	// The go-qrdb families' own actions — keys:encrypt, keys:wrap,
@@ -198,6 +233,20 @@ const (
 	// xkms owns and declares (pkg/apimodule/module_scopes.go); qrdb does not
 	// know it.
 	ActionSetTPMMode = "set_tpm_mode"
+
+	// ActionDisable deactivates a registration (acme_accounts:disable).
+	ActionDisable = "disable"
+
+	// ActionStatus mirrors go-qrdb's AdminStatus permission (admin:status)
+	// verbatim; the ACME admin status route gates on
+	// qrdbsdk.PermissionAdminStatus.
+	ActionStatus = "status"
+
+	// ActionRestore overwrites live state from a backup (backup:restore). It
+	// is the most destructive backup action, so qrdb grants it separately
+	// from backup:create/backup:read. Mirrors go-qrdb permission.BackupRestore
+	// verbatim.
+	ActionRestore = "restore"
 
 	// Trust write actions (ResourceTrust). ActionPublishDANE writes the CA's
 	// DANE TLSA records (RFC 6698) to the configured DNS provider;
