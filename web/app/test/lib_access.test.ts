@@ -17,10 +17,13 @@ import {
   detailPath,
   parseDetailPath,
   pickTab,
+  isSystemTenant,
   tenantAction,
+  tenantReadPermission,
   tenantTabs,
   userTabs,
   type CanFn,
+  type TenantScope,
 } from "../src/lib/access.ts";
 import { parseHash } from "../src/stores/router.svelte.ts";
 
@@ -44,8 +47,12 @@ describe("userTabs", () => {
 });
 
 describe("tenantTabs", () => {
-  it("opens all four tabs to tenants:read when the server has tenants and tpm", () => {
-    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants", "tpm_policies"]));
+  const sys: TenantScope = { sessionTenant: "system", target: "t-1" };
+  const own: TenantScope = { sessionTenant: "t-1", target: "t-1" };
+  const other: TenantScope = { sessionTenant: "t-1", target: "t-2" };
+
+  it("opens all four tabs to a system operator with tenants:read and tenants:read:cross", () => {
+    const tabs = tenantTabs(canFrom(["tenants:read", "tenants:read:cross"]), caps(["tenants", "tpm_policies"]), sys);
     expect(tabs.map((t) => [t.id, t.enabled])).toEqual([
       ["overview", true],
       ["quotas", true],
@@ -54,28 +61,80 @@ describe("tenantTabs", () => {
     ]);
   });
 
+  it("opens another tenant's detail to tenants:read:cross without tenants:read", () => {
+    const tabs = tenantTabs(canFrom(["tenants:read:cross"]), caps(["tenants", "tpm_policies"]), sys);
+    expect(tabs.filter((t) => t.enabled).map((t) => t.id)).toEqual(["overview", "quotas", "entitlements"]);
+    expect(tabs.find((t) => t.id === "tpm")?.reason).toBe("Your role lacks tenants:read.");
+  });
+
+  it("refuses another tenant's detail to tenants:read alone, as TenantGate does", () => {
+    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants"]), other);
+    const overview = tabs.find((t) => t.id === "overview");
+    expect(overview?.enabled).toBe(false);
+    expect(overview?.reason).toBe("Your role lacks tenants:read:cross.");
+    const sysTabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants"]), sys);
+    expect(sysTabs.find((t) => t.id === "overview")?.enabled).toBe(false);
+  });
+
+  it("opens the caller's own tenant to tenants:read and refuses it to tenants:read:cross alone", () => {
+    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants"]), own);
+    expect(tabs.filter((t) => t.enabled).map((t) => t.id)).toEqual(["overview", "quotas", "entitlements"]);
+    const crossOnly = tenantTabs(canFrom(["tenants:read:cross"]), caps(["tenants"]), own);
+    expect(crossOnly.find((t) => t.id === "overview")?.reason).toBe("Your role lacks tenants:read.");
+  });
+
+  it("disables the TPM tab for a tenant-scoped caller, even on its own tenant", () => {
+    for (const scope of [own, other]) {
+      const tabs = tenantTabs(
+        canFrom(["tenants:read", "tenants:read:cross"]),
+        caps(["tenants", "tpm_policies"]),
+        scope,
+      );
+      const tpm = tabs.find((t) => t.id === "tpm");
+      expect(tpm?.enabled).toBe(false);
+      expect(tpm?.reason).toBe("Only a system-tenant identity can read a tenant's TPM mode.");
+    }
+  });
+
+  it("treats a session without a tenant as the system tenant", () => {
+    expect(isSystemTenant(undefined)).toBe(true);
+    expect(isSystemTenant("")).toBe(true);
+    expect(isSystemTenant("system")).toBe(true);
+    expect(isSystemTenant("t-1")).toBe(false);
+    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tpm_policies"]), { sessionTenant: undefined, target: "t-1" });
+    expect(tabs.find((t) => t.id === "tpm")?.enabled).toBe(true);
+  });
+
+  it("picks the read permission the way TenantGate does", () => {
+    expect(tenantReadPermission(own)).toEqual({ resource: "tenants", action: "read" });
+    expect(tenantReadPermission(other)).toEqual({ resource: "tenants", action: "read:cross" });
+    expect(tenantReadPermission(sys)).toEqual({ resource: "tenants", action: "read:cross" });
+  });
+
   it("disables the TPM tab, with the reason, on a server without tpm_policies", () => {
     // /auth/me reports tpm_policies (capabilityFlags), never a bare tpm flag.
-    const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants", "tpm"]));
+    const tabs = tenantTabs(canFrom(["tenants:read", "tenants:read:cross"]), caps(["tenants", "tpm"]), sys);
     const tpm = tabs.find((t) => t.id === "tpm");
     expect(tpm?.enabled).toBe(false);
     expect(tpm?.reason).toBe("This server does not offer tpm_policies.");
     expect(tabs.filter((t) => t.enabled).map((t) => t.id)).toEqual(["overview", "quotas", "entitlements"]);
   });
 
-  it("disables every tab for a role without tenants:read", () => {
-    const tabs = tenantTabs(canFrom([]), caps(["tenants", "tpm_policies"]));
-    expect(tabs.every((t) => !t.enabled && t.reason === "Your role lacks tenants:read.")).toBe(true);
+  it("disables every tab for a role without a tenant read permission", () => {
+    const tabs = tenantTabs(canFrom([]), caps(["tenants", "tpm_policies"]), own);
+    expect(tabs.every((t) => !t.enabled)).toBe(true);
+    expect(tabs[0]?.reason).toBe("Your role lacks tenants:read.");
   });
 
   it("puts the missing capability before the missing permission", () => {
-    const tabs = tenantTabs(canFrom([]), caps([]));
+    const tabs = tenantTabs(canFrom([]), caps([]), sys);
     expect(tabs[0]?.reason).toBe("This server does not offer tenants.");
   });
 });
 
 describe("pickTab", () => {
-  const tabs = tenantTabs(canFrom(["tenants:read"]), caps(["tenants"]));
+  const sys: TenantScope = { sessionTenant: "system", target: "t-1" };
+  const tabs = tenantTabs(canFrom(["tenants:read:cross"]), caps(["tenants"]), sys);
 
   it("keeps a requested tab the role may open", () => {
     expect(pickTab(tabs, "quotas")).toBe("quotas");
@@ -88,25 +147,34 @@ describe("pickTab", () => {
   });
 
   it("returns undefined when no tab is open", () => {
-    expect(pickTab(tenantTabs(canFrom([]), caps(["tenants"])), "overview")).toBeUndefined();
+    expect(pickTab(tenantTabs(canFrom([]), caps(["tenants"]), sys), "overview")).toBeUndefined();
   });
 });
 
 describe("tenantAction", () => {
+  const sys: TenantScope = { sessionTenant: "system", target: "t-1" };
+
+  it("refuses a TPM mode change to a tenant-scoped caller holding tenants:set_tpm_mode", () => {
+    expect(tenantAction(canFrom(["tenants:set_tpm_mode"]), "tpm", { sessionTenant: "t-1", target: "t-1" })).toEqual({
+      allowed: false,
+      reason: "Only a system-tenant identity can change a tenant's TPM mode.",
+    });
+  });
+
   it("gates each tenant write on its own permission, never tenants:update", () => {
     const updateOnly = canFrom(["tenants:update"]);
-    expect(tenantAction(updateOnly, "quotas")).toEqual({ allowed: false, reason: "Your role lacks tenants:set_quotas." });
-    expect(tenantAction(updateOnly, "entitlements")).toEqual({
+    expect(tenantAction(updateOnly, "quotas", sys)).toEqual({ allowed: false, reason: "Your role lacks tenants:set_quotas." });
+    expect(tenantAction(updateOnly, "entitlements", sys)).toEqual({
       allowed: false,
       reason: "Your role lacks tenants:set_entitlements.",
     });
-    expect(tenantAction(updateOnly, "tpm")).toEqual({ allowed: false, reason: "Your role lacks tenants:set_tpm_mode." });
-    expect(tenantAction(canFrom(["tenants:set_tpm_mode"]), "tpm")).toEqual({ allowed: true });
+    expect(tenantAction(updateOnly, "tpm", sys)).toEqual({ allowed: false, reason: "Your role lacks tenants:set_tpm_mode." });
+    expect(tenantAction(canFrom(["tenants:set_tpm_mode"]), "tpm", sys)).toEqual({ allowed: true });
   });
 
   it("allows quota and entitlement saves with their own permission", () => {
-    expect(tenantAction(canFrom(["tenants:set_quotas"]), "quotas")).toEqual({ allowed: true });
-    expect(tenantAction(canFrom(["tenants:set_entitlements"]), "entitlements")).toEqual({ allowed: true });
+    expect(tenantAction(canFrom(["tenants:set_quotas"]), "quotas", sys)).toEqual({ allowed: true });
+    expect(tenantAction(canFrom(["tenants:set_entitlements"]), "entitlements", sys)).toEqual({ allowed: true });
   });
 });
 

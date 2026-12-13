@@ -33,7 +33,15 @@ test.describe('access detail pages', () => {
     await seedAuthenticated(
       page,
       defaultAuthMe({
-        permissions: { ...ALL_PERMISSIONS, 'tenants:read': true, 'tenants:set_tpm_mode': true },
+        // A system operator: reading tenant t-1 needs tenants:read:cross, its
+        // TPM mode a system-tenant identity.
+        tenant_id: 'system',
+        permissions: {
+          ...ALL_PERMISSIONS,
+          'tenants:read': true,
+          'tenants:read:cross': true,
+          'tenants:set_tpm_mode': true,
+        },
         capabilities: { ...ALL_CAPABILITIES, tpm_policies: true },
       }),
     );

@@ -78,9 +78,14 @@ const quotaKeys = [
   "max_dedicated_wal_groups",
 ];
 
-async function withSession(perms: Record<string, boolean>, capabilities: Record<string, boolean> = {}): Promise<void> {
+async function withSession(
+  perms: Record<string, boolean>,
+  capabilities: Record<string, boolean> = {},
+  tenant = "system",
+): Promise<void> {
   authMe.mockResolvedValue({
     subject: "op-1",
+    tenant_id: tenant,
     username: "operator",
     roles: ["role"],
     permissions: perms,
@@ -305,7 +310,7 @@ describe("UserDetailView", () => {
 
 describe("TenantDetailView", () => {
   it("shows the overview with the tenant status", async () => {
-    await withSession({ "tenants:read": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true }, { tenants: true, tpm_policies: true });
     render(TenantDetailView, { props: { id: "t-1" } });
     await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
     expect(tenantsGet).toHaveBeenCalledWith("t-1");
@@ -313,12 +318,54 @@ describe("TenantDetailView", () => {
   });
 
   it("disables the TPM tab on a server without tpm_policies and never asks for the mode", async () => {
-    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
     await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
     expect(tab("TPM").disabled).toBe(true);
     expect(tab("TPM").title).toBe("This server does not offer tpm_policies.");
     expect(tenantsGetTPMMode).not.toHaveBeenCalled();
+  });
+
+  it("opens another tenant to a platform operator holding tenants:read:cross without tenants:read", async () => {
+    await withSession({ "tenants:read:cross": true }, { tenants: true, tpm_policies: true });
+    render(TenantDetailView, { props: { id: "t-1" } });
+    await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
+    expect(tenantsGet).toHaveBeenCalledWith("t-1");
+    expect(tab("TPM").disabled).toBe(true);
+    expect(tab("TPM").title).toBe("Your role lacks tenants:read.");
+  });
+
+  it("calls nothing for another tenant with tenants:read alone", async () => {
+    await withSession({ "tenants:read": true }, { tenants: true }, "t-2");
+    render(TenantDetailView, { props: { id: "t-1" } });
+    expect(screen.getByText("Your role cannot view tenants.")).toBeInTheDocument();
+    expect(tab("Overview").title).toBe("Your role lacks tenants:read:cross.");
+    await settle();
+    expect(tenantsGet).not.toHaveBeenCalled();
+  });
+
+  it("opens a tenant-scoped caller's own tenant but disables TPM and never asks for the mode", async () => {
+    await withSession(
+      { "tenants:read": true, "tenants:set_tpm_mode": true },
+      { tenants: true, tpm_policies: true },
+      "t-1",
+    );
+    render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
+    await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
+    expect(tab("TPM").disabled).toBe(true);
+    expect(tab("TPM").title).toBe("Only a system-tenant identity can read a tenant's TPM mode.");
+    expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
+    await settle();
+    expect(tenantsGetTPMMode).not.toHaveBeenCalled();
+    expect(tenantsSetTPMMode).not.toHaveBeenCalled();
+  });
+
+  it("reads only the TPM mode for a system caller with tenants:read but no tenants:read:cross", async () => {
+    await withSession({ "tenants:read": true }, { tenants: true, tpm_policies: true });
+    render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
+    await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
+    expect(tab("Overview").disabled).toBe(true);
+    expect(tenantsGet).not.toHaveBeenCalled();
   });
 
   it("calls nothing for a role without tenants:read", async () => {
@@ -329,7 +376,7 @@ describe("TenantDetailView", () => {
   });
 
   it("gates Save quotas on tenants:set_quotas, never tenants:update", async () => {
-    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:update": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
     const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -347,7 +394,7 @@ describe("TenantDetailView", () => {
     tenantsUpdateQuotas.mockResolvedValue({
       tenant: { id: "t-1", name: "Acme", quotas: { ...quotas, max_keys: 500 }, created_at: "", updated_at: "" },
     });
-    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_quotas": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
     const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
     // Nothing entered yet: no change to save, and the reason says so.
@@ -380,7 +427,7 @@ describe("TenantDetailView", () => {
 
   it("shows the update error and keeps the entered quotas", async () => {
     tenantsUpdateQuotas.mockRejectedValue(new Error("quota below current usage"));
-    await withSession({ "tenants:read": true, "tenants:set_quotas": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_quotas": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "quotas" } });
     const save = (await screen.findByRole("button", { name: "Save quotas" })) as HTMLButtonElement;
     for (const input of screen.getAllByRole("spinbutton") as HTMLInputElement[]) {
@@ -393,7 +440,7 @@ describe("TenantDetailView", () => {
   });
 
   it("gates Save entitlements on tenants:set_entitlements, never tenants:update", async () => {
-    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:update": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
     const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -412,7 +459,7 @@ describe("TenantDetailView", () => {
   });
 
   it("shows no entitlement as off before it is stated, and keeps the replace-all warning", async () => {
-    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_entitlements": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
     const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     const warning = screen.getByTestId("entitlements-replace-warning");
@@ -441,7 +488,7 @@ describe("TenantDetailView", () => {
         updated_at: "",
       },
     });
-    await withSession({ "tenants:read": true, "tenants:set_entitlements": true }, { tenants: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_entitlements": true }, { tenants: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "entitlements" } });
     const save = (await screen.findByRole("button", { name: "Save entitlements" })) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -485,7 +532,7 @@ describe("TenantDetailView", () => {
   });
 
   it("changes the TPM mode with tenants:set_tpm_mode", async () => {
-    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
     tenantsSetTPMMode.mockResolvedValue({ tenant_id: "t-1", mode: "vtpm" });
     render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
     await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
@@ -496,7 +543,7 @@ describe("TenantDetailView", () => {
   });
 
   it("drops a TPM mode reply for the previous tenant after navigating to another", async () => {
-    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
     const pending = deferred<{ tenant_id: string; mode: string }>();
     tenantsSetTPMMode.mockReturnValue(pending.promise);
     const view = render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
@@ -515,7 +562,7 @@ describe("TenantDetailView", () => {
   });
 
   it("drops a TPM mode error for the previous tenant after navigating to another", async () => {
-    await withSession({ "tenants:read": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:set_tpm_mode": true }, { tenants: true, tpm_policies: true });
     const pending = deferred<{ tenant_id: string; mode: string }>();
     tenantsSetTPMMode.mockReturnValue(pending.promise);
     const view = render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
@@ -531,7 +578,7 @@ describe("TenantDetailView", () => {
   });
 
   it("loads the tenant once across tab switches", async () => {
-    await withSession({ "tenants:read": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true }, { tenants: true, tpm_policies: true });
     const view = render(TenantDetailView, { props: { id: "t-1", tab: "overview" } });
     await waitFor(() => expect(screen.getByText("Unsealed")).toBeInTheDocument());
     await view.rerender({ id: "t-1", tab: "quotas" });
@@ -543,7 +590,7 @@ describe("TenantDetailView", () => {
   });
 
   it("reads the TPM mode on the TPM tab and keeps Change mode off with tenants:update alone", async () => {
-    await withSession({ "tenants:read": true, "tenants:update": true }, { tenants: true, tpm_policies: true });
+    await withSession({ "tenants:read": true, "tenants:read:cross": true, "tenants:update": true }, { tenants: true, tpm_policies: true });
     render(TenantDetailView, { props: { id: "t-1", tab: "tpm" } });
     await waitFor(() => expect(screen.getByTestId("tpm-mode").textContent).toBe("shared"));
     const change = screen.getByRole("button", { name: "Change mode" }) as HTMLButtonElement;

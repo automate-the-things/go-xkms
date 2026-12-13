@@ -42,6 +42,41 @@ interface TabRule<T extends string> {
   capability?: string;
 }
 
+/**
+ * The session tenant and the tenant a detail page shows. The server decides
+ * a tenant read by both (TenantGate, pkg/api/rest/rbac_middleware.go), so the
+ * console does too.
+ */
+export interface TenantScope {
+  /** The session identity's tenant (/auth/me tenant_id); absent is "". */
+  sessionTenant: string | undefined;
+  /** The tenant the page shows. */
+  target: string;
+}
+
+/** The structurally privileged tenant (qrdbsdk.SystemTenantID). */
+export const SYSTEM_TENANT_ID = "system";
+
+/**
+ * Whether a session tenant is the system tenant, as qrdbsdk.IsSystemTenant
+ * decides it: "system", or no tenant at all.
+ */
+export function isSystemTenant(tenant: string | undefined): boolean {
+  return tenant === undefined || tenant === "" || tenant === SYSTEM_TENANT_ID;
+}
+
+/**
+ * The permission GET /tenants/{id} needs, as TenantGate picks it: the
+ * caller's own tenant needs tenants:read, any other tenant
+ * tenants:read:cross (qrdbsdk.PermissionTenantsReadCross).
+ */
+export function tenantReadPermission(scope: TenantScope): { resource: string; action: string } {
+  if ((scope.sessionTenant ?? "") === scope.target) {
+    return { resource: "tenants", action: "read" };
+  }
+  return { resource: "tenants", action: "read:cross" };
+}
+
 const userTabRules: TabRule<UserTabId>[] = [
   { id: "profile", label: "Profile", resource: "users", action: "read" },
   { id: "roles", label: "Roles", resource: "users", action: "read" },
@@ -49,24 +84,44 @@ const userTabRules: TabRule<UserTabId>[] = [
   { id: "bindings", label: "Certificate bindings", resource: "users", action: "read" },
 ];
 
-const tenantTabRules: TabRule<TenantTabId>[] = [
-  { id: "overview", label: "Overview", resource: "tenants", action: "read", capability: "tenants" },
-  { id: "quotas", label: "Quotas", resource: "tenants", action: "read", capability: "tenants" },
-  { id: "entitlements", label: "Entitlements", resource: "tenants", action: "read", capability: "tenants" },
-  { id: "tpm", label: "TPM", resource: "tenants", action: "read", capability: "tpm_policies" },
-];
+/**
+ * The tenant tabs. Overview, Quotas and Entitlements read the tenant
+ * (tenantReadPermission). TPM reads GET /tenants/{id}/tpm, gated on
+ * tenants:read, which XKMSService.tenantTPMService answers for a
+ * system-tenant identity only, whichever tenant it names.
+ */
+function tenantTabRules(scope: TenantScope): (TabRule<TenantTabId> & { systemOnly?: string })[] {
+  const read = tenantReadPermission(scope);
+  return [
+    { id: "overview", label: "Overview", ...read, capability: "tenants" },
+    { id: "quotas", label: "Quotas", ...read, capability: "tenants" },
+    { id: "entitlements", label: "Entitlements", ...read, capability: "tenants" },
+    {
+      id: "tpm",
+      label: "TPM",
+      resource: "tenants",
+      action: "read",
+      capability: "tpm_policies",
+      systemOnly: "Only a system-tenant identity can read a tenant's TPM mode.",
+    },
+  ];
+}
 
 export const USER_TAB_IDS: UserTabId[] = userTabRules.map((r) => r.id);
-export const TENANT_TAB_IDS: TenantTabId[] = tenantTabRules.map((r) => r.id);
+export const TENANT_TAB_IDS: TenantTabId[] = ["overview", "quotas", "entitlements", "tpm"];
 
 function decide<T extends string>(
-  rules: TabRule<T>[],
+  rules: (TabRule<T> & { systemOnly?: string })[],
   can: CanFn,
   hasCapability: HasCapabilityFn,
+  sessionTenant?: string,
 ): AccessTab<T>[] {
   return rules.map((r) => {
     if (r.capability !== undefined && !hasCapability(r.capability)) {
       return { id: r.id, label: r.label, enabled: false, reason: `This server does not offer ${r.capability}.` };
+    }
+    if (r.systemOnly !== undefined && !isSystemTenant(sessionTenant)) {
+      return { id: r.id, label: r.label, enabled: false, reason: r.systemOnly };
     }
     if (!can(r.resource, r.action)) {
       return { id: r.id, label: r.label, enabled: false, reason: `Your role lacks ${r.resource}:${r.action}.` };
@@ -80,9 +135,16 @@ export function userTabs(can: CanFn, hasCapability: HasCapabilityFn): AccessTab<
   return decide(userTabRules, can, hasCapability);
 }
 
-/** The tenant detail tabs with each one's state for this role and server. */
-export function tenantTabs(can: CanFn, hasCapability: HasCapabilityFn): AccessTab<TenantTabId>[] {
-  return decide(tenantTabRules, can, hasCapability);
+/**
+ * The tenant detail tabs with each one's state for this role, this session's
+ * tenant and the tenant shown, and this server.
+ */
+export function tenantTabs(
+  can: CanFn,
+  hasCapability: HasCapabilityFn,
+  scope: TenantScope,
+): AccessTab<TenantTabId>[] {
+  return decide(tenantTabRules(scope), can, hasCapability, scope.sessionTenant);
 }
 
 /**
@@ -128,9 +190,13 @@ export const tenantActionPermissions: Record<TenantActionId, string> = {
 /**
  * Whether the role may run a tenant write, and why not. The quota and
  * entitlement forms add their own reason (nothing changed, a bad value) in
- * lib/tenantLimits.ts.
+ * lib/tenantLimits.ts. A TPM mode change, like the read, is answered for a
+ * system-tenant identity only (XKMSService.tenantTPMService).
  */
-export function tenantAction(can: CanFn, which: TenantActionId): AccessAction {
+export function tenantAction(can: CanFn, which: TenantActionId, scope: TenantScope): AccessAction {
+  if (which === "tpm" && !isSystemTenant(scope.sessionTenant)) {
+    return { allowed: false, reason: "Only a system-tenant identity can change a tenant's TPM mode." };
+  }
   return action(can, "tenants", tenantActionPermissions[which]);
 }
 

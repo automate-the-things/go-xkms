@@ -3,7 +3,7 @@
   import Alert from "$components/Alert.svelte";
   import DetailTabs from "$components/DetailTabs.svelte";
   import { getSDKClient } from "$stores/sdkClient.ts";
-  import { can, hasCapability } from "$stores/session.svelte.ts";
+  import { can, hasCapability, sessionTenant } from "$stores/session.svelte.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import { navigateTo } from "$stores/router.svelte.ts";
   import { detailPath, pickTab, tenantAction, tenantTabs, type TenantTabId } from "$lib/access.ts";
@@ -29,15 +29,19 @@
 
   let { id, tab }: Props = $props();
 
-  const tabs = $derived(tenantTabs(can, hasCapability));
+  const scope = $derived({ sessionTenant: sessionTenant(), target: id });
+  const tabs = $derived(tenantTabs(can, hasCapability, scope));
   const active = $derived(pickTab(tabs, tab));
   // Derived values compare by value: a route change that only switches the
   // tab (a new props object, the same id) does not re-run the load below.
   const tenantId = $derived(id);
   const canView = $derived(active !== undefined);
-  const quotasAct = $derived(tenantAction(can, "quotas"));
-  const entitlementsAct = $derived(tenantAction(can, "entitlements"));
-  const tpmAct = $derived(tenantAction(can, "tpm"));
+  // The tenant itself is read only when the role may read it here (the
+  // Overview rule); the TPM tab reads the mode alone.
+  const canReadTenant = $derived(tabs.some((t) => t.id === "overview" && t.enabled));
+  const quotasAct = $derived(tenantAction(can, "quotas", scope));
+  const entitlementsAct = $derived(tenantAction(can, "entitlements", scope));
+  const tpmAct = $derived(tenantAction(can, "tpm", scope));
 
   let tenant = $state<TenantInfoResponse | null>(null);
   let loadError = $state<string | null>(null);
@@ -114,7 +118,7 @@
     entSaved = null;
     entError = null;
     entDone = false;
-    if (target !== "" && canView) {
+    if (target !== "" && canView && canReadTenant) {
       void loadTenant(target);
     }
   });
@@ -225,6 +229,31 @@
 
 {#if active === undefined}
   <Alert kind="warning">Your role cannot view tenants.</Alert>
+{:else if active === "tpm"}
+  <section data-testid="tenant-tpm" class="space-y-2 max-w-md">
+    {#if tpmError !== null}
+      <Alert kind="error">{tpmError}</Alert>
+    {:else if tpmMode === null}
+      <p class="text-sm opacity-70">Loading…</p>
+    {:else}
+      <p class="text-sm">TPM mode: <strong data-testid="tpm-mode">{tpmMode}</strong></p>
+      {#if !tpmAct.allowed}<Alert kind="info">{tpmAct.reason}</Alert>{/if}
+      <label class="form-control">
+        <span class="label-text">New mode</span>
+        <select class="select select-bordered select-sm" bind:value={tpmNext} disabled={!tpmAct.allowed}>
+          <option value="none">none</option>
+          <option value="shared">shared</option>
+          <option value="vtpm">vtpm</option>
+        </select>
+      </label>
+      <button
+        class="btn btn-primary btn-sm"
+        disabled={busy || !tpmAct.allowed || tpmNext === tpmMode}
+        title={tpmAct.reason}
+        onclick={saveTPM}>Change mode</button
+      >
+    {/if}
+  </section>
 {:else if loadError !== null}
   <Alert kind="error">{loadError}</Alert>
 {:else if tenant === null}
@@ -341,30 +370,5 @@
       onclick={saveEntitlements}>Save entitlements</button
     >
     {#if entitlementsAct.allowed && entReason !== undefined}<p class="text-xs opacity-70">{entReason}</p>{/if}
-  </section>
-{:else if active === "tpm"}
-  <section data-testid="tenant-tpm" class="space-y-2 max-w-md">
-    {#if tpmError !== null}
-      <Alert kind="error">{tpmError}</Alert>
-    {:else if tpmMode === null}
-      <p class="text-sm opacity-70">Loading…</p>
-    {:else}
-      <p class="text-sm">TPM mode: <strong data-testid="tpm-mode">{tpmMode}</strong></p>
-      {#if !tpmAct.allowed}<Alert kind="info">{tpmAct.reason}</Alert>{/if}
-      <label class="form-control">
-        <span class="label-text">New mode</span>
-        <select class="select select-bordered select-sm" bind:value={tpmNext} disabled={!tpmAct.allowed}>
-          <option value="none">none</option>
-          <option value="shared">shared</option>
-          <option value="vtpm">vtpm</option>
-        </select>
-      </label>
-      <button
-        class="btn btn-primary btn-sm"
-        disabled={busy || !tpmAct.allowed || tpmNext === tpmMode}
-        title={tpmAct.reason}
-        onclick={saveTPM}>Change mode</button
-      >
-    {/if}
   </section>
 {/if}
