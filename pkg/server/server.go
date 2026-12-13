@@ -1816,6 +1816,15 @@ func (s *Server) serviceCallContext() webauthn.CallContext {
 	return s.qrdbNode.ServiceContext
 }
 
+// refreshStoreCallContext binds refresh-record calls to the system storage
+// context, whatever tenant the request targets; nil without an embedded node.
+func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return rest.CallContextFunc(s.systemServiceContext())
+}
+
 // tenantCredentialFactory returns the DAO factory over a tenant's own store
 // behind its tenant barrier, which the tenant's relying party stores its
 // credentials in (go-xkms#2319). Without a tenant store resolver no tenant

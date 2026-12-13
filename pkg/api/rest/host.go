@@ -101,6 +101,11 @@ type TokenIssuerParams struct {
 	// CallContext binds the refresh store's and user resolver's qrdb calls; nil uses the caller's context.
 	CallContext CallContextFunc
 
+	// StoreCallContext, when set, binds the refresh store's calls instead of
+	// CallContext: the records are system-owned storage, so a revocation run
+	// from a tenant administrator's request must still reach them.
+	StoreCallContext CallContextFunc
+
 	// Logger receives provisioning diagnostics. Nil selects slog.Default().
 	Logger *slog.Logger
 
@@ -218,7 +223,11 @@ func BuildTokenIssuer(ctx context.Context, p TokenIssuerParams) (*token.Issuer, 
 		if storeErr != nil {
 			return nil, &TokenIssuerConfigError{Err: storeErr}
 		}
-		refreshStore = bindRefreshStore(qs, p.CallContext)
+		storeCtx := p.CallContext
+		if p.StoreCallContext != nil {
+			storeCtx = p.StoreCallContext
+		}
+		refreshStore = bindRefreshStore(qs, storeCtx)
 		userResolver = bindUserResolver(auth.NewQRDBUserResolver(p.QRDBClient.Users()), p.CallContext)
 		if p.TenantUsers != nil || p.TenantExists != nil {
 			systemTenant := p.SystemTenant
