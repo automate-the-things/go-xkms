@@ -246,7 +246,7 @@ The FIPS strategy is consumed by several subsystems:
 
 | Subsystem | Usage |
 |-----------|-------|
-| xkey backup encryption | `xkey/pkg/backup/key.go` derives the backup key through the SDK's `NewFIPSAwareHasher` (`sdk/go/kdf.go:51`), so the version follows the process's FIPS state |
+| xkey backup encryption | `go-xkey/pkg/backup/key.go` derives the backup key through the SDK's `NewFIPSAwareHasher` (`sdk/go/kdf.go:51`), so the version follows the process's FIPS state |
 | Raw PKCS#1 v1.5 signatures | `Sign` / `Verify` with hash `NONE` on an in-process RSA key refuse with `types.ErrRawPKCS1v15Enforced` under `GODEBUG=fips140=only` (see [Hash selection](#hash-selection)) |
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
 | Key-ID grammar | `pkg/validation` and `pkg/xkms/keyid` validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
@@ -435,7 +435,7 @@ refused under `fips140=only` regardless of the nonce actually being random,
 because the module requires generating it internally. Both now build
 their AEAD with `cipher.NewGCMWithRandomNonce` instead:
 
-- **`xkey/pkg/gui/services/staticpw_backup.go`** (the password-vault backup
+- **`go-xkey/pkg/gui/services/staticpw_backup.go`** (the password-vault backup
   envelope). The on-disk JSON format moves to version 2: version 1 carried a
   separate `nonce` field alongside a caller-IV-sealed `ciphertext`; version 2
   folds the nonce into `ciphertext` and drops the field. A version 1 file is
@@ -446,12 +446,12 @@ their AEAD with `cipher.NewGCMWithRandomNonce` instead:
   own framing already matches it — only the nonce's source moved from
   `crypto/rand` in this package to the module's internal generator.
 
-`xkey/pkg/nativemsg/crypto.go` (the browser-extension session cipher) is
+`go-xkey/pkg/nativemsg/crypto.go` (the browser-extension session cipher) is
 deliberately NOT converted. Its handshake is X25519, which `fips140=only`
 refuses before any AES-GCM call, so the channel cannot run in FIPS mode until
 the X25519 question at the end of this document is ruled on. Its GCM nonce is also the replay
 counter, authenticated by the tag, and its TypeScript peer
-(`xkey/extension/src/crypto.ts`) builds the same nonce. Converting it means
+(`go-xkey/extension/src/crypto.ts`) builds the same nonce. Converting it means
 changing both sides together, with the counter carried as additional
 authenticated data, alongside the handshake change.
 
@@ -604,7 +604,7 @@ the wire protocol or reopens an already-settled design decision:
 - `pkg/api/transport/usb`'s Noise Protocol handshake is hard-wired to
   Curve25519 (`Noise_XX_25519_...`), and the Noise specification defines no
   FIPS-approved substitute DH function for that pattern.
-- `xkey/pkg/nativemsg`'s browser-extension handshake is X25519 ECDH
+- `go-xkey/pkg/nativemsg`'s browser-extension handshake is X25519 ECDH
   (`crypto/ecdh`), refused under `fips140=only`, with no approved curve
   pinned; see "xkey AES-GCM call sites" above for why its GCM nonce
   changes with it. `NewSessionCrypto` returns `ErrHandshakeFailed` wrapping

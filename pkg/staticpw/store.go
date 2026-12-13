@@ -500,7 +500,7 @@ func (s *DAOStore) RemoveFolder(path string) error {
 //
 // This is not part of the Store interface: it is a capability of DAOStore,
 // probed via a local interface assertion by callers that need it (see
-// xkey/pkg/secretservice), so the composite ScopedStore is not forced to
+// go-xkey/pkg/secretservice), so the composite ScopedStore is not forced to
 // carry alias bookkeeping it has no caller for.
 func (s *DAOStore) SetAlias(name string, folderPath string) error {
 	if s.closed.Load() {
