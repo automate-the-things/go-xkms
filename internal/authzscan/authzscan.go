@@ -220,6 +220,8 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionKeysImport":         qrdbsdk.PermissionKeysImport,
 		"PermissionKeysExport":         qrdbsdk.PermissionKeysExport,
 		"PermissionKeysDerive":         qrdbsdk.PermissionKeysDerive,
+		"PermissionAuditRead":          qrdbsdk.PermissionAuditRead,
+		"PermissionAdminStatus":        qrdbsdk.PermissionAdminStatus,
 	}
 }
 
