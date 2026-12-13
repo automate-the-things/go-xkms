@@ -111,14 +111,14 @@ type localCallerKey struct{}
 // audit actor only (LocalServiceSubject when ctx carries no identity); it
 // grants no role and changes no authorization decision.
 func WithLocalCaller(ctx context.Context) context.Context {
-	if IsLocalCaller(ctx) {
+	if isLocalCaller(ctx) {
 		return ctx
 	}
 	return context.WithValue(ctx, localCallerKey{}, true)
 }
 
-// IsLocalCaller reports whether ctx was marked by WithLocalCaller.
-func IsLocalCaller(ctx context.Context) bool {
+// isLocalCaller reports whether ctx was marked by WithLocalCaller.
+func isLocalCaller(ctx context.Context) bool {
 	local, _ := ctx.Value(localCallerKey{}).(bool)
 	return local
 }
@@ -129,7 +129,7 @@ func AuditActor(ctx context.Context) string {
 	if id := GetIdentity(ctx); id != nil && id.Subject != "" {
 		return id.Subject
 	}
-	if IsLocalCaller(ctx) {
+	if isLocalCaller(ctx) {
 		return LocalServiceSubject
 	}
 	return ""
