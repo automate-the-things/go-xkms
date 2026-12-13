@@ -1957,17 +1957,16 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The eight shards are balanced by measured suite time, with
+# them (#2525). The seven shards are balanced by measured suite time, with
 # challenges alone and bootstrap first in its shard (ruling 981).
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-challenges
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils
-integration-test-shard-4: clean-test-containers integration-images-pull
-integration-test-shard-5: clean-test-containers integration-images-pull integration-test-sdk-go
-integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
-integration-test-shard-7: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
-integration-test-shard-8: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
+integration-test-shard-4: clean-test-containers integration-images-pull integration-test-sdk-go
+integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-module-all integration-test-tpm2
+integration-test-shard-6: clean-test-containers integration-images-pull integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli
+integration-test-shard-7: clean-test-containers integration-images-pull integration-test-sshagent integration-test-initceremony
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -1982,8 +1981,6 @@ integration-test-shard-6: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-6: SUITE_BUILD :=
 integration-test-shard-7: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-7: SUITE_BUILD :=
-integration-test-shard-8: XKMS_SERVER_UP_BUILD :=
-integration-test-shard-8: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
