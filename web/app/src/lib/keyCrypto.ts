@@ -116,6 +116,12 @@ export interface RewrapSource {
   additional_data?: string;
   gcm_nonce_mode?: string;
   key_version?: number;
+  /** Cipher mode the source was sealed with, e.g. "cbc"; the backend default when absent. */
+  mode?: string;
+  /** AES-CBC initialization vector (base64); CBC sources only. */
+  iv?: string;
+  /** AES-GCM tag length in bits, when the source was sealed with a non-default one. */
+  tag_size?: number;
 }
 
 /**
