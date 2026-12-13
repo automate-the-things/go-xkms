@@ -17,9 +17,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -400,25 +398,52 @@ func TestAKChallenge_LimitRefused(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	f.ca.clock = func() time.Time { return now }
-	live, err := json.Marshal(&akChallengeRecord{ExpiresAt: now.Add(AKChallengeTTL)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.ca.akChallengeLimit = 3
 	issuer, err := f.ca.akIssuerID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range maxPendingAKChallenges {
-		if err := f.ca.revocationStore.Put(ctx, akChallengeKey(issuer, fmt.Sprintf("%032x", i)), live); err != nil {
+	pending := func() int {
+		t.Helper()
+		keys, err := f.ca.revocationStore.List(ctx, akChallengePrefix(issuer))
+		if err != nil {
 			t.Fatal(err)
+		}
+		return len(keys)
+	}
+
+	var first *AKChallenge
+	for i := range 3 {
+		c, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER)
+		if err != nil {
+			t.Fatalf("challenge %d: %v", i, err)
+		}
+		if first == nil {
+			first = c
 		}
 	}
 	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); !errors.Is(err, ErrTCGAKChallengeLimit) {
 		t.Fatalf("at the limit: error = %v, want ErrTCGAKChallengeLimit", err)
 	}
+
+	// A redeemed challenge gives its slot back.
+	if _, err := f.ca.ActivateAKCertificate(ctx, first.ID, f.request.TenantID, f.answer(t, first)); err != nil {
+		t.Fatalf("redeem: %v", err)
+	}
+	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
+		t.Fatalf("after a redemption: error = %v, want a challenge", err)
+	}
+	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); !errors.Is(err, ErrTCGAKChallengeLimit) {
+		t.Fatalf("full again: error = %v, want ErrTCGAKChallengeLimit", err)
+	}
+
+	// Lapsed challenges give their slots back, records and all.
 	now = now.Add(AKChallengeTTL)
 	if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
 		t.Fatalf("after expiry: error = %v, want a challenge", err)
+	}
+	if got := pending(); got != 1 {
+		t.Fatalf("pending after expiry = %d, want 1", got)
 	}
 }
 
@@ -474,10 +499,12 @@ func TestAKChallenge_LimitHoldsUnderConcurrentRequests(t *testing.T) {
 	f := newAKActivationFixture(t)
 	ctx := context.Background()
 	const racers = 8
+	const limit = 4
+	f.ca.akChallengeLimit = limit
 	barrier := newListBarrierStore(f.ca.revocationStore, racers)
 	f.ca.revocationStore = barrier
 
-	for i := range maxPendingAKChallenges - 1 {
+	for i := range limit - 1 {
 		if _, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER); err != nil {
 			t.Fatalf("fill challenge %d: %v", i, err)
 		}
@@ -514,8 +541,8 @@ func TestAKChallenge_LimitHoldsUnderConcurrentRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != maxPendingAKChallenges {
-		t.Fatalf("store holds %d pending challenges, want the limit %d", len(keys), maxPendingAKChallenges)
+	if len(keys) != limit {
+		t.Fatalf("store holds %d pending challenges, want the limit %d", len(keys), limit)
 	}
 }
 
