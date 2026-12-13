@@ -195,6 +195,11 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantRoute("GET", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionRead, (*TenantHandlers).GetTenantEAB),
 		tenantRoute("DELETE", "/{id}/eab/{kid}", auth.ResourceACMEEAB, auth.ActionDelete, (*TenantHandlers).DeleteTenantEAB),
 
+		// Device endorsement approval (endorse-01, #2616): an admin approves
+		// the request a device shows in its QR code. Gated on the endorser
+		// authority above until go-qrdb ships the endorse permission.
+		tenantRoute("POST", "/{id}/endorsements", auth.ResourceACMEEAB, auth.ActionCreate, (*TenantHandlers).ApproveTenantEndorsement),
+
 		// Tenant role management.
 		tenantRoute("GET", "/{id}/roles", auth.ResourceRoles, auth.ActionList, (*TenantHandlers).ListTenantRoles),
 		tenantRoute("POST", "/{id}/roles", auth.ResourceRoles, auth.ActionCreate, (*TenantHandlers).CreateTenantRole),

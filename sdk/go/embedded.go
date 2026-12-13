@@ -54,6 +54,11 @@ type EmbeddedServiceConfig struct {
 	// CA is the certificate authority the service issues, revokes and
 	// publishes CRLs with. Nil leaves the service without a CA.
 	CA TrustedCA
+
+	// DEKs is the go-qrdb tenant DEK keyring client SafetyReport counts the
+	// caller's live DEK versions through (a go-qrdb Client's DEK()). Nil
+	// reports no DEKs.
+	DEKs DEKClient
 }
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
@@ -131,6 +136,9 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 			pkgxkms.Reset()
 			return nil, err
 		}
+	}
+	if cfg.DEKs != nil {
+		svc.SetDEKStatusSource(cfg.DEKs)
 	}
 	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
 	if err != nil {
