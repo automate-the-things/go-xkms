@@ -334,3 +334,18 @@ func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
 		}
 	}
 }
+
+// TestCitationProblems_InterfaceNamedWithItsLine checks that the transport
+// interface citation fails when the document names another symbol beside the
+// interface's line.
+func TestCitationProblems_InterfaceNamedWithItsLine(t *testing.T) {
+	section := appraisalSection(t)
+	const named = "`transport.AttestationAppraisalService` (`pkg/api/transport/types_attestation_appraisal.go:"
+	if !strings.Contains(section, named) {
+		t.Fatalf("appraisal section does not name the interface beside its citation %q", named)
+	}
+	wrong := strings.Replace(section, "`transport.AttestationAppraisalService`", "`transport.Client`", 1)
+	if problems := citationProblems(wrong, appraisalCitations(t)); len(problems) == 0 {
+		t.Error("citationProblems found no problem when the interface citation names transport.Client")
+	}
+}
