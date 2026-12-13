@@ -116,6 +116,29 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 }
 
+
+// TestRequestedBaselineNameIsDeclared: reference_values is the baseline name
+// the requester asked for. The appraiser copies it into the result before it
+// looks the baseline up, so it is present even when no record was found and
+// no signer vouched for it: only the requester substantiates it. The manifest
+// identity and signer are set only from a verified signed manifest.
+func TestRequestedBaselineNameIsDeclared(t *testing.T) {
+	if err := Check("reference_values", ClassEndorsed); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(reference_values, endorsed) = %v, want ErrClassNotAllowed", err)
+	}
+	if err := Check("reference_values", ClassDeclared); err != nil {
+		t.Fatalf("Check(reference_values, declared) = %v, want nil", err)
+	}
+	for _, name := range []string{"manifest_id", "signer"} {
+		if err := Check(name, ClassEndorsed); err != nil {
+			t.Fatalf("Check(%s, endorsed) = %v, want nil", name, err)
+		}
+		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
+		}
+	}
+}
+
 func TestByLayerAndLookupAgree(t *testing.T) {
 	n := 0
 	for _, layer := range Layers() {
