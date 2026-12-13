@@ -183,7 +183,6 @@ func TestClient_DeviceConfiguration_DownloadsTheTemplate(t *testing.T) {
 	assert.Equal(t, map[string]string{"mac": mac.String()}, payload)
 }
 
-
 // htmlAnswer is what a proxy's login or fallback page looks like: a 200 that
 // is neither the probe's 204 nor a template.
 func htmlAnswer(w http.ResponseWriter, _ *http.Request) {

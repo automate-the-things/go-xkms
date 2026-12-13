@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
@@ -35,10 +36,22 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
-// maxDeviceConfigurationSize bounds a downloaded device configuration: the
-// size the store accepts (deviceconfig.MaxTemplateSize), so every template
-// it holds can be downloaded.
-const maxDeviceConfigurationSize = deviceconfig.MaxTemplateSize
+// maxDeviceConfigurationSize bounds a downloaded device configuration, a
+// transport limit of the client: the store sets no bound on a template.
+const maxDeviceConfigurationSize = 4 << 20
+
+// deviceConfigurationContentType is the media type the server sends a
+// downloaded configuration as.
+const deviceConfigurationContentType = "application/octet-stream"
+
+// signedResponse is the server's answer to one signed POST.
+type signedResponse struct {
+	status      int
+	contentType string
+	body        []byte
+	// nonce is the Replay-Nonce the server answered with.
+	nonce string
+}
 
 // DeviceConfiguration downloads the configuration the server holds for the
 // device of a finalized enroll-01 order. orderURL is the order's URL and mac
@@ -46,14 +59,21 @@ const maxDeviceConfigurationSize = deviceconfig.MaxTemplateSize
 // device answers the no-configuration problem and the error wraps
 // ErrNoDeviceConfiguration; any other refusal is returned as is.
 func (c *Client) DeviceConfiguration(ctx context.Context, orderURL string, mac net.HardwareAddr) ([]byte, error) {
-	status, body, err := c.postDeviceConfiguration(ctx, orderURL, mac)
+	resp, err := c.postDeviceConfiguration(ctx, orderURL, mac)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("acme-client: device configuration: the server answered %d with no template", status)
+	if resp.status != http.StatusOK {
+		return nil, fmt.Errorf("acme-client: device configuration: the server answered %d with no template", resp.status)
 	}
-	return body, nil
+	// The server sends a template as application/octet-stream: any other
+	// 200, a proxy's login or fallback page, is not a configuration.
+	mediaType, _, err := mime.ParseMediaType(resp.contentType)
+	if err != nil || mediaType != deviceConfigurationContentType {
+		return nil, fmt.Errorf("acme-client: device configuration: the server answered 200 with content type %q, want %s",
+			resp.contentType, deviceConfigurationContentType)
+	}
+	return resp.body, nil
 }
 
 // DeviceConfigurationDefined asks the server, for an order enroll-01 has
@@ -63,104 +83,111 @@ func (c *Client) DeviceConfiguration(ctx context.Context, orderURL string, mac n
 // device goes to endorse-01, and nothing has been issued), and any other
 // answer as an error. The server releases no template before finalize.
 func (c *Client) DeviceConfigurationDefined(ctx context.Context, orderURL string, mac net.HardwareAddr) error {
-	status, _, err := c.postDeviceConfiguration(ctx, orderURL, mac)
+	resp, err := c.postDeviceConfiguration(ctx, orderURL, mac)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusNoContent && status != http.StatusOK {
-		return fmt.Errorf("acme-client: device configuration: unexpected status %d", status)
+	// Only the server's 204 says a configuration exists: a 200, such as a
+	// proxy's login or fallback page, is not that answer.
+	if resp.status != http.StatusNoContent {
+		return fmt.Errorf("acme-client: device configuration: unexpected status %d, want %d", resp.status, http.StatusNoContent)
 	}
 	return nil
 }
 
 // postDeviceConfiguration POSTs mac to the order's device-configuration
-// resource and returns a 2xx status and its body. Only the
+// resource and returns a 2xx answer. Only the
 // no-configuration problem type (deviceconfig.ProblemTypeNoConfiguration)
 // wraps ErrNoDeviceConfiguration: any other refusal, a 404 from a server
 // or proxy without the route included, is returned as an error.
-func (c *Client) postDeviceConfiguration(ctx context.Context, orderURL string, mac net.HardwareAddr) (int, []byte, error) {
+func (c *Client) postDeviceConfiguration(ctx context.Context, orderURL string, mac net.HardwareAddr) (*signedResponse, error) {
 	if len(mac) == 0 {
-		return 0, nil, fmt.Errorf("acme-client: device configuration: empty MAC address")
+		return nil, fmt.Errorf("acme-client: device configuration: empty MAC address")
 	}
 	payload, err := json.Marshal(map[string]string{"mac": mac.String()})
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	url := strings.TrimSuffix(orderURL, "/") + "/device-configuration"
 
-	status, body, err := c.postJWS(ctx, url, payload)
+	resp, err := c.postJWS(ctx, url, payload)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	if status >= 200 && status < 300 {
-		return status, body, nil
+	if resp.status >= 200 && resp.status < 300 {
+		return resp, nil
 	}
-	problem, _ := ParseACMEErrorFromBytes(body, status)
-	if status == http.StatusNotFound && problem.Type == deviceconfig.ProblemTypeNoConfiguration {
-		return 0, nil, fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, problem)
+	problem, _ := ParseACMEErrorFromBytes(resp.body, resp.status)
+	if resp.status == http.StatusNotFound && problem.Type == deviceconfig.ProblemTypeNoConfiguration {
+		return nil, fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, problem)
 	}
-	return 0, nil, fmt.Errorf("acme-client: device configuration: %w", problem)
+	return nil, fmt.Errorf("acme-client: device configuration: %w", problem)
 }
 
 // postJWS POSTs payload to url as a JWS signed by the account key with the
 // account URL as kid (RFC 8555 §6.2). A badNonce answer is retried once with
-// the nonce it carried. It returns the final status and the response body,
-// read up to maxDeviceConfigurationSize.
-func (c *Client) postJWS(ctx context.Context, url string, payload []byte) (int, []byte, error) {
+// the nonce it carried. It returns the final answer, its body read up to
+// maxDeviceConfigurationSize.
+func (c *Client) postJWS(ctx context.Context, url string, payload []byte) (*signedResponse, error) {
 	kid, err := c.registeredAccountKID(ctx)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	nonce, err := c.directoryNonce(ctx)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	for attempt := 0; ; attempt++ {
-		status, body, next, err := c.postSigned(ctx, url, kid, nonce, payload)
+		resp, err := c.postSigned(ctx, url, kid, nonce, payload)
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
-		if attempt > 0 || status < 400 {
-			return status, body, nil
+		if attempt > 0 || resp.status < 400 {
+			return resp, nil
 		}
-		problem, _ := ParseACMEErrorFromBytes(body, status)
+		problem, _ := ParseACMEErrorFromBytes(resp.body, resp.status)
 		if problem.Type != ErrTypeBadNonce {
-			return status, body, nil
+			return resp, nil
 		}
+		next := resp.nonce
 		if next == "" {
 			if next, err = c.directoryNonce(ctx); err != nil {
-				return 0, nil, err
+				return nil, err
 			}
 		}
 		nonce = next
 	}
 }
 
-// postSigned sends one signed request and returns the status, the body and
-// the Replay-Nonce the server answered with.
-func (c *Client) postSigned(ctx context.Context, url, kid, nonce string, payload []byte) (int, []byte, string, error) {
+// postSigned sends one signed request and returns the server's answer.
+func (c *Client) postSigned(ctx context.Context, url, kid, nonce string, payload []byte) (*signedResponse, error) {
 	jws, err := c.signJWS(url, kid, nonce, payload)
 	if err != nil {
-		return 0, nil, "", err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(jws))
 	if err != nil {
-		return 0, nil, "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/jose+json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, "", fmt.Errorf("acme-client: POST %s: %w", url, err)
+		return nil, fmt.Errorf("acme-client: POST %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDeviceConfigurationSize+1))
 	if err != nil {
-		return 0, nil, "", fmt.Errorf("%w: %w", ErrResponseReadFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrResponseReadFailed, err)
 	}
 	if len(body) > maxDeviceConfigurationSize {
-		return 0, nil, "", fmt.Errorf("acme-client: response from %s exceeds %d bytes", url, maxDeviceConfigurationSize)
+		return nil, fmt.Errorf("acme-client: response from %s exceeds %d bytes", url, maxDeviceConfigurationSize)
 	}
-	return resp.StatusCode, body, resp.Header.Get("Replay-Nonce"), nil
+	return &signedResponse{
+		status:      resp.StatusCode,
+		contentType: resp.Header.Get("Content-Type"),
+		body:        body,
+		nonce:       resp.Header.Get("Replay-Nonce"),
+	}, nil
 }
 
 // registeredAccountKID returns the account URL, registering the account first when

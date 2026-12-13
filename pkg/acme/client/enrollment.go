@@ -399,7 +399,7 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 	// Finalize the order with TCG-CSR-IDEVID
 	certChain, certURL, err := c.client.CreateOrderCert(ctx, order.FinalizeURL, tcgCSRDER, true)
 	if err != nil {
-		return nil, caerrors.InternalServerError("enrollment failed: order finalization failed: %v", err)
+		return nil, c.enrollmentFinalizeError(config, order.URI, err)
 	}
 
 	// The server returns both IAK and IDevID certificates, followed by the
@@ -506,6 +506,23 @@ func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *Enr
 		return caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the device configuration check failed")
 	}
 	return nil
+}
+
+// enrollmentFinalizeError maps an enroll-01 finalize failure. A configuration
+// removed after the probe makes finalize answer the no-configuration problem:
+// that is the same outcome the probe reports, so it ends the enrollment with
+// the same *NoDeviceConfigurationError. Any other failure is kept as the
+// error's cause.
+func (c *Client) enrollmentFinalizeError(config *EnrollmentConfig, orderURL string, err error) error {
+	var problem *acme.Error
+	if errors.As(err, &problem) && problem.ProblemType == deviceconfig.ProblemTypeNoConfiguration {
+		mac := config.MAC
+		if parsed, perr := parseDeviceMAC(config.MAC); perr == nil {
+			mac = parsed.String()
+		}
+		return &NoDeviceConfigurationError{MAC: mac, OrderURL: orderURL, Err: fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, err)}
+	}
+	return caerrors.Wrap(caerrors.InternalServer, err, "enrollment failed: order finalization failed")
 }
 
 // challengeServer is a challenge-response HTTP server for the enroll-01 and

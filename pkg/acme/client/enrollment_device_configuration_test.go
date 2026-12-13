@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"golang.org/x/crypto/acme"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
@@ -103,7 +103,6 @@ func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
 	assert.Len(t, e.seen(), 1, "only the probe: no endorsement request is started")
 }
-
 
 // answerFinalize makes the endpoint's mock server answer every finalize with
 // answer.
