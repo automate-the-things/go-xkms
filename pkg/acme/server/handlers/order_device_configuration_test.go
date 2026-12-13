@@ -109,11 +109,86 @@ func (e *enrollFinalizeSetup) deviceConfiguration(t *testing.T) *deviceconfig.De
 func TestOrderDeviceConfiguration_EnrolledDeviceDownloadsItsConfiguration(t *testing.T) {
 	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
 	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	finalized := setup.finalize(t, packTCGCSRWithAttestKey(t, enrollProdModel, enrollProdSerial, setup.activatedEK, setup.activatedIAK))
+	require.Equal(t, http.StatusOK, finalized.Code, finalized.Body.String())
 
 	resp := setup.downloadConfiguration(t, deviceConfigMAC)
 
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.Equal(t, deviceConfigTemplate, resp.Body.Bytes())
+	assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"), "RFC 8555 §6.5: a success carries a Replay-Nonce")
+}
+
+// setOrderStatus stores the setup's order with status.
+func (e *enrollFinalizeSetup) setOrderStatus(t *testing.T, status string) {
+	t.Helper()
+	ctx := context.Background()
+	orderDAO, err := e.service.storageFactory.OrderDAO(e.account.ID)
+	require.NoError(t, err)
+	stored, err := orderDAO.Get(ctx, e.order.ID)
+	require.NoError(t, err)
+	stored.Status = status
+	require.NoError(t, orderDAO.Save(ctx, stored))
+}
+
+// A ready order has not been issued anything yet: it learns that a
+// configuration exists (204, so the device finalizes enroll-01) and never
+// receives the template.
+func TestOrderDeviceConfiguration_ReadyOrderGetsNoTemplate(t *testing.T) {
+	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+	resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+	require.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+	assert.Empty(t, resp.Body.Bytes())
+	assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"))
+}
+
+// An order that did not finalize successfully (refused by a pre-issuance
+// hook, or not yet ready) never receives the template.
+func TestOrderDeviceConfiguration_UnfinalizedOrderIsRefused(t *testing.T) {
+	for _, status := range []string{common.StatusInvalid, common.StatusPending, common.StatusProcessing} {
+		t.Run(status, func(t *testing.T) {
+			setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+			setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+			setup.setOrderStatus(t, status)
+
+			resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+			assertNoDeviceConfiguration(t, resp)
+			assertErrorType(t, resp, common.ErrTypeOrderNotReady, common.OrderNotReady("").Status)
+			assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"))
+		})
+	}
+}
+
+// Evidence that cannot be read is a server error, never the
+// no-configuration answer that sends a device to endorse-01.
+func TestOrderDeviceConfiguration_UnreadableEvidenceIsAnError(t *testing.T) {
+	t.Run("no activation record", func(t *testing.T) {
+		setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, false)
+		setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+		resp := setup.downloadConfiguration(t, deviceConfigMAC)
+
+		assertNoDeviceConfiguration(t, resp)
+		assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	})
+	t.Run("EK certificate does not parse", func(t *testing.T) {
+		setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+		setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+		mac, err := deviceconfig.ParseMAC(deviceConfigMAC)
+		require.NoError(t, err)
+
+		_, err = setup.service.resolveDeviceConfiguration(context.Background(), setup.account, setup.order,
+			[]*entities.DeviceAttestation{{Format: "enroll-01", LeafDER: []byte("not a certificate")}}, mac)
+
+		var evidence *ErrDeviceConfigurationEvidence
+		require.ErrorAs(t, err, &evidence)
+		assert.False(t, errors.Is(err, deviceconfig.ErrNoConfiguration))
+		assert.Equal(t, http.StatusInternalServerError, evidence.Problem().Status)
+	})
 }
 
 func TestOrderDeviceConfiguration_NoMatchGetsNoTemplate(t *testing.T) {
@@ -165,7 +240,7 @@ func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T)
 
 	body := resp.Body.String()
 	assertNoDeviceConfiguration(t, resp)
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusNotFound)
+	assertNoConfigurationProblem(t, resp)
 	assert.Contains(t, body, common.ChallengeTypeEndorse01)
 
 	mac, err := net.ParseMAC("02:00:5e:10:00:02")
@@ -178,12 +253,22 @@ func TestOrderDeviceConfiguration_NoConfigurationRoutesToEndorse01(t *testing.T)
 	assert.Equal(t, http.StatusNotFound, problem.Problem().Status)
 }
 
+// assertNoConfigurationProblem checks resp is the no-configuration problem:
+// 404 with its own problem type, so a client tells it from any other 404.
+func assertNoConfigurationProblem(t *testing.T, resp *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
+	assert.Equal(t, "application/problem+json", resp.Header().Get("Content-Type"))
+	assert.Equal(t, deviceconfig.ProblemTypeNoConfiguration, parseErrorResponse(t, resp).Type)
+	assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"))
+}
+
 func TestOrderDeviceConfiguration_NoStoreRoutesToEndorse01(t *testing.T) {
 	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
 
 	resp := setup.downloadConfiguration(t, deviceConfigMAC)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusNotFound)
+	assertNoConfigurationProblem(t, resp)
 }
 
 func TestOrderDeviceConfiguration_OnlyForEnroll01Orders(t *testing.T) {
@@ -219,12 +304,32 @@ func TestOrderDeviceConfiguration_AnotherAccountIsRefused(t *testing.T) {
 }
 
 func TestOrderDeviceConfiguration_MalformedMACIsMalformed(t *testing.T) {
-	setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
-	setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+	// An EUI-64 address names no configured device: it is malformed, not a miss.
+	for _, mac := range []string{"not-a-mac", "02:00:5e:10:00:00:00:01", "02:00:5e:10:00"} {
+		t.Run(mac, func(t *testing.T) {
+			setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+			setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
 
-	resp := setup.downloadConfiguration(t, "not-a-mac")
+			resp := setup.downloadConfiguration(t, mac)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+			assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+			assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"))
+		})
+	}
+}
+
+// Every spelling the store accepts names the same device.
+func TestOrderDeviceConfiguration_EquivalentMACsMatch(t *testing.T) {
+	for _, mac := range []string{"02005E100001", "02-00-5E-10-00-01", "0200.5e10.0001"} {
+		t.Run(mac, func(t *testing.T) {
+			setup := newEnrollFinalizeSetup(t, common.ChallengeTypeEnroll01, true)
+			setup.withDeviceConfiguration(t, setup.deviceConfiguration(t))
+
+			resp := setup.downloadConfiguration(t, mac)
+
+			assert.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+		})
+	}
 }
 
 func TestOrderDeviceConfiguration_ReplayedNonceIsBadNonce(t *testing.T) {
@@ -247,9 +352,10 @@ func TestOrderDeviceConfiguration_ReplayedNonceIsBadNonce(t *testing.T) {
 	}
 
 	first := send()
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.Equal(t, http.StatusNoContent, first.Code, first.Body.String())
 
 	replayed := send()
 	assertNoDeviceConfiguration(t, replayed)
 	assertErrorType(t, replayed, common.ErrTypeBadNonce, http.StatusBadRequest)
+	assert.NotEmpty(t, replayed.Header().Get("Replay-Nonce"), "a badNonce carries the nonce to retry with")
 }

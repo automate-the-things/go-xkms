@@ -57,27 +57,37 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 	if err != nil {
 		var kidProblem *entities.Error
 		if errors.As(err, &kidProblem) {
-			writeError(w, kidProblem)
+			s.writeProblemWithNonce(w, kidProblem)
 			return
 		}
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, common.MalformedError("Failed to parse account key", nil))
 		return
 	}
 
 	order, problem := s.accountOrder(ctx, account, mux.Vars(r)["id"])
 	if problem != nil {
-		writeError(w, problem)
+		s.writeProblemWithNonce(w, problem)
 		return
 	}
 
 	var request OrderDeviceConfigurationRequest
 	if err := json.Unmarshal(payload, &request); err != nil {
-		writeError(w, common.MalformedError("Invalid request payload", nil))
+		s.writeProblemWithNonce(w, common.MalformedError("Invalid request payload", nil))
 		return
 	}
-	mac, err := net.ParseMAC(request.MAC)
+	mac, err := deviceconfig.ParseMAC(request.MAC)
 	if err != nil {
-		writeError(w, common.MalformedError("Invalid MAC address", nil))
+		s.writeProblemWithNonce(w, common.MalformedError("Invalid MAC address: want an EUI-48 address", nil))
+		return
+	}
+
+	// The template is released only once enroll-01 has issued the device's
+	// certificates (a valid order). A ready order learns only whether a
+	// configuration exists, so the device decides between finalizing
+	// enroll-01 and endorse-01 before anything is issued.
+	if order.Status != common.StatusValid && order.Status != common.StatusReady {
+		s.writeProblemWithNonce(w, common.OrderNotReady(
+			"The order is "+order.Status+": its device configuration is released once enroll-01 finalizes"))
 		return
 	}
 
@@ -87,22 +97,44 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 		var acmeErr *entities.Error
 		switch {
 		case errors.As(err, &problem):
-			s.logger.Info("No device configuration for the order", "order_id", order.ID, "reason", err)
-			writeError(w, problem.Problem())
+			s.logger.Info("Order has no device configuration to serve", "order_id", order.ID, "reason", err)
+			s.writeProblemWithNonce(w, problem.Problem())
 		case errors.As(err, &acmeErr):
-			writeError(w, acmeErr)
+			s.writeProblemWithNonce(w, acmeErr)
 		default:
 			s.logger.Error("Device configuration lookup failed", "order_id", order.ID, "error", err)
-			writeError(w, common.ServerInternal("Device configuration lookup failed"))
+			s.writeProblemWithNonce(w, common.ServerInternal("Device configuration lookup failed"))
 		}
 		return
 	}
 
+	nonce, err := s.generateNonce()
+	if err != nil {
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
+	}
+	w.Header().Set("Replay-Nonce", nonce)
+	if order.Status == common.StatusReady {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	w.Header().Set("Content-Type", deviceConfigurationContentType)
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(cfg.Template); err != nil {
 		s.logger.Debug("Failed to write device configuration", "order_id", order.ID, "error", err)
 	}
+}
+
+// writeProblemWithNonce writes problem with a fresh Replay-Nonce (RFC 8555
+// §6.5), so a client retries a badNonce or any other refusal without asking
+// newNonce first. A nonce that cannot be minted leaves the header out.
+func (s *RestService) writeProblemWithNonce(w http.ResponseWriter, problem *entities.Error) {
+	if nonce, err := s.generateNonce(); err == nil {
+		w.Header().Set("Replay-Nonce", nonce)
+	} else {
+		s.logger.Error("Unable to generate nonce for a problem response", "error", err)
+	}
+	writeError(w, problem)
 }
 
 // accountOrder loads the order strOrderID names from account's orders. An
@@ -156,7 +188,7 @@ func (s *RestService) orderDeviceConfiguration(
 		return nil, &ErrDeviceConfigurationNotPermitted{OrderID: order.ID, Validated: types}
 	}
 
-	cfg, err := s.resolveDeviceConfiguration(ctx, account, validated.records(common.ChallengeTypeEnroll01), mac)
+	cfg, err := s.resolveDeviceConfiguration(ctx, account, order, validated.records(common.ChallengeTypeEnroll01), mac)
 	if errors.Is(err, deviceconfig.ErrNoConfiguration) {
 		return nil, &ErrNoDeviceConfiguration{OrderID: order.ID}
 	}
@@ -166,9 +198,13 @@ func (s *RestService) orderDeviceConfiguration(
 // resolveDeviceConfiguration returns the configuration account's tenant
 // defined for the endorsement key an enroll-01 record activated and mac. A
 // service with no configuration store has no configuration for any device.
+// Evidence that cannot be read (no activation record, an EK certificate
+// that does not parse) is an *ErrDeviceConfigurationEvidence, never a miss:
+// a damaged authorization must not send a configured device to endorse-01.
 func (s *RestService) resolveDeviceConfiguration(
 	ctx context.Context,
 	account *entities.ACMEAccount,
+	order *entities.ACMEOrder,
 	records []*entities.DeviceAttestation,
 	mac net.HardwareAddr,
 ) (*deviceconfig.DeviceConfiguration, error) {
@@ -176,11 +212,14 @@ func (s *RestService) resolveDeviceConfiguration(
 	if s.deviceConfigurations == nil {
 		return nil, deviceconfig.ErrNoConfiguration
 	}
+	if len(records) == 0 {
+		return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "enroll-01 persisted no activation record"}
+	}
 	subject := pkix.Name{OrganizationalUnit: []string{issuanceTenant(account)}}
 	for _, rec := range records {
 		ek, err := x509.ParseCertificate(rec.LeafDER)
 		if err != nil {
-			continue
+			return nil, &ErrDeviceConfigurationEvidence{OrderID: order.ID, Reason: "the activated EK certificate does not parse", Err: err}
 		}
 		cfg, err := s.deviceConfigurations.ResolveEnrollment(ctx, subject, ek, mac)
 		if errors.Is(err, deviceconfig.ErrNoConfiguration) {
