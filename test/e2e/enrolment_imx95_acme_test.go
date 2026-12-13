@@ -48,6 +48,9 @@ const (
 	// acmeURISAN deploys a certificate whose only DNS SAN is another name
 	// and whose URI SAN carries ",DNS:<ACME_IDENTIFIER>" as text.
 	acmeURISAN
+	// acmeDeployFails fails cert request after issuance: the client cannot
+	// write the deployed key.
+	acmeDeployFails
 )
 
 // stubClient is the headless acme-client stand-in: account show succeeds;
@@ -210,6 +213,10 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 		// The underlying error names an authorization and a finalize: only
 		// the client's operation prefix tells the step.
 		env = append(env, `STUB_FAIL=level=ERROR msg="certificate request failed" error="failed to authorize order: acme: urn:ietf:params:acme:error:rejectedIdentifier: e2e.example is blocked: no authorization created, nothing to finalize"`)
+	case acmeDeployFails:
+		// cmd/acme-client prints the service's ErrDeployFailed this way;
+		// the path's own error names a new order and a finalize.
+		env = append(env, `STUB_FAIL=error: acme-client-service: certificate deployment failed for /run/e2e.key: write /run/e2e.key: failed to finalize order: read-only file system`)
 	}
 	return strings.TrimPrefix(srv.URL, "https://"), env
 }
@@ -339,5 +346,27 @@ func TestEnrolmentScript_ACMEPathRejectedNewOrderStopsAtStep3(t *testing.T) {
 	}
 	if strings.Contains(out, "OK step 3") {
 		t.Errorf("a rejected new-order is reported as step 3 OK\n%s", out)
+	}
+}
+
+// A deployment that fails after the board issued the certificate stops at
+// step 6, after steps 3 to 5 worked: a local write failure is not reported
+// as a rejected order.
+func TestEnrolmentScript_ACMEPathDeployFailureStopsAtStep6(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeDeployFails)
+	out, code := runScript(t, board, env...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	for _, want := range []string{"OK step 3", "OK step 4", "OK step 5",
+		"STOP step 6: the board issued the certificate but the client could not deploy it: ", "certificate deployment failed for /run/e2e.key"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"STOP step 3", "STOP step 5", "NOT REACHED step 4", "NOT REACHED step 6", "OK step 6"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a deployment failure reports %q\n%s", bad, out)
+		}
 	}
 }
