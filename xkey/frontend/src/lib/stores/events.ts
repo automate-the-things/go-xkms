@@ -286,7 +286,7 @@ export async function setupEventListeners(): Promise<void> {
       address: origin || 'extension',
       paired: new Date().toISOString(),
       securityLevel: 'browser',
-      attestationStatus: 'connected',
+      attestationStatus: 'paired',
       lastAttestation: null,
       isDefault: false,
       isBackend: false,

@@ -18,8 +18,8 @@ describe('Pairing view status of a paired extension', () => {
     removeBackend();
   });
 
-  function rowStatus(view: ReturnType<typeof render>): HTMLElement {
-    const row = view.getByText(extName).closest('tr');
+  function rowStatus(view: { container: HTMLElement }): HTMLElement {
+    const row = within(view.container).getByText(extName).closest('tr');
     expect(row).not.toBeNull();
     return within(row as HTMLElement).getByRole('status');
   }

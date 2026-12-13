@@ -59,6 +59,7 @@
   }
 
   $: isConnected = device?.attestationStatus === 'connected';
+  $: connectionStatus = isConnected ? 'connected' as const : device?.attestationStatus === 'paired' ? 'paired' as const : 'disconnected' as const;
   $: attestation = device?.attestation || null;
   $: policy = device?.policy || null;
   $: hasAttestation = attestation !== null && attestation.chain_length > 0;
@@ -168,7 +169,7 @@
           <div class="detail-grid">
             <div class="detail-field">
               <span class="text-label-small field-label">Status</span>
-              <StatusBadge status={isConnected ? 'connected' : 'disconnected'} />
+              <StatusBadge status={connectionStatus} />
             </div>
             <div class="detail-field">
               <span class="text-label-small field-label">

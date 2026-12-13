@@ -225,7 +225,8 @@ export function reconcileExtensionDevices(pairings: BackendExtensionPairing[]): 
           address: p.origin,
           paired: p.paired_at || prev?.paired || '',
           securityLevel: 'browser',
-          attestationStatus: 'connected',
+          // Persisted, not a live session: Connected needs a confirmed one.
+          attestationStatus: 'paired',
           lastAttestation: prev?.lastAttestation ?? null,
           isDefault: false,
           isBackend: false,

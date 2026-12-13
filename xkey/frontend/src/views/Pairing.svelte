@@ -353,7 +353,7 @@
           </span>
         {:else if column.key === 'status'}
           <StatusBadge
-            status={value === 'connected' ? 'connected' : value === 'verified' ? 'verified' : value === 'unverified' ? 'unverified' : 'disconnected'}
+            status={value === 'connected' ? 'connected' : value === 'paired' ? 'paired' : value === 'verified' ? 'verified' : value === 'unverified' ? 'unverified' : 'disconnected'}
           />
         {:else if column.key === 'last_seen'}
           <span class="text-body-small last-seen">
