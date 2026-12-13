@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"log/slog"
@@ -47,6 +48,7 @@ func TestCALocal_IssueRevokeCRLRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, issued.CertificatePEM)
 	require.NotEmpty(t, issued.SerialNumber)
+	assertLeafKeyMatches(t, issued)
 
 	revoked, err := client.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{SerialNumber: issued.SerialNumber})
 	require.NoError(t, err)
@@ -202,6 +204,27 @@ func parsesAsPrivateKey(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+// assertLeafKeyMatches checks that issued carries the leaf's private key
+// and that it is the key the certificate certifies.
+func assertLeafKeyMatches(t *testing.T, issued *transport.IssueCertificateResponse) {
+	t.Helper()
+	require.NotEmpty(t, issued.PrivateKeyPEM, "local issuance returns the generated leaf private key")
+	keyBlock, _ := pem.Decode(issued.PrivateKeyPEM)
+	require.NotNil(t, keyBlock, "the private key is PEM")
+	key, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	require.NoError(t, err)
+	signer, ok := key.(crypto.Signer)
+	require.True(t, ok, "the private key is a signer")
+
+	certBlock, _ := pem.Decode(issued.CertificatePEM)
+	require.NotNil(t, certBlock, "the certificate is PEM")
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	require.NoError(t, err)
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	require.True(t, ok, "the public key is comparable")
+	assert.True(t, pub.Equal(cert.PublicKey), "the private key matches the certificate's public key")
 }
 
 // assertNoPlainCAKeys fails when a record under ca/keys/ in engine parses as
