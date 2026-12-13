@@ -17,7 +17,7 @@
   import { pairedDevices, deviceKey, mergeBackendDevices, reconcileExtensionDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType, BackendExtensionPairing } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
   import type { BackendPairedDevice } from '$lib/api/backend';
   import { formatRelativeTime } from '$lib/utils/format';
 
@@ -98,9 +98,17 @@
     reconcileExtensionDevices(status.paired_extensions || []);
   }
 
+  /**
+   * A failed read keeps the last listed phones and reports the error; a
+   * successful empty list clears them.
+   */
   async function refreshPhones(): Promise<void> {
-    const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
-    if (!devices) return;
+    const { result, error } = await callBackendWithError<BackendPairedDevice[] | null>('PhoneService', 'ListDevices');
+    if (error !== undefined) {
+      addNotification('error', `Failed to load paired devices: ${error}`);
+      return;
+    }
+    const devices = result ?? [];
     mergeBackendDevices(devices.map((d) => ({
       name: d.name,
       address: d.address,
