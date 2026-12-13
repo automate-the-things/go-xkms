@@ -14,6 +14,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -81,4 +82,52 @@ func TestCreateUser_CrossTenantDeniedIsPermissionDenied(t *testing.T) {
 	assert.Equal(t, qrdbsdk.SystemTenantID, gotIdentityTenant, "the caller's system-tenant identity must reach the users client")
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "err: %v", err)
 	assert.Equal(t, ErrAccessDenied.Error(), status.Convert(err).Message())
+}
+
+// TestCreateUser_CrossTenantRealNodeRefused: SPEC row authz-tenant-iam on a
+// real go-qrdb node. The target authorizer admits the create, so the pinned
+// go-qrdb users client is what decides it: a system-tenant administrator
+// is refused a user in a provisioned second tenant, answered as
+// PermissionDenied, and that tenant holds no such user afterwards. The
+// same administrator creates a user in its own tenant, so the refusal is
+// the tenant boundary, not a missing grant.
+func TestCreateUser_CrossTenantRealNodeRefused(t *testing.T) {
+	n, err := testutil.NewFirstBootNode(t)
+	require.NoError(t, err)
+	require.NoError(t, n.ProvisionTenant("tenant-b"))
+	systemAdmin, err := n.RoleID(qrdbsdk.SystemTenantID, "admin")
+	require.NoError(t, err)
+	tenantBAdmin, err := n.RoleID("tenant-b", "admin")
+	require.NoError(t, err)
+
+	users := n.Client().Users()
+	xkmsSvc := &xkms.XKMSService{}
+	xkmsSvc.SetUserClients(users, n.Client().Roles())
+	xkmsSvc.SetAuthorizer(auth.NewAuthorizer(nil))
+	xkmsSvc.SetTenantTargetAuthorizer(admitTargetAuthorizer{})
+	s := NewService(nil, nil, xkmsSvc)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "admin", TenantID: qrdbsdk.SystemTenantID, Roles: []string{systemAdmin},
+	})
+	_, err = s.CreateUser(ctx, &pb.CreateUserRequest{
+		Username: "device-b", WithoutEmailLoginKey: true, TenantId: "tenant-b",
+	})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "err: %v", err)
+	assert.Equal(t, ErrAccessDenied.Error(), status.Convert(err).Message())
+
+	bctx := qrdbsdk.ContextWithTenant(auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "admin@tenant-b", TenantID: "tenant-b", Roles: []string{tenantBAdmin},
+	}), "tenant-b")
+	listed, err := users.ListUsers(bctx, &qrdbtransport.ListUsersRequest{TenantID: "tenant-b"})
+	require.NoError(t, err)
+	require.NotEmpty(t, listed.Users, "tenant-b lists its provisioned admin")
+	for _, u := range listed.Users {
+		assert.NotEqual(t, "device-b", u.Username, "tenant-b must hold no user the system administrator was refused")
+	}
+
+	_, err = s.CreateUser(ctx, &pb.CreateUserRequest{
+		Username: "device-a", WithoutEmailLoginKey: true, TenantId: qrdbsdk.SystemTenantID,
+	})
+	require.NoError(t, err, "the administrator creates a user in its own tenant")
 }
