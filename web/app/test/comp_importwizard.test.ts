@@ -28,6 +28,10 @@ vi.mock("../src/stores/sdkClient.ts", () => ({
   resetSDKClient: () => {},
 }));
 
+vi.mock("../src/stores/session.svelte.ts", () => ({
+  can: () => true,
+}));
+
 const toasts: Array<{ kind: string; message: string }> = [];
 vi.mock("../src/stores/toast.svelte.ts", () => ({
   showToast: (kind: string, message: string) => {
