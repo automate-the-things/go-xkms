@@ -5,7 +5,7 @@
   // which re-seals under its current version after a rotation.
   import { isB64 } from "$lib/b64.ts";
   import { isSymmetric } from "$lib/keyDetailTabs.ts";
-  import { rewrap, type Sealed } from "$lib/keyCrypto.ts";
+  import { rewrap, sealedRecord, type Sealed } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -26,6 +26,9 @@
   let nonce = $state("");
   let tag = $state("");
   let aad = $state("");
+  // Echoed unchanged from the seal: "random" for FIPS-only AES-GCM output.
+  let gcmNonceMode = $state("");
+  let keyVersion = $state("");
   // Undefined until bound: the select then takes its first option, this key.
   let targetId = $state<string | undefined>(undefined);
 
@@ -36,10 +39,13 @@
   const outputs = $derived.by((): Array<{ label: string; value: string }> => {
     if (result === null) return [];
     const fields: Array<[string, string | undefined]> = [
+      ["Sealed record", sealedRecord(result)],
       ["Ciphertext", result.ciphertext],
       ["Nonce", result.nonce],
       ["Tag", result.tag],
       ["IV", result.iv],
+      ["GCM nonce mode", result.gcm_nonce_mode],
+      ["Key version", result.key_version?.toString()],
     ];
     return fields
       .filter((f): f is [string, string] => f[1] !== undefined && f[1] !== "")
@@ -51,6 +57,7 @@
     if (nonce !== "" && !isB64(nonce)) return "Nonce is not valid base64.";
     if (tag !== "" && !isB64(tag)) return "Tag is not valid base64.";
     if (aad !== "" && !isB64(aad)) return "Additional authenticated data is not valid base64.";
+    if (keyVersion.trim() !== "" && !/^[1-9][0-9]*$/.test(keyVersion.trim())) return "Key version is not a positive integer.";
     return null;
   }
 
@@ -68,6 +75,8 @@
           ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
           ...(tag !== "" ? { tag: tag.trim() } : {}),
           ...(aad !== "" ? { additional_data: aad.trim() } : {}),
+          ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
+          ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
         },
         target,
       );
@@ -103,6 +112,16 @@
     <span class="label-text">Additional authenticated data (base64, optional)</span>
     <input class="input input-bordered input-sm font-mono text-xs" bind:value={aad} />
   </label>
+  <div class="grid grid-cols-2 gap-3">
+    <label class="form-control">
+      <span class="label-text">GCM nonce mode (as sealed, optional)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" bind:value={gcmNonceMode} />
+    </label>
+    <label class="form-control">
+      <span class="label-text">Key version (optional)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" inputmode="numeric" bind:value={keyVersion} />
+    </label>
+  </div>
   <label class="form-control">
     <span class="label-text">Target key</span>
     <select class="select select-bordered select-sm" bind:value={targetId}>

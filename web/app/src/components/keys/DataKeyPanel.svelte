@@ -3,7 +3,7 @@
   // (POST /keys/{id}/data-key), or only its sealed copy
   // (POST /keys/{id}/wrapped-data-key) so the plaintext key stays on the
   // server until a holder of the key decrypts it.
-  import { dataKey, type Sealed } from "$lib/keyCrypto.ts";
+  import { dataKey, sealedRecord, type Sealed } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -23,10 +23,14 @@
     if (result === null) return [];
     const fields: Array<[string, string | undefined]> = [
       ["Data key (plaintext)", result.plaintext],
+      // The whole record: opening the sealed copy needs every field of it.
+      ["Sealed record", sealedRecord(result.wrapped)],
       ["Sealed data key", result.wrapped.ciphertext],
       ["Nonce", result.wrapped.nonce],
       ["Tag", result.wrapped.tag],
       ["IV", result.wrapped.iv],
+      ["GCM nonce mode", result.wrapped.gcm_nonce_mode],
+      ["Key version", result.wrapped.key_version?.toString()],
     ];
     return fields
       .filter((f): f is [string, string] => f[1] !== undefined && f[1] !== "")

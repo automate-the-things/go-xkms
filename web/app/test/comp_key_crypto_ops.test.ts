@@ -104,6 +104,25 @@ describe("Rewrap panel", () => {
     expect(screen.getByText("VEFH")).toBeInTheDocument();
   });
 
+  it("sends the source's nonce mode and key version and keeps the new record whole", async () => {
+    request.mockResolvedValue({
+      wrapped: { ciphertext: "Q1QK", nonce: "Tk9O", tag: "VEFH", gcm_nonce_mode: "random", key_version: 3 },
+    });
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QUJD" } });
+    await fireEvent.input(screen.getByLabelText("GCM nonce mode (as sealed, optional)"), { target: { value: "random" } });
+    await fireEvent.input(screen.getByLabelText("Key version (optional)"), { target: { value: "2" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    expect(
+      await screen.findByText('{"ciphertext":"Q1QK","nonce":"Tk9O","tag":"VEFH","gcm_nonce_mode":"random","key_version":3}'),
+    ).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith("POST", "/api/v1/keys/rewrap", {
+      body: {
+        source: { backend: "software", key_id: "vault/aes", ciphertext: "QUJD", gcm_nonce_mode: "random", key_version: 2 },
+      },
+    });
+  });
+
   it("shows a server refusal", async () => {
     request.mockRejectedValue(new Error("message authentication failed"));
     render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
@@ -136,6 +155,18 @@ describe("Data keys panel", () => {
       body: { backend: "software", key_size: 32 },
     });
     expect(screen.queryByText("Data key (plaintext)")).not.toBeInTheDocument();
+  });
+
+  it("keeps the whole sealed record, with the random nonce mode and key version", async () => {
+    request.mockResolvedValue({
+      wrapped: { ciphertext: "V1JBUA==", nonce: "Tg==", tag: "VA==", gcm_nonce_mode: "random", key_version: 2 },
+    });
+    render(DataKeyPanel, { props: { keyInfo: aesKey } });
+    await fireEvent.click(screen.getByRole("button", { name: "Generate data key" }));
+    expect(
+      await screen.findByText('{"ciphertext":"V1JBUA==","nonce":"Tg==","tag":"VA==","gcm_nonce_mode":"random","key_version":2}'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("random")).toBeInTheDocument();
   });
 });
 
@@ -170,13 +201,33 @@ describe("Batch panel", () => {
     });
   });
 
+  it("decrypts its own FIPS-only output: the random nonce mode and key version round-trip", async () => {
+    const sealed = { ciphertext: "QzE=", nonce: "TjE=", tag: "VDE=", gcm_nonce_mode: "random", key_version: 4 };
+    request.mockResolvedValueOnce({ results: [{ result: sealed }] });
+    render(BatchPanel, { props: { keyInfo: aesKey } });
+    const items = screen.getByLabelText("Items, one per line") as HTMLTextAreaElement;
+    await fireEvent.input(items, { target: { value: "alpha" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Run batch" }));
+    const line = await screen.findByText(/"gcm_nonce_mode":"random"/);
+    expect(JSON.parse(line.textContent ?? "")).toEqual(sealed);
+
+    request.mockResolvedValueOnce({ results: [{ plaintext: b64("alpha"), key_version: 4 }] });
+    await fireEvent.change(screen.getByLabelText("Direction"), { target: { value: "decrypt" } });
+    await fireEvent.input(items, { target: { value: line.textContent } });
+    await fireEvent.click(screen.getByRole("button", { name: "Run batch" }));
+    expect(await screen.findByText("alpha")).toBeInTheDocument();
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/v1/keys/vault%2Faes/decrypt-batch", {
+      body: { backend: "software", key_id: "vault/aes", items: [sealed] },
+    });
+  });
+
   it("refuses a malformed decrypt line without calling the server", async () => {
     render(BatchPanel, { props: { keyInfo: aesKey } });
     await fireEvent.change(screen.getByLabelText("Direction"), { target: { value: "decrypt" } });
     await fireEvent.input(screen.getByLabelText("Items, one per line"), { target: { value: "QzE=" } });
     await fireEvent.click(screen.getByRole("button", { name: "Run batch" }));
     await waitFor(() =>
-      expect(screen.getByText("Line 1: give ciphertext.nonce.tag, each base64.")).toBeInTheDocument(),
+      expect(screen.getByText("Line 1: give a sealed record or ciphertext.nonce.tag, each base64.")).toBeInTheDocument(),
     );
     expect(request).not.toHaveBeenCalled();
   });

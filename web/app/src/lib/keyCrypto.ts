@@ -19,6 +19,7 @@
 // pkg/api/transport/types_cryptoutil.go; byte fields are base64.
 
 import { getSDKClient } from "$stores/sdkClient.ts";
+import { isB64 } from "$lib/b64.ts";
 import type { KeyInfo } from "@go-xkms/sdk";
 
 const KEYS = "/api/v1/keys";
@@ -39,6 +40,45 @@ export interface Sealed {
   iv?: string;
   gcm_nonce_mode?: string;
   key_version?: number;
+}
+
+const SEALED_FIELDS = new Set(["ciphertext", "nonce", "tag", "iv", "gcm_nonce_mode", "key_version"]);
+
+/**
+ * sealedRecord prints every field a seal returned, as one line of JSON: a
+ * decrypt needs them all back unchanged (gcm_nonce_mode is "random" under
+ * FIPS-only AES-GCM, and key_version picks the version that opens it).
+ */
+export function sealedRecord(s: Sealed): string {
+  const out: Record<string, string | number> = { ciphertext: s.ciphertext };
+  for (const f of ["nonce", "tag", "iv", "gcm_nonce_mode"] as const) {
+    const v = s[f];
+    if (v !== undefined && v !== "") out[f] = v;
+  }
+  if (s.key_version !== undefined && s.key_version !== 0) out.key_version = s.key_version;
+  return JSON.stringify(out);
+}
+
+/** parseSealedRecord reads a line sealedRecord printed; null when it is not one. */
+export function parseSealedRecord(text: string): Sealed | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  if (Object.keys(r).some((f) => !SEALED_FIELDS.has(f))) return null;
+  if (typeof r.ciphertext !== "string" || (r.ciphertext !== "" && !isB64(r.ciphertext))) return null;
+  for (const f of ["nonce", "tag", "iv"]) {
+    const b = r[f];
+    if (b !== undefined && (typeof b !== "string" || (b !== "" && !isB64(b)))) return null;
+  }
+  if (r.gcm_nonce_mode !== undefined && typeof r.gcm_nonce_mode !== "string") return null;
+  const kv = r.key_version;
+  if (kv !== undefined && (typeof kv !== "number" || !Number.isInteger(kv) || kv < 0)) return null;
+  return r as unknown as Sealed;
 }
 
 export interface HmacResult {
@@ -67,6 +107,8 @@ export interface RewrapSource {
   nonce?: string;
   tag?: string;
   additional_data?: string;
+  gcm_nonce_mode?: string;
+  key_version?: number;
 }
 
 /**
@@ -109,6 +151,8 @@ export interface DecryptItem {
   ciphertext: string;
   nonce?: string;
   tag?: string;
+  gcm_nonce_mode?: string;
+  key_version?: number;
 }
 
 /** encryptBatch seals each item under key; one failed item fails only itself. */

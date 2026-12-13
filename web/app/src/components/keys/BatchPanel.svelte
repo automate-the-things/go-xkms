@@ -1,10 +1,17 @@
 <script lang="ts">
   // Batch panel: encrypt or decrypt many items with this key in one request
   // (POST /keys/{id}/encrypt-batch, /decrypt-batch). One line is one item;
-  // one failed item fails only itself. An encrypt result prints as
-  // ciphertext.nonce.tag, the same form a decrypt line takes.
+  // one failed item fails only itself. An encrypt result prints as its whole
+  // sealed record, one JSON line (gcm_nonce_mode and key_version included),
+  // the form a decrypt line takes; ciphertext.nonce.tag is read too.
   import { textToB64, isB64, b64ToBytes } from "$lib/b64.ts";
-  import { encryptBatch, decryptBatch, type DecryptItem } from "$lib/keyCrypto.ts";
+  import {
+    encryptBatch,
+    decryptBatch,
+    parseSealedRecord,
+    sealedRecord,
+    type DecryptItem,
+  } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -27,11 +34,24 @@
       .filter((l) => l !== "");
   }
 
-  // parseDecrypt reads ciphertext.nonce.tag lines; the error names the first
-  // bad line so nothing is sent while any line is malformed.
+  // parseDecrypt reads sealed record lines (or ciphertext.nonce.tag); the
+  // error names the first bad line so nothing is sent while any is malformed.
   function parseDecrypt(ls: string[]): DecryptItem[] | string {
     const items: DecryptItem[] = [];
     for (const [i, l] of ls.entries()) {
+      if (l.startsWith("{")) {
+        const rec = parseSealedRecord(l);
+        if (rec === null) return `Line ${i + 1}: not a sealed record.`;
+        if (rec.iv !== undefined && rec.iv !== "") return `Line ${i + 1}: a batch cannot open an AES-CBC record.`;
+        items.push({
+          ciphertext: rec.ciphertext,
+          ...(rec.nonce ? { nonce: rec.nonce } : {}),
+          ...(rec.tag ? { tag: rec.tag } : {}),
+          ...(rec.gcm_nonce_mode ? { gcm_nonce_mode: rec.gcm_nonce_mode } : {}),
+          ...(rec.key_version ? { key_version: rec.key_version } : {}),
+        });
+        continue;
+      }
       const [ciphertext, nonce, tag, ...rest] = l.split(".");
       const ok =
         rest.length === 0 &&
@@ -41,7 +61,7 @@
         tag !== undefined &&
         (nonce === "" || isB64(nonce)) &&
         (tag === "" || isB64(tag));
-      if (!ok) return `Line ${i + 1}: give ciphertext.nonce.tag, each base64.`;
+      if (!ok) return `Line ${i + 1}: give a sealed record or ciphertext.nonce.tag, each base64.`;
       items.push({ ciphertext, ...(nonce !== "" ? { nonce } : {}), ...(tag !== "" ? { tag } : {}) });
     }
     return items;
@@ -79,7 +99,7 @@
         const resp = await encryptBatch(keyInfo, ls.map((l) => ({ plaintext: textToB64(l) })));
         results = resp.results.map((r) =>
           r.result
-            ? { ok: true, text: [r.result.ciphertext, r.result.nonce ?? "", r.result.tag ?? ""].join(".") }
+            ? { ok: true, text: sealedRecord(r.result) }
             : { ok: false, text: `error: ${r.error ?? "no result"}` },
         );
       } else {
@@ -103,7 +123,7 @@
     <span class="label-text">Direction</span>
     <select class="select select-bordered select-sm" bind:value={direction}>
       <option value="encrypt">Encrypt each line of text</option>
-      <option value="decrypt">Decrypt each ciphertext.nonce.tag line</option>
+      <option value="decrypt">Decrypt each sealed record line</option>
     </select>
   </label>
   <label class="form-control">
