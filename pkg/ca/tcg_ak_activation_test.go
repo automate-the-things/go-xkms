@@ -254,6 +254,42 @@ func TestAKActivation_OtherTenantRefused(t *testing.T) {
 	}
 }
 
+
+// TestAKActivation_RequestMutationAfterChallengeIgnored proves the pending
+// challenge holds its own copy of the certificate inputs: changing the
+// caller's request, its SANs or their slices after ChallengeAKCertificate
+// returns does not change the names ActivateAKCertificate signs.
+func TestAKActivation_RequestMutationAfterChallengeIgnored(t *testing.T) {
+	f := newAKActivationFixture(t)
+	ctx := context.Background()
+	f.request.SANS = &SubjectAlternativeNames{
+		DNS:   []string{"device.example.com"},
+		Email: []string{"device@example.com"},
+	}
+	ch, err := f.ca.ChallengeAKCertificate(ctx, f.request, f.area, f.ekDER)
+	if err != nil {
+		t.Fatalf("ChallengeAKCertificate() error = %v", err)
+	}
+
+	f.request.SANS.DNS[0] = "attacker.example.com"
+	f.request.SANS.Email = append(f.request.SANS.Email, "attacker@example.com")
+	f.request.Subject.CommonName = "Attacker AK"
+
+	cert, err := f.ca.ActivateAKCertificate(ctx, ch.ID, f.request.TenantID, f.maker.secret)
+	if err != nil {
+		t.Fatalf("ActivateAKCertificate() error = %v", err)
+	}
+	if len(cert.DNSNames) != 1 || cert.DNSNames[0] != "device.example.com" {
+		t.Fatalf("DNSNames = %v, want [device.example.com]", cert.DNSNames)
+	}
+	if len(cert.EmailAddresses) != 1 || cert.EmailAddresses[0] != "device@example.com" {
+		t.Fatalf("EmailAddresses = %v, want [device@example.com]", cert.EmailAddresses)
+	}
+	if cert.Subject.CommonName != "Device AK" {
+		t.Fatalf("CommonName = %q, want Device AK", cert.Subject.CommonName)
+	}
+}
+
 func TestAKChallenge_BadPublicAreaRefused(t *testing.T) {
 	cases := map[string]akAttrs{
 		"unrestricted":   {unrestricted: true},
