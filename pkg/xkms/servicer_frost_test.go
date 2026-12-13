@@ -301,7 +301,6 @@ func TestFrostService_ThresholdSignatureWithinTenant(t *testing.T) {
 	assert.ErrorIs(t, err, ErrKeyNotFound, "another tenant cannot verify against tenant A's group key")
 }
 
-
 // TestFrostService_SignRoundIsAuditedWithoutAPolicyStore pins that a signing
 // round with no policy store wired is an implicit allow that still passes
 // the key-use gate: it writes one event naming the share version, and a
