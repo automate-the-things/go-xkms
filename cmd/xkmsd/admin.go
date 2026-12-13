@@ -22,7 +22,9 @@ import (
 
 	"github.com/gorilla/mux"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	adminserver "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
 	adminweb "github.com/jeremyhahn/go-xkms/pkg/acme/web/packages/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -83,6 +85,11 @@ func adminRoutes() []apimodule.AdminRoute {
 // for the crypto-plane module.
 var adminRouterState atomic.Pointer[http.Handler]
 
+// adminGRPCState holds the ACME AdminService gRPC implementation, published
+// by finalizeAdminModule beside the admin router. Until it is stored every
+// AdminService RPC on the unified listener answers Unavailable.
+var adminGRPCState atomic.Pointer[adminv1.AdminServiceServer]
+
 // newAdminModule constructs the ACME admin ServiceModule ahead of
 // server.New, so it can be registered via server.WithExtraModules before the
 // embedded qrdb node — and therefore the unified mTLS listener that module
@@ -103,6 +110,12 @@ func newAdminModule() (*apimodule.AdminModule, error) {
 		},
 		adminRoutes(),
 		apimodule.WithAdminWebUI(adminUIPrefix, uiFS, false),
+		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer {
+			if s := adminGRPCState.Load(); s != nil {
+				return *s
+			}
+			return nil
+		}),
 	)
 }
 
@@ -177,6 +190,13 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 
 	var h http.Handler = router
 	adminRouterState.Store(&h)
+
+	// The same admin service backs trustedca.admin.v1.AdminService on the
+	// unified listener's gRPC transport. Authentication and RBAC there are
+	// qrdb's chain, each RPC authorized by its qrdb.v1.permission option,
+	// so only the service implementation is taken from the ACME API server.
+	grpcSvc := adminserver.NewAdminServiceServer(adminSvc, adminSvc, logger)
+	adminGRPCState.Store(&grpcSvc)
 
 	logger.Info("ACME admin surface mounted on the unified mTLS listener",
 		slog.Int("routes", len(admin.Routes())),
