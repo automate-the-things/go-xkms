@@ -50,18 +50,18 @@ type tcgCAServicer interface {
 
 // Typed errors for TCG CA handlers.
 var (
-	ErrMissingEKPublicKey     = &tcgCAError{"missing EK public key"}
-	ErrMissingPublicKey       = &tcgCAError{"missing public key"}
-	ErrMissingAKPublicArea    = &tcgCAError{"missing ak public area"}
-	ErrMissingEKCertificate   = &tcgCAError{"missing ek certificate"}
-	ErrMissingChallengeID     = &tcgCAError{"missing challenge id"}
-	ErrMissingTCGCSR          = &tcgCAError{"missing TCG CSR data"}
-	ErrMissingPackedCSR       = &tcgCAError{"missing packed CSR data"}
-	ErrTCGCANotSupported      = &tcgCAError{"CA does not support TCG operations"}
-	ErrMissingIAKCertificate  = &tcgCAError{"missing IAK certificate"}
-	ErrMissingCertifyInfo     = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
-	ErrMissingLAKPublicArea   = &tcgCAError{"missing LAK public area"}
-	ErrMissingTPMDeviceInfo   = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
+	ErrMissingEKPublicKey    = &tcgCAError{"missing EK public key"}
+	ErrMissingPublicKey      = &tcgCAError{"missing public key"}
+	ErrMissingAKPublicArea   = &tcgCAError{"missing ak public area"}
+	ErrMissingEKCertificate  = &tcgCAError{"missing ek certificate"}
+	ErrMissingChallengeID    = &tcgCAError{"missing challenge id"}
+	ErrMissingTCGCSR         = &tcgCAError{"missing TCG CSR data"}
+	ErrMissingPackedCSR      = &tcgCAError{"missing packed CSR data"}
+	ErrTCGCANotSupported     = &tcgCAError{"CA does not support TCG operations"}
+	ErrMissingIAKCertificate = &tcgCAError{"missing IAK certificate"}
+	ErrMissingCertifyInfo    = &tcgCAError{"missing TPM2_Certify evidence (certify info and signature)"}
+	ErrMissingLAKPublicArea  = &tcgCAError{"missing LAK public area"}
+	ErrMissingTPMDeviceInfo  = &tcgCAError{"missing TPM manufacturer, model or firmware version"}
 )
 
 // tcgCAError is a typed error for TCG CA handler validation failures.
