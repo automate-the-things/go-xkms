@@ -94,7 +94,8 @@ a tenant with `ca.ErrTenantRequired`. See
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
 | Issue EK certificate | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | **MISSING — docs/13** | `IssueEKCertificate` | `certs:generate` |
-| Issue AK certificate | `POST /api/v1/ca/tcg/ak` | `IssueAKCertificate` | same as REST | **MISSING — docs/13** | `IssueAKCertificate` | `certs:generate` |
+| AK credential-activation challenge (EK chain + AK public area → credential blob, encrypted secret, challenge ID) | `POST /api/v1/ca/tcg/ak/challenge` | `ChallengeAKCertificate` | same as REST | `xkms.ca.tcg.challenge-ak` | `ChallengeAKCertificate` | `certs:issue` |
+| Issue AK certificate (completes the challenge: `challenge_id` + `activated_secret`) | `POST /api/v1/ca/tcg/ak` | `IssueAKCertificate` | same as REST | `xkms.ca.tcg.issue-ak` | `IssueAKCertificate` | `certs:issue` |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | **MISSING — docs/13** | `SignTCGCSR` | `certs:generate` |
 | Enroll device | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:generate` |
 | Issue LAK certificate (go-xkms#715) | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** | `certs:generate` (planned) |
