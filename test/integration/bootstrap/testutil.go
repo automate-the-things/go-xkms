@@ -163,7 +163,8 @@ func newSDKTransport(t *testing.T) *rest.Transport {
 }
 
 // waitForServerReady polls the readiness the server reports on
-// /health/ready until it answers 200 or the wait ends. A server that
+// /health/ready, then a read-only tenant call with the admin credential,
+// until both succeed or the wait ends. A server that
 // accepts connections can still be finishing its start-up, and a test whose
 // own deadline starts before the server is ready spends that budget waiting
 // on it instead of on the calls it checks.
@@ -173,12 +174,18 @@ func waitForServerReady(t *testing.T, tr *rest.Transport, wait time.Duration) {
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := tr.DoRawRequest(ctx, http.MethodGet, "/health/ready", nil)
+		if err == nil {
+			// The unified listener reports ready once its REST server
+			// exists, which can precede the tenant service's wiring: a
+			// read-only tenant call answers only once the service is wired.
+			_, err = tr.ListTenants(ctx)
+		}
 		cancel()
 		if err == nil {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server did not report ready on /health/ready within %s: %v", wait, err)
+			t.Fatalf("server did not report ready, with its tenant service answering, within %s: %v", wait, err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
