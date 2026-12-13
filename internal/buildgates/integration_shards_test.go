@@ -912,7 +912,6 @@ func TestIntegrationImagesHandoffOnPush_CatchEachMismatch(t *testing.T) {
 	}
 }
 
-
 // A compose-backed suite target starts its stack with `<project> run`. Two
 // runs in one shard, in one suite's recipe or in two suites', that share a
 // compose project with no full `down -v` of it between them reuse the first
