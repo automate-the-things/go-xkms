@@ -888,7 +888,18 @@ func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName st
 		return "", ErrPIVNotInitialized
 	}
 
-	signer, err := Signer(ctx, attrs)
+	// The slot key is a system-tenant device key, used here for the
+	// device's own certificate (audited as piv_self_signed_cert_issued):
+	// it is signed with directly, not through the caller-tenant scoped
+	// package Signer handle.
+	if err := validateTenantAccess(attrs); err != nil {
+		return "", err
+	}
+	keyBackend, err := BackendFor(attrs)
+	if err != nil {
+		return "", err
+	}
+	signer, err := keyBackend.Signer(ctx, attrs)
 	if err != nil {
 		return "", err
 	}

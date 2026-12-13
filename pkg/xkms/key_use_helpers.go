@@ -83,6 +83,12 @@ func gateHelperKeyUseMetered(ctx context.Context, kid string, op keypolicy.Opera
 	if err != nil {
 		return err
 	}
+	return gateHelperAttrsUse(ctx, b, attrs, op, pick, meter, run, sizes...)
+}
+
+// gateHelperAttrsUse is gateHelperKeyUseMetered for a key already named by
+// its backend and attributes (a handle obtained from Signer or Decrypter).
+func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttributes, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	// The key is resolved within the caller's tenant only: a call with no
 	// tenant reaches untenanted keys, never a tenant-owned key of the same
 	// name.
