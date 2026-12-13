@@ -30,6 +30,16 @@ cat >"$FAKE_BIN/docker" <<'FAKE'
 echo "docker $*" >>"$FAKE_LOG"
 removed() { grep -qxF "rm $1" "$FAKE_LOG.rm" 2>/dev/null; }
 case "$1 $2" in
+  "ps -a")
+    # FAKE_HUNG: the id of a go-xkms-ci-tc-1 container outside compose whose
+    # lock a `docker cp` holds, so its inspect does not answer.
+    case "$4" in "name=^"*) [ -z "${FAKE_HUNG:-}" ] || echo "$FAKE_HUNG go-xkms-ci-tc-1 " ;; esac
+    exit 0
+    ;;
+  "inspect -f")
+    [ -z "${FAKE_HUNG:-}" ] || [ "${*: -1}" != "$FAKE_HUNG" ] || exec sleep 600
+    exit 1
+    ;;
   "ps -aq")
     case "$4" in
       ancestor=*) case " ${FAKE_USED:-} " in *" ${4#ancestor=} "*) echo c0ffee000000 ;; esac ;;
@@ -153,6 +163,30 @@ if grep -qF "dry   docker image rm go-xkms-toolchain:0123456789abcdef" "$WORK_DI
   pass "says what it would remove"
 else
   fail "no dry line for go-xkms-toolchain:0123456789abcdef"
+fi
+
+# v5: merge queue runs 48243503866, 48242085749 and 48270619089 timed out in
+# this step: the inspect of a go-xkms-ci-tc-* container blocked while a
+# `docker cp` held its lock.
+start_case "reap: a container whose inspect does not answer is kept, and the reap finishes"
+SECONDS=0
+run_reaper go-xkms-ci- FAKE_HUNG=deadbeef0001 FAKE_USED="$HELD" REAP_CMD_TIMEOUT=1
+if [ "$SECONDS" -lt 30 ]; then pass "finished in ${SECONDS}s"; else fail "took ${SECONDS}s"; fi
+if grep -qF "warn  container deadbeef0001 kept" "$WORK_DIR/stdout"; then
+  pass "says it kept the container"
+else
+  fail "no keep line for the hung container"
+fi
+if grep -qxF "docker rm -v deadbeef0001" "$CALL_LOG"; then fail "removed the hung container"; else pass "kept the hung container"; fi
+removed "go-xkms-toolchain:0123456789abcdef"
+
+start_case "reap: a spent REAP_BUDGET stops the reap with a warning and exit 0"
+run_reaper go-xkms-ci- FAKE_USED="$HELD" REAP_BUDGET=0
+kept "go-xkms-toolchain:0123456789abcdef"
+if grep -qF "::warning::reaper: the 0s budget is spent" "$WORK_DIR/stdout"; then
+  pass "warns once the budget is spent"
+else
+  fail "no budget warning"
 fi
 
 if [ "$FAILURES" -ne 0 ]; then

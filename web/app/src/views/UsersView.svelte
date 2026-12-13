@@ -129,7 +129,7 @@
                 <button class="btn btn-ghost btn-xs" onclick={() => enable(u)}>Enable</button>
               {/if}
               {#if can("users", "delete")}
-                <button class="btn btn-ghost btn-xs text-error" onclick={() => del(u)}>Delete</button>
+                <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(u)}>Delete</button>
               {/if}
             </td>
           </tr>

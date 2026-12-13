@@ -24,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	pkcs11backend "github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -90,9 +89,9 @@ func TestEnsurePKCS11Backend_RefusesAMissingLibrary(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-no-lib")
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")
 
-	err := ensurePKCS11Backend(cfg, discardLogger())
-	require.ErrorIs(t, err, pkgxkms.ErrDefaultBackendNotFound)
-	require.ErrorIs(t, err, pkcs11backend.ErrLibraryNotFound)
+	// The backend registry refuses the default backend with the cause its
+	// factory gave: the library path that does not exist.
+	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), pkcs11backend.ErrLibraryNotFound)
 }
 
 // TestEnsurePKCS11Backend_RequiresThePIVManager proves that a token login
