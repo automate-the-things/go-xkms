@@ -565,6 +565,9 @@ type RestService struct {
 	preIssuanceHooks     *PreIssuanceHookRegistry
 	preSignHooks         *OrderPreSignHookRegistry
 	deviceConfigurations *deviceconfig.Store
+	// orderWrites serializes an order's state changes against the device
+	// configuration probe's conditional record (orderWriteLocks).
+	orderWrites orderWriteLocks
 	// endorsementApprovals is the endorse-01 approvals source (nil: none).
 	endorsementApprovals EndorsementApprovals
 	rejectReservedIPs    bool

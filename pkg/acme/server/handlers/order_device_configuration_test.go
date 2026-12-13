@@ -520,7 +520,6 @@ func TestOrderFinalize_DeviceConfiguration_DeletedConfigurationIsRefused(t *test
 	setup.assertStillReady(t)
 }
 
-
 // orderGetHookFactory runs hook once, right after the first order read: the
 // probe's snapshot of the order, before it records its match.
 type orderGetHookFactory struct {
@@ -602,7 +601,8 @@ func TestOrderDeviceConfiguration_DownloadOnlyForTheRecordedDevice(t *testing.T)
 	require.Equal(t, http.StatusOK, finalized.Code, finalized.Body.String())
 
 	resp := setup.downloadConfiguration(t, otherMAC)
-	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:unauthorized")
 	assert.NotContains(t, resp.Body.String(), string(other.Template))
 
 	resp = setup.downloadConfiguration(t, deviceConfigMAC)
@@ -619,7 +619,8 @@ func TestOrderDeviceConfiguration_ValidOrderWithoutRecordedMatchGetsNoTemplate(t
 
 	resp := setup.downloadConfiguration(t, deviceConfigMAC)
 
-	require.Equal(t, http.StatusForbidden, resp.Code, resp.Body.String())
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "urn:ietf:params:acme:error:unauthorized")
 	assert.NotContains(t, resp.Body.String(), string(deviceConfigTemplate))
 }
 
