@@ -50,9 +50,14 @@ type mockCAClient struct {
 	// it.
 	transport.TrustRootService
 
-	// SigningKeyService completes transport.Client; these tests never call
-	// it.
+	// SigningKeyService and AttestationAppraisalService complete
+	// transport.Client; these tests never call them.
 	transport.SigningKeyService
+	transport.AttestationAppraisalService
+
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
 
 	getCACertificateResp  *transport.GetCACertificateResponse
 	getCACertificateErr   error
@@ -170,6 +175,10 @@ func (m *mockCAClient) CreateOTAImageKey(_ context.Context, _ *transport.OTAImag
 }
 
 func (m *mockCAClient) RotateOTAImageKey(_ context.Context, _ *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCAClient) ExportOTAImagePublicKey(_ context.Context, _ *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
 	return nil, nil
 }
 

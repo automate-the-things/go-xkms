@@ -21,9 +21,24 @@
  * behaviour: a nav item missing here means the server disabled or denied it.
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { installDefaultApiMocks } from './support/mockApi.ts';
 import { ALL_CAPABILITIES, ALL_PERMISSIONS, defaultAuthMe, seedAuthenticated } from './support/mockAuth.ts';
+
+const PLACES = ['Overview', 'Keys', 'Certificates', 'Devices', 'Secrets', 'SSH', 'Access', 'System'];
+
+function placeButton(page: Page, label: string): Locator {
+  return page.getByRole('navigation', { name: 'Primary' }).locator('button[aria-expanded]', { hasText: label });
+}
+
+function placeItems(page: Page, label: string): Locator {
+  return page.getByRole('navigation', { name: 'Primary' }).getByRole('list', { name: label });
+}
+
+async function openPlace(page: Page, label: string): Promise<void> {
+  await placeButton(page, label).click();
+  await expect(placeButton(page, label)).toHaveAttribute('aria-expanded', 'true');
+}
 
 test.describe('Authenticated shell', () => {
   test('renders the nav and the dashboard once authenticated', async ({ page }) => {
@@ -37,15 +52,23 @@ test.describe('Authenticated shell', () => {
     await expect(page.getByText('Test Operator')).toBeVisible();
   });
 
-  test('shows every RBAC- and capability-gated item when everything is granted', async ({ page }) => {
+  test('shows the eight places and their gated items when everything is granted', async ({ page }) => {
     await installDefaultApiMocks(page);
     await seedAuthenticated(page, defaultAuthMe());
 
     await page.goto('/#/dashboard');
 
     const nav = page.getByRole('navigation', { name: 'Primary' });
-    for (const label of ['Keys', 'FROST', 'Certificates', 'Certificate Authority', 'Users', 'Tenants', 'Cluster']) {
-      await expect(nav.getByRole('button', { name: label })).toBeVisible();
+    await expect(nav.locator('button[aria-expanded]')).toHaveText(PLACES);
+    for (const [place, labels] of [
+      ['Keys', ['Keys', 'FROST']],
+      ['Certificates', ['Certificates', 'Certificate Authority']],
+      ['Access', ['Users', 'Tenants']],
+    ] as const) {
+      await openPlace(page, place);
+      for (const label of labels) {
+        await expect(placeItems(page, place).getByRole('button', { name: label, exact: true })).toBeVisible();
+      }
     }
   });
 
@@ -56,39 +79,38 @@ test.describe('Authenticated shell', () => {
     await seedAuthenticated(page, defaultAuthMe({ permissions }));
 
     await page.goto('/#/dashboard');
+    await openPlace(page, 'Access');
 
-    const nav = page.getByRole('navigation', { name: 'Primary' });
-    await expect(nav.getByRole('button', { name: 'Users' })).toHaveCount(0);
-    // A sibling item in the same section with a different gate stays visible —
-    // proves the whole "Identity & Access" section isn't blanket-hidden.
-    await expect(nav.getByRole('button', { name: 'Tenants' })).toBeVisible();
+    const items = placeItems(page, 'Access');
+    await expect(items.getByRole('button', { name: 'Users', exact: true })).toHaveCount(0);
+    // A sibling item in the same place with a different gate stays visible.
+    await expect(items.getByRole('button', { name: 'Tenants', exact: true })).toBeVisible();
   });
 
   test('hides a capability-gated item when the server has not wired that subsystem', async ({ page }) => {
     await installDefaultApiMocks(page);
-    // Every capability wired EXCEPT cluster.
-    const capabilities = { ...ALL_CAPABILITIES, cluster: false };
+    // Every capability wired EXCEPT tpm_policies.
+    const capabilities = { ...ALL_CAPABILITIES, tpm_policies: false };
     await seedAuthenticated(page, defaultAuthMe({ capabilities }));
 
     await page.goto('/#/dashboard');
 
-    const nav = page.getByRole('navigation', { name: 'Primary' });
-    await expect(nav.getByRole('button', { name: 'Cluster' })).toHaveCount(0);
-    // The whole "Cluster" section heading disappears with its only item.
-    await expect(page.locator('#nav-group-cluster')).toHaveCount(0);
+    // Devices holds only TPM policy items, so the whole place disappears.
+    await expect(placeButton(page, 'Devices')).toHaveCount(0);
+    await openPlace(page, 'Access');
+    await expect(placeItems(page, 'Access').getByRole('button', { name: 'Tenants', exact: true })).toBeVisible();
   });
 
   test('hides an item gated on BOTH capability and permission when only the permission is granted', async ({ page }) => {
     await installDefaultApiMocks(page);
-    // "SSH" requires capability:"ssh" AND permission "ssh:read". Deny only the
-    // capability — the item must still disappear (both gates are AND'd).
+    // SSH items require capability "ssh" AND an ssh permission. Deny only the
+    // capability: every SSH item, and so the SSH place, must disappear.
     const capabilities = { ...ALL_CAPABILITIES, ssh: false };
     await seedAuthenticated(page, defaultAuthMe({ capabilities }));
 
     await page.goto('/#/dashboard');
 
-    const nav = page.getByRole('navigation', { name: 'Primary' });
-    await expect(nav.getByRole('button', { name: 'SSH' })).toHaveCount(0);
+    await expect(placeButton(page, 'SSH')).toHaveCount(0);
   });
 
   test('reduces to only ungated items for an identity with no grants', async ({ page }) => {
@@ -97,14 +119,15 @@ test.describe('Authenticated shell', () => {
 
     await page.goto('/#/dashboard');
 
-    const nav = page.getByRole('navigation', { name: 'Primary' });
-    // Dashboard and Settings have no gate at all, so they always survive.
-    await expect(nav.getByRole('button', { name: 'Dashboard' })).toBeVisible();
-    await expect(nav.getByRole('button', { name: 'Settings' })).toBeVisible();
-    // Everything gated is gone.
-    await expect(nav.getByRole('button', { name: 'Keys' })).toHaveCount(0);
-    await expect(nav.getByRole('button', { name: 'Users' })).toHaveCount(0);
-    await expect(nav.getByRole('button', { name: 'Cluster' })).toHaveCount(0);
+    // Dashboard and Settings have no gate at all, so their places survive.
+    await expect(page.getByRole('navigation', { name: 'Primary' }).locator('button[aria-expanded]')).toHaveText([
+      'Overview',
+      'System',
+    ]);
+    await expect(placeItems(page, 'Overview').getByRole('button', { name: 'Dashboard' })).toBeVisible();
+    await openPlace(page, 'System');
+    await expect(placeItems(page, 'System').getByRole('button', { name: 'Settings' })).toBeVisible();
+    await expect(placeItems(page, 'System').getByRole('button', { name: 'Backends' })).toHaveCount(0);
   });
 
   test('signs out back to the login screen and clears the shell', async ({ page }) => {

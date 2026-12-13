@@ -27,8 +27,8 @@ import (
 	"time"
 
 	gotpm2 "github.com/google/go-tpm/tpm2"
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,11 +84,11 @@ func (m *mockTPMEnroller) Quote([]uint, []byte) (xkms.Quote, error) {
 func (m *mockTPMEnroller) FixedProperties() (*xkms.PropertiesFixed, error) {
 	return m.fixedProps, m.fixedPropsErr
 }
-func (m *mockTPMEnroller) ProvisionIAKCert(cert *x509.Certificate) error {
+func (m *mockTPMEnroller) ProvisionIAKCert(_ []byte, cert *x509.Certificate) error {
 	m.provisionedIAK = cert
 	return m.provisionIAKErr
 }
-func (m *mockTPMEnroller) ProvisionIDevIDCert(cert *x509.Certificate) error {
+func (m *mockTPMEnroller) ProvisionIDevIDCert(_ []byte, cert *x509.Certificate) error {
 	m.provisionedIDevID = cert
 	return m.provisionIDevIDErr
 }
