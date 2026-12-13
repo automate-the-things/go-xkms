@@ -84,6 +84,7 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodPost, "/api/v1/ca/crl", "certs", "read"},
 	{http.MethodGet, "/api/v1/ca/revoked/01", "certs", "read"},
 	{http.MethodPost, "/api/v1/ca/tcg/ek", "certs", "issue"},
+	{http.MethodPost, "/api/v1/ca/tcg/ak/challenge", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/ak", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/sign-csr", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/enroll", "certs", "issue"},
