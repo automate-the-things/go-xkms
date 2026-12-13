@@ -43,13 +43,14 @@ above it knows it is talking to an HSM.
 
 Every file in `pkg/backend/pkcs11` carries `//go:build pkcs11`
 (`Backend` binds `github.com/miekg/pkcs11`, which is cgo). Without the tag,
-`pkg/server/backend_pkcs11_stub.go` logs a warning and the backend is absent:
+`pkg/server/backend_pkcs11_stub.go` refuses a configuration that enables the
+backend, so `server.New` fails ("Failed to create server") once the backends
+load:
 
 ```go
-// initPKCS11Backend is a stub when PKCS#11 support is not compiled in
 func (s *Server) initPKCS11Backend() error {
 	if s.config.Backends.PKCS11 != nil && s.config.Backends.PKCS11.Enabled {
-		s.logger.Warn("PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
+		return errPKCS11NotCompiledIn
 	}
 	return nil
 }

@@ -21,10 +21,16 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// initPKCS11Backend is a stub when PKCS#11 support is not compiled in
+// errPKCS11NotCompiledIn refuses a configuration that enables the PKCS#11
+// backend in a binary built without it, naming the tag that compiles it in.
+var errPKCS11NotCompiledIn = errors.New("PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
+
+// initPKCS11Backend refuses an enabled PKCS#11 backend when PKCS#11 support
+// is not compiled in: a node configured for a backend it cannot load does not
+// start without it.
 func (s *Server) initPKCS11Backend() error {
 	if s.config.Backends.PKCS11 != nil && s.config.Backends.PKCS11.Enabled {
-		s.logger.Warn("PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
+		return errPKCS11NotCompiledIn
 	}
 	return nil
 }
