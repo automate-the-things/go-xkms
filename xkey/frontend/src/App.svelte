@@ -26,7 +26,7 @@
     mdiWrenchOutline, mdiMenu, mdiWeatherSunny, mdiWeatherNight,
     mdiThemeLightDark, mdiKey, mdiChevronLeft, mdiLanConnect, mdiLockOutline,
     mdiShieldLockOutline, mdiOpenInApp, mdiCertificate, mdiConsoleLine, mdiWeb,
-    mdiSsh
+    mdiSsh, mdiShieldKey
   } from '$lib/utils/icons';
   import { isServerConnected } from '$lib/stores/connection';
 
@@ -34,9 +34,7 @@
     setAuthMode(e.detail.mode as AuthMode);
   }
 
-  import { addDevice } from '$lib/stores/pairing';
   import { applySSHPolicies } from '$lib/stores/ssh';
-  import type { PairedDevice } from '$lib/stores/pairing';
   import Dashboard from './views/Dashboard.svelte';
   import Pairing from './views/Pairing.svelte';
   import PairingDetail from './views/PairingDetail.svelte';
@@ -59,6 +57,7 @@
   import APIExplorer from './views/APIExplorer.svelte';
   import Browser from './views/Browser.svelte';
   import SSH from './views/SSH.svelte';
+  import ACME from './views/ACME.svelte';
 
   interface NavItem {
     id: string;
@@ -75,6 +74,7 @@
     { id: 'ssh', label: 'SSH', icon: mdiSsh, section: 'applications' },
     { id: 'trust-store', label: 'Trust Store', icon: mdiShieldLockOutline, section: 'store' },
     { id: 'certificates', label: 'Certificates', icon: mdiCertificate, section: 'store' },
+    { id: 'acme', label: 'ACME', icon: mdiShieldKey, section: 'store' },
     { id: 'fido2', label: 'FIDO2', icon: mdiShieldCheckOutline, section: 'applications' },
     { id: 'oath', label: 'OATH', icon: mdiNumeric, section: 'applications' },
     { id: 'piv', label: 'PIV', icon: mdiCreditCardOutline, section: 'applications' },
@@ -188,24 +188,10 @@
           vaultRequestOpen = false;
         }
       });
-      (window as any).runtime.EventsOn('extension:paired', (data: any) => {
+      (window as any).runtime.EventsOn('extension:paired', () => {
         extensionPairingSuccess = true;
-        // Add the extension to the unified pairing store.
-        const payload = data?.payload || data;
-        const extDevice: PairedDevice = {
-          name: payload?.name || `Extension (${extensionPairingOrigin || 'unknown'})`,
-          address: extensionPairingOrigin || payload?.origin || 'extension',
-          paired: new Date().toISOString(),
-          securityLevel: 'browser',
-          attestationStatus: 'connected',
-          lastAttestation: null,
-          isDefault: false,
-          isBackend: false,
-          attestation: null,
-          policy: null,
-          type: 'extension',
-        };
-        addDevice(extDevice);
+        // The pairing store records the extension in the shared
+        // extension:paired handler (lib/stores/events.ts).
       });
     }
 
@@ -460,6 +446,8 @@
         <TrustStore />
       {:else if view === 'certificates'}
         <Certificates />
+      {:else if view === 'acme'}
+        <ACME />
       {:else if view === 'api-explorer'}
         <APIExplorer />
       {:else if view === 'browser'}

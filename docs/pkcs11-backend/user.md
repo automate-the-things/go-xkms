@@ -18,10 +18,11 @@ actually lives, and that it never leaves the device.
 go build -tags pkcs11 ./cmd/xkmsd
 ```
 
-cgo is required. Without the tag, `xkmsd` starts, logs `PKCS#11 backend
-enabled in config but not compiled in (use -tags pkcs11)`, and simply has no
-`pkcs11` backend — every request naming it fails the same way requesting
-any other unregistered backend would.
+cgo is required. Without the tag, an `xkmsd` whose configuration enables
+`pkcs11` (or sets `rng.mode: pkcs11`) refuses to start before it asks for a
+backend PIN: it logs `Failed to create
+server` with `PKCS#11 backend enabled in config but not compiled in (use -tags
+pkcs11)` and exits non-zero.
 
 ## 2. Prepare the token (you do this once, with vendor tooling)
 

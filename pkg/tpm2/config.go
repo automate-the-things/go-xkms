@@ -299,6 +299,62 @@ var (
 	}
 )
 
+// iakHandles are the persistent IAK handles go-xkms clients provision:
+// DefaultConfig's and the xkey CLI's.
+var iakHandles = [...]uint32{0x81020001, 0x81010002}
+
+// ResolveIAKHandle points config.IAK at the handle the TPM holds its IAK
+// under: the configured handle, else the first of the go-xkms IAK handles
+// whose persistent object is a restricted signing key. A probe moves on only
+// when the TPM confirms the handle holds no object; any other read failure is
+// returned with config unchanged. When no candidate holds a signing key,
+// config is unchanged. It returns the resolved handle and must run before the
+// TPM first reads its IAK.
+func ResolveIAKHandle(tpm TrustedPlatformModule, config *Config) (uint32, error) {
+	if tpm == nil || config == nil || config.IAK == nil {
+		return 0, nil
+	}
+	candidates := append([]uint32{config.IAK.Handle}, iakHandles[:]...)
+	for _, handle := range candidates {
+		_, public, err := tpm.ReadHandle(tpm2.TPMHandle(handle))
+		if err != nil {
+			if isMissingHandle(err) {
+				continue
+			}
+			return config.IAK.Handle, fmt.Errorf("tpm2: probe IAK handle %#x: %w", handle, err)
+		}
+		attrs := public.ObjectAttributes
+		if !attrs.Restricted || !attrs.SignEncrypt || attrs.Decrypt {
+			continue
+		}
+		if handle != config.IAK.Handle {
+			// Copy before writing: config.IAK may be shared with DefaultConfig.
+			iak := *config.IAK
+			iak.Handle = handle
+			config.IAK = &iak
+		}
+		return handle, nil
+	}
+	return config.IAK.Handle, nil
+}
+
+// isMissingHandle reports whether err is the TPM's TPM_RC_HANDLE answer: the
+// handle names no loaded or persistent object.
+func isMissingHandle(err error) bool {
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return true
+	}
+	var rc tpm2.TPMRC
+	if !errors.As(err, &rc) {
+		return false
+	}
+	// Format-one codes carry a handle/parameter number in bits 6 and 8-11.
+	if rc&0x80 != 0 {
+		rc &= 0xbf
+	}
+	return rc == tpm2.TPMRCHandle
+}
+
 // PlatformPCRSelection selects the PCRs and bank of the built-in "platform"
 // policy: the board's sealing PCR set, read in the named bank, that every
 // platform policy binds to. It is the one definition every configuration
