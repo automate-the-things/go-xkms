@@ -467,6 +467,25 @@ describe("key detail routes", () => {
     });
   });
 
+  it("carries the backend that holds the key through the path", () => {
+    expect(keyDetailPath("k1", undefined, undefined, "hsm 1")).toBe("/keys/k1?backend=hsm%201");
+    expect(keyDetailPath("k1", "operations", "hmac", "hsm")).toBe("/keys/k1/operations/hmac?backend=hsm");
+    expect(parseKeyDetailPath("/keys/k1?backend=hsm%201")).toEqual({ key: "k1", tab: "overview", backend: "hsm 1" });
+    expect(parseKeyDetailPath("/keys/k1/sign?backend=hsm")).toEqual({
+      key: "k1",
+      tab: "operations",
+      op: "sign",
+      backend: "hsm",
+      redirect: "/keys/k1/operations/sign?backend=hsm",
+    });
+    expect(parseHash("#/keys/k1/operations/hmac?backend=hsm")).toEqual({
+      name: "keys",
+      params: { key: "k1", tab: "operations", op: "hmac", backend: "hsm" },
+      hash: "#/keys/k1/operations/hmac?backend=hsm",
+    });
+    expect(parseKeyDetailPath("/keys/k1?other=1")).toBeNull();
+  });
+
   it("leaves unknown key paths not found", () => {
     for (const p of ["#/keys/k1/bogus", "#/keys/k1/operations/bogus", "#/keys/k1/versions/sign", "#/keys/%E0%A4%A", "#/keys/k1/a/b/c"]) {
       expect(parseHash(p).name).toBe("not-found");
