@@ -20,15 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
-
-func TestDefaultRootValidityYears_MatchesPkgCA(t *testing.T) {
-	if DefaultRootValidityYears != pkgca.DefaultRootValidityYears {
-		t.Fatalf("DefaultRootValidityYears = %d, want %d", DefaultRootValidityYears, pkgca.DefaultRootValidityYears)
-	}
-}
 
 func TestNewLocalTrustedCA_LoadsTheSameRootOnReopen(t *testing.T) {
 	ctx := context.Background()

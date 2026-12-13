@@ -36,9 +36,6 @@ func SetServiceCA(svc *XKMSService, ca TrustedCA) error {
 	return nil
 }
 
-// DefaultRootValidityYears is the default validity, in years, of a root CA certificate.
-const DefaultRootValidityYears = pkgca.DefaultRootValidityYears
-
 // NewLocalTrustedCA opens the root CA kept in store, creating its root on first use.
 func NewLocalTrustedCA(ctx context.Context, store StorageBackend, commonName string) (TrustedCA, error) {
 	sub := func(prefix string) (StorageBackend, error) {
