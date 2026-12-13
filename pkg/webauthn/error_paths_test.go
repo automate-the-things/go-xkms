@@ -147,6 +147,15 @@ func (s *faultySessionStore) Save(ctx context.Context, data *webauthn.SessionDat
 	return s.inner.Save(ctx, data)
 }
 
+// SaveScoped honours saveErr like Save; the Service saves every
+// registration session scoped to its enrolment purpose.
+func (s *faultySessionStore) SaveScoped(ctx context.Context, scope string, data *webauthn.SessionData) (string, error) {
+	if s.saveErr != nil {
+		return "", s.saveErr
+	}
+	return s.inner.(ScopedSessionStore).SaveScoped(ctx, scope, data)
+}
+
 func (s *faultySessionStore) Get(ctx context.Context, sessionID string) (*webauthn.SessionData, error) {
 	if s.getErr != nil {
 		return nil, s.getErr
@@ -263,7 +272,7 @@ func TestService_FinishRegistration_GetUserError(t *testing.T) {
 	svc := newServiceWith(t, us, mem, creds)
 
 	// Stash a session so Get succeeds and we reach the GetByID branch.
-	sessionID, err := mem.Save(ctx, &webauthn.SessionData{UserID: []byte("1")})
+	sessionID, err := mem.SaveScoped(ctx, enrolPublic.scope(), &webauthn.SessionData{UserID: []byte("1")})
 	if err != nil {
 		t.Fatalf("seed session: %v", err)
 	}

@@ -184,6 +184,10 @@ func (d tenantDecoySessions) Save(_ context.Context, data *webauthn.SessionData)
 	return d.store.saveScoped(d.scope, data)
 }
 
+func (d tenantDecoySessions) SaveScoped(_ context.Context, scope string, data *webauthn.SessionData) (string, error) {
+	return d.store.saveScoped(d.scope+scope, data)
+}
+
 func (d tenantDecoySessions) Get(ctx context.Context, sessionID string) (*webauthn.SessionData, error) {
 	return d.store.Get(ctx, d.scope+sessionID)
 }
