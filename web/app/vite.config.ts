@@ -15,6 +15,23 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
+import { fileURLToPath } from "node:url";
+import type { Plugin } from "vite";
+import { SOURCE_HASH_FILE, sourceHash } from "./sourceHash";
+
+// recordSource writes the hash of the console source into the build, so the
+// committed dist trees can be checked against the source they came from
+// (test/embedded_bundle.test.ts).
+function recordSource(): Plugin {
+  return {
+    name: "xkms-record-source",
+    apply: "build",
+    generateBundle() {
+      const appDir = fileURLToPath(new URL(".", import.meta.url));
+      this.emitFile({ type: "asset", fileName: SOURCE_HASH_FILE, source: `${sourceHash(appDir)}\n` });
+    },
+  };
+}
 
 // XKMS_DEV_API is the dev-server proxy target for a locally running xkmsd.
 // Defaults to the standard REST TLS port; `secure: false` accepts the
@@ -34,7 +51,7 @@ export default defineConfig({
   // An absolute /ui/ base would break the Wails shell (assets embedded at
   // root), so keep this relative.
   base: "./",
-  plugins: [svelte(), tailwindcss()],
+  plugins: [svelte(), tailwindcss(), recordSource()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
