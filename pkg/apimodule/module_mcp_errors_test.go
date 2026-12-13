@@ -31,6 +31,7 @@ import (
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -255,4 +256,18 @@ func TestMCPToolHandler_ErrorCodesReachCaller(t *testing.T) {
 func TestWireCodeForKeyOp_UnknownCodeFallsBackToInternal(t *testing.T) {
 	const noSuchCode = -999999
 	assert.Equal(t, qrdbsdk.MCPCodeInternal, wireCodeForKeyOp(noSuchCode))
+}
+
+// TestCodedToolResult_AKChallengeLimitIsResourceExhausted: a full AK
+// challenge table is a retry-later refusal, so the tool result a client
+// branches on must carry ResourceExhausted, never AlreadyExists (the
+// SSH duplicate code) or any other code.
+func TestCodedToolResult_AKChallengeLimitIsResourceExhausted(t *testing.T) {
+	err := &xkmsmcp.KeyOpError{Code: xkmsmcp.ErrCodeResourceExhausted, Err: ca.ErrTCGAKChallengeLimit}
+	code, message := xkmsmcp.ClientError(err)
+	res := codedToolResult("xkms_ca", wireCodeForKeyOp(code), message)
+
+	payload := decodeToolErrorCode(t, res)
+	assert.Equal(t, qrdbsdk.MCPCodeResourceExhausted, payload.Code)
+	assert.NotEmpty(t, payload.Message)
 }
