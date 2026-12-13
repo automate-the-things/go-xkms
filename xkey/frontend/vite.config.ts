@@ -22,5 +22,10 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     chunkSizeWarningLimit: 1600,
+    // The minifier drops the bundled packages' license comments (xterm.js
+    // asks that its copyright and permission notice ship with every copy),
+    // so emit every bundled dependency's license text into dist, where the
+    // Wails binary embeds it.
+    license: { fileName: 'THIRD-PARTY-NOTICES.md' },
   },
 });
