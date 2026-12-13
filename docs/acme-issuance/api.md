@@ -161,6 +161,27 @@ usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:510,590`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
 (`pkg/ca/tcg.go:140`).
 
+A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
+backed by `endorsement.ApprovalStore`; xkmsd does not wire one yet, #2616)
+also requires an admin's approval. The device shows its endorsement request
+(EK, MAC, nonce; `endorsement.Request.Encode`) as a QR code, an admin of the
+account's tenant approves it through `POST /api/v1/tenants/{id}/endorsements`
+([Admin API tenant routes](#admin-api-tenant-routes)), and the finalize payload
+carries the same request as `endorsementRequest`. Finalize takes the approval
+once and records the approving admin on the EK certificate
+(`endorsement.OIDEndorser`). `acmeclient.RequestEndorsementKeyCertificate`
+sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
+(`malformed`, no order opened) one that does not parse or names another EK
+than the TPM's; without one it sends only the CSR.
+
+| Condition | Problem |
+|---|---|
+| no `endorsementRequest`, one that does not parse, or one for another EK | `malformed` (400) |
+| no approval of the account's tenant for the order's EK | `unauthorized` (401) |
+| the approval is for another MAC or nonce | `unauthorized` (401); the approval stays |
+
+Each is refused before the CA is called, so the order stays `ready`.
+
 ### enroll-01 finalize
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
@@ -263,14 +284,17 @@ xkmsd serves the RFC 8555 surface on its own ACME listener
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
+`TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode` (`pkg/server/unified_api_e2e_test.go`)
+proves each xkmsd row: an anonymous caller is refused, a session without the
+permission is denied, and an admin session is served.
 
 | Transport | Admin plane in xkmsd | Admin plane in `MultiProtocolServer` | Client adapter |
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
 | **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
-| **quic** | not served | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc` (`pkg/server/qrdb_node.go:61-62`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
 | **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
-| **unix** | not served | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:87-90`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).
@@ -301,10 +325,11 @@ allowed (`server.go:96-106`, `pkg/acme/admin/authz.go:47-57`).
   `PermissionDenied` (`ErrOperationUnmapped`, `:95-130`).
 - **gRPC over the Unix socket** has no TLS. The caller is identified by
   `SO_PEERCRED`, and on platforms without it the socket refuses to start
-  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into qrdb
-  roles (`role_mapper.go:47-65`). `DefaultRoleMapping` grants `admin` to UID 0
-  and GID 0, and `operator` to GIDs 10 and 80 (`:73-79`). A peer that matches
-  no rule gets no role and is denied (`:42-46`).
+  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into
+  go-qrdb system role IDs (`qrdbsdk.SystemRoleID`, `role_mapper.go:36-54`,
+  `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
+  `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
+  no role and is denied (`:31-35`).
 - **MCP** has 27 methods, such as `admin.getStatus` and
   `admin.listCertificates` (`server.go:219`). Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
@@ -491,6 +516,7 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/ca-status` | `GET` | `ca:read` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
+| `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_eab:create` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
@@ -508,6 +534,7 @@ Request bodies (`pkg/acme/admin/types.go`):
 | `CreateTenantRootCARequest` (`:426`) | `common_name`, `key_algorithm`, `validity_years` |
 | `CreateTenantIntermediateCARequest` (`:433`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
 | `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:649-658`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:661-663`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
+| `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows. The caller is recorded as the endorser of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `approved_at`. A request that does not parse is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 
 ```bash
 curl --cert admin.pem --key admin.key \
