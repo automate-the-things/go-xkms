@@ -15,26 +15,61 @@ package xkms
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // packageSealingKey resolves the key a package-level seal or unseal on b
-// uses, the way XKMSService.Seal/Unseal resolve theirs: the key attrs
-// names, else the backend's default sealing key (created on a seal when
-// absent). A TPM2 sealed object is not a managed key: it resolves to nil
-// and the call goes to the backend as given.
-func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendName string, attrs *types.KeyAttributes, create bool) (*versionedKey, error) {
+// uses, the way XKMSService.Seal/Unseal resolve theirs, within the
+// caller's tenant: the key attrs names (its name, type and algorithm),
+// else the backend's existing default sealing key. A package seal never
+// provisions a default sealing key; with no key named and none present it
+// is refused before the backend is called. It returns the tenant view of b
+// the key was resolved in: the backend operation runs in that same view.
+// A TPM2 sealed object is not a managed key: it resolves to nil and the
+// call goes to the backend as given.
+func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendName string, attrs *types.KeyAttributes) (Backend, *versionedKey, error) {
 	if isTPM2Backend(b) {
-		return nil, nil
+		return b, nil, nil
+	}
+	tenant, err := packageSealTenant(ctx, attrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	view := b
+	if tenant != "" {
+		view = NewTenantScopedBackend(b, tenant)
 	}
 	if attrs != nil && attrs.CN != "" {
-		return s.resolveKey(ctx, b, backendName, attrs.CN)
+		k, err := s.resolveKeySelected(ctx, view, backendName, attrs.CN, recordTenant(tenant), kidSelector(attrs))
+		return view, k, err
 	}
-	k, _, err := s.sealingKey(ctx, b, backendName, "", "", "", create)
-	return k, err
+	k, _, err := s.sealingKey(ctx, view, backendName, tenant, "", "", false)
+	if errors.Is(err, ErrKeyNotFound) {
+		return nil, nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a package seal names its key in KeyAttributes or uses an existing default sealing key"}
+	}
+	return view, k, err
+}
+
+// packageSealTenant is the tenant a package-level seal's key is resolved
+// in: the caller identity's tenant, or the tenant the key attributes name.
+// Attributes naming a tenant other than the caller's are refused.
+func packageSealTenant(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	caller := scopedTenantIDFromContext(ctx)
+	if attrs == nil || attrs.TenantID == "" || scope.IsSystem(attrs.TenantID) {
+		return caller, nil
+	}
+	if err := validateTenantAccess(attrs); err != nil {
+		return "", err
+	}
+	if caller != "" && caller != attrs.TenantID {
+		return "", &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "the key attributes name a tenant other than the caller's"}
+	}
+	return attrs.TenantID, nil
 }
 
 // withCallerPassword returns a copy of a resolved version's attributes that
@@ -52,13 +87,13 @@ func withCallerPassword(resolved, caller *types.KeyAttributes) *types.KeyAttribu
 // key gate as XKMSService.Seal, audited and charged before the backend
 // call, and seals under the key's current version.
 func (s *XKMSService) sealWith(ctx context.Context, b Backend, backendName string, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
-	// A package-level seal is an in-process use, as every package helper's.
-	ctx = auth.WithLocalCaller(ctx)
 	var attrs *types.KeyAttributes
 	if opts != nil {
 		attrs = opts.KeyAttributes
 	}
-	k, err := s.packageSealingKey(ctx, b, backendName, attrs, true)
+	b, k, err := s.packageSealingKey(ctx, b, backendName, attrs)
+	// A package-level seal is an in-process use, as every package helper's.
+	ctx = auth.WithLocalCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -92,13 +127,13 @@ func (s *XKMSService) unsealWith(ctx context.Context, b Backend, backendName str
 	if sealed == nil {
 		return nil, ErrInvalidSealedData
 	}
-	// A package-level unseal is an in-process use, as every package helper's.
-	ctx = auth.WithLocalCaller(ctx)
 	var attrs *types.KeyAttributes
 	if opts != nil {
 		attrs = opts.KeyAttributes
 	}
-	k, err := s.packageSealingKey(ctx, b, backendName, attrs, false)
+	b, k, err := s.packageSealingKey(ctx, b, backendName, attrs)
+	// A package-level unseal is an in-process use, as every package helper's.
+	ctx = auth.WithLocalCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
