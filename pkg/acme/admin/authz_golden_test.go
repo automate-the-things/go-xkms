@@ -29,7 +29,7 @@ import (
 // qrdb's chain on the unified server.
 //
 //   - adminRoute(method, path, resource, action, serve)
-//   - tenantRoute(method, path, resource, action, serve)
+//   - adminPermissionRoute(method, path, permission, serve)
 //   - tenantPermissionRoute(method, path, permission, serve)
 //   - tenantReachRoute(method, path, resource, action, cross, serve)
 //
@@ -45,7 +45,6 @@ import (
 var authzSeams = []authzscan.Seam{
 	{Method: "adminRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
 	{Method: "adminPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
-	{Method: "tenantRoute", Args: 5, ResourceArg: 2, ActionArg: 3, Bare: true, LabelArgs: []int{4}},
 	{Method: "tenantPermissionRoute", Args: 4, ResourceArg: 2, Permission: true, Bare: true, LabelArgs: []int{3}},
 	{Method: "tenantReachRoute", Args: 6, ResourceArg: 4, Permission: true, Bare: true, LabelArgs: []int{5}},
 }
