@@ -99,10 +99,18 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	run := func() (string, error) {
 		// The current version is resolved inside the decision: one that is
 		// unavailable is a denial of the whole batch.
+		version := keyUseVersions(k, uses)
 		if _, err := uses[0].version(k); err != nil {
+			// Every item is refused: the gate writes the first denial,
+			// the others are written here.
+			outcome, reason, _ := keyUseDecision(err)
+			for i := 1; i < len(req.Items); i++ {
+				if aerr := s.auditKeyUse(ctx, k, keypolicy.OpEncrypt, version, outcome, reason); aerr != nil {
+					return "", &keyUseAuditFailure{aerr}
+				}
+			}
 			return "", err
 		}
-		version := keyUseVersions(k, uses)
 		outcome, reason, _ := keyUseDecision(nil)
 		for i := 1; i < len(req.Items); i++ {
 			if err := s.auditKeyUse(ctx, k, keypolicy.OpEncrypt, version, outcome, reason); err != nil {
@@ -111,7 +119,15 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 		}
 		return version, nil
 	}
-	if err := s.gateKeyUse(ctx, k, keypolicy.OpEncrypt, func() string { return keyUseVersions(k, uses) }, nil, run, sizes...); err != nil {
+	selected := func() string { return keyUseVersions(k, uses) }
+	items := func() []string {
+		versions := make([]string, len(req.Items))
+		for i := range versions {
+			versions[i] = selected()
+		}
+		return versions
+	}
+	if err := s.gateKeyItems(ctx, k, keypolicy.OpEncrypt, defaultMeter(k, keypolicy.OpEncrypt), selected, items, nil, run, nil, sizes...); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -240,7 +256,14 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		return batchItemVersion(k, uses[last], results[last]), nil
 	}
 	admitted := func() []bool { return charged }
-	if err := s.gateKeyUses(ctx, k, keypolicy.OpDecrypt, func() string { return keyUseVersions(k, uses) }, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
+	items := func() []string {
+		versions := make([]string, len(uses))
+		for i := range uses {
+			versions[i] = keyVersionList(uses[i].selected(k)...)
+		}
+		return versions
+	}
+	if err := s.gateKeyItems(ctx, k, keypolicy.OpDecrypt, defaultMeter(k, keypolicy.OpDecrypt), func() string { return keyUseVersions(k, uses) }, items, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
 		// Only the run's own denial, returned by the gate as is, is kept.
 		if firstDenial == nil || err != firstDenial {
 			// The batch fails as a whole: the plaintexts its earlier items
