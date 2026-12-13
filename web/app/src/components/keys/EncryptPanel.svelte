@@ -8,6 +8,7 @@
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import { textToB64, bytesToB64, randomB64, isB64, b64Bytes } from "$lib/b64.ts";
+  import { isSymmetric } from "$lib/keyDetailTabs.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -16,7 +17,9 @@
   }
   let { keyInfo }: Props = $props();
 
-  const symmetric = $derived(keyInfo.key_type === "symmetric");
+  // The classifier that enables the tab: the daemon lists an AES key as
+  // key_type SECRET with algorithm aes256-gcm, not as "symmetric".
+  const symmetric = $derived(isSymmetric(keyInfo));
 
   // Input may be typed text or an uploaded file; a file is the only way to
   // encrypt bytes that are not valid UTF-8.
