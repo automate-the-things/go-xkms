@@ -8,12 +8,16 @@ slice 1: signed results, the measurement log and launch approval), which moved
 `docs/attestation-verifier/` are refreshed to it. The items are the clauses of
 the row text. Issue #2625 quotes the same row text and carries no checklist;
 its one other demand, the row plan in `docs/plans/2625.md`, is on this branch.
-Line numbers are 1-based. Merged slices: #2694 (`sdk/go` re-exports every
+Line numbers are 1-based. Code citations hold both at `3c0845996` and at
+this branch's head, which changes no cited code file. Citations of
+`docs/attestation-verifier/architecture.md` are to this branch's head, which
+rewrites its appraisal section; where the line differs at `3c0845996`, that
+line is given too. Merged slices: #2694 (`sdk/go` re-exports every
 appraisal symbol, item 8).
 
 | # | Item (row clause) | Status | Evidence (code) | Evidence (test) |
 |---|---|---|---|---|
-| 1 | The go-quicbaas appraisal code and reference-values store live in go-xkms `pkg/attestation/appraisal`, moved with their history: the lineage enters at merge `9a146f6d7`. | MET | `pkg/attestation/appraisal/verifier.go:334`, `store.go:87`; `docs/attestation-verifier/architecture.md:333-342`. `9a146f6d70` is a two-parent merge on main's history; each moved file's start commit is an ancestor of its second parent and of `HEAD` (`git merge-base --is-ancestor`): `verifier.go` `3a7666548`, `container.go` `ff9f87846`, `host.go` `39847dfeb`; `store.go` was written here for the move (`e0953c105`). | `TestArchitectureAppraisalCitationsResolve` checks the merge and each file's start commit as `architecture.md` states them; items 2-7 |
+| 1 | The go-quicbaas appraisal code and reference-values store live in go-xkms `pkg/attestation/appraisal`, moved with their history: the lineage enters at merge `9a146f6d7`. | MET | `pkg/attestation/appraisal/verifier.go:334`, `store.go:87`; `docs/attestation-verifier/architecture.md:333-342` (this branch; at `3c0845996`, `:333-337` names no lineage commit). `9a146f6d70` is a two-parent merge on main's history; each moved file's start commit is an ancestor of its second parent and of `HEAD` (`git merge-base --is-ancestor`): `verifier.go` `3a7666548`, `container.go` `ff9f87846`, `host.go` `39847dfeb`; `store.go` was written here for the move (`e0953c105`). | `TestArchitectureAppraisalCitationsResolve` checks the merge and each file's start commit as `architecture.md` states them; items 2-7 |
 | 1b | The row text's "oldest carried-over appraisal commit `3a7666548`". | UNRESOLVED | The claim holds for `verifier.go` only: `ff9f87846`, where `container.go`'s carried-over history starts, is an ancestor of `3a7666548` (`git merge-base --is-ancestor ff9f87846 3a7666548`), so the oldest carried-over appraisal commit is `ff9f87846`. The row text is the owner's; this branch does not edit it. | none: the clause conflicts with the history, and the owner reconciles the row text (name `ff9f87846`, or name each file's start commit) |
 | 2 | `Appraiser` type with `NewAppraiser` and `PutReferenceValues`. | MET | `pkg/attestation/appraisal/verifier.go:334`, `:392`, `:589` | `TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues` `verifier_test.go:125`; `TestVerifier_RefusesTrustOnFirstUse` `verifier_test.go:233`; `TestVerifier_RecordsListGetDeleteAndTenancy` `verifier_test.go:580` |
 | 3 | `AppraiseQuote`. | MET | `verifier.go:767` | `TestVerifier_AppraiseQuoteBoundsPCRSet` `verifier_test.go:520`; `TestVerifier_WrongNonceIsForged` `verifier_test.go:269` |
@@ -22,8 +26,8 @@ appraisal symbol, item 8).
 | 6 | Tenant-scoped endorsement and reference-values store `NewStore`. | MET | `store.go:87` | `TestNewStore` `store_test.go:113`; `TestStore_TenantIsolation` `store_test.go:260`; `TestVerifier_RecordsListGetDeleteAndTenancy` `verifier_test.go:580` |
 | 7 | `XKMSService` serves it (`SetAttestationAppraiser`). | MET | `pkg/xkms/servicer_attestation.go:33` | `TestXKMSService_AttestationVerifier_Lifecycle` `pkg/xkms/servicer_attestation_test.go:93`; `TestXKMSService_AttestationVerifier_TenantIsolation` `:133` |
 | 8 | `sdk/go` re-exports it (`NewAttestationAppraiser`, `NewAttestationAppraisalStore`), every exported symbol aliased (plan). | MET | `sdk/go/attestation_appraisal.go:48`, `:80` | `TestAttestationAppraiser_BuiltFromTheSDK` `sdk/go/attestation_appraisal_test.go:28`; `TestAttestationAppraisalExportsAreReexported` `sdk/go/attestation_appraisal_exports_test.go:60` (passes with #2809's measurement-log, launch-approval and results aliases) |
-| 9 | Architecture doc records the move and the downstream re-export. | MET | `docs/attestation-verifier/architecture.md:333-342` | `TestArchitectureAppraisalCitationsResolve` (`pkg/attestation/appraisal/architecture_citations_test.go`), which also checks the six Transports citations |
-| 10 | A tagged go-quicbaas release re-exports the moved code ("the row ships when a tagged go-quicbaas re-exports the moved code"). | UNMET | go-quicbaas v0.16.1-alpha requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal` (`architecture.md:340-342`). | none possible here: the work and the tag are in the go-quicbaas repository, which a go-xkms lane does not edit (no cross-repo changes). |
+| 9 | Architecture doc records the move and the downstream re-export. | MET | `docs/attestation-verifier/architecture.md:333-342` (this branch; at `3c0845996`, `:333-337` records the move and the re-export but not the lineage) | `TestArchitectureAppraisalCitationsResolve` (`pkg/attestation/appraisal/architecture_citations_test.go`), which also checks the six Transports citations and fails on any line citation in the section it does not expect |
+| 10 | A tagged go-quicbaas release re-exports the moved code ("the row ships when a tagged go-quicbaas re-exports the moved code"). | UNMET | go-quicbaas v0.16.1-alpha requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal` (`architecture.md:340-342` on this branch; `:335-337` at `3c0845996`). | none possible here: the work and the tag are in the go-quicbaas repository, which a go-xkms lane does not edit (no cross-repo changes). |
 
 ## Outcome
 
@@ -57,4 +61,5 @@ the history the move carried. Its citations are refreshed to main and it
 names the merge and the commit each moved file's history starts from.
 `TestArchitectureAppraisalCitationsResolve`
 (`pkg/attestation/appraisal/architecture_citations_test.go`) parses each cited
-file and fails when a citation stops naming the line that declares its symbol.
+file and fails when a citation stops naming the line that declares its symbol,
+or when the section carries a line citation the test does not check.
