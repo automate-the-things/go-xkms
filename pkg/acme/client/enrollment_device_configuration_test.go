@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"golang.org/x/crypto/acme"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
@@ -100,6 +102,55 @@ func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	assert.Zero(t, e.server.finalizeCount, "the order is not finalized")
 	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
 	assert.Len(t, e.seen(), 1, "only the probe: no endorsement request is started")
+}
+
+
+// answerFinalize makes the endpoint's mock server answer every finalize with
+// answer.
+func answerFinalize(e *deviceConfigEndpoint, answer http.HandlerFunc) {
+	next := e.server.Config.Handler
+	e.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/acme/finalize/") {
+			answer(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// A configuration removed after a successful probe makes finalize answer the
+// no-configuration problem: the enrollment ends with the same typed error the
+// probe gives, naming the MAC and the order.
+func TestEnrollDevice_FinalizeNoDeviceConfigurationIsTyped(t *testing.T) {
+	e := newDeviceConfigEndpoint(t, noContentAnswer)
+	answerFinalize(e, e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration,
+		"the device configuration was removed"))
+
+	mac := testMAC(t)
+	result, _, err := enrollWithDeviceConfigEndpoint(t, e, mac.String())
+	require.Error(t, err)
+	var noConfig *NoDeviceConfigurationError
+	require.True(t, errors.As(err, &noConfig), "err = %T %v, want *NoDeviceConfigurationError", err, err)
+	assert.Equal(t, mac.String(), noConfig.MAC)
+	assert.NotEmpty(t, noConfig.OrderURL)
+	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+	assert.Nil(t, result)
+}
+
+// Any other finalize refusal is kept as the error's cause.
+func TestEnrollDevice_OtherFinalizeErrorIsItsCause(t *testing.T) {
+	e := newDeviceConfigEndpoint(t, noContentAnswer)
+	answerFinalize(e, e.problemAnswer(http.StatusForbidden, "urn:ietf:params:acme:error:unauthorized", "refused"))
+
+	result, _, err := enrollWithDeviceConfigEndpoint(t, e, testMAC(t).String())
+	require.Error(t, err)
+	var acmeErr *acme.Error
+	require.True(t, errors.As(err, &acmeErr), "err = %T %v, want the finalize problem as its cause", err, err)
+	assert.Equal(t, http.StatusForbidden, acmeErr.StatusCode)
+	assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+	var noConfig *NoDeviceConfigurationError
+	assert.False(t, errors.As(err, &noConfig))
+	assert.Nil(t, result)
 }
 
 func TestEnrollDevice_DeviceConfigurationErrorFailsEnrollment(t *testing.T) {

@@ -183,12 +183,33 @@ func TestClient_DeviceConfiguration_DownloadsTheTemplate(t *testing.T) {
 	assert.Equal(t, map[string]string{"mac": mac.String()}, payload)
 }
 
-// Every template the store accepts downloads: the client's bound is the
-// store's deviceconfig.MaxTemplateSize.
-func TestClient_DeviceConfiguration_DownloadsTheLargestStoredTemplate(t *testing.T) {
-	template := bytes.Repeat([]byte("a"), deviceconfig.MaxTemplateSize)
-	stored := &deviceconfig.DeviceConfiguration{TenantID: "t", MAC: "aa:bb:cc:dd:ee:ff", EKDigest: make([]byte, 32), Template: template}
-	require.NoError(t, stored.Validate())
+
+// htmlAnswer is what a proxy's login or fallback page looks like: a 200 that
+// is neither the probe's 204 nor a template.
+func htmlAnswer(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+}
+
+func TestClient_DeviceConfiguration_HTMLPageIsNotATemplate(t *testing.T) {
+	e := newDeviceConfigEndpoint(t, htmlAnswer)
+	got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+}
+
+func TestClient_DeviceConfigurationDefined_HTMLPageIsNotAMatch(t *testing.T) {
+	e := newDeviceConfigEndpoint(t, htmlAnswer)
+	err := e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t))
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
+}
+
+// A template at the client's download bound downloads.
+func TestClient_DeviceConfiguration_DownloadsTheLargestTemplate(t *testing.T) {
+	template := bytes.Repeat([]byte("a"), maxDeviceConfigurationSize)
 
 	e := newDeviceConfigEndpoint(t, templateAnswer(template))
 	got, err := e.client.DeviceConfiguration(t.Context(), e.orderURL(), testMAC(t))
@@ -252,9 +273,9 @@ func TestClient_DeviceConfigurationDefined(t *testing.T) {
 		require.Len(t, e.seen(), 1)
 		assert.True(t, e.seen()[0].verified)
 	})
-	t.Run("200 is defined", func(t *testing.T) {
+	t.Run("only 204 is defined", func(t *testing.T) {
 		e := newDeviceConfigEndpoint(t, templateAnswer([]byte("x")))
-		require.NoError(t, e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t)))
+		require.Error(t, e.client.DeviceConfigurationDefined(t.Context(), e.orderURL(), testMAC(t)))
 	})
 	t.Run("no configuration", func(t *testing.T) {
 		e := newDeviceConfigEndpoint(t)
