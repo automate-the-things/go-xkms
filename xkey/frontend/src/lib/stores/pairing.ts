@@ -136,6 +136,33 @@ export function addDevice(device: PairedDevice): void {
   }));
 }
 
+/**
+ * Adds the device, or replaces the device already recorded at its address
+ * in place: re-pairing must never list one address twice.
+ */
+export function upsertDevice(device: PairedDevice): void {
+  pairingState.update((s) => {
+    const at = s.devices.findIndex((d) => d.address === device.address);
+    if (at < 0) {
+      return { ...s, devices: [...s.devices, device] };
+    }
+    const devices = [...s.devices];
+    devices[at] = device;
+    return { ...s, devices };
+  });
+}
+
+/**
+ * Removes the browser extension paired from origin, or every paired
+ * extension when origin is empty (the backend unpaired them all).
+ */
+export function removeExtensionDevices(origin: string): void {
+  pairingState.update((s) => ({
+    ...s,
+    devices: s.devices.filter((d) => d.type !== 'extension' || (origin !== '' && d.address !== origin)),
+  }));
+}
+
 export function removeDevice(address: string): void {
   pairingState.update((s) => ({
     ...s,
