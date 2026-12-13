@@ -55,7 +55,7 @@ RUN=$(mktemp -d "${WORK%/}/enrolment-imx95.XXXXXX")
 CA_PEM="$RUN/board-ca.pem"
 # CAPATH stays an empty directory: curl's only CA is CA_PEM.
 CAPATH="$RUN/capath"
-mkdir -p -m 700 "$CAPATH"
+mkdir -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
 CA_TRUSTED=0
@@ -197,6 +197,84 @@ awk_free_split() {
 # -trusted makes CA_PEM the only trust anchor and the -no-CA* options keep
 # OpenSSL's default CA file, directory and store out; $2, when nonempty, is a
 # file of untrusted intermediates. The output goes to $3.
+# asn1_fields splits one line of openssl asn1parse output into A_OFF,
+# A_DEPTH, A_HL, A_LEN, A_TYPE and A_VAL. The type is read from the fixed
+# header in front of the value, so no string value can pose as a type.
+asn1_fields() {
+	local rest
+	A_OFF=${1%%:*}
+	A_OFF=${A_OFF// /}
+	rest=${1#*:d=}
+	A_DEPTH=${rest%% *}
+	rest=${rest#*hl=}
+	A_HL=${rest%% *}
+	rest=${rest#*l=}
+	rest=${rest#"${rest%%[! ]*}"}
+	A_LEN=${rest%% *}
+	rest=${rest#* }
+	rest=${rest#*: }
+	A_TYPE=${rest%%:*}
+	A_TYPE=${A_TYPE%"${A_TYPE##*[! ]}"}
+	A_VAL=""
+	if [[ "$rest" == *:* ]]; then A_VAL=${rest#*:}; fi
+}
+
+# cert_first_ou prints the value of the first attribute of type
+# organizationalUnitName (OID 2.5.4.11) in the subject of the certificate
+# $1, in DER order: across RDNs and within a multi-valued one. The subject
+# is the fifth field of the TBSCertificate after the optional version.
+cert_first_ou() {
+	local line field=0 take=0
+	while IFS= read -r line; do
+		asn1_fields "$line"
+		if ((A_DEPTH == 2)) && [[ "$A_TYPE" != "cont [ 0 ]" ]]; then
+			field=$((field + 1))
+			if ((field > 5)); then return 1; fi
+			continue
+		fi
+		((field == 5 && A_DEPTH == 5)) || continue
+		if ((take == 1)); then
+			printf '%s\n' "$A_VAL"
+			return 0
+		fi
+		if [[ "$A_TYPE" == "OBJECT" && "$A_VAL" == "organizationalUnitName" ]]; then take=1; fi
+	done < <(openssl asn1parse -in "$1" 2>/dev/null)
+	return 1
+}
+
+# cert_dns_names prints the dNSName entries of the subjectAltName extension
+# of the certificate $1, one per line, decoded from the GeneralNames DER
+# ([2] entries only), so text inside another SAN type never counts. A name
+# holding a byte bash cannot keep (NUL, a trailing newline) is skipped.
+cert_dns_names() {
+	local line field=0 inext=0 want=0 off="" name der="$RUN/san.der"
+	while IFS= read -r line; do
+		asn1_fields "$line"
+		if ((A_DEPTH == 2)); then
+			field=$((field + 1))
+			inext=0
+			if [[ "$A_TYPE" == "cont [ 3 ]" ]]; then inext=1; fi
+			continue
+		fi
+		((inext == 1 && A_DEPTH == 5)) || continue
+		if [[ "$A_TYPE" == "OBJECT" ]]; then
+			want=0
+			if [[ "$A_VAL" == "X509v3 Subject Alternative Name" ]]; then want=1; fi
+		elif ((want == 1)) && [[ "$A_TYPE" == "OCTET STRING"* ]]; then
+			off=$A_OFF
+			break
+		fi
+	done < <(openssl asn1parse -in "$1" 2>/dev/null)
+	[[ -n "$off" ]] || return 0
+	openssl asn1parse -in "$1" -strparse "$off" -noout -out "$der" >/dev/null 2>&1 || return 0
+	while IFS= read -r line; do
+		asn1_fields "$line"
+		((A_DEPTH == 1)) && [[ "$A_TYPE" == "cont [ 2 ]" ]] || continue
+		name=$(dd if="$der" bs=1 skip=$((A_OFF + A_HL)) count="$A_LEN" 2>/dev/null | LC_ALL=C tr -d '\000')
+		if [[ "$(LC_ALL=C printf '%s' "$name" | wc -c)" -eq "$A_LEN" ]]; then printf '%s\n' "$name"; fi
+	done < <(openssl asn1parse -inform DER -in "$der" 2>/dev/null)
+}
+
 verify_board_ca() {
 	local untrusted=()
 	if [[ -n "$2" && -s "$2" ]]; then untrusted=(-untrusted "$2"); fi
@@ -340,7 +418,7 @@ step3_order() {
 # tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
-	local crt="$RUN/client/e2e.crt" key="$RUN/client/e2e.key" line ou="" ou_seen=0 san found=0
+	local crt="$RUN/client/e2e.crt" key="$RUN/client/e2e.key" line ou="" san="" found=0
 	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
 		fail 6 "cert request e2e succeeded without a certificate at ${crt}"
 		return 0
@@ -358,25 +436,15 @@ step6_certificate() {
 		return 0
 	fi
 	echo "issued: $(openssl x509 -in "$crt" -noout -subject -serial | tr '\n' ' ')"
-	local -a sans=()
-	san=$(openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ')
-	IFS=',' read -r -a sans <<<"$san"
-	for line in "${sans[@]}"; do
-		if [[ "$line" == "DNS:${ACME_IDENTIFIER}" ]]; then found=1; fi
-	done
+	while IFS= read -r line; do
+		if [[ "$line" == "$ACME_IDENTIFIER" ]]; then found=1; fi
+		san="${san:+${san},}DNS:${line}"
+	done < <(cert_dns_names "$crt")
 	if ((found != 1)); then
 		fail 6 "the ACME certificate does not name ${ACME_IDENTIFIER} among its DNS SANs (${san:-none})"
 		return 0
 	fi
-	while IFS= read -r line; do
-		if ((ou_seen == 0)) && [[ "$line" == *organizationalUnitName*=* ]]; then
-			# A multi-valued RDN prints its values on one line, joined
-			# by " + ", in encoded order: the first is OU[0].
-			ou="${line#*= }"
-			ou="${ou%% + *}"
-			ou_seen=1
-		fi
-	done < <(openssl x509 -in "$crt" -noout -subject -nameopt multiline)
+	ou=$(cert_first_ou "$crt" || true)
 	if [[ -z "$ou" ]]; then
 		fail 6 "the ACME certificate's subject carries no OU: no tenant, want ${ACME_TENANT}"
 		return 0
