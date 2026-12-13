@@ -167,6 +167,25 @@ audit wiring for these two events; the Security Officer PIN lifecycle they
 drive is a separate, already-covered surface (`OpSOPINChanged` etc. in
 `pkg/gui/services/pin_service.go`).
 
+## Key-use audit event
+
+Every key-use decision in `pkg/xkms`, allow or deny, including keys with no
+policy record, writes one event through `auditKeyUse`
+(`pkg/xkms/key_use_audit.go:89`), under the key's tenant:
+
+- `Action` `key_use`, `Resource` `keys`, `ResourceID` the key ID, `Subject`
+  the authenticated principal (the local-service subject for an in-process
+  caller), `Outcome` allow or deny, `TenantID` the key's tenant.
+- `Details` exactly `tenant`, `backend`, `key_id`, `version` (the version
+  actually used), `operation` and `reason` (`allowed`, `policy_denied`,
+  `safety_limit`, `key_unavailable`, `version_unavailable`). No other
+  attribute is written, so no key material or plaintext reaches the event.
+- A batch writes one event per admitted or denied item.
+
+Fail closed: with no sink the use fails with `ErrKeyUseAuditNotConfigured`
+(`pkg/xkms/key_use_audit.go:46`); a failed write fails the use, unlike the
+best-effort write-failure policy above.
+
 ## Configuration
 
 The sink is go-qrdb's, chosen by composition:

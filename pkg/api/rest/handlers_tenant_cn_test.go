@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -46,6 +47,7 @@ func twoTenantHandlerContext(t *testing.T) *HandlerContext {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))

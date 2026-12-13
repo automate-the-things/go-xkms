@@ -24,6 +24,7 @@ import (
 	waprotocol "github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/fido2"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -101,6 +102,7 @@ func newCeremonySurface(t *testing.T) *ceremonySurface {
 	require.NoError(t, err, "construct software backend")
 
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": softwareBackend,
 		},

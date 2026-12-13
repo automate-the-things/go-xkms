@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -65,6 +66,7 @@ func twoEmptyBackendServer(t *testing.T) *Server {
 	// shared fixture's aliasing, a key landing in the default backend and a key
 	// landing in the symmetric one are indistinguishable.
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software":           build(),
 			"tpm2":               build(),

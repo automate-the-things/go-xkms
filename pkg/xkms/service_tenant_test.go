@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -112,6 +113,7 @@ func TestGenerateKey_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -157,6 +159,7 @@ func TestKey_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -192,6 +195,7 @@ func TestDeleteKey_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -227,6 +231,7 @@ func TestBackendFor_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -268,6 +273,7 @@ func TestTenantID_PropagatesThroughAttrs(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -292,6 +298,7 @@ func TestSigner_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -313,6 +320,7 @@ func TestDecrypter_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -334,6 +342,7 @@ func TestCertificateOps_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})
@@ -388,6 +397,7 @@ func TestGenerateKeyWithBackend_TenantValidation(t *testing.T) {
 
 	mock := newMockKeyStore("test")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"test": mock},
 		DefaultBackend: "test",
 	})

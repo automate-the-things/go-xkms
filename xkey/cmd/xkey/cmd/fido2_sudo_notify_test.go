@@ -178,7 +178,10 @@ func waitForCalls(t *testing.T, dumpFile string, want int) [][]string {
 		if err == nil {
 			blocks := strings.Split(string(data), "---CALL---\n")
 			calls = nil
-			for _, b := range blocks {
+			// The last element is whatever follows the final marker: a call
+			// the fake runuser is still writing. Only marker-closed blocks
+			// are complete calls.
+			for _, b := range blocks[:len(blocks)-1] {
 				b = strings.TrimSuffix(b, "\n")
 				if b == "" {
 					continue

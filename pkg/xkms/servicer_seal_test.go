@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -153,6 +154,7 @@ func setupSealableService(t *testing.T) *mockSealerKeyProvider {
 	software.backend = sealer
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 		},
@@ -177,6 +179,7 @@ func setupSealableServiceWithBackendType(t *testing.T, name string, bt types.Bac
 	backend.backend = sealer
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			name: backend,
 		},

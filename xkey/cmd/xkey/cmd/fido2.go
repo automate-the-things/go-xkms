@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
@@ -1978,6 +1979,7 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 
 	xkms.Reset()
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
+		KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity),
 		Datastore:      keyStorage,
 		DefaultBackend: "software",
 	}); err != nil {

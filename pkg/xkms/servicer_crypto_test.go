@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
@@ -887,6 +888,7 @@ func newECDHTestBackend(t *testing.T) (peer *ecdh.PrivateKey, tokenPub *ecdh.Pub
 	store.keyAttrs[attrs.CN] = attrs
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": store},
 		DefaultBackend: "software",
 	}))
@@ -1293,6 +1295,7 @@ func newCBCTestBackend(t *testing.T) (*mockKeyStore, *types.KeyAttributes, []byt
 	store.keyAttrs[attrs.CN] = attrs
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": store},
 		DefaultBackend: "software",
 	}))

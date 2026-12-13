@@ -37,6 +37,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -670,6 +671,7 @@ func setupImportExportTestService(t *testing.T, backendName string) *mockKeyStor
 	xkms.Reset()
 
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			backendName: ks,
 		},
@@ -1060,6 +1062,7 @@ func TestCopyKeyHandler_ImportExportSuccessPath(t *testing.T) {
 		xkms.Reset()
 
 		err := xkms.Initialize(&xkms.ServiceConfig{
+			KeyUseAudit: audittest.Discard{},
 			Backends: map[string]xkms.Backend{
 				"src-backend": srcKs,
 				"dst-backend": dstKs,
@@ -1108,6 +1111,7 @@ func TestCopyKeyHandler_SourceKeyNotFoundError(t *testing.T) {
 		xkms.Reset()
 
 		err := xkms.Initialize(&xkms.ServiceConfig{
+			KeyUseAudit: audittest.Discard{},
 			Backends: map[string]xkms.Backend{
 				"src-backend": srcKs,
 				"dst-backend": dstKs,
@@ -1146,6 +1150,7 @@ func TestCopyKeyHandler_ExportError(t *testing.T) {
 		xkms.Reset()
 
 		err := xkms.Initialize(&xkms.ServiceConfig{
+			KeyUseAudit: audittest.Discard{},
 			Backends: map[string]xkms.Backend{
 				"src-backend": srcKs,
 				"dst-backend": dstKs,
@@ -1197,6 +1202,7 @@ func TestCopyKeyHandler_ImportError(t *testing.T) {
 		xkms.Reset()
 
 		err := xkms.Initialize(&xkms.ServiceConfig{
+			KeyUseAudit: audittest.Discard{},
 			Backends: map[string]xkms.Backend{
 				"src-backend": srcKs,
 				"dst-backend": dstKs,

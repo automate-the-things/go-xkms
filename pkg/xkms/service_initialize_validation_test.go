@@ -16,6 +16,7 @@ package xkms
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,6 +53,7 @@ func TestInitialize_ValidatesBackendNames(t *testing.T) {
 			t.Cleanup(Reset)
 
 			err := Initialize(&ServiceConfig{
+				KeyUseAudit:    audittest.Discard{},
 				Backends:       map[string]Backend{tc.backend: &mockXKMSBackend{}},
 				DefaultBackend: tc.backend,
 			})
@@ -73,6 +75,7 @@ func TestInitialize_RefusesFoldCollidingBackendNames(t *testing.T) {
 	t.Cleanup(Reset)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"hsm-a": &mockXKMSBackend{},
 			"HSM-A": &mockXKMSBackend{},
@@ -91,6 +94,7 @@ func TestInitialize_ValidatesKeyProviderNames(t *testing.T) {
 	t.Cleanup(Reset)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:  audittest.Discard{},
 		Backends:     map[string]Backend{"software": &mockXKMSBackend{}},
 		KeyProviders: map[string]Backend{"PKCS8": &mockXKMSBackend{}},
 	})
@@ -106,6 +110,7 @@ func TestInitialize_AcceptsValidNames(t *testing.T) {
 	t.Cleanup(Reset)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": &mockXKMSBackend{},
 			"pkcs11":   &mockXKMSBackend{},
@@ -132,6 +137,7 @@ func TestInitialize_AcceptsNamesThatAreNotStoreTypes(t *testing.T) {
 	t.Cleanup(Reset)
 
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"token-a": &mockXKMSBackend{},
 			"token-b": &mockXKMSBackend{},

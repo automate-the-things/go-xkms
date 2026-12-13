@@ -39,6 +39,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
@@ -157,7 +158,7 @@ func registerCertificateKey(t *testing.T, keyID string) {
 	t.Helper()
 	ctx := context.Background()
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: qrdbsdk.NewAuditRingBuffer(1024), Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend}))
 	t.Cleanup(xkms.Reset)
 	b, err := xkms.GetBackend(bridgeBackend)
 	require.NoError(t, err)

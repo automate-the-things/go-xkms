@@ -16,6 +16,7 @@ package xkms
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,7 +107,8 @@ func TestXKMSService_LookupDefaultBackend_NoDefaultConfigured(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	err := Initialize(&ServiceConfig{
-		Backends: map[string]Backend{"software": software},
+		KeyUseAudit: audittest.Discard{},
+		Backends:    map[string]Backend{"software": software},
 		// DefaultBackend left empty is impossible via Initialize (it picks
 		// the first backend), so exercise the empty-default branch directly
 		// by clearing it on the singleton after construction.
@@ -153,6 +155,7 @@ func TestXKMSService_BackendNames_Empty(t *testing.T) {
 
 	software := newMockKeyStore("software")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": software},
 		DefaultBackend: "software",
 	})
@@ -173,6 +176,7 @@ func TestXKMSService_CanSealDirect_ExplicitBackend(t *testing.T) {
 
 	sealer := newMockKeyStoreWithSealer("software", "software")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": sealer},
 		DefaultBackend: "software",
 	})
@@ -190,6 +194,7 @@ func TestXKMSService_CanSealDirect_DefaultBackend(t *testing.T) {
 
 	sealer := newMockKeyStoreWithSealer("software", "software")
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": sealer},
 		DefaultBackend: "software",
 	})

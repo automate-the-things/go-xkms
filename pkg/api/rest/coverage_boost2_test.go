@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -111,6 +112,7 @@ func TestNewServer_WithBarrierRegistry(t *testing.T) {
 	require.NoError(t, err)
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": ks},
 		DefaultBackend: "test",
 	}))
@@ -197,6 +199,7 @@ func TestNewServer_WithPasswordStoreAndRegistry(t *testing.T) {
 	require.NoError(t, err)
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": ks},
 		DefaultBackend: "test",
 	}))
