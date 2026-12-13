@@ -42,9 +42,19 @@ const adminGRPCServiceName = "trustedca.admin.v1.AdminService"
 // test can tell that the call reached it.
 type fakeAdminGRPC struct {
 	adminv1.UnimplementedAdminServiceServer
+	// seenTenants, when set, records the tenant id of every GetTenant
+	// call that reached the fake.
+	seenTenants *[]string
 }
 
 const fakeAdminGRPCIdentity = "fake-admin-grpc-status"
+
+func (f fakeAdminGRPC) GetTenant(_ context.Context, req *adminv1.GetTenantRequest) (*adminv1.TenantInfo, error) {
+	if f.seenTenants != nil {
+		*f.seenTenants = append(*f.seenTenants, req.GetTenantId())
+	}
+	return &adminv1.TenantInfo{Id: req.GetTenantId()}, nil
+}
 
 func (fakeAdminGRPC) GetStatus(context.Context, *emptypb.Empty) (*adminv1.CAStatus, error) {
 	return &adminv1.CAStatus{Identity: fakeAdminGRPCIdentity, Initialized: true}, nil
