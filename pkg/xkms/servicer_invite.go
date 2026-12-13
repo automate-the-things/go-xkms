@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -191,6 +192,21 @@ func (s *XKMSService) createInvite(ctx context.Context, tenantID string, userID 
 // absent, expired, redeemed, or a token naming a user record that is no
 // longer readable — answers with the one opaque ErrInviteUnusable.
 // Implements transport.InviteServicer.
+// inviteCallContext returns the context the invite routes use for their qrdb
+// user calls. Call it only after inviteStore.Lookup has validated the token:
+// the routes are public, so the request context carries no identity, and the
+// service identity must never be reachable without a live invite.
+func (s *XKMSService) inviteCallContext(ctx context.Context) (context.Context, error) {
+	if s.inviteCallCtx == nil {
+		return ctx, nil
+	}
+	bound, err := s.inviteCallCtx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("invite service context: %w", err)
+	}
+	return bound, nil
+}
+
 func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -206,7 +222,11 @@ func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteReq
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(ctx, userID)
+	uctx, err := s.inviteCallContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUser(uctx, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -239,12 +259,16 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(ctx, userID)
+	uctx, err := s.inviteCallContext(ctx)
 	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUser(uctx, userID)
+	if err != nil || (u.TenantID != "" && u.TenantID != req.TenantID) {
 		return nil, ErrInviteUnusable
 	}
 
-	options, sessionID, err := s.webauthnService.BeginInviteRegistration(ctx, u.Email)
+	options, sessionID, err := s.webauthnService.BeginInviteRegistrationForUser(uctx, xkmswebauthn.HandleFromUserID(userID))
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
@@ -273,8 +297,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	// expensive, failure-prone work must not burn a single-use token when it
 	// fails, and a caller whose attestation is rejected can retry with a
 	// working authenticator instead of needing to be re-invited.
-	if _, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token); err != nil {
+	entity, err := s.inviteStore.Lookup(ctx, req.TenantID, req.Token)
+	if err != nil {
 		return nil, classifyInviteError(err)
+	}
+	inviteeID, err := inviteUserID(entity)
+	if err != nil {
+		return nil, err
 	}
 
 	parsed, err := protocol.ParseCredentialCreationResponseBody(strings.NewReader(req.AttestationJSON))
@@ -282,7 +311,12 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, &ErrWebAuthnCeremony{Operation: "parse attestation", Err: err}
 	}
 
-	user, err := s.webauthnService.FinishInviteRegistration(ctx, req.SessionID, parsed)
+	uctx, err := s.inviteCallContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The ceremony must belong to the invite's own subject, checked before any credential is saved.
+	user, err := s.webauthnService.FinishInviteRegistration(uctx, req.SessionID, xkmswebauthn.HandleFromUserID(inviteeID), parsed)
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
@@ -294,15 +328,18 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if err != nil {
 		return nil, &ErrUserOperation{Operation: "decode invite user handle", Err: err}
 	}
+	if userID != inviteeID {
+		return nil, ErrInviteUnusable
+	}
 
-	if err := s.activateInviteUser(ctx, userID); err != nil {
+	if err := s.activateInviteUser(uctx, userID); err != nil {
 		if errors.Is(err, ErrInviteUnusable) {
 			// The passkey was saved before the refused activation; withdraw
 			// it so the account this call did not activate keeps no
 			// credential from it. CreateCredential stores the credential
 			// under the attested credential ID.
 			credID := parsed.Response.AttestationObject.AuthData.AttData.CredentialID
-			if delErr := s.webauthnService.DeleteCredential(ctx, credID); delErr != nil {
+			if delErr := s.webauthnService.DeleteCredential(uctx, credID); delErr != nil {
 				return nil, &ErrUserOperation{Operation: "withdraw refused invite passkey", Err: delErr}
 			}
 		}
@@ -360,7 +397,11 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		return nil, &ErrPIVCertRejected{Err: err}
 	}
 
-	u, err := s.users.GetUser(ctx, userID)
+	uctx, err := s.inviteCallContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.users.GetUser(uctx, userID)
 	if err != nil {
 		return nil, ErrInviteUnusable
 	}
@@ -374,7 +415,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	// administrator's disable that lands first wins; every refusal answers
 	// ErrInviteUnusable, never the store's lifecycle detail.
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
-	if _, err := s.users.ActivateWithCertBinding(ctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
+	if _, err := s.users.ActivateWithCertBinding(uctx, userID, thumbprint, cert.NotAfter.Unix()); err != nil {
 		var notPending *qrdbtransport.AccountNotPendingError
 		if errors.As(err, &notPending) {
 			return nil, ErrInviteUnusable
@@ -382,7 +423,7 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		// A lost response may hide a commit. Only this caller's own
 		// thumbprint on an active account proves the commit was ours; any
 		// other state fails closed.
-		if !s.activatedWithBinding(ctx, userID, thumbprint) {
+		if !s.activatedWithBinding(uctx, userID, thumbprint) {
 			return nil, &ErrUserOperation{Operation: "activate invited user with piv certificate", Err: err}
 		}
 	}

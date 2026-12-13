@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,4 +39,30 @@ func TestBuild_WiresTheAttestationAppraiser(t *testing.T) {
 	listed, err := svc.ListAttestationEndorsements(platformCtx(), &appraisal.ListEndorsementsRequest{})
 	require.NoError(t, err)
 	require.Empty(t, listed.Endorsements)
+}
+
+// The wired appraiser also backs the signing-key bindings the console lists.
+func TestBuild_AttestationAppraiserServesSigningKeys(t *testing.T) {
+	svc := hostdeps.NewService(t)
+	st, err := Build(context.Background(), fullDeps(t, svc))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+
+	st.Wire(svc)
+	resp, err := svc.ListSigningKeyBindings(platformCtx())
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+}
+
+// Without a DAO factory the appraiser is off with a typed reason and the
+// signing-key service still answers ErrNotConfigured.
+func TestBuild_AttestationOffWithoutDAOs(t *testing.T) {
+	svc := hostdeps.NewService(t)
+	st, err := Build(context.Background(), Deps{Service: svc})
+	require.NoError(t, err)
+	require.Nil(t, st.AttestationAppraiser)
+
+	st.Wire(svc)
+	_, err = svc.ListSigningKeyBindings(platformCtx())
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 }
