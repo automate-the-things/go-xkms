@@ -1,0 +1,1 @@
+- **added: sdk/go OIDC credential service constructors.** `sdk/go` exports `OIDCCredentialBarriers`, `OIDCCredentialRegistryBarriers` and `NewOIDCCredentialService`, so a program builds the server-side OIDC credential service over a tenant barrier registry through `sdk/go` alone, without starting its refresh scheduler.

@@ -38,14 +38,18 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
-	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
-	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
-	restapi "github.com/jeremyhahn/go-xkms/pkg/api/rest"
-	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
-	"github.com/jeremyhahn/go-xkms/pkg/certstore"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	grpcapi "github.com/jeremyhahn/go-xkms/sdk/go/api/grpc"
+	pb "github.com/jeremyhahn/go-xkms/sdk/go/api/grpc/proto/xkmsv1"
+	restapi "github.com/jeremyhahn/go-xkms/sdk/go/api/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
+	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
+	pkgca "github.com/jeremyhahn/go-xkms/sdk/go/ca"
+	"github.com/jeremyhahn/go-xkms/sdk/go/ca/provider"
+	"github.com/jeremyhahn/go-xkms/sdk/go/certstore"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil"
+	"github.com/jeremyhahn/go-xkms/sdk/go/types"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 )
 
 // testOperatorAuthenticator is a minimal, real implementation of
@@ -60,12 +64,12 @@ import (
 // production authenticator that does this without a real credential.
 type testOperatorAuthenticator struct{}
 
-func (testOperatorAuthenticator) AuthenticateHTTP(*http.Request) (*xkms.QRDBIdentity, error) {
-	return &xkms.QRDBIdentity{Subject: "xkey-harness-operator", TenantID: "system", Roles: []string{"operator"}}, nil
+func (testOperatorAuthenticator) AuthenticateHTTP(*http.Request) (*auth.Identity, error) {
+	return &auth.Identity{Subject: "xkey-harness-operator", TenantID: "system", Roles: []string{"operator"}}, nil
 }
 
-func (testOperatorAuthenticator) AuthenticateGRPC(context.Context, metadata.MD) (*xkms.QRDBIdentity, error) {
-	return &xkms.QRDBIdentity{Subject: "xkey-harness-operator", TenantID: "system", Roles: []string{"operator"}}, nil
+func (testOperatorAuthenticator) AuthenticateGRPC(context.Context, metadata.MD) (*auth.Identity, error) {
+	return &auth.Identity{Subject: "xkey-harness-operator", TenantID: "system", Roles: []string{"operator"}}, nil
 }
 
 func (testOperatorAuthenticator) Name() string { return "xkey-test-operator" }
@@ -86,20 +90,20 @@ func testXKMSdQuietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// newTestXKMSService builds a real *xkms.XKMSService backed by a real,
+// newTestXKMSService builds a real *pkgxkms.XKMSService backed by a real,
 // initialized TrustedCA (software key backend, in-memory storage) — the same
 // construction pkg/ca/service_adapter_test.go:setupTestCA uses internally,
 // reassembled here from the same exported production constructors because
 // setupTestCA itself lives in a _test.go file pkg/ca does not export.
-func newTestXKMSService(t *testing.T) *xkms.XKMSService {
+func newTestXKMSService(t *testing.T) *pkgxkms.XKMSService {
 	t.Helper()
 
-	swBackend, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: xkms.NewStorageMemory()})
+	swBackend, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
 
-	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{
+	backend, err := pkgxkms.New(&pkgxkms.BackendConfig{
 		Backend:     swBackend,
-		CertStorage: xkms.NewStorageMemory(),
+		CertStorage: storage.NewMemory(),
 	})
 	require.NoError(t, err)
 
@@ -114,10 +118,10 @@ func newTestXKMSService(t *testing.T) *xkms.XKMSService {
 	caIface, err := pkgca.NewFromMultiIdentityConfig(&pkgca.MultiIdentityParams{
 		Config:   config,
 		KeyStore: backend,
-		BackendForStore: func(string, xkms.StoreType) (xkms.ServiceBackend, error) {
+		BackendForStore: func(string, types.StoreType) (pkgxkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: xkms.NewStorageMemory(),
+		RevocationStore: storage.NewMemory(),
 		CertStore:       certStore,
 	})
 	require.NoError(t, err)
@@ -126,7 +130,7 @@ func newTestXKMSService(t *testing.T) *xkms.XKMSService {
 	caProvider, ok := caIface.(provider.CA)
 	require.True(t, ok, "test CA must implement provider.CA, same as pkg/server's production wiring")
 
-	svc := &xkms.XKMSService{}
+	svc := &pkgxkms.XKMSService{}
 	svc.SetCA(caProvider)
 	return svc
 }
@@ -148,7 +152,7 @@ func startTestXKMSd(t *testing.T) (address string, cleanup func()) {
 
 // startTestXKMSdService is startTestXKMSd over a caller-built service, for a
 // test that wires a subsystem into it first.
-func startTestXKMSdService(t *testing.T, svc *xkms.XKMSService, extra ...grpc.UnaryServerInterceptor) (address string, cleanup func()) {
+func startTestXKMSdService(t *testing.T, svc *pkgxkms.XKMSService, extra ...grpc.UnaryServerInterceptor) (address string, cleanup func()) {
 	t.Helper()
 
 	serverTLS := newTestXKMSdTLS(t)
@@ -237,7 +241,7 @@ func testOperatorUnaryInterceptor(ctx context.Context, req any, _ *grpc.UnarySer
 	if err != nil {
 		return nil, err
 	}
-	return handler(xkms.QRDBWithIdentity(ctx, identity), req)
+	return handler(auth.WithIdentity(ctx, identity), req)
 }
 
 // testOperatorStreamInterceptor is testOperatorUnaryInterceptor for streams.
@@ -246,7 +250,7 @@ func testOperatorStreamInterceptor(srv any, ss grpc.ServerStream, _ *grpc.Stream
 	if err != nil {
 		return err
 	}
-	return handler(srv, &identityServerStream{ServerStream: ss, ctx: xkms.QRDBWithIdentity(ss.Context(), identity)})
+	return handler(srv, &identityServerStream{ServerStream: ss, ctx: auth.WithIdentity(ss.Context(), identity)})
 }
 
 // identityServerStream carries the authenticated identity in its context.
@@ -291,11 +295,11 @@ func startTestXKMSdREST(t *testing.T) (baseURL, spkiPin string) {
 	cert, leaf := newTestServerCertificate(t)
 	pin := spkipin.ComputeSPKIPin(leaf)
 
-	swBackend, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: xkms.NewStorageMemory()})
+	swBackend, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
-	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{
+	backend, err := pkgxkms.New(&pkgxkms.BackendConfig{
 		Backend:     swBackend,
-		CertStorage: xkms.NewStorageMemory(),
+		CertStorage: storage.NewMemory(),
 	})
 	require.NoError(t, err)
 
@@ -304,7 +308,7 @@ func startTestXKMSdREST(t *testing.T) (baseURL, spkiPin string) {
 
 	srv, err := restapi.NewServer(&restapi.Config{
 		Authenticator: testOperatorAuthenticator{},
-		Backends:      map[string]xkms.ServiceBackend{"software": backend},
+		Backends:      map[string]pkgxkms.Backend{"software": backend},
 		XKMSService:   svc,
 		CA:            svc,
 		Listener:      listener,
