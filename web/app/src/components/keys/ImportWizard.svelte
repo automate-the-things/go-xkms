@@ -48,6 +48,10 @@
   let wrappedKey = $state("");
   let haveWrapped = $state(false);
   let plainMaterial = $state("");
+  // Wrapping plaintext server-side posts to the wrap route, which needs
+  // keys:wrap. Without it the plaintext controls are not offered at all, so
+  // no secret material is typed in only to be refused.
+  const mayWrap = can("keys", "wrap");
 
   let busy = $state(false);
   let err = $state<string | null>(null);
@@ -307,7 +311,12 @@
           <input type="file" class="file-input file-input-bordered file-input-sm" onchange={onWrappedFile} />
         </label>
 
-        {#if !haveWrapped}
+        {#if !haveWrapped && !mayWrap}
+          <p class="text-xs text-base-content/60">
+            Wrapping plaintext material here needs the keys wrap permission;
+            import a wrapped blob instead.
+          </p>
+        {:else if !haveWrapped}
           <div class="collapse collapse-arrow bg-base-200">
             <input type="checkbox" />
             <div class="collapse-title text-sm font-medium">Wrap plaintext material here instead</div>
