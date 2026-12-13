@@ -3035,7 +3035,9 @@ ci_sync_devcontainer_workspace = if [ "$(COMPOSE_RUN_ID)" != "local" ] && ! $(DO
 # The global GOFLAGS export (-trimpath, #2309) stops at `docker compose exec`:
 # each exec below forwards it as XKMS_CALLER_GOFLAGS, and devcontainer_goflags
 # appends it to the devcontainer's own GOFLAGS (-mod=readonly) in the command.
-devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_GOFLAGS\";
+# It ends in `&&`, not `;`: the command stays in the `cd <repo> && ...` chain,
+# so a missing or inaccessible DEVCONTAINER_REPO never runs it elsewhere.
+devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_GOFLAGS\" &&
 
 define run_in_devcontainer
 	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
