@@ -238,8 +238,8 @@ const listed: { keys: KeyInfo[] } = {
   keys: [
     { key_id: "list-aes", backend: "software", key_type: "SECRET", algorithm: "aes256-gcm" },
     { key_id: "list-chacha", backend: "software", key_type: "ENCRYPTION", algorithm: "chacha20-poly1305" },
-    { key_id: "list-rsa", backend: "software", key_type: "SIGNING", algorithm: "RSA", key_size: 2048 },
-    { key_id: "list-ec", backend: "pkcs11", key_type: "SIGNING", algorithm: "ECDSA", curve: "P-256" },
+    { key_id: "list-rsa", backend: "software", key_type: "SIGNING", algorithm: "RSA" },
+    { key_id: "list-ec", backend: "pkcs11", key_type: "SIGNING", algorithm: "ECDSA" },
     { key_id: "list-ed", backend: "software", key_type: "SIGNING", algorithm: "Ed25519" },
   ],
 };
