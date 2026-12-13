@@ -84,6 +84,14 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeErrorWithMessage(w, ErrForbidden, "Access denied: insufficient permissions", http.StatusForbidden)
 			return
 		}
+		// go-qrdb holds every caller, the system tenant included, to its
+		// own tenant's users; a create naming another tenant is refused
+		// with this error, which go-qrdb maps to 403 on REST.
+		var crossTenant *qrdbsdk.CrossTenantDeniedError
+		if errors.As(err, &crossTenant) {
+			writeErrorWithMessage(w, ErrForbidden, "Access denied: users are created only in the caller's own tenant", http.StatusForbidden)
+			return
+		}
 		writeError(w, err, http.StatusInternalServerError)
 		return
 	}
