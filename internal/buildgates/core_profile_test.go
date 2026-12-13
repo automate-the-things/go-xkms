@@ -47,15 +47,61 @@ func coreTags(t *testing.T) []string {
 // buildCoreXkmsd links xkmsd with exactly the core tag set.
 func buildCoreXkmsd(t *testing.T, tags []string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "xkmsd")
-	build := exec.Command("go", "build", "-buildvcs=false",
-		"-tags", strings.Join(tags, ","), "-o", bin, "./cmd/xkmsd")
-	build.Dir = repoRoot
+	binDir := t.TempDir()
+	// The extra GO_BUILD_TAGS tag is what ci-template passes to every stage:
+	// build-core must not let it into the core binaries.
+	build := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot,
+		"build-core", "BIN_DIR="+binDir, "GO_BUILD_TAGS="+coreExtraTag)
 	build.Env = append(os.Environ(), "CGO_ENABLED=1")
 	if msg, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build xkmsd -tags %v: %v\n%s", tags, err, msg)
+		t.Fatalf("make build-core GO_BUILD_TAGS=%s: %v\n%s", coreExtraTag, err, msg)
 	}
-	return bin
+	xkmsd := filepath.Join(binDir, "xkmsd")
+	if got := binaryTags(t, xkmsd); !sameTagSet(got, tags) {
+		t.Fatalf("make build-core built xkmsd with tags %v, want exactly the core set %v", got, tags)
+	}
+	// The pure-Go xkmsctl adds gms_pure_go to the core set, and nothing else.
+	if got, want := binaryTags(t, filepath.Join(binDir, "xkmsctl")), append(append([]string{}, tags...), "gms_pure_go"); !sameTagSet(got, want) {
+		t.Fatalf("make build-core built xkmsctl with tags %v, want exactly %v", got, want)
+	}
+	return xkmsd
+}
+
+
+// coreExtraTag is the optional tag the build gate passes as GO_BUILD_TAGS to
+// make build-core, which must leave it out of the core binaries.
+const coreExtraTag = "pkcs11"
+
+// binaryTags returns the build tags go recorded in bin.
+func binaryTags(t *testing.T, bin string) []string {
+	t.Helper()
+	out, err := exec.Command("go", "version", "-m", bin).Output()
+	if err != nil {
+		t.Fatalf("go version -m %s: %v", bin, err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "build" && strings.HasPrefix(fields[1], "-tags=") {
+			return strings.FieldsFunc(strings.TrimPrefix(fields[1], "-tags="), func(r rune) bool { return r == ',' || r == ' ' })
+		}
+	}
+	return nil
+}
+
+// sameTagSet reports whether got and want hold the same tags, in any order.
+func sameTagSet(got, want []string) bool {
+	set := make(map[string]bool, len(want))
+	for _, tag := range want {
+		set[tag] = true
+	}
+	seen := make(map[string]bool, len(got))
+	for _, tag := range got {
+		if !set[tag] {
+			return false
+		}
+		seen[tag] = true
+	}
+	return len(seen) == len(set)
 }
 
 // freePort reserves and releases a loopback TCP port.
@@ -193,6 +239,96 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 // core (pkcs11) is refused, once the node is initialised and unsealed and
 // its backends load, as not compiled in (naming -tags pkcs11) rather than
 // with a panic (#2795).
+// initCoreNode initialises a node with the core binary's own init ceremony,
+// so the daemon can be unsealed with coreSOPin.
+func initCoreNode(t *testing.T, bin, cfg, dir string) {
+	t.Helper()
+	initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
+	defer initCancel()
+	initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
+		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
+	initCmd.Dir = dir
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("core xkmsd init: %v\n%s", err, out)
+	}
+}
+
+// coreDaemon is a running core xkmsd, killed at test end unless it stopped.
+type coreDaemon struct {
+	cmd     *exec.Cmd
+	exited  chan error
+	exitErr error
+	stopped bool
+	logPath string
+}
+
+func (d *coreDaemon) logText() string {
+	data, _ := os.ReadFile(d.logPath)
+	return string(data)
+}
+
+// startCoreDaemon starts bin on cfg with its output in dir/xkmsd.log.
+func startCoreDaemon(t *testing.T, bin, cfg, dir string) *coreDaemon {
+	t.Helper()
+	d := &coreDaemon{exited: make(chan error, 1), logPath: filepath.Join(dir, "xkmsd.log")}
+	logFile, err := os.Create(d.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logFile.Close() })
+	d.cmd = exec.Command(bin, "-config", cfg)
+	d.cmd.Dir = dir
+	d.cmd.Stdout, d.cmd.Stderr = logFile, logFile
+	if err := d.cmd.Start(); err != nil {
+		t.Fatalf("start xkmsd: %v", err)
+	}
+	go func() { d.exited <- d.cmd.Wait() }()
+	t.Cleanup(func() {
+		if !d.stopped {
+			_ = d.cmd.Process.Kill()
+			<-d.exited
+		}
+	})
+	return d
+}
+
+// unsealCoreDaemon sends the passphrase to the sealed-window listener until it
+// answers 204. It reports false when the daemon exits first.
+func unsealCoreDaemon(t *testing.T, d *coreDaemon, storage string, port int) bool {
+	t.Helper()
+	body, err := json.Marshal(map[string][]byte{"secret": []byte(coreSOPin)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/unseal", port)
+	deadline := time.Now().Add(coreHealthWait)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("core xkmsd did not take the unseal within %s\n%s", coreHealthWait, d.logText())
+		}
+		select {
+		case d.exitErr = <-d.exited:
+			d.stopped = true
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+		client, err := coreDaemonClient(storage)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("sealed-window unseal answered %d %s, want 204\n%s", resp.StatusCode, raw, d.logText())
+		}
+		return true
+	}
+}
+
 func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 	tags := coreTags(t)
 	for _, tag := range tags {
@@ -202,54 +338,35 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 	}
 	bin := buildCoreXkmsd(t, tags)
 
-	t.Run("starts and answers health", func(t *testing.T) {
+	t.Run("starts, unseals and answers health 200", func(t *testing.T) {
 		dir := t.TempDir()
 		port := freePort(t)
 		cfg := writeCoreConfig(t, dir, port, "", "")
-		logPath := filepath.Join(dir, "xkmsd.log")
-		logFile, err := os.Create(logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = logFile.Close() }()
-		cmd := exec.Command(bin, "-config", cfg)
-		cmd.Dir = dir
-		cmd.Stdout, cmd.Stderr = logFile, logFile
-		if err := cmd.Start(); err != nil {
-			t.Fatalf("start xkmsd: %v", err)
-		}
-		exited := make(chan error, 1)
-		go func() { exited <- cmd.Wait() }()
-		logTail := func() string {
-			data, _ := os.ReadFile(logPath)
-			if len(data) > 4096 {
-				data = data[len(data)-4096:]
-			}
-			return string(data)
-		}
-		stopped := false
-		defer func() {
-			if !stopped {
-				_ = cmd.Process.Kill()
-				<-exited
-			}
-		}()
+		initCoreNode(t, bin, cfg, dir)
+		d := startCoreDaemon(t, bin, cfg, dir)
+		storage := filepath.Join(dir, "storage")
 
+		if !unsealCoreDaemon(t, d, storage, port) {
+			t.Fatalf("core xkmsd exited before taking the unseal: %v\n%s", d.exitErr, d.logText())
+		}
+
+		// The unsealed node finishes Server.New (software backend included)
+		// and serves /health 200 from the running daemon.
 		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
 		deadline := time.Now().Add(coreHealthWait)
 		var status int
 		var body string
-		for status == 0 {
+		for status != http.StatusOK {
 			if time.Now().After(deadline) {
-				t.Fatalf("core xkmsd did not answer %s within %s\n%s", url, coreHealthWait, logTail())
+				t.Fatalf("core xkmsd did not answer %s 200 within %s of the unseal (last %d %s)\n%s", url, coreHealthWait, status, body, d.logText())
 			}
 			select {
-			case err := <-exited:
-				stopped = true
-				t.Fatalf("core xkmsd exited before answering /health: %v\n%s", err, logTail())
+			case d.exitErr = <-d.exited:
+				d.stopped = true
+				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
 			case <-time.After(500 * time.Millisecond):
 			}
-			client, err := coreDaemonClient(filepath.Join(dir, "storage"))
+			client, err := coreDaemonClient(storage)
 			if err != nil {
 				continue
 			}
@@ -261,114 +378,41 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 			_ = resp.Body.Close()
 			status, body = resp.StatusCode, string(raw)
 		}
-		// A fresh node waits sealed for its operator: /health answers 503
-		// SEALED until unsealed, 200 after.
-		if status != http.StatusOK && (status != http.StatusServiceUnavailable || !strings.Contains(body, "SEALED")) {
-			t.Fatalf("/health = %d %s, want 200 or 503 SEALED", status, body)
-		}
 
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal xkmsd: %v", err)
 		}
 		select {
-		case err := <-exited:
-			stopped = true
+		case err := <-d.exited:
+			d.stopped = true
 			if err != nil {
-				t.Fatalf("core xkmsd exit after SIGTERM: %v\n%s", err, logTail())
+				t.Fatalf("core xkmsd exit after SIGTERM: %v\n%s", err, d.logText())
 			}
 		case <-time.After(30 * time.Second):
-			t.Fatalf("core xkmsd did not stop within 30s of SIGTERM\n%s", logTail())
+			t.Fatalf("core xkmsd did not stop within 30s of SIGTERM\n%s", d.logText())
 		}
 	})
 
-	t.Run("refuses pkcs11 as not compiled in", func(t *testing.T) {
+	t.Run("refuses pkcs11 as not compiled in before any unseal", func(t *testing.T) {
 		dir := t.TempDir()
 		port := freePort(t)
 		pkcs11 := "  pkcs11:\n    enabled: true\n    library: \"/nonexistent/libpkcs11.so\"\n    token: \"core\"\n"
 		cfg := writeCoreConfig(t, dir, port, "pkcs11", pkcs11)
-		storage := filepath.Join(dir, "storage")
+		initCoreNode(t, bin, cfg, dir)
+		d := startCoreDaemon(t, bin, cfg, dir)
 
-		// Backends load only once the barrier is open, so the node is
-		// initialised with the core binary's own init ceremony first.
-		initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
-		defer initCancel()
-		initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
-			"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
-		initCmd.Dir = dir
-		if out, err := initCmd.CombinedOutput(); err != nil {
-			t.Fatalf("core xkmsd init: %v\n%s", err, out)
-		}
-
-		logPath := filepath.Join(dir, "xkmsd.log")
-		logFile, err := os.Create(logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = logFile.Close() }()
-		cmd := exec.Command(bin, "-config", cfg)
-		cmd.Dir = dir
-		cmd.Stdout, cmd.Stderr = logFile, logFile
-		if err := cmd.Start(); err != nil {
-			t.Fatalf("start xkmsd: %v", err)
-		}
-		exited := make(chan error, 1)
-		go func() { exited <- cmd.Wait() }()
-		stopped := false
-		defer func() {
-			if !stopped {
-				_ = cmd.Process.Kill()
-				<-exited
-			}
-		}()
-		logText := func() string {
-			data, _ := os.ReadFile(logPath)
-			return string(data)
+		// No unseal is sent: the refusal needs only the configuration and
+		// the build tags, so an unattended restart reports it at once
+		// instead of waiting on the sealed window.
+		select {
+		case d.exitErr = <-d.exited:
+			d.stopped = true
+		case <-time.After(coreHealthWait):
+			t.Fatalf("core xkmsd naming pkcs11 did not exit within %s without an unseal\n%s", coreHealthWait, d.logText())
 		}
 
-		body, err := json.Marshal(map[string][]byte{"secret": []byte(coreSOPin)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		url := fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/unseal", port)
-		deadline := time.Now().Add(coreHealthWait)
-		var exitErr error
-	unseal:
-		for {
-			if time.Now().After(deadline) {
-				t.Fatalf("core xkmsd naming pkcs11 neither took the unseal nor exited within %s\n%s", coreHealthWait, logText())
-			}
-			select {
-			case exitErr = <-exited:
-				stopped = true
-				break unseal
-			case <-time.After(250 * time.Millisecond):
-			}
-			client, err := coreDaemonClient(storage)
-			if err != nil {
-				continue
-			}
-			resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-			if err != nil {
-				continue
-			}
-			raw, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusNoContent {
-				t.Fatalf("sealed-window unseal answered %d %s, want 204\n%s", resp.StatusCode, raw, logText())
-			}
-			break
-		}
-		if !stopped {
-			select {
-			case exitErr = <-exited:
-				stopped = true
-			case <-time.After(coreHealthWait):
-				t.Fatalf("core xkmsd naming pkcs11 did not exit within %s of the unseal\n%s", coreHealthWait, logText())
-			}
-		}
-
-		out := logText()
-		if exitErr == nil {
+		out := d.logText()
+		if d.exitErr == nil {
 			t.Fatalf("core xkmsd accepted a configuration naming pkcs11\n%s", out)
 		}
 		if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
