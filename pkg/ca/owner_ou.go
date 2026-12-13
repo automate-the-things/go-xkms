@@ -4,7 +4,9 @@
 package ca
 
 import (
+	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 )
 
@@ -65,6 +67,10 @@ func (k OwnerOUKind) Exempt() bool {
 // CheckOwnerOU refuses, with ErrOwnerOUMissing, a subject of a non-exempt
 // kind whose first organizational unit is not tenantID. An empty tenantID on
 // a non-exempt kind is refused with ErrTenantRequired.
+//
+// Issuer.Template calls it on the finished template of every canonical
+// issuance whose request names a tenant, after the profile and every later
+// step have run; the hybrid signer calls it as well.
 func CheckOwnerOU(kind OwnerOUKind, tenantID string, subject pkix.Name) error {
 	if kind.Exempt() {
 		return nil
@@ -76,4 +82,23 @@ func CheckOwnerOU(kind OwnerOUKind, tenantID string, subject pkix.Name) error {
 		return ErrOwnerOUMissing
 	}
 	return nil
+}
+
+// certificateSubject returns the subject the certificate signed from
+// template will carry: the decoded RawSubject when one is set, since
+// crypto/x509 writes it in place of Subject, or Subject otherwise. A raw
+// subject that is not a DER-encoded RDNSequence, or has trailing bytes, is
+// refused with ErrInvalidRawSubject.
+func certificateSubject(template *x509.Certificate) (pkix.Name, error) {
+	if len(template.RawSubject) == 0 {
+		return template.Subject, nil
+	}
+	var rdns pkix.RDNSequence
+	rest, err := asn1.Unmarshal(template.RawSubject, &rdns)
+	if err != nil || len(rest) != 0 {
+		return pkix.Name{}, ErrInvalidRawSubject
+	}
+	var subject pkix.Name
+	subject.FillFromRDNSequence(&rdns)
+	return subject, nil
 }
