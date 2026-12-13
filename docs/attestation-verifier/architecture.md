@@ -378,12 +378,12 @@ v0.49.0-alpha, which predates the move).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
-  transport `Client` (`pkg/api/transport/client.go:726`). The server routes
-  are REST (`pkg/api/rest/routes.go:493`), gRPC
+  transport `Client` (`pkg/api/transport/client.go:727`). The server routes
+  are REST (`pkg/api/rest/routes.go:496`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:550`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:551`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:384`). A server with no
+  (`pkg/api/apierrors/tables.go:408`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
