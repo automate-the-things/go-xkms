@@ -1920,11 +1920,14 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// the template is complete so extensions it owns land on the certificate.
 	var profile ProfileProvider
 	if opts != nil && opts.Profile != "" {
-		if err := refuseVerifiedOnlyProfile(opts.Profile); err != nil {
-			return nil, err
-		}
 		resolved, err := ca.Profiles().Get(opts.Profile)
 		if err != nil {
+			if refusal := refuseVerifiedOnlyProfile(opts.Profile, nil); refusal != nil {
+				return nil, refusal
+			}
+			return nil, err
+		}
+		if err := refuseVerifiedOnlyProfile(opts.Profile, resolved); err != nil {
 			return nil, err
 		}
 		profile = resolved
@@ -2327,7 +2330,11 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	if err := refuseVerifiedOnlyProfile(profile); err != nil {
+	// Resolve the profile before a key is generated, so a reserved profile
+	// under any spelling or alias is refused first. signCSR resolves and
+	// judges it again.
+	resolvedProfile, _ := ca.Profiles().Get(profile)
+	if err := refuseVerifiedOnlyProfile(profile, resolvedProfile); err != nil {
 		return nil, err
 	}
 

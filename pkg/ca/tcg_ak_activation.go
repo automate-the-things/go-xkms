@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	gotpm "github.com/google/go-tpm/tpm2"
@@ -369,14 +370,30 @@ func parseAKPublicArea(area []byte) (crypto.PublicKey, error) {
 }
 
 // refuseVerifiedOnlyProfile refuses a profile the generic issuance and
-// CSR-signing paths must never apply. The tcg-ak profile stamps the
-// verifiedTPMResidency and verifiedTPMRestricted policies, which are true
-// only for a key ActivateAKCertificate proved resident in a genuine TPM, so a
-// caller with ordinary issuance permission cannot select it for a key of
-// its choosing.
-func refuseVerifiedOnlyProfile(name string) error {
-	if name == ProfileNameTCGAttestationKey {
-		return &errs.Detail{Err: ErrProfileRequiresVerifiedIssuance, Detail: name}
+// CSR-signing paths must never apply. The tcg-ak and tcg-iak profiles stamp
+// the verifiedTPMResidency and verifiedTPMRestricted policies, which are true
+// only for a key ActivateAKCertificate or the TCG-CSR-IDEVID path proved
+// resident in a genuine TPM, so a caller with ordinary issuance permission
+// cannot select either for a key of its choosing. name is the caller's
+// spelling, judged after the registry's trim and case-fold; resolved is the
+// profile it names in the registry (nil when not yet resolved), judged by
+// its own name so an alias registration cannot reach it either.
+func refuseVerifiedOnlyProfile(name string, resolved ProfileProvider) error {
+	if isVerifiedOnlyProfileName(name) {
+		return &errs.Detail{Err: ErrProfileRequiresVerifiedIssuance, Detail: strings.TrimSpace(name)}
+	}
+	if resolved != nil && isVerifiedOnlyProfileName(resolved.Name()) {
+		return &errs.Detail{Err: ErrProfileRequiresVerifiedIssuance, Detail: resolved.Name()}
 	}
 	return nil
+}
+
+// isVerifiedOnlyProfileName reports whether name resolves to the tcg-ak or
+// tcg-iak profile, normalised the way the profile registry normalises it.
+func isVerifiedOnlyProfileName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
+		return true
+	}
+	return false
 }
