@@ -67,10 +67,13 @@ func buildCoreXkmsd(t *testing.T, tags []string) string {
 	return xkmsd
 }
 
-
 // coreExtraTag is the optional tag the build gate passes as GO_BUILD_TAGS to
 // make build-core, which must leave it out of the core binaries.
 const coreExtraTag = "pkcs11"
+
+// coreStartedLine is the line xkmsd logs once Server.New has returned and
+// Server.Start has started every server.
+const coreStartedLine = "All servers started successfully"
 
 // binaryTags returns the build tags go recorded in bin.
 func binaryTags(t *testing.T, bin string) []string {
@@ -225,6 +228,11 @@ func coreDaemonClient(storage string) (*http.Client, error) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
+	// Once unsealed, the daemon swaps in a CA-issued certificate and writes
+	// the CA bundle that verifies it beside the bootstrap certificate.
+	if bundle, err := os.ReadFile(filepath.Join(storage, "unified-tls", "ca-bundle.pem")); err == nil {
+		pool.AppendCertsFromPEM(bundle)
+	}
 	return &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
@@ -350,13 +358,15 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 			t.Fatalf("core xkmsd exited before taking the unseal: %v\n%s", d.exitErr, d.logText())
 		}
 
-		// The unsealed node finishes Server.New (software backend included)
-		// and serves /health 200 from the running daemon.
+		// The unsealed node finishes Server.New (software backend included),
+		// starts its servers and serves /health 200 from the running daemon.
+		// /health can answer before Server.New returns, so the daemon's own
+		// started line is required too.
 		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
 		deadline := time.Now().Add(coreHealthWait)
 		var status int
 		var body string
-		for status != http.StatusOK {
+		for status != http.StatusOK || !strings.Contains(d.logText(), coreStartedLine) {
 			if time.Now().After(deadline) {
 				t.Fatalf("core xkmsd did not answer %s 200 within %s of the unseal (last %d %s)\n%s", url, coreHealthWait, status, body, d.logText())
 			}
@@ -387,6 +397,9 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 			d.stopped = true
 			if err != nil {
 				t.Fatalf("core xkmsd exit after SIGTERM: %v\n%s", err, d.logText())
+			}
+			if out := d.logText(); !strings.Contains(out, "Server stopped successfully") {
+				t.Fatalf("core xkmsd did not stop the running server cleanly\n%s", out)
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatalf("core xkmsd did not stop within 30s of SIGTERM\n%s", d.logText())
