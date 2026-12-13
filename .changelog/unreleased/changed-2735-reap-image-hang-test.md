@@ -1,1 +1,0 @@
-- **ci:** the reaper test now proves an image whose tag-time `docker image inspect` does not answer is kept and the reap goes on to the next image (Refs go-xkms#2735).

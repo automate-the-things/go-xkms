@@ -126,17 +126,8 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	// Compose the configured authenticator with a loopback per-launch token
 	// authenticator: the desktop owner authenticates by holding the token,
 	// while the normal login flows remain available for remote-style use.
-	// The owner's roles come from its go-qrdb user record, created once the
-	// engine is up; srv is assigned before any request can arrive.
-	var srv *server.Server
-	ownerRecords := func() auth.UserRecordLookup {
-		if srv == nil {
-			return nil
-		}
-		return srv.UserRecords()
-	}
-	decorator := func(base auth.Authenticator) auth.Authenticator {
-		staticAuth := auth.BindUserRecords(auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity()), ownerRecords)
+	decorator := func(base auth.Authenticator, users server.DecoratorUsers) auth.Authenticator {
+		staticAuth := auth.NewStaticTokenAuthenticator(token, desktopOwnerIdentity(), desktopOwnerResolver(ctx, users, logger))
 		composite, cErr := auth.NewCompositeAuthenticator(staticAuth, base)
 		if cErr != nil {
 			// Fall back to the token authenticator alone; a desktop engine
@@ -147,7 +138,7 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 		return composite
 	}
 
-	srv, err = server.New(cfg, server.WithAuthenticatorDecorator(decorator))
+	srv, err := server.New(cfg, server.WithAuthenticatorDecorator(decorator))
 	if err != nil {
 		return nil, errors.Join(&LaunchError{Reason: "construct engine", Err: err}, ln.Close())
 	}
@@ -197,15 +188,51 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	return inst, nil
 }
 
-// desktopOwnerIdentity is the identity the per-launch token authenticates as:
-// the system tenant's Admin. Identity.Roles carries role IDs, so the role is
-// addressed by go-qrdb's deterministic system role ID, never by its name.
+// desktopOwnerIdentity is the go-qrdb user the per-launch token binds to:
+// the platform administrator first boot creates in the system tenant. It
+// carries no roles: the token's roles are that go-qrdb user's role IDs (row
+// authz-claim-roles, #2605).
 func desktopOwnerIdentity() auth.Identity {
 	return auth.Identity{
-		Subject:  "desktop-owner",
+		Subject:  desktopOwnerUsername,
 		TenantID: qrdbsdk.SystemTenantID,
-		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
 	}
+}
+
+// desktopOwnerUsername is the go-qrdb user the per-launch token binds to:
+// go-qrdb's user.BootstrapAdminUsername, the admin first boot creates with
+// the system Admin role. The launcher creates no user of its own, because
+// go-qrdb refuses role assignment to the xkms service principal.
+const desktopOwnerUsername = "admin"
+
+// desktopOwnerResolver returns the resolver the token authenticator reads
+// the bound go-qrdb user's current roles through (row authz-claim-roles,
+// #2605). With no go-qrdb user client it returns nil, and the token
+// authenticates nobody.
+func desktopOwnerResolver(_ context.Context, users server.DecoratorUsers, logger *slog.Logger) auth.StaticTokenUserResolver {
+	if users.Users == nil {
+		logger.Warn("loopback token: no go-qrdb user client; the token authenticates nobody")
+		return nil
+	}
+	return &callContextResolver{inner: auth.NewQRDBUserResolver(users.Users), bind: users.CallContext}
+}
+
+// callContextResolver runs every lookup of inner on the context bind derives.
+type callContextResolver struct {
+	inner auth.StaticTokenUserResolver
+	bind  func(context.Context) (context.Context, error)
+}
+
+// ResolveUser resolves id through inner on the bound context.
+func (r *callContextResolver) ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error) {
+	if r.bind != nil {
+		c, err := r.bind(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ctx = c
+	}
+	return r.inner.ResolveUser(ctx, id)
 }
 
 // Close stops the engine and releases its resources.
