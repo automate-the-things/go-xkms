@@ -196,7 +196,10 @@
   </div>
 </section>
 
-{#if !sessionReady}
+{#if !sessionReady && sessionStore.error}
+  <!-- The shell shows the load failure and its Retry above. -->
+  <p class="text-base-content">Your permissions could not be loaded.</p>
+{:else if !sessionReady}
   <p role="status" class="text-base-content">Loading your permissions…</p>
 {:else if visible.length === 0}
   <p class="text-base-content">

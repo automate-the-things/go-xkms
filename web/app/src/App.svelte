@@ -49,6 +49,9 @@
   });
 
   const authenticated = $derived(authStore.status === "authenticated");
+  // The effect above stops after a failed load, so the shell says so on
+  // every route; otherwise the dashboard would wait for permissions forever.
+  const sessionFailed = $derived(sessionStore.me === null && !!sessionStore.error && !sessionStore.loading);
 
   // Routes reached by typing the address are gated here as well as in the
   // sidebar, so a role without the permission sees why instead of a view
@@ -71,14 +74,15 @@
   {/if}
 {:else}
   <AppShell>
-    {#if requirement && sessionStore.me === null && sessionStore.error && !sessionStore.loading}
-      <!-- The session failed to load: say so and offer a retry; the gated view stays unmounted. -->
+    {#if sessionFailed}
+      <!-- The session failed to load: say so and offer a retry on every route; a gated view stays unmounted. -->
       <Alert kind="error">
         <span>Your session could not be loaded: {sessionStore.error}</span>
         <button type="button" class="btn btn-sm" onclick={() => void loadSession()}>Retry</button>
       </Alert>
-    {:else if requirement && sessionStore.me === null}
-      <!-- The session is still loading; the gate cannot judge yet. -->
+    {/if}
+    {#if requirement && sessionStore.me === null}
+      <!-- The session is still loading, or failed; the gate cannot judge. -->
     {:else if requirement && routeDenied}
       <PageHeader title="No access" />
       <Alert kind="info">
