@@ -85,6 +85,16 @@ describe("UsersView", () => {
     expect(screen.getByText("yes")).toBeInTheDocument();
   });
 
+  it("shows a dash for a user with no roles", async () => {
+    await withPermissions({});
+    list.mockResolvedValue({ users: [user({ roles: [] })], page: 1, page_size: 50, total: 1, has_more: false });
+
+    render(UsersView);
+
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+  });
+
   it("shows the empty state with no users", async () => {
     await withPermissions({});
     list.mockResolvedValue({ users: [], page: 1, page_size: 50, total: 0, has_more: false });
