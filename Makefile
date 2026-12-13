@@ -561,9 +561,11 @@ build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
 .PHONY: build-core
-## build-core: Compile every package and build xkmsctl + xkmsd locally with only the CORE_TAGS set
+## build-core: Compile every package and build xkmsd with exactly the CORE_TAGS set, xkmsctl with CORE_TAGS plus gms_pure_go
+# GO_BUILD_TAGS is cleared for the sub-make: go_tags would append it to every
+# -tags flag, and the core takes no tag outside CORE_TAGS.
 build-core:
-	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=core $(addsuffix =0,$(FEATURE_TOGGLES)) BUILD_TAGS="$(CORE_TAGS)"
+	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=core $(addsuffix =0,$(FEATURE_TOGGLES)) BUILD_TAGS="$(CORE_TAGS)" GO_BUILD_TAGS=
 
 .PHONY: print-core-tags
 # print-core-tags prints the core tag set, one line, for tests and CI.
