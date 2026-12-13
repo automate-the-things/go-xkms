@@ -192,6 +192,11 @@ func TestLoadRefusals(t *testing.T) {
 		{"no classes", registryWith(claimJSON("a", "string", "vm", `[]`, "customer", "member")), ErrInvalidRegistry},
 		{"empty name", registryWith(claimJSON("", "string", "vm", `["declared"]`, "customer", "member")), ErrInvalidRegistry},
 		{"trailing data", append(registryWith(good), []byte(`{}`)...), ErrInvalidRegistry},
+		{"no claims", []byte(`{"version":1,"layers":` + layersJSON + `}`), ErrInvalidRegistry},
+		{"null claims", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":null}`), ErrInvalidRegistry},
+		{"claim classes twice", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
+		{"claim classes twice by case", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"Classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
+		{"claims twice", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":[` + good + `],"claims":[` + good + `]}`), ErrInvalidRegistry},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
