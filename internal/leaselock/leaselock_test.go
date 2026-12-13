@@ -163,8 +163,15 @@ func TestLock_AcquireErrorIsReturned(t *testing.T) {
 
 type boundMarker struct{}
 
-// markingLeases refuses any call whose context bind did not mark.
-type markingLeases struct{ *leaselocktest.Leases }
+// markingLeases refuses any call whose context bind did not mark. A non-zero
+// hold grants the inner lease for that long whatever TTL the Locker asks, so
+// a renewer the scheduler delays cannot lose it on the wall clock; renewals,
+// when set, receives each renewal's verdict.
+type markingLeases struct {
+	*leaselocktest.Leases
+	hold     time.Duration
+	renewals chan error
+}
 
 func marked(ctx context.Context) error {
 	if ctx.Value(boundMarker{}) == nil {
@@ -177,17 +184,30 @@ func (m markingLeases) AcquireLease(ctx context.Context, key string, ttl time.Du
 	if err := marked(ctx); err != nil {
 		return nil, err
 	}
+	if m.hold > 0 {
+		ttl = m.hold
+	}
 	lease, err := m.Leases.AcquireLease(ctx, key, ttl)
 	if err != nil {
 		return nil, err
 	}
-	return markingLease{lease}, nil
+	return markingLease{Lease: lease, renewals: m.renewals}, nil
 }
 
-type markingLease struct{ qrdbsdk.Lease }
+type markingLease struct {
+	qrdbsdk.Lease
+	renewals chan error
+}
 
 func (l markingLease) Renew(ctx context.Context) error {
-	if err := marked(ctx); err != nil {
+	err := marked(ctx)
+	if l.renewals != nil {
+		select {
+		case l.renewals <- err:
+		default:
+		}
+	}
+	if err != nil {
 		return err
 	}
 	return l.Lease.Renew(ctx)
@@ -205,14 +225,25 @@ func TestBound_EveryLeaseCallRunsOnTheBoundContext(t *testing.T) {
 	bind := func(ctx context.Context) (context.Context, error) {
 		return context.WithValue(ctx, boundMarker{}, true), nil
 	}
-	l := New(Bound(markingLeases{inner}, bind), "p/", 60*time.Millisecond)
+	renewals := make(chan error, 16)
+	marking := markingLeases{Leases: inner, hold: time.Hour, renewals: renewals}
+	l := New(Bound(marking, bind), "p/", 30*time.Millisecond)
 	held, err := l.Lock(context.Background(), "t1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond) // several renewals
+	for i := 0; i < 3; i++ {
+		select {
+		case err := <-renewals:
+			if err != nil {
+				t.Fatalf("renewal on an unbound context: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("renewal %d never ran", i+1)
+		}
+	}
 	if err := held.Check(); err != nil {
-		t.Fatalf("renewal on an unbound context: %v", err)
+		t.Fatalf("lease lost after bound renewals: %v", err)
 	}
 	if err := held.Unlock(context.Background()); err != nil {
 		t.Fatalf("release on an unbound context: %v", err)
@@ -220,7 +251,7 @@ func TestBound_EveryLeaseCallRunsOnTheBoundContext(t *testing.T) {
 	if inner.Held(l.Key("t1")) {
 		t.Fatal("the lease was not released")
 	}
-	if _, err := New(markingLeases{inner}, "p/", 0).Lock(context.Background(), "t2"); err == nil {
+	if _, err := New(markingLeases{Leases: inner}, "p/", 0).Lock(context.Background(), "t2"); err == nil {
 		t.Fatal("an unbound acquire was admitted")
 	}
 }
