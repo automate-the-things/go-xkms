@@ -277,7 +277,7 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   `VolumeOperator` interface exists specifically to prevent an import cycle
   between the root module and `xkey`, whose `luks.Volume` satisfies this
   contract. This is the fail-closed storage gate described in detail in
-  [`../../xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md)
+  [`go-xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md)
   §"The gate: `pkg/storage/luks.Backend`" — read that document for its
   design, not this one.
 - **`go-xkey/pkg/luks`** — xKey's desktop/CLI-facing LUKS glue
@@ -289,7 +289,7 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   (`resolveCallingUser`/`chownTreeToCallingUser`, driven by `SUDO_UID`/
   `PKEXEC_UID`) and secure container wipe (`Wipe`, DoD/NIST pattern
   sequences). Documented in full in
-  [`../../xkey/docs/luks/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/luks).
+  [`go-xkey/docs/luks/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/luks).
 
 ## Consumers
 
