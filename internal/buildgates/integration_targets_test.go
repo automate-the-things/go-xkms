@@ -639,7 +639,6 @@ func TestMakefileTestPkgUsesUnitTestTags(t *testing.T) {
 	t.Errorf("test-pkg has no $(GO) test line; recipe:\n%s", recipe)
 }
 
-
 // Before a push a lane runs `scripts/touched-features <base> <tip>` and then
 // `make integration-test-feature FEATURE=<feature>` for each line it prints.
 // The command never prints ALL: a change no feature maps to names every
