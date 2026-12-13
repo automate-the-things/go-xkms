@@ -165,15 +165,6 @@ const (
 	// (pkg/apimodule/module_grants.go).
 	ResourceDevice = "device"
 
-	// ResourceBackup is whole-node backup and restore: capturing shard
-	// snapshots of the embedded go-qrdb node's replicated state, listing and
-	// inspecting them, verifying their integrity, and restoring from one.
-	// Mirrors go-qrdb's canonical permission.Backup* family verbatim
-	// (pkg/permission/constants.go), which is ScopeSelf — a tenant's grant
-	// reaches only its own tenant's backups — so this resource carries no
-	// local xkms scoping declaration (pkg/apimodule/module_scopes.go).
-	ResourceBackup = "backup"
-
 	// Generic verbs the xkms-owned resources pair with (ca:create,
 	// tpm_policy:get, trust_roots:import, attestation_signing_keys:sign, ...).
 	// The go-qrdb families' own actions — keys:encrypt, keys:wrap,
@@ -282,10 +273,4 @@ const (
 	// ActionChallenge issues a single-use challenge nonce the caller must
 	// answer (peer_attestation:challenge).
 	ActionChallenge = "challenge"
-
-	// ActionRestore overwrites live state from a backup (backup:restore). It
-	// is the most destructive backup action, so qrdb grants it separately
-	// from backup:create/backup:read. Mirrors go-qrdb permission.BackupRestore
-	// verbatim.
-	ActionRestore = "restore"
 )
