@@ -46,9 +46,75 @@ export interface Sealed {
    * target with the source's additional data), since opening needs it back.
    */
   additional_data?: string;
+  /**
+   * The cipher mode the seal was made with, as the daemon names it: absent
+   * for the AEAD default, "cbc" or "cbc-pad". An IV alone cannot tell the
+   * two CBC modes apart, so the record carries it.
+   */
+  mode?: string;
+  /** The AEAD tag length in bytes, when it is not the cipher's full length. */
+  tag_size?: number;
 }
 
-const SEALED_FIELDS = new Set(["ciphertext", "nonce", "tag", "iv", "gcm_nonce_mode", "key_version", "additional_data"]);
+const SEALED_FIELDS = new Set([
+  "ciphertext",
+  "nonce",
+  "tag",
+  "iv",
+  "gcm_nonce_mode",
+  "key_version",
+  "additional_data",
+  "mode",
+  "tag_size",
+]);
+
+/**
+ * The cipher modes the software and PKCS#11 backends take (pkg/api/rest
+ * EncryptRequest.Mode): the empty mode is the AEAD default (AES-GCM), and
+ * CBC comes unpadded or with PKCS#7 padding.
+ */
+export const CIPHER_MODES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "", label: "AES-GCM (default)" },
+  { value: "cbc", label: "AES-CBC, no padding" },
+  { value: "cbc-pad", label: "AES-CBC, PKCS#7 padding" },
+];
+
+const MODE_VALUES = new Set(CIPHER_MODES.map((m) => m.value));
+
+/** isCipherMode reports whether mode is one the backends take. */
+export function isCipherMode(mode: string): boolean {
+  return MODE_VALUES.has(mode);
+}
+
+/** AES-GCM tag lengths the backends admit, in bytes (SP 800-38D 5.2.1.2). */
+export const GCM_TAG_BYTES_MIN = 12;
+export const GCM_TAG_BYTES_MAX = 16;
+
+/**
+ * tagSizeBytes reads the tag-size field, which the panels label in bytes as
+ * the API takes it: undefined when blank, null when it is not an AES-GCM
+ * tag length.
+ */
+export function tagSizeBytes(v: number | string | undefined | null): number | undefined | null {
+  if (v === undefined || v === null || String(v).trim() === "") return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < GCM_TAG_BYTES_MIN || n > GCM_TAG_BYTES_MAX) return null;
+  return n;
+}
+
+/** The message a panel shows for a tag size tagSizeBytes refuses. */
+export const TAG_SIZE_ERROR = `Tag size is not ${GCM_TAG_BYTES_MIN} to ${GCM_TAG_BYTES_MAX} bytes.`;
+
+/**
+ * hasCiphertext reports whether a sealed input is present: a ciphertext, or
+ * an empty one AES-GCM authenticated (an empty plaintext seals to an empty
+ * ciphertext with its nonce and tag).
+ */
+export function hasCiphertext(s: { ciphertext: string; nonce?: string; tag?: string }): boolean {
+  const ct = s.ciphertext.trim();
+  if (ct !== "") return isB64(ct);
+  return (s.tag ?? "").trim() !== "" || (s.nonce ?? "").trim() !== "";
+}
 
 /**
  * sealedRecord prints every field a seal returned, as one line of JSON: a
@@ -57,11 +123,12 @@ const SEALED_FIELDS = new Set(["ciphertext", "nonce", "tag", "iv", "gcm_nonce_mo
  */
 export function sealedRecord(s: Sealed): string {
   const out: Record<string, string | number> = { ciphertext: s.ciphertext };
-  for (const f of ["nonce", "tag", "iv", "gcm_nonce_mode"] as const) {
+  for (const f of ["nonce", "tag", "iv", "gcm_nonce_mode", "mode"] as const) {
     const v = s[f];
     if (v !== undefined && v !== "") out[f] = v;
   }
   if (s.key_version !== undefined && s.key_version !== 0) out.key_version = s.key_version;
+  if (s.tag_size !== undefined && s.tag_size !== 0) out.tag_size = s.tag_size;
   if (s.additional_data !== undefined && s.additional_data !== "") out.additional_data = s.additional_data;
   return JSON.stringify(out);
 }
@@ -83,6 +150,9 @@ export function parseSealedRecord(text: string): Sealed | null {
     if (b !== undefined && (typeof b !== "string" || (b !== "" && !isB64(b)))) return null;
   }
   if (r.gcm_nonce_mode !== undefined && typeof r.gcm_nonce_mode !== "string") return null;
+  if (r.mode !== undefined && (typeof r.mode !== "string" || !isCipherMode(r.mode))) return null;
+  const ts = r.tag_size;
+  if (ts !== undefined && (typeof ts !== "number" || tagSizeBytes(ts) === null)) return null;
   const kv = r.key_version;
   if (kv !== undefined && (typeof kv !== "number" || !Number.isInteger(kv) || kv < 0)) return null;
   return r as unknown as Sealed;
@@ -116,11 +186,11 @@ export interface RewrapSource {
   additional_data?: string;
   gcm_nonce_mode?: string;
   key_version?: number;
-  /** Cipher mode the source was sealed with, e.g. "cbc"; the backend default when absent. */
+  /** Cipher mode the source was sealed with ("cbc" or "cbc-pad"); AES-GCM when absent. */
   mode?: string;
   /** AES-CBC initialization vector (base64); CBC sources only. */
   iv?: string;
-  /** AES-GCM tag length in bits, when the source was sealed with a non-default one. */
+  /** AES-GCM tag length in bytes, when the source was sealed with a non-default one. */
   tag_size?: number;
 }
 

@@ -5,7 +5,16 @@
   // which re-seals under its current version after a rotation.
   import { isB64 } from "$lib/b64.ts";
   import { isSymmetric } from "$lib/keyDetailTabs.ts";
-  import { rewrap, sealedRecord, type Sealed } from "$lib/keyCrypto.ts";
+  import {
+    rewrap,
+    sealedRecord,
+    parseSealedRecord,
+    hasCiphertext,
+    tagSizeBytes,
+    TAG_SIZE_ERROR,
+    CIPHER_MODES,
+    type Sealed,
+  } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -33,6 +42,9 @@
   // Echoed unchanged from the seal: "random" for FIPS-only AES-GCM output.
   let gcmNonceMode = $state("");
   let keyVersion = $state("");
+  // A sealed record (one JSON line, as Encrypt, Data keys, Rewrap and Batch
+  // print it) fills every field the seal returned, the CBC padding included.
+  let record = $state("");
   // Undefined until bound: the select then takes its first option, this key.
   let targetRef = $state<string | undefined>(undefined);
 
@@ -57,14 +69,33 @@
       .map(([label, value]) => ({ label, value }));
   });
 
+  function loadRecord(): void {
+    const rec = parseSealedRecord(record.trim());
+    if (rec === null) {
+      err = "Not a sealed record.";
+      return;
+    }
+    err = null;
+    ciphertext = rec.ciphertext;
+    nonce = rec.nonce ?? "";
+    tag = rec.tag ?? "";
+    iv = rec.iv ?? "";
+    aad = rec.additional_data ?? "";
+    gcmNonceMode = rec.gcm_nonce_mode ?? "";
+    keyVersion = rec.key_version !== undefined ? String(rec.key_version) : "";
+    mode = rec.mode ?? "";
+    tagSize = rec.tag_size;
+  }
+
   function invalid(): string | null {
-    if (!isB64(ciphertext)) return "Ciphertext is not valid base64.";
+    // An empty ciphertext is a sealed empty plaintext when a nonce or tag
+    // authenticates it.
+    if (!hasCiphertext({ ciphertext, nonce, tag })) return "Ciphertext is not valid base64.";
     if (nonce !== "" && !isB64(nonce)) return "Nonce is not valid base64.";
     if (tag !== "" && !isB64(tag)) return "Tag is not valid base64.";
     if (iv !== "" && !isB64(iv)) return "IV is not valid base64.";
     if (aad !== "" && !isB64(aad)) return "Additional authenticated data is not valid base64.";
-    if (tagSize !== undefined && tagSize !== null && (!Number.isInteger(Number(tagSize)) || Number(tagSize) < 1))
-      return "Tag size is not a positive integer.";
+    if (tagSizeBytes(tagSize) === null) return TAG_SIZE_ERROR;
     if (keyVersion.trim() !== "" && !/^[1-9][0-9]*$/.test(keyVersion.trim())) return "Key version is not a positive integer.";
     return null;
   }
@@ -76,6 +107,7 @@
     // The server seals for the target with the source's additional data, so
     // the saved record needs it to open the output.
     const sentAad = aad.trim();
+    const sentTagSize = tagSizeBytes(tagSize) ?? undefined;
     busy = true;
     result = null;
     try {
@@ -87,7 +119,7 @@
           ...(tag !== "" ? { tag: tag.trim() } : {}),
           ...(mode !== "" ? { mode } : {}),
           ...(iv.trim() !== "" ? { iv: iv.trim() } : {}),
-          ...(tagSize !== undefined && tagSize !== null ? { tag_size: Number(tagSize) } : {}),
+          ...(sentTagSize !== undefined ? { tag_size: sentTagSize } : {}),
           ...(sentAad !== "" ? { additional_data: sentAad } : {}),
           ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
           ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
@@ -130,14 +162,13 @@
     <label class="form-control">
       <span class="label-text">Mode</span>
       <select class="select select-bordered select-sm" bind:value={mode}>
-        <option value="">Backend default</option>
-        <option value="gcm">gcm</option>
-        <option value="cbc">cbc</option>
-        <option value="ctr">ctr</option>
+        {#each CIPHER_MODES as m (m.value)}
+          <option value={m.value}>{m.label}</option>
+        {/each}
       </select>
     </label>
     <label class="form-control">
-      <span class="label-text">Tag size (bits)</span>
+      <span class="label-text">Tag size (bytes, AES-GCM 12-16)</span>
       <input type="number" class="input input-bordered input-sm" placeholder="default" bind:value={tagSize} />
     </label>
   </div>
@@ -155,6 +186,16 @@
       <input class="input input-bordered input-sm font-mono text-xs" inputmode="numeric" bind:value={keyVersion} />
     </label>
   </div>
+  <label class="form-control">
+    <span class="label-text">Sealed record (optional)</span>
+    <textarea
+      class="textarea textarea-bordered font-mono text-xs"
+      rows="2"
+      placeholder={'{"ciphertext":"…","nonce":"…","tag":"…"}'}
+      bind:value={record}
+    ></textarea>
+  </label>
+  <button class="btn btn-ghost btn-xs" onclick={loadRecord} disabled={record.trim() === ""}>Load record</button>
   <label class="form-control">
     <span class="label-text">Target key</span>
     <select class="select select-bordered select-sm" bind:value={targetRef}>

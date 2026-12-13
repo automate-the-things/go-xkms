@@ -56,14 +56,55 @@ describe("Rewrap of a CBC or short-tag GCM ciphertext", () => {
     expect(source).toMatchObject({ ciphertext: "QzE=", mode: "cbc", iv });
   });
 
-  it("sends the GCM tag size with the source", async () => {
+  it("sends the GCM tag size in bytes, with no mode, as the backends take it", async () => {
     const source = await rewrapWith(async () => {
-      await fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "gcm" } });
       await fireEvent.input(screen.getByLabelText("Nonce (base64)"), { target: { value: "TjE=" } });
       await fireEvent.input(screen.getByLabelText("Tag (base64)"), { target: { value: "VDE=" } });
-      await fireEvent.input(screen.getByLabelText("Tag size (bits)"), { target: { value: "96" } });
+      await fireEvent.input(screen.getByLabelText("Tag size (bytes, AES-GCM 12-16)"), { target: { value: "12" } });
     });
-    expect(source).toMatchObject({ mode: "gcm", tag_size: 96 });
+    expect(source).toMatchObject({ tag_size: 12 });
+    expect(source).not.toHaveProperty("mode");
+  });
+
+  it("refuses a tag size in bits without calling the server", async () => {
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    await fireEvent.input(screen.getByLabelText("Ciphertext (base64)"), { target: { value: "QzE=" } });
+    await fireEvent.input(screen.getByLabelText("Tag size (bytes, AES-GCM 12-16)"), { target: { value: "96" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    expect(await screen.findByText("Tag size is not 12 to 16 bytes.")).toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("offers only the modes the backends take: GCM by default, CBC unpadded and padded", () => {
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    const values = Array.from((screen.getByLabelText("Mode") as HTMLSelectElement).options).map((o) => o.value);
+    expect(values).toEqual(["", "cbc", "cbc-pad"]);
+  });
+
+  it("keeps the PKCS#7 padding a loaded record names", async () => {
+    const source = await rewrapWith(async () => {
+      await fireEvent.input(screen.getByLabelText("Sealed record (optional)"), {
+        target: { value: JSON.stringify({ ciphertext: "QzE=", iv, mode: "cbc-pad" }) },
+      });
+      await fireEvent.click(screen.getByRole("button", { name: "Load record" }));
+    });
+    expect(source).toMatchObject({ ciphertext: "QzE=", iv, mode: "cbc-pad" });
+  });
+
+  it("rewraps an authenticated empty ciphertext from a blank batch line", async () => {
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    await fireEvent.input(screen.getByLabelText("Nonce (base64)"), { target: { value: "TjE=" } });
+    await fireEvent.input(screen.getByLabelText("Tag (base64)"), { target: { value: "VDE=" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0]![2].body.source).toMatchObject({ ciphertext: "", nonce: "TjE=", tag: "VDE=" });
+  });
+
+  it("refuses a rewrap with no ciphertext, nonce or tag", async () => {
+    render(RewrapPanel, { props: { keyInfo: aesKey, allKeys: [aesKey] } });
+    await fireEvent.click(screen.getByRole("button", { name: "Rewrap" }));
+    expect(await screen.findByText("Ciphertext is not valid base64.")).toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("refuses an IV that is not base64 without calling the server", async () => {

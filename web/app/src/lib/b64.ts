@@ -49,6 +49,19 @@ export function b64ToText(b64: string): string {
   return new TextDecoder().decode(b64ToBytes(b64));
 }
 
+/**
+ * b64ToUtf8 decodes base64 to text only when the bytes are valid UTF-8, so
+ * the text carries every byte; null when they are not (binary, such as a
+ * data key, stays base64).
+ */
+export function b64ToUtf8(b64: string): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b64ToBytes(b64));
+  } catch {
+    return null;
+  }
+}
+
 /** randomB64 returns n cryptographically random bytes as base64. */
 export function randomB64(n: number): string {
   const buf = new Uint8Array(n);
