@@ -16,7 +16,11 @@
   let hash = $state("sha256");
   let hashBusy = $state(false);
   let hashErr = $state<string | null>(null);
-  let hashOut = $state<{ digest: string; hash: string } | null>(null);
+  // The digest is kept with the data and hash it was computed for, and shown
+  // only while the form still holds both: an edit after hashing (or during a
+  // slow request) must not leave a digest beside data it does not describe.
+  let hashOut = $state<{ digest: string; hash: string; data: string; algorithm: string } | null>(null);
+  const shownHash = $derived(hashOut !== null && hashOut.data === data && hashOut.algorithm === hash ? hashOut : null);
 
   async function generate(): Promise<void> {
     randomOut = null;
@@ -40,8 +44,11 @@
     hashBusy = true;
     hashErr = null;
     hashOut = null;
+    const sentData = data;
+    const sentHash = hash;
     try {
-      hashOut = await digest(textToB64(data), hash);
+      const out = await digest(textToB64(sentData), sentHash);
+      hashOut = { digest: out.digest, hash: out.hash, data: sentData, algorithm: sentHash };
     } catch (e) {
       hashErr = e instanceof Error ? e.message : String(e);
     } finally {
@@ -86,10 +93,10 @@
       </label>
       <button class="btn btn-primary btn-sm w-fit" onclick={runHash} disabled={hashBusy}>Hash</button>
       {#if hashErr}<Alert kind="error"><span>{hashErr}</span></Alert>{/if}
-      {#if hashOut !== null}
+      {#if shownHash !== null}
         <div>
-          <div class="text-xs uppercase text-base-content/60 mb-1">Digest (base64, {hashOut.hash})</div>
-          <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto break-all whitespace-pre-wrap">{hashOut.digest}</pre>
+          <div class="text-xs uppercase text-base-content/60 mb-1">Digest (base64, {shownHash.hash})</div>
+          <pre class="bg-base-200 rounded p-2 text-xs overflow-x-auto break-all whitespace-pre-wrap">{shownHash.digest}</pre>
         </div>
       {/if}
     </div>
