@@ -35,10 +35,9 @@ go test -race -timeout 60m -v -tags codec_json ./...
 cd web/desktop
 go test -race -timeout 60m -v ./...
 cd xkey
-go test -race -timeout 60m -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
-go test -race -timeout 60m -v -tags codec_json ./pkg/oath/...
-go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
-  ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd \
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-1.out -v -tags "codec_json tpm_simulator" ./internal/lifecycle/... ./pkg/phone/... ./pkg/pairing/...
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-2.out -v -tags codec_json ./pkg/oath/...
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/pkg.out -tags "codec_json tpm_simulator" -count=1 \
   ./pkg/agent ./pkg/audit ./pkg/backendregistry ./pkg/backup \
   ./pkg/ccid ./pkg/cdp ./pkg/config ./pkg/gadget \
   ./pkg/gui ./pkg/gui/events ./pkg/ipc ./pkg/keyboard ./pkg/luks \
@@ -47,10 +46,12 @@ go test -race -timeout 60m -tags "codec_json tpm_simulator" -count=1 \
   ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
   ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
   ./pkg/tokenstore ./pkg/usb ./pkg/xhome
-go test -race -timeout 60m -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/cmd.out -tags "codec_json tpm_simulator" -count=1 \
+  ./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/cmd-ble.out -tags "ble codec_json tpm_simulator" -count=1 ./cmd/xkey/cmd ./pkg/gui/services
 go vet -tags ble ./...
-go test -race -timeout 60m -tags ble ./pkg/phone/ -count=1
-go test -timeout 60m ./pkg/attestation/... -count=1
+go test -race -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-3.out -tags ble ./pkg/phone/ -count=1
+go test -timeout 60m -covermode=atomic -coverprofile=build/coverage/ci/core-4.out ./pkg/attestation/... -count=1
 `
 
 // nestedModuleJobSpec is the part of a ci.yml job this test reads.
@@ -149,6 +150,11 @@ func nestedModuleInvocations(run string) (keys, modules []string, err error) {
 				}
 				flags = append(flags, f+"="+v)
 				i++
+			case strings.HasPrefix(f, "-coverprofile="):
+				// Each leg names its own profile (xkey_coverage_test.go
+				// holds them apart), so the file is not part of the key:
+				// a package moved between legs still reads as one command.
+				flags = append(flags, "-coverprofile")
 			case strings.HasPrefix(f, "-"):
 				flags = append(flags, f)
 			case strings.HasPrefix(f, "./"):
@@ -370,9 +376,9 @@ func TestNestedModuleLegProblemsCatchEachGap(t *testing.T) {
 		legs []map[string]string
 		want string
 	}{
-		{"package dropped", edit("xkey pkg", " ./pkg/xhome", ""), `no leg runs "xkey: go test -count=1 -race -tags=codec_json,tpm_simulator -timeout=60m ./pkg/xhome"`},
+		{"package dropped", edit("xkey pkg", " ./pkg/xhome", ""), `no leg runs "xkey: go test -count=1 -covermode=atomic -coverprofile -race -tags=codec_json,tpm_simulator -timeout=60m ./pkg/xhome"`},
 		{"package in two legs", edit("xkey cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd", "./cmd/e2eprobe ./cmd/xkey ./cmd/xkey/cmd ./pkg/xhome"), "./pkg/xhome\" runs in"},
-		{"tag dropped", edit("xkey core", `-tags "codec_json tpm_simulator" ./internal`, `-tags codec_json ./internal`), "no leg runs \"xkey: go test -race -tags=codec_json,tpm_simulator -timeout=60m -v ./internal/lifecycle/...\""},
+		{"tag dropped", edit("xkey core", `-tags "codec_json tpm_simulator" ./internal`, `-tags codec_json ./internal`), "no leg runs \"xkey: go test -covermode=atomic -coverprofile -race -tags=codec_json,tpm_simulator -timeout=60m -v ./internal/lifecycle/...\""},
 		{"test skipped", edit("sdk/go", "-tags codec_json ./...", "-tags codec_json -skip TestX ./..."), "unexpected argument"},
 		{"failure ignored", edit("web/desktop", "./...", "./... || true"), "unexpected argument"},
 		{"module dropped", slices.DeleteFunc(slices.Clone(legs), func(l map[string]string) bool { return l["leg"] == "web/desktop" }), "no leg tests module web/desktop"},
