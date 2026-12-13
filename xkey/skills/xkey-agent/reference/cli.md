@@ -13,6 +13,124 @@ Generated from the xkey cobra command tree by `make skill-reference`; do not edi
 | `--socket` | string |  | IPC socket path of the xkey instance to talk to (default: derived from XKEY_HOME, or $XDG_RUNTIME_DIR/xkey/xkey.sock, or a per-user fallback: $TMPDIR or ~/Library/Caches on macOS, ~/.xkey/run elsewhere; the directory must be mode 0700 and owned by you) |
 | `--xkmsd-url` | string |  | xkmsd server URL (unix:// or grpc://) - enables server mode for all commands |
 
+## xkey acme
+
+ACME client: account and certificate revocation
+
+Usage: `xkey acme`
+
+Inherited by subcommands:
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--account-key` | string |  | PEM private key of the ACME account (required) |
+| `--directory` | string |  | ACME directory URL (required) |
+| `--eab-hmac-key-file` | string |  | file holding the base64url EAB HMAC key (with --eab-kid) |
+| `--eab-kid` | string |  | external account binding key ID, for a server that requires one |
+| `--system-roots` | bool | false | also trust the OS root certificates |
+| `--trusted-root` | stringArray | [] | PEM CA certificate file to trust (repeatable) |
+
+## xkey acme account
+
+Register, update or deactivate the ACME account
+
+Usage: `xkey acme account`
+
+## xkey acme account deactivate
+
+Permanently deactivate the ACME account (irreversible)
+
+Usage: `xkey acme account deactivate [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | bool | false | confirm the irreversible deactivation |
+
+## xkey acme account register
+
+Register the account key with the ACME server (idempotent)
+
+Usage: `xkey acme account register [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--contact` | string |  | account contact, e.g. mailto:admin@example.com |
+
+## xkey acme account update
+
+Replace the account contacts
+
+Usage: `xkey acme account update [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--contact` | stringArray | [] | account contact (repeatable); mailto: is added when missing |
+
+## xkey acme endorse
+
+Obtain an EK certificate for this device's TPM (endorse-01)
+
+Usage: `xkey acme endorse [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--common-name` | string |  | common name of the EK certificate ("{cn}-ek", default "ek") |
+| `--data-dir` | string |  | xkey data directory (TPM key store) |
+| `--ip` | string |  | device IP address the server validates (required) |
+| `--listen-host` | string |  | host the challenge listener binds |
+| `--out` | string |  | file for the EK certificate PEM (default stdout) |
+| `--port` | string | 8080 | port of the challenge listener |
+| `--timeout` | duration | 30s | endorsement timeout |
+| `--tpm-device` | string |  | TPM device path |
+| `--tpm-simulator` | bool | false | use the TPM simulator |
+
+## xkey acme enroll
+
+Enroll this device's TPM through an ACME device challenge
+
+Usage: `xkey acme enroll [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--challenge` | string |  | device challenge: enroll-01, endorse-01 or device-attest-01 (required) |
+| `--common-name` | string |  | common name of the device certificate |
+| `--data-dir` | string |  | xkey data directory (TPM key store) |
+| `--ip` | string |  | device IP address the server validates (required unless device-attest-01) |
+| `--listen-host` | string |  | host the challenge listener binds |
+| `--out-dir` | string |  | directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout) |
+| `--port` | string | 8080 | port of the challenge listener |
+| `--timeout` | duration | 30s | enrollment timeout |
+| `--tpm-device` | string |  | TPM device path |
+| `--tpm-simulator` | bool | false | use the TPM simulator |
+
+## xkey acme renew
+
+Renew a certificate through the ACME account
+
+Usage: `xkey acme renew [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--authz-type` | string | dns | identifier type: dns, ip or permanent-identifier |
+| `--cert` | string |  | PEM certificate to renew (required) |
+| `--challenge` | string |  | challenge type, e.g. http-01 or dns-01 (required) |
+| `--csr` | string |  | PEM or DER certificate signing request (required) |
+| `--domain` | string |  | identifier value to authorize (required) |
+| `--http-addr` | string | :80 | address the http-01 token is served on |
+| `--out` | string |  | file for the renewed PEM certificate (default stdout) |
+| `--timeout` | duration | 2m0s | deadline for the whole renewal |
+
+## xkey acme revoke
+
+Revoke a certificate issued to the ACME account
+
+Usage: `xkey acme revoke [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--cert` | string |  | PEM certificate to revoke (required) |
+| `--reason` | string | unspecified | RFC 5280 revocation reason name or number |
+
 ## xkey agent
 
 Manage the agent server (master side)
@@ -939,6 +1057,8 @@ Aliases: fido
 | `--password-store` | string |  | Path to static password store (default: ~/.xkey/data/staticpw, the same store `xkey password` uses) |
 | `--phone-device` | string |  | Specific phone name or address to use (default: use default paired phone) |
 | `--pin` | bool | true | Enable PIN support (required for FIDO 2.1 credential management) |
+| `--pin-file` | string |  | Read the PIN from the first line of this file |
+| `--pin-stdin` | bool | false | Read the PIN from standard input |
 | `--require-touch` | bool | true | Require touch even after PIN verification (like hardware YubiKey) |
 | `--serial` | string |  | Device serial number (auto-generated if empty) |
 | `--set-pin-stdin` | bool | false | Read the PIN to establish from standard input |
@@ -1068,6 +1188,8 @@ Usage: `xkey fido2 start [flags]`
 | `--password-store` | string |  | Path to static password store (default: ~/.xkey/data/staticpw, the same store `xkey password` uses) |
 | `--phone-device` | string |  | Specific phone name or address to use (default: use default paired phone) |
 | `--pin` | bool | true | Enable PIN support (required for FIDO 2.1 credential management) |
+| `--pin-file` | string |  | Read the PIN from the first line of this file |
+| `--pin-stdin` | bool | false | Read the PIN from standard input |
 | `--require-touch` | bool | true | Require touch even after PIN verification (like hardware YubiKey) |
 | `--serial` | string |  | Device serial number (auto-generated if empty) |
 | `--set-pin-stdin` | bool | false | Read the PIN to establish from standard input |
@@ -1110,6 +1232,16 @@ Usage: `xkey key ota-image create <board-id> [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--algorithm` | string | ES256 | Key algorithm (ES256 is the only one accepted) |
+| `--json` | bool | false | output the result as JSON |
+
+## xkey key ota-image export
+
+Export a board's OTA image public key
+
+Usage: `xkey key ota-image export <board-id> [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
 | `--json` | bool | false | output the result as JSON |
 
 ## xkey key ota-image rotate
@@ -2173,7 +2305,7 @@ Usage: `xkey ssh connect [profile|user@host] [flags]`
 |---|---|---|---|
 | `--identity` | string |  | Local identity to authenticate with: an identity file path (passed to ssh as -i) or agent:<SHA256-fingerprint> for an agent-held key (implies --local) |
 | `--key` | string |  | SSH key name to authenticate with |
-| `--key-owner` | string |  | Key owner (defaults to local for GUI keys, $USER for CLI keys) |
+| `--key-owner` | string |  | Key owner (default: none sent to an xkmsd server, which uses the caller; local for the local store, --local, --identity or --ssh-config-alias) |
 | `--key-scope` | string | user | Key scope |
 | `--known-hosts-policy` | string | barrier | Where to record host-key pins: barrier\|system\|both |
 | `--local` | bool | false | Authenticate using the local ssh-agent/~/.ssh identities instead of an xkey-managed key (plain passthrough `ssh`, no in-process agent) |
@@ -2191,7 +2323,7 @@ Usage: `xkey ssh console [profile|user@host] [flags]`
 |---|---|---|---|
 | `--identity` | string |  | Local identity to authenticate with: an identity file path or agent:<SHA256-fingerprint> (implies --local) |
 | `--key` | string |  | SSH key name to authenticate with |
-| `--key-owner` | string |  | Key owner (defaults to local) |
+| `--key-owner` | string |  | Key owner (default: none sent to an xkmsd server, which uses the caller; local for the local store, --local, --identity or no key) |
 | `--key-scope` | string | user | Key scope |
 | `--local` | bool | false | Authenticate using the local ssh-agent/~/.ssh identities instead of an xkey-managed key |
 | `--port` | int | 0 | Target port (default 22) |
@@ -2371,7 +2503,7 @@ Usage: `xkey ssh profile add [flags]`
 | `--host` | string |  | Target host (required) |
 | `--identity` | string |  | Local identity pin: an identity file path or agent:<SHA256-fingerprint> (implies --key-source=local) |
 | `--key` | string |  | SSH key name |
-| `--key-owner` | string |  | Key owner (defaults to local) |
+| `--key-owner` | string |  | Key owner (default: none for a server profile, which uses the caller; local with --key-source=local) |
 | `--key-scope` | string | user | Key scope |
 | `--key-source` | string |  | Authentication key source: "" (xkey-managed, default) or "local" (ssh-agent/~/.ssh) |
 | `--name` | string |  | Profile name (required) |
@@ -2864,6 +2996,25 @@ Usage: `xkey tpm quote [flags]`
 | `--nonce` | string |  | Nonce value (hex-encoded, will be generated if not provided) |
 | `--output` | string |  | Output file path for quote data |
 | `--pcrs` | string | 0,1,7 | Comma-separated list of PCR indices to include |
+
+## xkey tpm srk
+
+Manage the Platform Storage Root Key
+
+Usage: `xkey tpm srk`
+
+## xkey tpm srk enroll
+
+Enrol the Platform SRK under the user PIN
+
+Usage: `xkey tpm srk enroll [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--pin-file` | string |  | Read the PIN from the first line of this file |
+| `--pin-stdin` | bool | false | Read the PIN from standard input |
+| `--so-pin-file` | string |  | Read the SO PIN from the first line of this file |
+| `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
 
 ## xkey tpm status
 

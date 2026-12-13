@@ -9,9 +9,13 @@
 
 # Build stage
 FROM alpine:3.24 AS builder
+# Ruling 888: the pool's LAN apk cache, the BuildKit secret apk_mirror (in no
+# layer and no history entry), empty on a hosted runner.
 
 # Install build dependencies
-RUN apk --no-cache upgrade && apk add --no-cache \
+RUN --mount=type=bind,from=scripts,source=apk-mirror.sh,target=/usr/local/bin/apk-mirror \
+    --mount=type=secret,id=apk_mirror,env=APK_MIRROR \
+    apk-mirror --no-cache upgrade && apk-mirror add --no-cache \
     git \
     build-base \
     automake \
@@ -50,9 +54,17 @@ RUN git clone https://github.com/stefanberger/swtpm.git && \
 
 # Runtime stage
 FROM alpine:3.24
+# Ruling 888: the pool's LAN apk cache, the BuildKit secret apk_mirror (in no
+# layer and no history entry), empty on a hosted runner.
 
-# Install runtime dependencies only
-RUN apk --no-cache upgrade && apk add --no-cache \
+# Install runtime dependencies only. #2690: CI builds this image against a
+# registry layer cache, so libtpms and swtpm above stay cached; CACHE_EPOCH
+# (the UTC date in CI, empty elsewhere) makes this stage's package upgrade
+# run again each day.
+ARG CACHE_EPOCH=
+RUN --mount=type=bind,from=scripts,source=apk-mirror.sh,target=/usr/local/bin/apk-mirror \
+    --mount=type=secret,id=apk_mirror,env=APK_MIRROR \
+    apk-mirror --no-cache upgrade && apk-mirror add --no-cache \
     gnutls \
     libtasn1 \
     json-glib \

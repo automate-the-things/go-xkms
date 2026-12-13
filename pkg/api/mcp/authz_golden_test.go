@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,7 +36,7 @@ import (
 // their own gates. Reusing goldenMethodPermissions here, rather than a
 // second hand-maintained table, keeps the two tests from drifting apart.
 func TestMethodPermissions_ScanMatchesWireContract(t *testing.T) {
-	sites, err := authzscan.ScanMap(".", "rpcMethods", "handle")
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "handle", "handlePermission")
 	require.NoError(t, err, "scanning this package's rpcMethods map must succeed")
 
 	require.Len(t, sites, len(goldenMethodPermissions),
@@ -61,6 +62,31 @@ func TestMethodPermissions_ScanMatchesWireContract(t *testing.T) {
 	}
 }
 
+// TestMethodPermissions_UserMethodsNameQRDBPermissions pins the user.*
+// methods to go-qrdb's own users permissions (row #2610): scanning only the
+// handlePermission registrations, which name a qrdbsdk.Permission* constant,
+// must find every user.* method with its wire-contract pair. A user method
+// registered through handle(auth.ResourceUsers, ...) is missing here.
+func TestMethodPermissions_UserMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the user methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Key, "user.") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(method, "user.") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the user.* methods must name a qrdbsdk.PermissionUsers* constant")
+}
+
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
 // rpcMethods spells its resource or action as a string literal. authzscan.ScanMap
 // returns a *authzscan.RawLiteralError the moment it sees one, so a
@@ -68,7 +94,7 @@ func TestMethodPermissions_ScanMatchesWireContract(t *testing.T) {
 // added: pkg/api/rest/routes.go carried this exact defect (raw "derive",
 // "wrap", "unwrap" literals) with no test that would have caught it here.
 func TestMethodPermissions_NoRawLiterals(t *testing.T) {
-	sites, err := authzscan.ScanMap(".", "rpcMethods", "handle")
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "handle", "handlePermission")
 	require.NoError(t, err, "every rpcMethods entry must name a pkg/auth constant, never a string literal")
 	require.NotEmpty(t, sites)
 }
