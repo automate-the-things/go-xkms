@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,15 +35,37 @@ const ReferenceSignerFile = "tpm-reference-signer.pem"
 // holds no usable public key or certificate.
 var ErrReferenceSignerInvalid = errors.New("localtpm: invalid reference signer file")
 
+// ErrReferenceSignerUnsafe is returned when the reference signer file is not
+// a regular file, or, on Unix, is writable by its group or others or owned
+// by a user other than the one reading it: whoever can write it can install
+// a signer whose CoRIMs approve PCR values.
+var ErrReferenceSignerUnsafe = errors.New("localtpm: reference signer file is not owned by this user or is writable by others")
+
 // LoadReferenceSigner reads ReferenceSignerFile from dataDir. A missing file
 // configures no signer (nil, nil): signed branch updates stay refused with
-// tpmpolicy.ErrNoReferenceSigner. A file that is present but names no
-// usable key or certificate is refused with ErrReferenceSignerInvalid.
+// tpmpolicy.ErrNoReferenceSigner. A file that another user owns or may
+// write is refused with ErrReferenceSignerUnsafe before it is parsed, and a
+// file that names no usable key or certificate with ErrReferenceSignerInvalid.
 func LoadReferenceSigner(dataDir string) (*refvalue.VerifyOptions, error) {
-	data, err := os.ReadFile(filepath.Join(dataDir, ReferenceSignerFile))
+	f, err := os.Open(filepath.Join(dataDir, ReferenceSignerFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("localtpm: read reference signer: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("localtpm: read reference signer: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: not a regular file", ErrReferenceSignerUnsafe)
+	}
+	if err := checkSignerFileOwner(info); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, fmt.Errorf("localtpm: read reference signer: %w", err)
 	}
