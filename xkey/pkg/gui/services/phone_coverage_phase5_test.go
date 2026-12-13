@@ -122,7 +122,7 @@ func TestP5C_ListDevices_InvalidYAML(t *testing.T) {
 
 	svc := NewPhoneService()
 	devices, err := svc.ListDevices()
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrPhoneDeviceListUnreadable)
 	assert.Nil(t, devices)
 }
 
@@ -139,7 +139,7 @@ func TestP5C_ListDevices_ReadError(t *testing.T) {
 
 	svc := NewPhoneService()
 	devices, err := svc.ListDevices()
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrPhoneDeviceListUnreadable)
 	assert.Nil(t, devices)
 }
 
