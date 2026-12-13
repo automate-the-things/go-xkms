@@ -173,6 +173,19 @@ export function upsertDevice(device: PairedDevice): void {
 }
 
 /**
+ * Replaces the phones and agents with the backend's list and keeps every
+ * browser extension the backend list does not carry: extension records come
+ * from extension:paired events, not from the phone service.
+ */
+export function mergeBackendDevices(devices: PairedDevice[]): void {
+  pairingState.update((s) => {
+    const listed = new Set(devices.map(deviceKey));
+    const extensions = s.devices.filter((d) => d.type === 'extension' && !listed.has(deviceKey(d)));
+    return { ...s, devices: [...devices, ...extensions] };
+  });
+}
+
+/**
  * Removes the browser extension paired from origin, or every paired
  * extension when origin is empty (the backend unpaired them all).
  */

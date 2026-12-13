@@ -14,7 +14,7 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, deviceKey, setDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, mergeBackendDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
@@ -82,25 +82,33 @@
       return sortDirection === 'asc' ? cmp : -cmp;
     });
 
+  /**
+   * Loads the paired phones and agents from the phone service and merges
+   * them with the browser extensions recorded from extension:paired events,
+   * which the phone service does not list.
+   */
+  async function refreshDevices(): Promise<void> {
+    const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
+    if (!devices) return;
+    mergeBackendDevices(devices.map((d) => ({
+      name: d.name,
+      address: d.address,
+      paired: d.paired_at,
+      securityLevel: d.security_level,
+      attestationStatus: d.connected ? 'connected' : 'disconnected',
+      lastAttestation: d.last_seen,
+      isDefault: false,
+      isBackend: d.is_backend || false,
+      attestation: null,
+      policy: null,
+      type: d.type || 'phone',
+    })));
+  }
+
   onMount(async () => {
     if (isWailsAvailable()) {
       loading = true;
-      const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
-      if (devices && devices.length > 0) {
-        setDevices(devices.map(d => ({
-          name: d.name,
-          address: d.address,
-          paired: d.paired_at,
-          securityLevel: d.security_level,
-          attestationStatus: d.connected ? 'connected' : 'disconnected',
-          lastAttestation: d.last_seen,
-          isDefault: false,
-          isBackend: d.is_backend || false,
-          attestation: null,
-          policy: null,
-          type: d.type || 'phone',
-        })));
-      }
+      await refreshDevices();
       loading = false;
     }
   });
@@ -210,22 +218,7 @@
     showBLEDialog = false;
     addNotification('success', 'Device paired successfully');
     if (isWailsAvailable()) {
-      const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
-      if (devices && devices.length > 0) {
-        setDevices(devices.map(d => ({
-          name: d.name,
-          address: d.address,
-          paired: d.paired_at,
-          securityLevel: d.security_level,
-          attestationStatus: d.connected ? 'connected' : 'disconnected',
-          lastAttestation: d.last_seen,
-          isDefault: false,
-          isBackend: d.is_backend || false,
-          attestation: null,
-          policy: null,
-          type: d.type || 'phone',
-        })));
-      }
+      await refreshDevices();
     }
   }
 
@@ -233,22 +226,7 @@
     showAgentDialog = false;
     addNotification('success', 'Agent paired successfully');
     if (isWailsAvailable()) {
-      const devices = await callBackend<BackendPairedDevice[]>('PhoneService', 'ListDevices');
-      if (devices && devices.length > 0) {
-        setDevices(devices.map(d => ({
-          name: d.name,
-          address: d.address,
-          paired: d.paired_at,
-          securityLevel: d.security_level,
-          attestationStatus: d.connected ? 'connected' : 'disconnected',
-          lastAttestation: d.last_seen,
-          isDefault: false,
-          isBackend: d.is_backend || false,
-          attestation: null,
-          policy: null,
-          type: d.type || 'phone',
-        })));
-      }
+      await refreshDevices();
     }
   }
 </script>
