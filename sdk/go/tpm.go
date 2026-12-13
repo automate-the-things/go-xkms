@@ -257,6 +257,10 @@ type TPMStorageFactory = store.StorageFactory
 // DAO factory.
 var NewTPMStorageFactory = store.NewStorageFactory
 
+// NewTPMBlobCertStore builds the TPM certificate store over a key backend,
+// where certificates whose config names no NV handle are kept.
+var NewTPMBlobCertStore = store.NewBlobCertStore
+
 // TPMBlobStore keeps TPM key blobs as TPMBlob entities in the tpm2 database
 // of a DAO factory, one tenant per store.
 type TPMBlobStore = store.BlobStore
@@ -381,6 +385,10 @@ var (
 // DefaultPlatformPCRs returns the sealing PCR set an unset TPMConfig
 // PlatformPCRs resolves to ({7, 11}), in xkmsd and xkey alike.
 var DefaultPlatformPCRs = tpm2.DefaultPlatformPCRs
+
+// ResolveIAKHandle points a TPMConfig's IAK at the handle the opened TPM was
+// provisioned with, so the xkey CLI and GUI open one device alike.
+var ResolveIAKHandle = tpm2.ResolveIAKHandle
 
 // ---------------------------------------------------------------------------
 // TPM public key template variables
