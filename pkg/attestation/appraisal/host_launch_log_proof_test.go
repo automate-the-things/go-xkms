@@ -2,6 +2,7 @@ package appraisal
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"encoding/pem"
 	"testing"
 )
@@ -53,37 +54,142 @@ func TestAppraiseQuote_EmptyLaunchLogIsJudged(t *testing.T) {
 
 // A launch register the log records nothing for replays to its reset value;
 // a quoted reset register must not pass against a log of another register.
-func TestAppraiseHost_LaunchRegisterTheLogNeverRecordsFails(t *testing.T) {
+func TestAppraiseHost_LaunchRegisterTheLogNeverRecordsIsAbsent(t *testing.T) {
 	w := newHostWorld(t)
-	log, launched, _ := twoIdenticalLaunches(t)
-	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	log, _, _ := twoIdenticalLaunches(t)
 	elsewhere := make([]MeasurementLogEntry, len(log))
 	copy(elsewhere, log)
 	for i := range elsewhere {
 		elsewhere[i].PCR = 23
 	}
+	// The baseline admits the reset register, so only the launch-log
+	// check judges the missing evidence.
 	reset := make([]byte, sha256.Size)
-	ev := w.hostEvidence(t, map[uint32][]byte{16: reset}, "launch-pair")
+	w.putReferenceValues(t, "at-reset", map[uint32][]byte{16: reset})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: reset}, "at-reset")
 	ev.PCRBank = "sha256"
 	ev.LaunchPCRs = []uint32{16}
 	ev.LaunchLog = elsewhere
 
-	if failure := appraiseLaunchLog(ev); failure == nil || len(failure.PCRs) != 1 || failure.PCRs[0].Index != 16 {
-		t.Fatalf("appraiseLaunchLog = %+v, want a failure on PCR 16", failure)
+	if failure := appraiseLaunchLog(ev); failure == nil || failure.Outcome != string(AppraisalAbsent) || len(failure.PCRs) != 0 {
+		t.Fatalf("appraiseLaunchLog = %+v, want absent evidence on PCR 16 without a divergence", failure)
 	}
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// assertHostLaunchLogAbsent appraises ev and requires a launch-log absence:
+// not verified, and never a cryptographic failure.
+func assertHostLaunchLogAbsent(t *testing.T, w *verifierWorld, ev *HostEvidence) {
+	t.Helper()
 	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
 	if err != nil {
 		t.Fatalf("AppraiseHost: %v", err)
 	}
-	if host.Verified {
-		t.Fatalf("a launch register the log never records verified %+v", host.Failures)
+	if host.Verified || host.CryptographicFailure {
+		t.Fatalf("verified=%v cryptographic=%v, want an unverified absence: %+v", host.Verified, host.CryptographicFailure, host.Failures)
 	}
-	found := false
 	for _, f := range host.Failures {
-		found = found || f.Check == AppraisalCheckLaunchLog
+		if f.Check == AppraisalCheckLaunchLog {
+			if f.Outcome != string(AppraisalAbsent) || len(f.PCRs) != 0 {
+				t.Fatalf("launch-log failure %+v, want absent without a divergence", f)
+			}
+			return
+		}
 	}
-	if !found {
-		t.Fatalf("failures %+v carry no launch-log failure", host.Failures)
+	t.Fatalf("failures %+v carry no launch-log failure", host.Failures)
+}
+
+// An explicit launch register at its reset value with an empty log is
+// missing evidence: nothing recorded contradicts the quote, so the host
+// appraisal is absent, as AppraiseQuote judges the same empty log.
+func TestAppraiseHost_EmptyLogForExplicitLaunchRegisterIsAbsent(t *testing.T) {
+	w := newHostWorld(t)
+	reset := make([]byte, sha256.Size)
+	w.putReferenceValues(t, "at-reset", map[uint32][]byte{16: reset})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: reset}, "at-reset")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = []MeasurementLogEntry{}
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// JSON transports (REST, QUIC) keep a present empty launch log: an
+// otherwise passing quote sent with one is judged absent, never affirmed,
+// while the same quote without a log verifies.
+func TestAppraiseQuoteRequest_JSONKeepsEmptyLaunchLog(t *testing.T) {
+	w := newHostWorld(t)
+	_, _, cumulative := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "direct", map[uint32][]byte{16: cumulative})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "direct")
+
+	roundTrip := func(log []MeasurementLogEntry) *AppraiseQuoteRequest {
+		wire, err := json.Marshal(launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		var got AppraiseQuoteRequest
+		if err := json.Unmarshal(wire, &got); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		return &got
+	}
+
+	bare := roundTrip(nil)
+	if bare.LaunchLog != nil {
+		t.Fatalf("an absent log decoded as %+v", bare.LaunchLog)
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, bare)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if !result.Verified {
+		t.Fatalf("the quote alone must verify: %+v", result.Checks)
+	}
+
+	empty := roundTrip([]MeasurementLogEntry{})
+	if empty.LaunchLog == nil {
+		t.Fatal("a present empty log was dropped on the wire")
+	}
+	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, empty)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalAbsent {
+		t.Fatalf("launch-log check %+v, want absent", got)
+	}
+	if result.Verified {
+		t.Fatalf("an empty launch log over JSON verified %+v", result.Checks)
+	}
+}
+
+// A log spanning registers the quote does not cover still passes on the
+// quoted one, but the signed basis names the replayed register and the
+// logged registers no quote vouched for.
+func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	issuer := &fakeResultIssuer{}
+	WithResultIssuer(issuer)(w.app)
+	spanning := append([]MeasurementLogEntry(nil), log...)
+	for _, e := range log[:2] {
+		e.PCR = 17
+		spanning = append(spanning, e)
+	}
+	spanning = chainedLog(t, spanning)
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-pair")
+
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, spanning))
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if !result.Verified {
+		t.Fatalf("appraisal did not verify: %+v", result.Checks)
+	}
+	got := launchLogCheck(t, issuer.seen.Checks)
+	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
+	if got.Outcome != AppraisalPass || got.Reason != want {
+		t.Fatalf("signed launch-log check %+v, want pass with reason %q", got, want)
 	}
 }
 

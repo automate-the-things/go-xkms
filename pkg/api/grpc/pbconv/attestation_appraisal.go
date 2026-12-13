@@ -16,12 +16,10 @@ package pbconv
 import (
 	"context"
 	"errors"
-	"math"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -229,85 +227,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
-		PcrBank:          r.PCRBank,
-		LaunchLog:        measurementLogToProto(r.LaunchLog),
 	}
-}
-
-// measurementLogToProto converts a node measurement log; nil stays nil and
-// an empty log stays present.
-func measurementLogToProto(log []appraisal.MeasurementLogEntry) *pb.AttestationMeasurementLog {
-	if log == nil {
-		return nil
-	}
-	return &pb.AttestationMeasurementLog{Entries: measurementLogEntriesToProto(log)}
-}
-
-func measurementLogEntriesToProto(log []appraisal.MeasurementLogEntry) []*pb.AttestationMeasurementLogEntry {
-	out := make([]*pb.AttestationMeasurementLogEntry, 0, len(log))
-	for i := range log {
-		e := &log[i]
-		entry := &pb.AttestationMeasurementLogEntry{
-			Sequence:      e.Sequence,
-			Kind:          e.Kind,
-			Base:          e.Base,
-			Image:         e.Image,
-			ImageDigest:   e.ImageDigest,
-			ConfigDigest:  e.ConfigDigest,
-			PolicyDigest:  e.PolicyDigest,
-			TrustLabel:    e.TrustLabel,
-			AllowUnsigned: e.AllowUnsigned,
-			Pcr:           int64(e.PCR),
-			Bank:          e.Bank,
-			Measurement:   e.Measurement,
-			Chain:         e.Chain,
-		}
-		if !e.RecordedAt.IsZero() {
-			entry.RecordedAt = timestamppb.New(e.RecordedAt)
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// measurementLogFromProto converts a proto node measurement log; an absent
-// log is nil and a present empty log is empty but non-nil.
-func measurementLogFromProto(log *pb.AttestationMeasurementLog) []appraisal.MeasurementLogEntry {
-	if log == nil {
-		return nil
-	}
-	out := make([]appraisal.MeasurementLogEntry, 0, len(log.GetEntries()))
-	for _, e := range log.GetEntries() {
-		entry := appraisal.MeasurementLogEntry{
-			Sequence:      e.GetSequence(),
-			Kind:          e.GetKind(),
-			Base:          e.GetBase(),
-			Image:         e.GetImage(),
-			ImageDigest:   e.GetImageDigest(),
-			ConfigDigest:  e.GetConfigDigest(),
-			PolicyDigest:  e.GetPolicyDigest(),
-			TrustLabel:    e.GetTrustLabel(),
-			AllowUnsigned: e.GetAllowUnsigned(),
-			PCR:           protoPCRIndex(e.GetPcr()),
-			Bank:          e.GetBank(),
-			Measurement:   e.GetMeasurement(),
-			Chain:         e.GetChain(),
-		}
-		if e.GetRecordedAt() != nil {
-			entry.RecordedAt = e.GetRecordedAt().AsTime()
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// protoPCRIndex narrows a wire PCR index to int; an index int cannot hold
-// becomes -1, which the appraiser never matches to a quoted register.
-func protoPCRIndex(v int64) int {
-	if v < math.MinInt || v > math.MaxInt {
-		return -1
-	}
-	return int(v)
 }
 
 // AppraiseAttestationQuoteRequestFromProto converts a proto appraisal request.
@@ -323,8 +243,6 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 		PCRs:             r.GetPcrs(),
 		EventLog:         r.GetEventLog(),
 		ReferenceValues:  r.GetReferenceValues(),
-		PCRBank:          r.GetPcrBank(),
-		LaunchLog:        measurementLogFromProto(r.GetLaunchLog()),
 	}
 }
 
@@ -474,33 +392,20 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	if req.LaunchLog != nil {
+		return nil, ErrLaunchLogNotCarried
+	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
-	result := AttestationResultFromProto(resp)
-	if err := requireLaunchLogAppraised(req, result); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return AttestationResultFromProto(resp), nil
 }
 
-// ErrLaunchLogNotAppraised reports a verified result for a request carrying
-// a launch log whose appraisal holds no passing launch-log check: a server
-// that predates the launch log ignores it and judges the quote alone.
-var ErrLaunchLogNotAppraised = errors.New("pbconv: the server returned a verified result without appraising the launch log")
-
-func requireLaunchLogAppraised(req *transport.AppraiseAttestationQuoteRequest, result *transport.AttestationResult) error {
-	if req.LaunchLog == nil || result == nil || !result.Verified {
-		return nil
-	}
-	for _, check := range result.Checks {
-		if check.Name == appraisal.AppraisalCheckLaunchLog && check.Outcome == appraisal.AppraisalPass {
-			return nil
-		}
-	}
-	return ErrLaunchLogNotAppraised
-}
+// ErrLaunchLogNotCarried refuses a request carrying a launch log: the gRPC
+// request has no launch-log field, and a quote sent without the log it was
+// read with would be judged on different evidence than the caller holds.
+var ErrLaunchLogNotCarried = errors.New("pbconv: the gRPC transport does not carry a launch log; appraise it over REST or QUIC")
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

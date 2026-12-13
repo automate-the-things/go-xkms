@@ -15,6 +15,7 @@ package pbconv
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -88,73 +88,34 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 	assert.Equal(t, result, AttestationResultFromProto(AttestationResultToProto(result)))
 }
 
-// TestAppraiseQuoteRequest_RoundTripKeepsLaunchLog proves the gRPC and Unix
-// transports deliver the launch log and PCR bank the appraiser replays, so
-// a quote appraised over the wire is judged as the embedded call judges it.
-func TestAppraiseQuoteRequest_RoundTripKeepsLaunchLog(t *testing.T) {
-	recorded := time.Date(2026, 12, 13, 1, 2, 3, 0, time.UTC)
-	in := &transport.AppraiseAttestationQuoteRequest{
-		Quote:           []byte("quote"),
-		PCRs:            map[uint32][]byte{16: []byte("pcr16")},
-		ReferenceValues: "launch-pair",
-		PCRBank:         "sha256",
-		LaunchLog: []appraisal.MeasurementLogEntry{{
-			Sequence: 1, Kind: "launch", Base: []byte("base"), Image: "acme/app",
-			ImageDigest: "sha256:aa", ConfigDigest: "sha256:bb", PolicyDigest: "sha256:cc",
-			TrustLabel: "label", AllowUnsigned: "no", PCR: 16, Bank: "sha256",
-			Measurement: []byte("measurement"), RecordedAt: recorded, Chain: "chain",
-		}, {Sequence: 2, PCR: 16}},
-	}
-	wire, err := proto.Marshal(AppraiseAttestationQuoteRequestToProto(in))
-	require.NoError(t, err)
-	var decoded pb.AppraiseAttestationQuoteRequest
-	require.NoError(t, proto.Unmarshal(wire, &decoded))
-	assert.Equal(t, in, AppraiseAttestationQuoteRequestFromProto(&decoded))
-
-	bare := AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(&transport.AppraiseAttestationQuoteRequest{}))
-	assert.Nil(t, bare.LaunchLog)
-	assert.Empty(t, bare.PCRBank)
-
-	// A present but empty log is evidence the server must judge: it
-	// survives serialization as an empty, non-nil log.
-	wire, err = proto.Marshal(AppraiseAttestationQuoteRequestToProto(&transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{}}))
-	require.NoError(t, err)
-	var empty pb.AppraiseAttestationQuoteRequest
-	require.NoError(t, proto.Unmarshal(wire, &empty))
-	got := AppraiseAttestationQuoteRequestFromProto(&empty).LaunchLog
-	require.NotNil(t, got)
-	assert.Empty(t, got)
-}
-
-// launchLogServer answers every appraisal verified, with the checks it holds.
-type launchLogServer struct {
+// verifyingServer answers every appraisal verified and counts the calls.
+type verifyingServer struct {
 	pb.UnimplementedKeystoreServiceServer
-	checks []*pb.AttestationAppraisalCheck
+	calls atomic.Int32
 }
 
-func (s *launchLogServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
-	return &pb.AttestationResult{Verified: true, Checks: s.checks}, nil
+func (s *verifyingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	s.calls.Add(1)
+	return &pb.AttestationResult{Verified: true}, nil
 }
 
-// A server that predates the launch log ignores it and verifies the quote
-// alone; the client refuses that verdict for a request carrying a log.
-func TestAttestationAppraisalClient_RefusesVerdictThatIgnoredTheLaunchLog(t *testing.T) {
+// The gRPC request carries no launch log, so the client refuses a request
+// holding one, empty or not, before the server can judge the quote alone.
+func TestAttestationAppraisalClient_RefusesLaunchLog(t *testing.T) {
 	ctx := context.Background()
-	old := AttestationAppraisalClient{Client: serveOIDC(t, &launchLogServer{}).Client}
+	server := &verifyingServer{}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
 
-	_, err := old.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{}})
-	require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
+	for _, log := range [][]appraisal.MeasurementLogEntry{{}, {{PCR: 16, Bank: "sha256"}}} {
+		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: log})
+		require.ErrorIs(t, err, ErrLaunchLogNotCarried)
+	}
+	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
 
-	result, err := old.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+	result, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	require.NoError(t, err)
 	assert.True(t, result.Verified)
-
-	current := AttestationAppraisalClient{Client: serveOIDC(t, &launchLogServer{checks: []*pb.AttestationAppraisalCheck{
-		{Name: string(appraisal.AppraisalCheckLaunchLog), Outcome: string(appraisal.AppraisalPass)},
-	}}).Client}
-	result, err = current.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{{PCR: 16}}})
-	require.NoError(t, err)
-	assert.True(t, result.Verified)
+	assert.Equal(t, int32(1), server.calls.Load())
 }
 
 // TestAttestationAppraisalConversions_NilMessages proves an absent message

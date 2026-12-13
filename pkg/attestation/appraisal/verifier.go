@@ -25,6 +25,8 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
@@ -231,8 +233,10 @@ type AppraiseQuoteRequest struct {
 	// is non-nil the quoted registers it logs launches on are launch
 	// registers: the boot event log leaves them out, the log must replay to
 	// each of them, and the reference values judge the launches it records,
-	// exactly as AppraiseHost judges a measured launch. Optional.
-	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
+	// exactly as AppraiseHost judges a measured launch. Optional. A present
+	// but empty log is evidence too, so JSON keeps it: an absent log is
+	// null and an empty one is [], never both dropped.
+	LaunchLog []MeasurementLogEntry `json:"launch_log"`
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -857,9 +861,11 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		if outcome, reason := launchLogUnproven(quote, launchPCRs); outcome != "" {
 			launchCheck.Outcome, launchCheck.Reason = outcome, reason
 		} else if failure := appraiseLaunchLog(host); failure != nil {
-			launchCheck.Outcome = AppraisalForged
+			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason
 			launchDivergences = failure.PCRs
+		} else {
+			launchCheck.Reason = launchLogScope(host)
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -954,32 +960,17 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if err != nil {
 		return nil, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalForged, Reason: "attestation key certificate does not parse: " + err.Error()}, "", nil
 	}
-	key, err := evidence.VerifyAKCertificate(leaf, extra, evidence.AKCertificateOptions{Roots: pool, Now: now})
+	key, root, err := evidence.VerifyAKCertificateChain(leaf, extra, evidence.AKCertificateOptions{Roots: pool, Now: now})
 	if err != nil {
 		return nil, evidenceCheck(AppraisalCheckAKCertificate, err), "", nil
 	}
-	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, akTrustAnchor(leaf, extra, pool, now, anchors), nil
+	// The anchor is the root of the path that admitted the key, so the
+	// reported basis names the endorsement the verification itself used.
+	return key, AppraisalCheck{Name: AppraisalCheckAKCertificate, Outcome: AppraisalPass}, anchors[truststore.Fingerprint(root)], nil
 }
 
 // akTrustAnchor names the stored ak-root endorsement a verified attestation
 // key certificate chains to: the first verified chain's root.
-func akTrustAnchor(leaf *x509.Certificate, extra []*x509.Certificate, roots *x509.CertPool, now time.Time, anchors map[string]string) string {
-	intermediates := x509.NewCertPool()
-	for _, cert := range extra {
-		intermediates.AddCert(cert)
-	}
-	chains, err := leaf.Verify(x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		CurrentTime:   now,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	})
-	if err != nil || len(chains) == 0 || len(chains[0]) == 0 {
-		return ""
-	}
-	return anchors[truststore.Fingerprint(chains[0][len(chains[0])-1])]
-}
-
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
 // so a withdrawal takes effect at once. With no store configured it
@@ -1266,17 +1257,18 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
 		return failure
 	}
+	var unrecorded []uint32
 	for _, index := range ev.LaunchPCRs {
 		quoted, ok := ev.PCRs[index]
 		if !ok {
 			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
 			return failure
 		}
-		// A register no entry records replays to its reset value, which
-		// proves no launch: the log must record the register it vouches for.
+		// A register no entry records is missing evidence, not a
+		// contradiction: nothing recorded disagrees with the quote, so it
+		// proves no launch and is absent rather than forged.
 		if !slices.ContainsFunc(ev.LaunchLog, func(e MeasurementLogEntry) bool { return e.PCR == int(index) && e.Bank == ev.PCRBank }) {
-			failure.Reason = fmt.Sprintf("measurement log records nothing for launch PCR %d", index)
-			failure.PCRs = append(failure.PCRs, PCRDivergence{Index: index, Quoted: quoted})
+			unrecorded = append(unrecorded, index)
 			continue
 		}
 		replayed, err := ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
@@ -1291,6 +1283,13 @@ func appraiseLaunchLog(ev *HostEvidence) *HostAppraisalFailure {
 	}
 	if len(failure.PCRs) > 0 {
 		return failure
+	}
+	if len(unrecorded) > 0 {
+		return &HostAppraisalFailure{
+			Check:   AppraisalCheckLaunchLog,
+			Outcome: string(AppraisalAbsent),
+			Reason:  "measurement log records nothing for launch PCR " + pcrList(unrecorded),
+		}
 	}
 	return nil
 }
@@ -1308,6 +1307,46 @@ func launchLogUnproven(quote *evidence.Quote, launchPCRs []uint32) (AppraisalOut
 	default:
 		return "", ""
 	}
+}
+
+// launchLogScope names the registers a passing launch-log replay proved and
+// the logged registers no quote vouched for, so a signed pass identifies
+// exactly which launches the TPM covered. The text is bounded by the bank
+// size: registers outside the bank are named once, not one by one.
+func launchLogScope(ev *HostEvidence) string {
+	var logged [maxQuotedPCRs]bool
+	outside := false
+	for i := range ev.LaunchLog {
+		pcr := ev.LaunchLog[i].PCR
+		if pcr < 0 || pcr >= maxQuotedPCRs {
+			outside = true
+			continue
+		}
+		logged[pcr] = true
+	}
+	var unquoted []uint32
+	for index, ok := range logged {
+		if ok && !slices.Contains(ev.LaunchPCRs, uint32(index)) { // #nosec G115 -- index < maxQuotedPCRs
+			unquoted = append(unquoted, uint32(index)) // #nosec G115 -- index < maxQuotedPCRs
+		}
+	}
+	scope := "replayed launch PCR " + pcrList(ev.LaunchPCRs) + " in bank " + ev.PCRBank
+	if len(unquoted) > 0 {
+		scope += "; logged but not quoted, unproven: PCR " + pcrList(unquoted)
+	}
+	if outside {
+		scope += "; logged registers outside the bank are unproven"
+	}
+	return scope
+}
+
+// pcrList renders PCR indices as a comma-separated list.
+func pcrList(indices []uint32) string {
+	parts := make([]string, len(indices))
+	for i, index := range indices {
+		parts[i] = strconv.FormatUint(uint64(index), 10)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that
