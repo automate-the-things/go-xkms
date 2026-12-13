@@ -6,6 +6,9 @@
 /* ====================================================================== */
 
 @import "tailwindcss";
+/* dist is tracked, so automatic source detection would read the previous
+   build's bundle and the output would depend on what dist held before. */
+@source not "../dist";
 @config "../tailwind.config.js";
 
 /*
