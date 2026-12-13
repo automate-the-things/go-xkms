@@ -92,10 +92,17 @@
     await Promise.all([refreshPhones(), refreshExtensions()]);
   }
 
+  /**
+   * A failed read keeps the listed extensions and reports the error; a
+   * successful empty list, or a missing pairing file, clears them.
+   */
   async function refreshExtensions(): Promise<void> {
-    const status = await callBackend<{ paired_extensions: BackendExtensionPairing[] | null }>('PairingService', 'GetExtensionFullStatus');
-    if (!status) return;
-    reconcileExtensionDevices(status.paired_extensions || []);
+    const { result, error } = await callBackendWithError<BackendExtensionPairing[] | null>('PairingService', 'ListPairedExtensions');
+    if (error !== undefined) {
+      addNotification('error', `Failed to load paired extensions: ${error}`);
+      return;
+    }
+    reconcileExtensionDevices(result ?? []);
   }
 
   /**

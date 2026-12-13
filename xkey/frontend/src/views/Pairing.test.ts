@@ -197,6 +197,7 @@ describe('Pairing view row actions and refresh in the desktop app', () => {
       },
       PairingService: {
         GetExtensionFullStatus: vi.fn(async () => fullStatus([origin])),
+        ListPairedExtensions: vi.fn(async () => fullStatus([origin]).paired_extensions),
         Unpair: vi.fn(async () => null),
       },
     };
@@ -248,6 +249,7 @@ describe('Pairing view row actions and refresh in the desktop app', () => {
   it('drops an extension that was unpaired outside the GUI when the view refreshes', async () => {
     emit('extension:paired', origin);
     svc.PairingService.GetExtensionFullStatus = vi.fn(async () => fullStatus([]));
+    svc.PairingService.ListPairedExtensions = vi.fn(async () => []);
     const view = render(Pairing);
 
     await vi.waitFor(() => expect(view.getByText('Pixel')).toBeInTheDocument());
