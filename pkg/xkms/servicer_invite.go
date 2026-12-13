@@ -187,11 +187,6 @@ func (s *XKMSService) createInvite(ctx context.Context, tenantID string, userID 
 	}, nil
 }
 
-// GetInvite resolves a still-usable invitation's metadata without consuming
-// it, for an unauthenticated activation page to render. Every failure —
-// absent, expired, redeemed, or a token naming a user record that is no
-// longer readable — answers with the one opaque ErrInviteUnusable.
-// Implements transport.InviteServicer.
 // inviteCallContext returns the context the invite routes use for their qrdb
 // user calls. Call it only after inviteStore.Lookup has validated the token:
 // the routes are public, so the request context carries no identity, and the
@@ -207,6 +202,28 @@ func (s *XKMSService) inviteCallContext(ctx context.Context) (context.Context, e
 	return bound, nil
 }
 
+// inviteSubject reads the account an invitation names, under the invite
+// service context, and refuses it unless it belongs to the invitation's own
+// tenant. The invite routes run their user calls as the node's service
+// principal, which can read and update accounts of every tenant, so an
+// invitation record naming another tenant's account (a corrupt or crafted
+// entity) must never reach that account; an account with no tenant is
+// refused too, failing closed. Every refusal is the one opaque
+// ErrInviteUnusable.
+func (s *XKMSService) inviteSubject(uctx context.Context, userID uint64, tenantID string) (*qrdbtransport.User, error) {
+	u, err := s.users.GetUser(uctx, userID)
+	if err != nil || u == nil || u.TenantID == "" || u.TenantID != tenantID {
+		return nil, ErrInviteUnusable
+	}
+	return u, nil
+}
+
+// GetInvite resolves a still-usable invitation's metadata without consuming
+// it, for an unauthenticated activation page to render. Every failure —
+// absent, expired, redeemed, or a token naming a user record that is no
+// longer readable or is not in the invitation's tenant — answers with the
+// one opaque ErrInviteUnusable.
+// Implements transport.InviteServicer.
 func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -226,9 +243,9 @@ func (s *XKMSService) GetInvite(ctx context.Context, req *transport.GetInviteReq
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(uctx, userID)
+	u, err := s.inviteSubject(uctx, userID, req.TenantID)
 	if err != nil {
-		return nil, ErrInviteUnusable
+		return nil, err
 	}
 	return &transport.GetInviteResponse{
 		Email:       u.Email,
@@ -263,9 +280,8 @@ func (s *XKMSService) BeginInviteRegistration(ctx context.Context, req *transpor
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(uctx, userID)
-	if err != nil || (u.TenantID != "" && u.TenantID != req.TenantID) {
-		return nil, ErrInviteUnusable
+	if _, err := s.inviteSubject(uctx, userID, req.TenantID); err != nil {
+		return nil, err
 	}
 
 	options, sessionID, err := s.webauthnService.BeginInviteRegistrationForUser(uctx, xkmswebauthn.HandleFromUserID(userID))
@@ -315,7 +331,13 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if err != nil {
 		return nil, err
 	}
-	// The ceremony must belong to the invite's own subject, checked before any credential is saved.
+	if _, err := s.inviteSubject(uctx, inviteeID, req.TenantID); err != nil {
+		return nil, err
+	}
+	// The ceremony must belong to the invite's own subject: the WebAuthn
+	// layer checks it before any credential is saved (runFinishRegistration
+	// runs the accept check ahead of CreateCredential), so a ceremony of
+	// another account is refused with nothing stored.
 	user, err := s.webauthnService.FinishInviteRegistration(uctx, req.SessionID, xkmswebauthn.HandleFromUserID(inviteeID), parsed)
 	if err != nil {
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
@@ -328,10 +350,6 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 	if err != nil {
 		return nil, &ErrUserOperation{Operation: "decode invite user handle", Err: err}
 	}
-	if userID != inviteeID {
-		return nil, ErrInviteUnusable
-	}
-
 	if err := s.activateInviteUser(uctx, userID); err != nil {
 		if errors.Is(err, ErrInviteUnusable) {
 			// The passkey was saved before the refused activation; withdraw
@@ -401,9 +419,9 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.GetUser(uctx, userID)
+	u, err := s.inviteSubject(uctx, userID, req.TenantID)
 	if err != nil {
-		return nil, ErrInviteUnusable
+		return nil, err
 	}
 	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
 		return nil, ErrInviteUnusable

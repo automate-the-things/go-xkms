@@ -337,7 +337,20 @@ func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
 	f := newInviteFixture(t)
 	ctx := context.Background()
 	tokenA := f.mintInvite(t)
-	other, err := f.svc.createInvite(ctx, inviteFixtureTenant, inviteFixtureQRDBUserID+1, f.inviteTTL)
+	// The other invite names a real pending account of the same tenant, so
+	// the refusal below is the ceremony's subject check, not a failed read.
+	otherUser := &qrdbtransport.User{
+		ID: inviteFixtureQRDBUserID + 1, Username: "other@example.com", Email: "other@example.com",
+		TenantID: inviteFixtureTenant, Lifecycle: string(qrdbsdk.LifecyclePending),
+	}
+	getUser := f.users.getUser
+	f.users.getUser = func(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+		if id == otherUser.ID {
+			return otherUser, nil
+		}
+		return getUser(ctx, id)
+	}
+	other, err := f.svc.createInvite(ctx, inviteFixtureTenant, otherUser.ID, f.inviteTTL)
 	require.NoError(t, err)
 
 	begin, err := f.beginRegistration(inviteFixtureTenant, tokenA)
@@ -352,6 +365,75 @@ func TestFinishInviteRegistration_RefusesAnotherInvitesToken(t *testing.T) {
 	require.NoError(t, err, "the begun invite stays usable")
 	_, err = f.svc.inviteStore.Lookup(ctx, inviteFixtureTenant, other.Token)
 	require.NoError(t, err, "the presented invite is not consumed")
+}
+
+
+// TestInviteRoutes_RefuseAccountOfAnotherTenant: an invitation record whose
+// user ID names an account of another tenant (a corrupt or crafted entity)
+// is refused by every invite route before the account is read out, enrolled,
+// bound or activated, and the invitation stays unredeemed.
+func TestInviteRoutes_RefuseAccountOfAnotherTenant(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := context.Background()
+	const otherTenant = "acme"
+	// The invite lives in otherTenant but names the fixture's account, which
+	// belongs to inviteFixtureTenant.
+	cross, err := f.svc.createInvite(ctx, otherTenant, inviteFixtureQRDBUserID, f.inviteTTL)
+	require.NoError(t, err)
+
+	meta, err := f.getInvite(otherTenant, cross.Token)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	assert.Nil(t, meta, "the other tenant's email is not disclosed")
+
+	_, err = f.beginRegistration(otherTenant, cross.Token)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	// Finish with a ceremony begun on a legitimate invite for the same
+	// account, presented with the cross-tenant token.
+	begin, err := f.beginRegistration(inviteFixtureTenant, f.mintInvite(t))
+	require.NoError(t, err)
+	attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+	_, err = f.finishRegistration(otherTenant, cross.Token, begin.SessionID, attestation)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	f.requireNothingRegistered(t)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+	bound := false
+	f.users.activateWithCertBinding = func(_ context.Context, _ uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+		bound = true
+		return nil, errors.New("must not be called")
+	}
+	_, err = f.activatePIV(otherTenant, cross.Token, pemEncodeCert(leafCert))
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	assert.False(t, bound, "no certificate is bound to the other tenant's account")
+	f.requireNothingRegistered(t)
+
+	_, err = f.svc.inviteStore.Lookup(ctx, otherTenant, cross.Token)
+	require.NoError(t, err, "the refused invite is not redeemed")
+}
+
+// TestInviteRoutes_RefuseAccountWithoutTenant: an account with no tenant
+// fails closed on every route; the tenant check is never skipped.
+func TestInviteRoutes_RefuseAccountWithoutTenant(t *testing.T) {
+	f := newInviteFixture(t)
+	invitee, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
+	require.NoError(t, err)
+	token := f.mintInvite(t)
+	invitee.TenantID = ""
+
+	_, err = f.getInvite(inviteFixtureTenant, token)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	_, err = f.beginRegistration(inviteFixtureTenant, token)
+	require.ErrorIs(t, err, ErrInviteUnusable)
+
+	caCert, leafCert, err := generateInvitePIVChain(t)
+	require.NoError(t, err)
+	f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+	_, err = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+	require.ErrorIs(t, err, ErrInviteUnusable)
+	f.requireNothingRegistered(t)
 }
 
 // An invite that expires between begin and finish is refused and activates
@@ -381,9 +463,8 @@ func (f *inviteFixture) requireNothingRegistered(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(qrdbsdk.LifecyclePending), u.Lifecycle)
 	creds, err := f.svc.webauthnService.GetCredentials(context.Background(), webauthn.HandleFromUserID(inviteFixtureQRDBUserID))
-	if err == nil {
-		assert.Empty(t, creds)
-	}
+	require.NoError(t, err)
+	assert.Empty(t, creds)
 }
 
 // expiringInviteStore answers every token as expired once expired is set.
