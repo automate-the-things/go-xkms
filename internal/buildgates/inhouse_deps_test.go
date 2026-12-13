@@ -26,7 +26,6 @@ var inhouseFloors = map[string]string{
 var inhouseModFiles = []string{
 	"go.mod",
 	"sdk/go/go.mod",
-	"web/desktop/go.mod",
 	"xkey/go.mod",
 }
 

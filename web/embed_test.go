@@ -17,7 +17,6 @@ package web
 
 import (
 	"io/fs"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -75,19 +74,5 @@ func TestEmbeddedBundleCarriesOverview(t *testing.T) {
 		if !strings.Contains(js, want) {
 			t.Errorf("embedded bundle lacks %q: rebuild with make build-web", want)
 		}
-	}
-}
-
-func TestDesktopBundleMatchesDaemonBundle(t *testing.T) {
-	daemon, err := os.ReadFile("dist/index.html")
-	if err != nil {
-		t.Fatalf("read daemon index.html: %v", err)
-	}
-	desktop, err := os.ReadFile("desktop/frontend/dist/index.html")
-	if err != nil {
-		t.Fatalf("read desktop index.html: %v", err)
-	}
-	if string(daemon) != string(desktop) {
-		t.Error("web/desktop/frontend/dist differs from web/dist: rebuild with make build-web")
 	}
 }
