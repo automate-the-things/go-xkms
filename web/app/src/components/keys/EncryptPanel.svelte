@@ -9,14 +9,28 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import { textToB64, bytesToB64, randomB64, isB64, b64Bytes } from "$lib/b64.ts";
   import { isSymmetric } from "$lib/keyDetailTabs.ts";
-  import { sealedRecord, tagSizeBytes, TAG_SIZE_ERROR, CIPHER_MODES, type Sealed } from "$lib/keyCrypto.ts";
+  import {
+    sealedRecord,
+    tagSizeBytes,
+    TAG_SIZE_ERROR,
+    cipherModes,
+    isAuthenticatedMode,
+    CBC_UNAUTHENTICATED,
+    type Sealed,
+  } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
   interface Props {
     keyInfo: KeyInfo;
+    /** The type of the backend that holds the key; the modes it runs follow it. */
+    backendType?: string;
   }
-  let { keyInfo }: Props = $props();
+  let { keyInfo, backendType }: Props = $props();
+
+  // The modes this key and its backend run: CBC only where the backend's
+  // encrypter implements it, and the default named after the key's cipher.
+  const modes = $derived(cipherModes(keyInfo, backendType));
 
   // The classifier that enables the tab: the daemon lists an AES key as
   // key_type SECRET with algorithm aes256-gcm, not as "symmetric".
@@ -100,6 +114,9 @@
       return;
     }
     const sentAad = aad.trim();
+    // The mode is read once: the request and the record both describe the
+    // ciphertext the submitted mode made, whatever the selector shows later.
+    const sentMode = modes.some((m) => m.value === mode) ? mode : "";
 
     busy = true;
     err = null;
@@ -110,14 +127,14 @@
         const resp = await client.keys.encrypt(keyInfo.key_id, {
           backend: keyInfo.backend,
           plaintext: pt,
-          ...(mode !== "" ? { mode } : {}),
+          ...(sentMode !== "" ? { mode: sentMode } : {}),
           ...(sentAad !== "" ? { additional_data: sentAad } : {}),
           ...(nonce !== "" ? { nonce: nonce.trim() } : {}),
           ...(sentTagSize !== undefined && sentTagSize !== null ? { tag_size: sentTagSize } : {}),
         });
         result = {
           ...resp,
-          ...(mode !== "" ? { mode } : {}),
+          ...(sentMode !== "" ? { mode: sentMode } : {}),
           ...(sentTagSize !== undefined && sentTagSize !== null ? { tag_size: sentTagSize } : {}),
           ...(sentAad !== "" ? { additional_data: sentAad } : {}),
         };
@@ -149,8 +166,13 @@
 <div class="space-y-3">
   <p class="text-xs text-base-content/60">
     {#if symmetric}
-      AEAD encryption on the server. The nonce and authentication tag come back
-      with the ciphertext — <strong>all three</strong> are required to decrypt.
+      {#if isAuthenticatedMode(mode)}
+        AEAD encryption on the server. The nonce and authentication tag come back
+        with the ciphertext — <strong>all three</strong> are required to decrypt.
+      {:else}
+        Unauthenticated AES-CBC encryption on the server. The IV comes back with
+        the ciphertext; both are required to decrypt.
+      {/if}
     {:else}
       RSA-OAEP encryption against this key's public half. Plaintext is limited
       by the modulus size; wrap a symmetric key for anything larger.
@@ -192,8 +214,8 @@
     <div class="grid grid-cols-2 gap-3">
       <label class="form-control">
         <span class="label-text">Mode</span>
-        <select class="select select-bordered select-sm" bind:value={mode}>
-          {#each CIPHER_MODES as m (m.value)}
+        <select class="select select-bordered select-sm" bind:value={mode} disabled={busy}>
+          {#each modes as m (m.value)}
             <option value={m.value}>{m.label}</option>
           {/each}
         </select>
@@ -207,6 +229,9 @@
       <span class="label-text">Additional authenticated data (base64, optional)</span>
       <input class="input input-bordered input-sm font-mono text-xs" bind:value={aad} />
     </label>
+    {#if !isAuthenticatedMode(mode)}
+      <Alert kind="warning"><span>{CBC_UNAUTHENTICATED}</span></Alert>
+    {/if}
     <div class="form-control">
       <div class="flex items-center justify-between">
         <label class="label-text" for="encrypt-nonce">Nonce (base64, optional)</label>
