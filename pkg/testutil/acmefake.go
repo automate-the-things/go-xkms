@@ -14,6 +14,7 @@
 package testutil
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -97,7 +98,26 @@ func (d *FakeACMEDirectory) SetCertsFromCSR(f func(csr []byte) ([][]byte, error)
 // automatically when t finishes.
 func NewFakeACMEDirectory(t *testing.T, challengeTypes []string, certs [][]byte) *FakeACMEDirectory {
 	t.Helper()
+	d := newFakeACMEDirectory(challengeTypes, certs)
+	d.Start()
+	t.Cleanup(d.Close)
+	return d
+}
 
+// NewFakeACMEDirectoryTLS is NewFakeACMEDirectory served over HTTPS with
+// tlsConfig (its certificate chain and versions), for clients that refuse
+// a plain-HTTP directory, such as pkg/acme/client with RequireHTTPS.
+func NewFakeACMEDirectoryTLS(t *testing.T, challengeTypes []string, certs [][]byte, tlsConfig *tls.Config) *FakeACMEDirectory {
+	t.Helper()
+	d := newFakeACMEDirectory(challengeTypes, certs)
+	d.TLS = tlsConfig
+	d.StartTLS()
+	t.Cleanup(d.Close)
+	return d
+}
+
+// newFakeACMEDirectory builds the unstarted server with its routes.
+func newFakeACMEDirectory(challengeTypes []string, certs [][]byte) *FakeACMEDirectory {
 	d := &FakeACMEDirectory{
 		challengeTypes:  challengeTypes,
 		certs:           certs,
@@ -118,8 +138,7 @@ func NewFakeACMEDirectory(t *testing.T, challengeTypes []string, certs [][]byte)
 	mux.HandleFunc("/cert/1", d.handleCert)
 	mux.HandleFunc("/revoke-cert", d.handleRevokeCert)
 
-	d.Server = httptest.NewServer(mux)
-	t.Cleanup(d.Close)
+	d.Server = httptest.NewUnstartedServer(mux)
 	return d
 }
 
