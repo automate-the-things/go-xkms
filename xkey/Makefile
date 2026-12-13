@@ -219,6 +219,11 @@ build: builder-image
 print-build-tags:
 	$(info $(BUILD_TAGS))
 
+.PHONY: print-coverage-threshold
+## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
+print-coverage-threshold:
+	@echo $(COVERAGE_THRESHOLD)
+
 .PHONY: builder-image
 ## builder-image: Build the Docker builder image with all CGO dependencies
 builder-image:

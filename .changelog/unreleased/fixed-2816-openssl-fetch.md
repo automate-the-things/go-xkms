@@ -1,1 +1,0 @@
-- The devcontainer image's OpenSSL source download falls back from the GitHub release to openssl.org with bounded exponential backoff, still checked against the pinned SHA256, so a passing upstream 5xx no longer fails the image build.
