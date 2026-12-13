@@ -4480,7 +4480,7 @@ jobs:
   # natively (needs the runner image's package set); hence `runner`, not
   # `runner_docker`.
   nested-module-build:
-    name: Nested Module Build (sdk/go, xkey, web/desktop)
+    name: Nested Module Build (sdk/go, web/desktop)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',nested-module-build,') }}   # v1.26
