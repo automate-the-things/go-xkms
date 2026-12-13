@@ -15,6 +15,8 @@
 #   ADMIN_CERT   PEM client certificate of the board's mTLS admin, and
 #   ADMIN_KEY    its PEM key (optional): with both, the CA path sends the
 #                CSR with them and checks the issued certificate
+#   ADMIN_TENANT tenant the admin is authenticated as (default: the first
+#                OU of ADMIN_CERT): the issued certificate's first OU
 #   BOARD_CA     PEM file of the board CA, provisioned out of band, or
 #   BOARD_CA_SHA256  the SHA-256 fingerprint (hex, colons optional) of the
 #                board CA certificate the board serves: either authenticates
@@ -37,8 +39,8 @@
 # client deploys chains to the authenticated board CA alone, certifies the
 # deployed key, names ACME_IDENTIFIER as a DNS SAN and ACME_TENANT as its
 # first OU; with ADMIN_CERT and ADMIN_KEY it ends at "OK step ca" once the
-# board issues a certificate that chains to its CA and certifies the CSR's
-# key. The script ends at the
+# board issues a certificate that chains to its CA, certifies the CSR's key
+# and names the admin's tenant as its first OU. The script ends at the
 # last working step with exit 0; it exits 1 when the board is unreachable,
 # when a call that must be refused succeeds ("FAIL step N"), or, with
 # STRICT=1, at the first STOP. It never runs init, never changes the board's
@@ -609,11 +611,17 @@ step_ca_signcsr() {
 }
 
 # step_ca_issue sends the CSR with the admin client certificate and checks
-# the certificate the board issues.
+# the certificate the board issues: xkmsd stamps the authenticated caller's
+# tenant as its first OU, so that OU must be the admin's tenant (ADMIN_TENANT,
+# or the admin certificate's first OU), whatever OU the CSR asks for.
 step_ca_issue() {
-	local code
+	local code ou tenant="${ADMIN_TENANT:-}" rc=0
 	if ((CA_TRUSTED != 1)); then
 		stop ca "the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"
+		return 0
+	fi
+	if [[ -z "$tenant" ]] && ! tenant=$(cert_first_ou "$ADMIN_CERT"); then
+		stop ca "ADMIN_CERT names no tenant in a first OU of printable ASCII and ADMIN_TENANT is unset: the issued certificate's tenant cannot be checked"
 		return 0
 	fi
 	if ! command -v jq >/dev/null 2>&1; then
@@ -642,6 +650,20 @@ step_ca_issue() {
 		fail ca "the issued certificate does not certify the CSR's key"
 		return 0
 	fi
+	ou=$(cert_first_ou "$RUN/issued.pem") || rc=$?
+	if ((rc == 2)); then
+		fail ca "the issued certificate's subject does not decode to an OU of printable ASCII, want the admin's tenant ${tenant}"
+		return 0
+	fi
+	if ((rc != 0)); then
+		fail ca "the issued certificate's subject carries no OU: no tenant, want the admin's tenant ${tenant}"
+		return 0
+	fi
+	if [[ "$ou" != "$tenant" ]]; then
+		fail ca "the issued certificate's first OU is ${ou}, want the admin's tenant ${tenant}"
+		return 0
+	fi
+	echo "issued tenant OU: ${ou}"
 	echo "issued: $(openssl x509 -in "$RUN/issued.pem" -noout -subject -serial | tr '\n' ' ')"
 	echo "OK step ca: the board issued a certificate for the CSR that chains to the board CA"
 	LAST_OK=ca
