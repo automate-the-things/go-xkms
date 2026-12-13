@@ -203,11 +203,18 @@ describe('TPMPolicyPanel', () => {
 
   it('updates and revokes a policy', async () => {
     const { tpm, view } = await renderLoaded();
+    // The reload after Update returns a description the first list did not
+    // have, so the row below can only show it if the list was reloaded.
+    tpm.ListPolicies.mockResolvedValueOnce([platform, { ...boot, description: 'firmware, Secure Boot and kernel' }]);
     const row = view.getByTestId('policy-row-boot');
     await fireEvent.click(within(row).getByText('Update'));
     await waitFor(() => expect(tpm.UpdatePolicy).toHaveBeenCalledWith('boot'));
-    // Update reloads the list (spinner replaces the table): wait for the row to return.
-    await fireEvent.click(within(await view.findByTestId('policy-row-boot')).getByText('Revoke'));
+    const reloaded = await waitFor(() => {
+      const r = view.getByTestId('policy-row-boot');
+      expect(r).toHaveTextContent('firmware, Secure Boot and kernel');
+      return r;
+    });
+    await fireEvent.click(within(reloaded).getByText('Revoke'));
     await waitFor(() => expect(tpm.RevokePolicy).toHaveBeenCalledWith('boot'));
   });
 
