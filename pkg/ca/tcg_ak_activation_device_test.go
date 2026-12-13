@@ -18,10 +18,10 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -42,21 +42,33 @@ import (
 // can answer a credential challenge the way the device's
 // TPM2_ActivateCredential would (TCG TPM 2.0 Part 1, section 24).
 type softwareEKDevice struct {
-	ekKey   *rsa.PrivateKey
+	ekKey   crypto.PrivateKey // *rsa.PrivateKey or *ecdsa.PrivateKey
 	ekCert  *x509.Certificate
 	root    *x509.Certificate
 	rootKey *ecdsa.PrivateKey
 	akKey   crypto.Signer
 	area    []byte
+	// nameHash and symBits are the EK template's name algorithm and AES
+	// key size: what the device's TPM uses to recover the seed and the
+	// credential (TCG EK Credential Profile, EK templates L-1 to H-7).
+	nameHash crypto.Hash
+	symBits  int
 }
 
 func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
 	t.Helper()
-	root, rootKey := newTestEKRoot(t, "Test TPM Manufacturer Root")
 	ekKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newSoftwareEKDeviceWith(t, ekKey, crypto.SHA256, 128)
+}
+
+// newSoftwareEKDeviceWith builds a software device whose EK is ekKey under
+// an EK template with name algorithm nameHash and an AES key of symBits.
+func newSoftwareEKDeviceWith(t *testing.T, ekKey crypto.Signer, nameHash crypto.Hash, symBits int) *softwareEKDevice {
+	t.Helper()
+	root, rootKey := newTestEKRoot(t, "Test TPM Manufacturer Root")
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(4),
 		Subject:      pkix.Name{CommonName: "Software Device EK"},
@@ -67,7 +79,7 @@ func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
 		// usage: only this marks the key as an endorsement key.
 		UnknownExtKeyUsage: []asn1.ObjectIdentifier{OIDTCGKpEKCertificate},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, root, &ekKey.PublicKey, rootKey)
+	der, err := x509.CreateCertificate(rand.Reader, template, root, ekKey.Public(), rootKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,12 +89,14 @@ func newSoftwareEKDevice(t *testing.T) *softwareEKDevice {
 	}
 	akKey := generateTestECDSAKey(t)
 	return &softwareEKDevice{
-		ekKey:   ekKey,
-		ekCert:  ekCert,
-		root:    root,
-		rootKey: rootKey,
-		akKey:   akKey,
-		area:    akPublicArea(t, akKey, akAttrs{}),
+		ekKey:    ekKey,
+		ekCert:   ekCert,
+		root:     root,
+		rootKey:  rootKey,
+		akKey:    akKey,
+		area:     akPublicArea(t, akKey, akAttrs{}),
+		nameHash: nameHash,
+		symBits:  symBits,
 	}
 }
 
@@ -106,7 +120,7 @@ func (d *softwareEKDevice) activate(t *testing.T, ch *AKChallenge) ([]byte, erro
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := rsa.DecryptOAEP(sha256.New(), nil, d.ekKey, ch.EncryptedSecret, []byte("IDENTITY\x00"))
+	seed, err := d.recoverSeed(ch.EncryptedSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -120,14 +134,15 @@ func (d *softwareEKDevice) activate(t *testing.T, ch *AKChallenge) ([]byte, erro
 	}
 	integrity, encIdentity := blob[2:2+macSize], blob[2+macSize:]
 
-	mac := hmac.New(sha256.New, gotpm.KDFa(crypto.SHA256, seed, "INTEGRITY", nil, nil, sha256.Size*8))
+	digestBits := d.nameHash.Size() * 8
+	mac := hmac.New(d.nameHash.New, gotpm.KDFa(d.nameHash, seed, "INTEGRITY", nil, nil, digestBits))
 	mac.Write(encIdentity)
 	mac.Write(name)
 	if !hmac.Equal(mac.Sum(nil), integrity) {
 		return nil, errors.New("credential integrity check failed")
 	}
 
-	block, err := aes.NewCipher(gotpm.KDFa(crypto.SHA256, seed, "STORAGE", name, nil, 128))
+	block, err := aes.NewCipher(gotpm.KDFa(d.nameHash, seed, "STORAGE", name, nil, d.symBits))
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +165,45 @@ func (d *softwareEKDevice) activate(t *testing.T, ch *AKChallenge) ([]byte, erro
 		return nil, errors.New("credential identity truncated")
 	}
 	return plain[2 : 2+size], nil
+}
+
+// recoverSeed recovers the credential seed from the encrypted secret as the
+// EK's TPM does: RSA-OAEP under the template's name algorithm, or ECDH with
+// the ephemeral point and KDFe (TCG TPM 2.0 Part 1, Annex B and C).
+func (d *softwareEKDevice) recoverSeed(encSecret []byte) ([]byte, error) {
+	switch key := d.ekKey.(type) {
+	case *rsa.PrivateKey:
+		return rsa.DecryptOAEP(d.nameHash.New(), nil, key, encSecret, []byte("IDENTITY\x00"))
+	case *ecdsa.PrivateKey:
+		point, err := gotpm.Unmarshal[gotpm.TPMSECCPoint](encSecret)
+		if err != nil {
+			return nil, err
+		}
+		size := (key.Curve.Params().BitSize + 7) / 8
+		if len(point.X.Buffer) > size || len(point.Y.Buffer) > size {
+			return nil, errors.New("ephemeral point too large")
+		}
+		raw := make([]byte, 1+2*size)
+		raw[0] = 4
+		copy(raw[1+size-len(point.X.Buffer):1+size], point.X.Buffer)
+		copy(raw[1+2*size-len(point.Y.Buffer):], point.Y.Buffer)
+		priv, err := key.ECDH()
+		if err != nil {
+			return nil, err
+		}
+		ephemeral, err := priv.Curve().NewPublicKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		z, err := priv.ECDH(ephemeral)
+		if err != nil {
+			return nil, err
+		}
+		ekX := priv.PublicKey().Bytes()[1 : 1+size]
+		return gotpm.KDFe(d.nameHash, z, "IDENTITY", raw[1:1+size], ekX, d.nameHash.Size()*8), nil
+	default:
+		return nil, errors.New("unsupported EK key type")
+	}
 }
 
 func akRequest(tenantID string) *CertificateRequest {
@@ -182,6 +236,84 @@ func TestAKChallenge_NormallyComposedCA_DeviceActivates(t *testing.T) {
 	}
 	if !cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(device.akKey.Public()) {
 		t.Fatal("certificate does not carry the device's AK")
+	}
+}
+
+// TestAKChallenge_EKTemplates proves the challenge is wrapped with the EK
+// template the device's TPM uses for its EK -- the TCG EK Credential
+// Profile's name algorithm and AES key size for the key's type and size --
+// so a genuine high-range EK can activate it: a P-384 EK (template H-3:
+// SHA-384, AES-256) as well as an RSA-2048 EK (L-1/H-1: SHA-256, AES-128).
+func TestAKChallenge_EKTemplates(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsa3072, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		device func(t *testing.T) *softwareEKDevice
+	}{
+		{"RSA-2048 SHA-256 AES-128", newSoftwareEKDevice},
+		{"P-256 SHA-256 AES-128", func(t *testing.T) *softwareEKDevice {
+			return newSoftwareEKDeviceWith(t, p256, crypto.SHA256, 128)
+		}},
+		{"P-384 SHA-384 AES-256", func(t *testing.T) *softwareEKDevice {
+			return newSoftwareEKDeviceWith(t, p384, crypto.SHA384, 256)
+		}},
+		{"RSA-3072 SHA-384 AES-256", func(t *testing.T) *softwareEKDevice {
+			return newSoftwareEKDeviceWith(t, rsa3072, crypto.SHA384, 256)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := setupTestCA(t)
+			device := tc.device(t)
+			device.trust(t, ca)
+			ctx := context.Background()
+
+			ch, err := ca.ChallengeAKCertificate(ctx, akRequest(testTenant), device.area, device.ekCert.Raw)
+			if err != nil {
+				t.Fatalf("ChallengeAKCertificate() error = %v", err)
+			}
+			secret, err := device.activate(t, ch)
+			if err != nil {
+				t.Fatalf("device activation error = %v", err)
+			}
+			if _, err := ca.ActivateAKCertificate(ctx, ch.ID, testTenant, secret); err != nil {
+				t.Fatalf("ActivateAKCertificate() error = %v", err)
+			}
+		})
+	}
+}
+
+// TestAKChallenge_UnsupportedEKTemplateRefused proves an EK whose key no TCG
+// EK template describes gets no challenge, and nothing is stored: the CA
+// cannot know the parameters its TPM would use.
+func TestAKChallenge_UnsupportedEKTemplateRefused(t *testing.T) {
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := setupTestCA(t)
+	device := newSoftwareEKDeviceWith(t, p224, crypto.SHA256, 128)
+	device.trust(t, ca)
+
+	if _, err := ca.ChallengeAKCertificate(context.Background(), akRequest(testTenant), device.area, device.ekCert.Raw); !errors.Is(err, ErrTCGInvalidEKCert) {
+		t.Fatalf("error = %v, want ErrTCGInvalidEKCert", err)
+	}
+	keys, err := ca.revocationStore.List(context.Background(), akChallengeKeyPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("an unsupported EK left %d pending challenge record(s)", len(keys))
 	}
 }
 
