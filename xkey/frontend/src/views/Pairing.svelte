@@ -14,7 +14,7 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, deviceKey, mergeBackendDevices, reconcileExtensionDevices, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, mergeBackendDevices, reconcileExtensionDevices, extensionChangeCount, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType, BackendExtensionPairing } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
@@ -94,15 +94,24 @@
 
   /**
    * A failed read keeps the listed extensions and reports the error; a
-   * successful empty list, or a missing pairing file, clears them.
+   * successful empty list, or a missing pairing file, clears them. A pair or
+   * unpair seen while the read was in flight is newer than its snapshot, so
+   * the read is repeated, and the rows are left as the events made them if
+   * pairings keep changing.
    */
   async function refreshExtensions(): Promise<void> {
-    const { result, error } = await callBackendWithError<BackendExtensionPairing[] | null>('PairingService', 'ListPairedExtensions');
-    if (error !== undefined) {
-      addNotification('error', `Failed to load paired extensions: ${error}`);
-      return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = extensionChangeCount();
+      const { result, error } = await callBackendWithError<BackendExtensionPairing[] | null>('PairingService', 'ListPairedExtensions');
+      if (error !== undefined) {
+        addNotification('error', `Failed to load paired extensions: ${error}`);
+        return;
+      }
+      if (extensionChangeCount() === before) {
+        reconcileExtensionDevices(result ?? []);
+        return;
+      }
     }
-    reconcileExtensionDevices(result ?? []);
   }
 
   /**

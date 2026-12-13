@@ -155,12 +155,25 @@ function sameDevice(d: DeviceRef, ref: DeviceRef): boolean {
   return d.type === ref.type && d.address === ref.address;
 }
 
+let extensionChanges = 0;
+
+/**
+ * Counts the extension pairings and removals this process has seen
+ * (events and the Pairing view's own unpair). A caller that reads the
+ * pairing file compares the count before and after the read: a change in
+ * between is newer than the read's snapshot.
+ */
+export function extensionChangeCount(): number {
+  return extensionChanges;
+}
+
 /**
  * Adds the device, or replaces the device of the same type already recorded
  * at its address in place: re-pairing must never list one device twice, and
  * never replaces a device of another type.
  */
 export function upsertDevice(device: PairedDevice): void {
+  if (device.type === 'extension') extensionChanges++;
   pairingState.update((s) => {
     const at = s.devices.findIndex((d) => sameDevice(d, device));
     if (at < 0) {
@@ -228,6 +241,7 @@ export function reconcileExtensionDevices(pairings: BackendExtensionPairing[]): 
  * extension when origin is empty (the backend unpaired them all).
  */
 export function removeExtensionDevices(origin: string): void {
+  extensionChanges++;
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.filter((d) => d.type !== 'extension' || (origin !== '' && d.address !== origin)),
@@ -235,6 +249,7 @@ export function removeExtensionDevices(origin: string): void {
 }
 
 export function removeDevice(ref: DeviceRef): void {
+  if (ref.type === 'extension') extensionChanges++;
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.filter((d) => !sameDevice(d, ref)),
