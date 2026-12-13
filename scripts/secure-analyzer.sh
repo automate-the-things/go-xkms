@@ -22,7 +22,7 @@
 # TWO TRAPS THIS SCRIPT EXISTS TO AVOID, both measured while sizing #549:
 #
 #   - `go vet ./...` DOES NOT CROSS A MODULE BOUNDARY. This repository has
-#     four go.mod files (., sdk/go, xkey, web/desktop); a single invocation
+#     three go.mod files (., sdk/go, xkey); a single invocation
 #     from the root reaches the root module only.
 #   - A single build-tag combination answers about the files THAT
 #     combination compiles and says nothing about the others -- the same
