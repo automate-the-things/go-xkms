@@ -54,8 +54,9 @@ func TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded(t *testing.T) {
 		if sink != nil {
 			// A trial's version is known only once it runs, so its event
 			// is written after the backend call; only a missing sink can
-			// refuse it before.
-			uses = uses[:1]
+			// refuse it before. A trial naming its version is known
+			// before it runs, so the failing sink refuses it first.
+			uses = []keyUse{{}, {requested: 1, trial: true}}
 		}
 		for _, use := range uses {
 			ran := false
@@ -80,6 +81,19 @@ func TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded(t *testing.T) {
 		require.NoError(t, err)
 		var limit *keypolicy.SafetyLimitError
 		assert.ErrorAs(t, stored.Check("", keypolicy.OpEncrypt, 0, time.Now()), &limit)
+		return "", nil
+	}))
+	assert.True(t, ran)
+
+	// An authenticated decrypt naming its version runs only after its
+	// event is written, like any use of a known version.
+	storeSymmetricKey(t, svc, "gate-order-v")
+	kv, err := svc.resolveKeyIn(ctx, "software", "gate-order-v")
+	require.NoError(t, err)
+	ran = false
+	require.NoError(t, svc.admitKeyRun(ctx, kv, keypolicy.OpDecrypt, keyUse{requested: 1, trial: true}, func() (string, error) {
+		ran = true
+		assert.Len(t, keyUseEvents(rec, "gate-order-v"), 1, "a versioned trial's event is written before the backend call")
 		return "", nil
 	}))
 	assert.True(t, ran)
