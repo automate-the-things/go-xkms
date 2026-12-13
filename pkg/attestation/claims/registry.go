@@ -74,22 +74,10 @@ var (
 	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest}
 )
 
-// Classes returns every claim class.
-func Classes() []Class { return slices.Clone(classes) }
-
-// Layers returns every layer, from the hardware up.
-func Layers() []Layer { return slices.Clone(layers) }
-
-// Levels returns every disclosure level, from the widest to the narrowest.
-func Levels() []Level { return slices.Clone(levels) }
-
-// Types returns every claim value type.
-func Types() []Type { return slices.Clone(types) }
-
 // rank orders a level: a lower rank is a wider audience.
 func (l Level) rank() int { return slices.Index(levels, l) }
 
-// Errors returned by Check and by Load.
+// Errors returned by Check and by the registry loader.
 var (
 	ErrUnregistered      = errors.New("claims: claim is not registered")
 	ErrClassNotAllowed   = errors.New("claims: class not allowed for claim")
@@ -102,7 +90,7 @@ var (
 	ErrFloorAboveDefault = errors.New("claims: disclosure floor above default")
 )
 
-// ClaimError names the claim a Check or Load error is about.
+// ClaimError names the claim a Check or registry load error is about.
 type ClaimError struct {
 	Name string
 	Err  error
@@ -126,8 +114,8 @@ type Claim struct {
 // Allows reports whether class is one of the claim's allowed classes.
 func (c Claim) Allows(class Class) bool { return slices.Contains(c.Classes, class) }
 
-// Registry is a loaded claim registry, indexed by name and by layer.
-type Registry struct {
+// registry is a loaded claim registry, indexed by name and by layer.
+type registry struct {
 	version int
 	claims  []Claim
 	byName  map[string]int
@@ -140,10 +128,10 @@ type registryFile struct {
 	Claims  *[]Claim `json:"claims"`
 }
 
-// Load parses and validates a registry file. It refuses a missing version,
+// load parses and validates a registry file. It refuses a missing version,
 // a layer list that is not the known layers in order, a duplicate claim name,
 // an unknown layer, class, level or type, and a floor above the default.
-func Load(data []byte) (*Registry, error) {
+func load(data []byte) (*registry, error) {
 	if err := rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidRegistry, err)
 	}
@@ -166,7 +154,7 @@ func Load(data []byte) (*Registry, error) {
 		return nil, fmt.Errorf("%w: no claims array", ErrInvalidRegistry)
 	}
 	list := *f.Claims
-	r := &Registry{
+	r := &registry{
 		version: f.Version,
 		claims:  make([]Claim, 0, len(list)),
 		byName:  make(map[string]int, len(list)),
@@ -263,10 +251,10 @@ func validate(c Claim) error {
 }
 
 // Version is the registry file's version.
-func (r *Registry) Version() int { return r.version }
+func (r *registry) Version() int { return r.version }
 
 // Lookup returns the claim registered under name.
-func (r *Registry) Lookup(name string) (Claim, bool) {
+func (r *registry) Lookup(name string) (Claim, bool) {
 	i, ok := r.byName[name]
 	if !ok {
 		return Claim{}, false
@@ -275,7 +263,7 @@ func (r *Registry) Lookup(name string) (Claim, bool) {
 }
 
 // ByLayer returns the claims of a layer, in registry order.
-func (r *Registry) ByLayer(layer Layer) []Claim {
+func (r *registry) ByLayer(layer Layer) []Claim {
 	idx := r.byLayer[layer]
 	out := make([]Claim, 0, len(idx))
 	for _, i := range idx {
@@ -288,7 +276,7 @@ func (r *Registry) ByLayer(layer Layer) []Claim {
 // list the class among its allowed classes (else ErrClassNotAllowed); an
 // unregistered name is accepted only with ClassDeclared (else
 // ErrUnregistered). An unknown class is refused with ErrUnknownClass.
-func (r *Registry) Check(name string, class Class) error {
+func (r *registry) Check(name string, class Class) error {
 	if !slices.Contains(classes, class) {
 		return &ClaimError{Name: name, Err: fmt.Errorf("%w %q", ErrUnknownClass, class)}
 	}
@@ -308,7 +296,7 @@ func (r *Registry) Check(name string, class Class) error {
 	return nil
 }
 
-func (r *Registry) claim(i int) Claim {
+func (r *registry) claim(i int) Claim {
 	c := r.claims[i]
 	c.Classes = slices.Clone(c.Classes)
 	return c
@@ -319,16 +307,13 @@ var registryJSON []byte
 
 var embedded = mustLoad(registryJSON)
 
-func mustLoad(data []byte) *Registry {
-	r, err := Load(data)
+func mustLoad(data []byte) *registry {
+	r, err := load(data)
 	if err != nil {
 		panic(err)
 	}
 	return r
 }
-
-// Default returns the embedded registry.
-func Default() *Registry { return embedded }
 
 // Lookup returns the claim the embedded registry registers under name.
 func Lookup(name string) (Claim, bool) { return embedded.Lookup(name) }
@@ -336,5 +321,5 @@ func Lookup(name string) (Claim, bool) { return embedded.Lookup(name) }
 // ByLayer returns the embedded registry's claims of a layer.
 func ByLayer(layer Layer) []Claim { return embedded.ByLayer(layer) }
 
-// Check applies Registry.Check with the embedded registry.
+// Check applies the embedded registry's Check.
 func Check(name string, class Class) error { return embedded.Check(name, class) }

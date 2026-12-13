@@ -4,6 +4,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,10 +18,10 @@ var update = flag.Bool("update", false, "rewrite testdata/registry.golden")
 
 // renderIndex prints the loaded index layer by layer, so the golden shows
 // what Lookup and ByLayer serve, not the raw file.
-func renderIndex(r *Registry) string {
+func renderIndex(r *registry) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "version %d\n", r.Version())
-	for _, layer := range Layers() {
+	for _, layer := range layers {
 		fmt.Fprintf(&b, "layer %s\n", layer)
 		for _, c := range r.ByLayer(layer) {
 			got, ok := r.Lookup(c.Name)
@@ -34,7 +37,7 @@ func renderIndex(r *Registry) string {
 }
 
 func TestRegistryGolden(t *testing.T) {
-	got := renderIndex(Default())
+	got := renderIndex(embedded)
 	path := filepath.Join("testdata", "registry.golden")
 	if *update {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {
@@ -57,13 +60,13 @@ func TestRegistryGolden(t *testing.T) {
 // ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
 // the layer order, and a claim registered there must be served from it.
 func TestVMLayerServed(t *testing.T) {
-	i := slices.Index(Layers(), LayerVM)
-	if i < 1 || Layers()[i-1] != LayerNode || Layers()[i+1] != LayerUnit {
-		t.Fatalf("layer order %v: vm must sit between node and unit", Layers())
+	i := slices.Index(layers, LayerVM)
+	if i < 1 || layers[i-1] != LayerNode || layers[i+1] != LayerUnit {
+		t.Fatalf("layer order %v: vm must sit between node and unit", layers)
 	}
-	r, err := Load(registryWith(claimJSON("vm_probe", "string", "vm", `["measured"]`, "member", "public")))
+	r, err := load(registryWith(claimJSON("vm_probe", "string", "vm", `["measured"]`, "member", "public")))
 	if err != nil {
-		t.Fatalf("Load with a vm claim: %v", err)
+		t.Fatalf("load with a vm claim: %v", err)
 	}
 	got := r.ByLayer(LayerVM)
 	if len(got) != 1 || got[0].Name != "vm_probe" {
@@ -139,19 +142,56 @@ func TestRequestedBaselineNameIsDeclared(t *testing.T) {
 }
 
 // TestEmbeddedRegistryNotReplaceable: nothing the package hands out may
-// replace the registry the package-level Check uses.
+// replace the registry the package-level Check uses, so the exported
+// functions are exactly the read-only accessors, which return copies.
 func TestEmbeddedRegistryNotReplaceable(t *testing.T) {
-	saved := *embedded
-	t.Cleanup(func() { *embedded = saved })
-	*Default() = Registry{}
+	fset := token.NewFileSet()
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var funcs []string
+	for _, file := range names {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() {
+				continue
+			}
+			name := fn.Name.Name
+			if fn.Recv != nil {
+				recv := fn.Recv.List[0].Type
+				if star, ok := recv.(*ast.StarExpr); ok {
+					recv = star.X
+				}
+				id := recv.(*ast.Ident)
+				if !id.IsExported() {
+					continue
+				}
+				name = id.Name + "." + name
+			}
+			funcs = append(funcs, name)
+		}
+	}
+	slices.Sort(funcs)
+	want := []string{"ByLayer", "Check", "Claim.Allows", "ClaimError.Error", "ClaimError.Unwrap", "Lookup"}
+	if !slices.Equal(funcs, want) {
+		t.Fatalf("exported functions %v, want %v: none may hand out the embedded registry", funcs, want)
+	}
 	if err := Check("pcrs", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
-		t.Fatalf("after replacing Default(): Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
+		t.Fatalf("Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
 	}
 }
 
 func TestByLayerAndLookupAgree(t *testing.T) {
 	n := 0
-	for _, layer := range Layers() {
+	for _, layer := range layers {
 		for _, c := range ByLayer(layer) {
 			if c.Layer != layer {
 				t.Fatalf("ByLayer(%s) returned %s of layer %s", layer, c.Name, c.Layer)
@@ -159,8 +199,8 @@ func TestByLayerAndLookupAgree(t *testing.T) {
 			n++
 		}
 	}
-	if n != len(Default().claims) {
-		t.Fatalf("layers index %d claims, registry holds %d", n, len(Default().claims))
+	if n != len(embedded.claims) {
+		t.Fatalf("layers index %d claims, registry holds %d", n, len(embedded.claims))
 	}
 	c, _ := Lookup("pcrs")
 	c.Classes[0] = ClassDeclared
@@ -182,8 +222,8 @@ func claimJSON(name, typ, layer, classes, def, floor string) string {
 
 func TestLoadRefusals(t *testing.T) {
 	good := claimJSON("a", "string", "vm", `["declared"]`, "customer", "member")
-	if _, err := Load(registryWith(good)); err != nil {
-		t.Fatalf("Load(good) = %v", err)
+	if _, err := load(registryWith(good)); err != nil {
+		t.Fatalf("load(good) = %v", err)
 	}
 	tests := []struct {
 		name string
@@ -211,12 +251,12 @@ func TestLoadRefusals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := Load(tt.data)
+			r, err := load(tt.data)
 			if !errors.Is(err, tt.want) {
-				t.Fatalf("Load = %v, want %v", err, tt.want)
+				t.Fatalf("load = %v, want %v", err, tt.want)
 			}
 			if r != nil {
-				t.Fatal("Load returned a registry with its error")
+				t.Fatal("load returned a registry with its error")
 			}
 		})
 	}
