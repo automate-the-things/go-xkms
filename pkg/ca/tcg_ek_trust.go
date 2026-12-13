@@ -137,3 +137,25 @@ func (ca *CA) verifyEKCertificateChain(leaf *x509.Certificate, requestIntermedia
 	}
 	return nil
 }
+
+// requireEKCredentialPurpose refuses an endorsement key certificate that
+// does not name the TCG EK credential purpose itself: tcg-kp-EKCertificate
+// (2.23.133.8.1) in the extended key usage, or the standalone extension under
+// that OID some manufacturers use. verifyEKCertificateChain also accepts
+// anyExtendedKeyUsage, the usage a general-purpose credential carries; a
+// chain to a trusted manufacturer root does not by itself prove such a key
+// is a TPM endorsement key, so a credential challenge needs the EK-specific
+// marking the TCG EK Credential Profile defines.
+func requireEKCredentialPurpose(leaf *x509.Certificate) error {
+	for _, oid := range leaf.UnknownExtKeyUsage {
+		if oid.Equal(OIDTCGKpEKCertificate) {
+			return nil
+		}
+	}
+	for _, ext := range leaf.Extensions {
+		if ext.Id.Equal(OIDTCGKpEKCertificate) {
+			return nil
+		}
+	}
+	return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "endorsement key certificate does not carry the tcg-kp-EKCertificate purpose; anyExtendedKeyUsage alone does not identify an endorsement key"}
+}

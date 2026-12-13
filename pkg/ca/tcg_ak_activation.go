@@ -166,6 +166,9 @@ func (ca *CA) ChallengeAKCertificate(ctx context.Context, request *CertificateRe
 	if err := ca.verifyEKCertificateChain(ekCert, ekIntermediates); err != nil {
 		return nil, err
 	}
+	if err := requireEKCredentialPurpose(ekCert); err != nil {
+		return nil, err
+	}
 
 	store, cad, err := ca.akChallengeStore()
 	if err != nil {
