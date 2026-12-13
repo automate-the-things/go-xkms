@@ -5,6 +5,7 @@
   import { getSDKClient } from "$stores/sdkClient.ts";
   import { showToast } from "$stores/toast.svelte.ts";
   import { b64ToText, isB64, b64Bytes } from "$lib/b64.ts";
+  import { parseSealedRecord } from "$lib/keyCrypto.ts";
   import Alert from "$components/Alert.svelte";
   import type { KeyInfo } from "@go-xkms/sdk";
 
@@ -19,6 +20,31 @@
   let aad = $state("");
   let mode = $state("");
   let tagSize = $state<number | undefined>(undefined);
+  let iv = $state("");
+  // Echoed unchanged from the seal: "random" for FIPS-only AES-GCM output.
+  let gcmNonceMode = $state("");
+  let keyVersion = $state("");
+  // A sealed record (one JSON line, as Encrypt, Data keys, Rewrap and Batch
+  // print it) fills every field the seal returned.
+  let record = $state("");
+
+  function loadRecord(): void {
+    const rec = parseSealedRecord(record.trim());
+    if (rec === null) {
+      err = "Not a sealed record.";
+      return;
+    }
+    err = null;
+    ciphertext = rec.ciphertext;
+    nonce = rec.nonce ?? "";
+    tag = rec.tag ?? "";
+    iv = rec.iv ?? "";
+    aad = rec.additional_data ?? "";
+    gcmNonceMode = rec.gcm_nonce_mode ?? "";
+    keyVersion = rec.key_version !== undefined ? String(rec.key_version) : "";
+    // Only AES-CBC returns an IV; the AEAD modes return a nonce.
+    mode = iv !== "" ? "cbc" : "";
+  }
 
   let busy = $state(false);
   let err = $state<string | null>(null);
@@ -42,11 +68,16 @@
       ["Nonce", nonce],
       ["Tag", tag],
       ["Additional authenticated data", aad],
+      ["IV", iv],
     ] as const) {
       if (value !== "" && !isB64(value)) {
         err = `${label} is not valid base64.`;
         return;
       }
+    }
+    if (keyVersion.trim() !== "" && !/^[1-9][0-9]*$/.test(keyVersion.trim())) {
+      err = "Key version is not a positive integer.";
+      return;
     }
     if (ciphertext.trim() === "") {
       err = "Ciphertext is required.";
@@ -65,6 +96,9 @@
         ...(aad !== "" ? { additional_data: aad.trim() } : {}),
         ...(mode !== "" ? { mode } : {}),
         ...(tagSize !== undefined ? { tag_size: tagSize } : {}),
+        ...(iv !== "" ? { iv: iv.trim() } : {}),
+        ...(gcmNonceMode.trim() !== "" ? { gcm_nonce_mode: gcmNonceMode.trim() } : {}),
+        ...(keyVersion.trim() !== "" ? { key_version: Number(keyVersion.trim()) } : {}),
       });
       plaintextB64 = resp.plaintext;
     } catch (e) {
@@ -137,6 +171,33 @@
       <input type="number" class="input input-bordered input-sm" placeholder="default" bind:value={tagSize} />
     </label>
   </div>
+
+  <label class="form-control">
+    <span class="label-text">IV (base64, AES-CBC only)</span>
+    <input class="input input-bordered input-sm font-mono text-xs" bind:value={iv} />
+  </label>
+
+  <div class="grid grid-cols-2 gap-3">
+    <label class="form-control">
+      <span class="label-text">GCM nonce mode (as sealed, optional)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" bind:value={gcmNonceMode} />
+    </label>
+    <label class="form-control">
+      <span class="label-text">Key version (optional)</span>
+      <input class="input input-bordered input-sm font-mono text-xs" inputmode="numeric" bind:value={keyVersion} />
+    </label>
+  </div>
+
+  <label class="form-control">
+    <span class="label-text">Sealed record (optional)</span>
+    <textarea
+      class="textarea textarea-bordered font-mono text-xs"
+      rows="2"
+      placeholder={'{"ciphertext":"…","nonce":"…","tag":"…"}'}
+      bind:value={record}
+    ></textarea>
+  </label>
+  <button class="btn btn-ghost btn-xs" onclick={loadRecord} disabled={record.trim() === ""}>Load record</button>
 
   <button class="btn btn-primary btn-sm" onclick={run} disabled={busy}>
     {busy ? "Decrypting…" : "Decrypt"}
