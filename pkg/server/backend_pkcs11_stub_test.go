@@ -79,10 +79,12 @@ func TestRefusePKCS11NotCompiledIn_Stub(t *testing.T) {
 		t.Fatalf("backends.pkcs11 enabled: refusePKCS11NotCompiledIn() = %v, want %v", err, ErrPKCS11NotCompiledIn)
 	}
 
-	rng := newStubServerForPKCS11(nil)
-	rng.config.RNG.Mode = "pkcs11"
-	if err := rng.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
-		t.Fatalf("rng.mode pkcs11: refusePKCS11NotCompiledIn() = %v, want %v", err, ErrPKCS11NotCompiledIn)
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		rng := newStubServerForPKCS11(nil)
+		rng.config.RNG.Mode = mode
+		if err := rng.refusePKCS11NotCompiledIn(); !errors.Is(err, ErrPKCS11NotCompiledIn) {
+			t.Fatalf("rng.mode %s: refusePKCS11NotCompiledIn() = %v, want %v", mode, err, ErrPKCS11NotCompiledIn)
+		}
 	}
 
 	for _, s := range []*Server{
