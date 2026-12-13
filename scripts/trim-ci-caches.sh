@@ -32,6 +32,9 @@
 #   gomod     never trimmed inside (no per-file age trims of the module cache):
 #             reported, and removed whole only once no container uses it.
 #
+# Only the job's own trust class (CI_CACHE_CLASS, default pr) is trimmed
+# inside: the other class's in-use volumes are only reported.
+#
 # <max-gib> defaults to CI_CACHE_MAX_GIB, else 32: the bound for this repo's
 # volumes, both trust classes together, on one host.
 #
@@ -56,6 +59,16 @@ max_kib=$((max_gib * 1024 * 1024))
 uid=${IN_IMAGE_UID:-10001}
 case $uid in
   "" | 0 | *[!0-9]*) echo "IN_IMAGE_UID must be a non-root numeric uid: $uid" >&2; exit 2 ;;
+esac
+# The job's own trust class (as in scripts/in-toolchain-image.sh): <image> is
+# this job's toolchain image, built from code of this class, so it mounts
+# read-write (lock holder, trim inside) only this class's volumes. Another
+# class's in-use volume is only reported: a pull request's image never gets
+# write access to a volume main's build reads; main's own jobs trim main's.
+class=${CI_CACHE_CLASS:-pr}
+case $class in
+  pr | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
 esac
 
 # size <volume>: the volume's size in KiB, or nothing when it cannot be read.
@@ -205,7 +218,11 @@ while read -r kib vol; do
   # <prefix>cache-<class>-* without taking the lock, so a free lock there
   # proves nothing about a build compiling or linking from the volume.
   case $vol in
-    "${prefix}cache-locked-"*) ;;
+    "${prefix}cache-locked-${class}-"*) ;;
+    "${prefix}cache-locked-"*)
+      echo "keep  $vol ($((kib / 1024)) MiB, in use; another trust class's cache, never mounted writable by this job's image)"
+      continue
+      ;;
     *)
       echo "keep  $vol ($((kib / 1024)) MiB, in use by a build without the cache lock; not trimmed inside)"
       continue
