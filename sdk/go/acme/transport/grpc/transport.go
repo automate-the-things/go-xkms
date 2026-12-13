@@ -453,9 +453,9 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 		return nil, err
 	}
 
-	if tr.pool != nil {
-		defer tr.releaseConnection(conn)
-	}
+	// releaseConnection reads the pool under the lock and does nothing once
+	// Close has cleared it, so the release is deferred unconditionally.
+	defer tr.releaseConnection(conn)
 
 	// Build the full method path for gRPC invocation using service context.
 	fullMethod := buildFullMethod(service, method)
