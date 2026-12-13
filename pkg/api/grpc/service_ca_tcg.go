@@ -161,7 +161,7 @@ func (s *Service) ChallengeAKCertificate(ctx context.Context, req *pb.ChallengeA
 		EKCertificate: req.GetEkCertificate(),
 	})
 	if err != nil {
-		return nil, status.Errorf(akRefusalCode(err), "failed to challenge AK certificate: %v", err)
+		return nil, wrapWriteError(ctx, s.xkmsService, err, akRefusalCode(err), "failed to challenge AK certificate: %v", err)
 	}
 
 	return &pb.ChallengeAKCertificateResponse{
@@ -201,7 +201,7 @@ func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertifi
 		ActivatedSecret: req.GetActivatedSecret(),
 	})
 	if err != nil {
-		return nil, status.Errorf(akRefusalCode(err), "failed to issue AK certificate: %v", err)
+		return nil, wrapWriteError(ctx, s.xkmsService, err, akRefusalCode(err), "failed to issue AK certificate: %v", err)
 	}
 
 	return &pb.IssueAKCertificateResponse{

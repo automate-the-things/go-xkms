@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // tcgCAServicer defines the TCG-specific CA operations required by the TCG
@@ -144,7 +145,7 @@ func (h *CAHandlers) HandleIssueAKCertificate(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		h.logger.Warn("ca: AK credential activation failed",
 			slog.String("error", err.Error()))
-		writeError(w, err, mapCAError(err))
+		writeAKError(w, err)
 		return
 	}
 
@@ -188,11 +189,22 @@ func (h *CAHandlers) HandleChallengeAKCertificate(w http.ResponseWriter, r *http
 		h.logger.Warn("ca: AK challenge refused",
 			slog.String("common_name", req.CommonName),
 			slog.String("error", err.Error()))
-		writeError(w, err, mapCAError(err))
+		writeAKError(w, err)
 		return
 	}
 
 	writeJSON(w, resp, http.StatusOK)
+}
+
+// writeAKError answers a failed AK challenge or redemption. A follower that
+// could not write the challenge store redirects to the leader (421) before
+// any CA refusal mapping, so the client retries there.
+func writeAKError(w http.ResponseWriter, err error) {
+	if nl, ok := xkms.AsNotLeader(err); ok {
+		writeNotLeader(w, nl)
+		return
+	}
+	writeError(w, err, mapCAError(err))
 }
 
 // HandleSignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
