@@ -20,6 +20,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -73,6 +74,102 @@ func declLine(t *testing.T, d citedDecl) int {
 		t.Fatalf("%s declares %s at lines %v, want exactly one declaration", d.file, d.name, lines)
 	}
 	return lines[0]
+}
+
+// parseRepoFile parses one Go file given relative to the repository root.
+func parseRepoFile(t *testing.T, file string) (*token.FileSet, *ast.File) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filepath.Join(repoRoot, file), nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	return fset, f
+}
+
+// onlyLine returns the one line in lines, failing the test when what names
+// no line or more than one: the citation would be dangling or ambiguous.
+func onlyLine(t *testing.T, what string, lines []int) int {
+	t.Helper()
+	if len(lines) != 1 {
+		t.Fatalf("%s found at lines %v, want exactly one", what, lines)
+	}
+	return lines[0]
+}
+
+// embedLine returns the line at which interface iface in file embeds the
+// interface named embed.
+func embedLine(t *testing.T, file, iface, embed string) int {
+	t.Helper()
+	fset, f := parseRepoFile(t, file)
+	var lines []int
+	ast.Inspect(f, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Name != iface {
+			return true
+		}
+		it, ok := spec.Type.(*ast.InterfaceType)
+		if !ok {
+			return false
+		}
+		for _, m := range it.Methods.List {
+			if id, ok := m.Type.(*ast.Ident); ok && len(m.Names) == 0 && id.Name == embed {
+				lines = append(lines, fset.Position(m.Pos()).Line)
+			}
+		}
+		return false
+	})
+	return onlyLine(t, fmt.Sprintf("%s: %s embedding %s", file, iface, embed), lines)
+}
+
+// stringLit reports whether e is the string literal want.
+func stringLit(e ast.Expr, want string) bool {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	return err == nil && s == want
+}
+
+// callLine returns the line of the one call to fn in file whose leading
+// arguments are the string literals args (a route registration).
+func callLine(t *testing.T, file, fn string, args ...string) int {
+	t.Helper()
+	fset, f := parseRepoFile(t, file)
+	var lines []int
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := call.Fun.(*ast.Ident); !ok || id.Name != fn || len(call.Args) < len(args) {
+			return true
+		}
+		for i, a := range args {
+			if !stringLit(call.Args[i], a) {
+				return true
+			}
+		}
+		lines = append(lines, fset.Position(call.Pos()).Line)
+		return true
+	})
+	return onlyLine(t, fmt.Sprintf("%s: call %s%q", file, fn, args), lines)
+}
+
+// keyLine returns the line of the one composite-literal entry in file keyed
+// by the string literal key (an MCP tool registration).
+func keyLine(t *testing.T, file, key string) int {
+	t.Helper()
+	fset, f := parseRepoFile(t, file)
+	var lines []int
+	ast.Inspect(f, func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok && stringLit(kv.Key, key) {
+			lines = append(lines, fset.Position(kv.Pos()).Line)
+		}
+		return true
+	})
+	return onlyLine(t, fmt.Sprintf("%s: entry %q", file, key), lines)
 }
 
 // appraisalSection returns the "Appraisal: the RFC 9334 Verifier" section of
@@ -139,11 +236,43 @@ func TestArchitectureAppraisalCitationsResolve(t *testing.T) {
 			t.Errorf("architecture.md appraisal section does not cite %s", want)
 		}
 	}
-	// The move carried go-quicbaas history: the merge it entered at and the
-	// commit each moved file's history starts from.
-	for _, commit := range []string{"9a146f6d7", "3a7666548", "ff9f87846", "39847dfeb"} {
-		if !strings.Contains(section, "`"+commit+"`") {
-			t.Errorf("architecture.md appraisal section does not name commit %s of the move's history", commit)
+	// The Transports paragraph: the service interface, its embedding in the
+	// transport Client, the first REST route, the gRPC handler, the first MCP
+	// tool and the error classifier each serve the appraisal verbs.
+	transports := []struct {
+		format string
+		line   int
+	}{
+		{"(`pkg/api/transport/types_attestation_appraisal.go:%d`)",
+			declLine(t, citedDecl{"pkg/api/transport/types_attestation_appraisal.go", "AttestationAppraisalService"})},
+		{"transport `Client` (`pkg/api/transport/client.go:%d`)",
+			embedLine(t, "pkg/api/transport/client.go", "Client", "AttestationAppraisalService")},
+		{"REST (`pkg/api/rest/routes.go:%d`)",
+			callLine(t, "pkg/api/rest/routes.go", "permIf", "PUT", "/attestation/endorsements")},
+		{"gRPC (`pkg/api/grpc/service_attestation_appraisal.go:%d`)",
+			declLine(t, citedDecl{"pkg/api/grpc/service_attestation_appraisal.go", "PutAttestationEndorsement"})},
+		{"MCP (`pkg/api/mcp/server.go:%d`)",
+			keyLine(t, "pkg/api/mcp/server.go", "attestation.endorsement.put")},
+		{"`apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:%d`)",
+			declLine(t, citedDecl{"pkg/api/apierrors/tables.go", "AttestationAppraisalClassOf"})},
+	}
+	for _, tc := range transports {
+		if want := fmt.Sprintf(tc.format, tc.line); !strings.Contains(section, want) {
+			t.Errorf("architecture.md appraisal section does not cite %s", want)
+		}
+	}
+	// The move carried go-quicbaas history: each commit is named in its role,
+	// the merge the lineage entered at and the commit each file's history
+	// starts from, so a commit attributed to the wrong file fails.
+	for _, claim := range []string{
+		"the go-quicbaas lineage enters at merge `9a146f6d7`",
+		"Appraiser (`verifier.go`) is carried over from `3a7666548`",
+		"the container appraisal (`container.go`) from `ff9f87846`",
+		"the host appraisal (`host.go`) from `39847dfeb`",
+		"the tenant-scoped store (`store.go`) was written here for the move (`e0953c105`)",
+	} {
+		if !strings.Contains(section, claim) {
+			t.Errorf("architecture.md appraisal section does not state the move's history %q", claim)
 		}
 	}
 }
