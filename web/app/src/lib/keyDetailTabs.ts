@@ -168,12 +168,17 @@ export function enabledOperations(key: KeyInfo, state: KeyVersionState | undefin
   return KEY_OPERATIONS.filter((o) => operationDisabledReason(o.id, key, state, can) === null).map((o) => o.id);
 }
 
-/** The hash path of a key's detail section, and of one operation on it. */
-export function keyDetailPath(keyId: string, tab?: KeyTab, op?: KeyOperation): string {
+/**
+ * The hash path of a key's detail section, and of one operation on it. A
+ * key id is unique only within its backend, so the path names the backend
+ * that holds the key when it is known.
+ */
+export function keyDetailPath(keyId: string, tab?: KeyTab, op?: KeyOperation, backend?: string): string {
   let p = `/keys/${encodeURIComponent(keyId)}`;
   if (tab !== undefined && tab !== "overview") p += `/${tab}`;
   else if (op !== undefined) p += "/operations";
   if (op !== undefined) p += `/${op}`;
+  if (backend !== undefined && backend !== "") p += `?backend=${encodeURIComponent(backend)}`;
   return p;
 }
 
@@ -182,6 +187,8 @@ export interface KeyDetailRoute {
   key: string;
   tab: KeyTab;
   op?: KeyOperation;
+  /** The backend that holds the key, from ?backend=; absent when the path does not name one. */
+  backend?: string;
   /** Set when the path was an old per-key route; the router replaces the hash with it. */
   redirect?: string;
 }
@@ -192,6 +199,24 @@ export interface KeyDetailRoute {
  * /keys/<id>/rotate, redirect to the matching tab. Anything else is null.
  */
 export function parseKeyDetailPath(path: string): KeyDetailRoute | null {
+  const q = path.indexOf("?");
+  let backend: string | undefined;
+  if (q >= 0) {
+    const m = /^backend=([^&]+)$/.exec(path.slice(q + 1));
+    if (m === null) return null;
+    try {
+      backend = decodeURIComponent(m[1] ?? "");
+    } catch {
+      return null;
+    }
+    path = path.slice(0, q);
+  }
+  const route = parseKeyDetailPathOnly(path, backend);
+  if (route === null || backend === undefined) return route;
+  return { ...route, backend };
+}
+
+function parseKeyDetailPathOnly(path: string, backend: string | undefined): KeyDetailRoute | null {
   const parts = path.split("/");
   if (parts[0] !== "" || parts[1] !== "keys" || parts.length < 3 || parts.length > 5) return null;
   let key: string;
@@ -206,9 +231,10 @@ export function parseKeyDetailPath(path: string): KeyDetailRoute | null {
   if (seg === undefined || seg === "") return { key, tab: "overview" };
   if (sub === undefined) {
     if (isKeyTab(seg)) return { key, tab: seg };
-    if (isKeyOperation(seg)) return { key, tab: "operations", op: seg, redirect: keyDetailPath(key, "operations", seg) };
-    if (seg === "rotate") return { key, tab: "policy", redirect: keyDetailPath(key, "policy") };
-    if (seg === "delete") return { key, tab: "lifecycle", redirect: keyDetailPath(key, "lifecycle") };
+    if (isKeyOperation(seg))
+      return { key, tab: "operations", op: seg, redirect: keyDetailPath(key, "operations", seg, backend) };
+    if (seg === "rotate") return { key, tab: "policy", redirect: keyDetailPath(key, "policy", undefined, backend) };
+    if (seg === "delete") return { key, tab: "lifecycle", redirect: keyDetailPath(key, "lifecycle", undefined, backend) };
     return null;
   }
   if (seg === "operations" && isKeyOperation(sub)) return { key, tab: "operations", op: sub };
