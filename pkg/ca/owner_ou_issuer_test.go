@@ -161,6 +161,40 @@ func TestIssuerTemplate_ExemptKindsIssueWithoutTenantOU(t *testing.T) {
 	})
 }
 
+// TestIssuerTemplate_TenantCARequiresTenantOU pins the tenant CA case: a
+// self-signed tenant root issued through the CA profile for a request naming
+// the tenant is a tenant CA, not a system CA, so its subject must name the
+// tenant as OU[0]. A subject that names the tenant only as O is refused.
+func TestIssuerTemplate_TenantCARequiresTenantOU(t *testing.T) {
+	request := func() *CertificateRequest {
+		return &CertificateRequest{
+			Subject:    Subject{CommonName: "Tenant Root CA", Organization: "acme", OrganizationalUnit: "acme"},
+			TenantID:   "acme",
+			IsCA:       true,
+			MaxPathLen: 1,
+		}
+	}
+
+	t.Run("with tenant OU", func(t *testing.T) {
+		iss := newOwnerOUTestIssuer(t)
+		subject := pkix.Name{CommonName: "Tenant Root CA", Organization: []string{"acme"}, OrganizationalUnit: []string{"acme"}}
+		cert, err := iss.Issue(rand.Reader, ownerOUTestSpec(subject, NewCAProfile(), request()))
+		require.NoError(t, err)
+		assert.True(t, cert.IsCA)
+		assert.Equal(t, []string{"acme"}, cert.Subject.OrganizationalUnit)
+	})
+
+	t.Run("tenant only as O", func(t *testing.T) {
+		iss := newOwnerOUTestIssuer(t)
+		subject := pkix.Name{CommonName: "Tenant Root CA", Organization: []string{"acme"}}
+		req := request()
+		req.Subject.OrganizationalUnit = ""
+		cert, err := iss.Issue(rand.Reader, ownerOUTestSpec(subject, NewCAProfile(), req))
+		require.ErrorIs(t, err, ErrOwnerOUMissing)
+		assert.Nil(t, cert)
+	})
+}
+
 func TestIssuerTemplate_NoTenantRequestIsUnchecked(t *testing.T) {
 	iss := newOwnerOUTestIssuer(t)
 	spec := ownerOUTestSpec(pkix.Name{CommonName: "leaf"}, passthroughLeafProfile{}, nil)
