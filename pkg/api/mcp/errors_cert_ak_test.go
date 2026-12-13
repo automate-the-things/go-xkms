@@ -25,7 +25,7 @@ import (
 // request), a refused answer (request a new challenge) and the pending
 // limit (retry later) apart, as the REST statuses do.
 func TestMapCAError_AKRefusals(t *testing.T) {
-	const resourceExhausted = -32005 // the REST 429, gRPC ResourceExhausted
+	const resourceExhausted = -32007 // the REST 429, gRPC ResourceExhausted
 	cases := map[error]int{
 		ca.ErrTCGAKResidencyUnverified: ErrCodeInvalidParams,
 		ca.ErrTCGAKInvalidPublicArea:   ErrCodeInvalidParams,

@@ -59,6 +59,7 @@ var keyOpCodeToWire = map[int]qrdbsdk.MCPCode{
 	xkmsmcp.ErrCodeUnauthorized:       qrdbsdk.MCPCodeUnauthenticated,
 	xkmsmcp.ErrCodeForbidden:          qrdbsdk.MCPCodePermissionDenied,
 	xkmsmcp.ErrCodeServiceUnavailable: qrdbsdk.MCPCodeUnavailable,
+	xkmsmcp.ErrCodeResourceExhausted:  qrdbsdk.MCPCodeResourceExhausted,
 	sdkssh.JSONRPCCodeNotFound:        qrdbsdk.MCPCodeNotFound,
 	sdkssh.JSONRPCCodeDuplicate:       qrdbsdk.MCPCodeAlreadyExists,
 	sdkssh.JSONRPCCodeMismatch:        qrdbsdk.MCPCodeFailedPrecondition,
