@@ -63,8 +63,8 @@ const tenantLoginCAProvenanceWait = 2 * time.Second
 const tenantLoginCALockPrefix = "xkms/tenant-login-ca/lock/"
 
 // tenantLoginCALockTTL is the provisioning lock's lease TTL: how long after
-// its holder stopped another node may take the lock.
-const tenantLoginCALockTTL = 30 * time.Second
+// its holder stopped another node may take the lock. Tests shorten it.
+var tenantLoginCALockTTL = 30 * time.Second
 
 // errTenantLoginCAKeyCollision is returned when a tenant holds a login CA key
 // that the provisioning path did not make. Such a key is never adopted; an

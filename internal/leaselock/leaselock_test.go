@@ -3,103 +3,16 @@ package leaselock
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 )
 
-// fakeLeases is an in-memory lease table with go-qrdb's AcquireLease
-// semantics: a held key is refused with LeaseHeldError, and a lease whose
-// holder stops renewing expires after its TTL.
-type fakeLeases struct {
-	mu       sync.Mutex
-	held     map[string]*fakeLease
-	renewErr error
-}
-
-func newFakeLeases() *fakeLeases { return &fakeLeases{held: map[string]*fakeLease{}} }
-
-func (f *fakeLeases) AcquireLease(_ context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if cur, ok := f.held[key]; ok && !cur.expired() {
-		return nil, &qrdbsdk.LeaseHeldError{Key: key}
-	}
-	l := &fakeLease{f: f, key: key, ttl: ttl, deadline: time.Now().Add(ttl), done: make(chan struct{})}
-	f.held[key] = l
-	go l.watch()
-	return l, nil
-}
-
-// kill makes key's holder stop renewing, as if its process had ended.
-func (f *fakeLeases) kill(key string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if l, ok := f.held[key]; ok {
-		l.dead = true
-	}
-}
-
-type fakeLease struct {
-	f        *fakeLeases
-	key      string
-	ttl      time.Duration
-	deadline time.Time
-	dead     bool
-	done     chan struct{}
-	once     sync.Once
-}
-
-func (l *fakeLease) expired() bool { return time.Now().After(l.deadline) }
-
-func (l *fakeLease) watch() {
-	for {
-		l.f.mu.Lock()
-		expired := l.expired()
-		l.f.mu.Unlock()
-		if expired {
-			l.once.Do(func() { close(l.done) })
-			return
-		}
-		select {
-		case <-l.done:
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-func (l *fakeLease) Key() string { return l.key }
-
-func (l *fakeLease) Renew(context.Context) error {
-	l.f.mu.Lock()
-	defer l.f.mu.Unlock()
-	if l.f.renewErr != nil {
-		return l.f.renewErr
-	}
-	if l.expired() {
-		return errors.New("lease lost")
-	}
-	if !l.dead {
-		l.deadline = time.Now().Add(l.ttl)
-	}
-	return nil
-}
-
-func (l *fakeLease) Release(context.Context) error {
-	l.f.mu.Lock()
-	if l.f.held[l.key] == l {
-		delete(l.f.held, l.key)
-	}
-	l.f.mu.Unlock()
-	l.once.Do(func() { close(l.done) })
-	return nil
-}
-
-func (l *fakeLease) Done() <-chan struct{} { return l.done }
+func newFakeLeases() *leaselocktest.Leases { return leaselocktest.New() }
 
 func TestLock_ExcludesAcrossLockers(t *testing.T) {
 	leases := newFakeLeases()
@@ -131,7 +44,7 @@ func TestLock_DeadHolderExpiresAndIsTakenOver(t *testing.T) {
 	if _, err := a.Lock(context.Background(), "t1"); err != nil {
 		t.Fatal(err)
 	}
-	leases.kill(a.Key("t1"))
+	leases.Kill(a.Key("t1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	held, err := b.Lock(ctx, "t1")
@@ -167,9 +80,7 @@ func TestHold_LostLeaseCancelsAndReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases.mu.Lock()
-	leases.renewErr = errors.New("partitioned")
-	leases.mu.Unlock()
+	leases.FailRenewals(errors.New("partitioned"))
 	err = held.Hold(context.Background(), func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
@@ -224,6 +135,70 @@ func TestLock_AcquireErrorIsReturned(t *testing.T) {
 	defer cancel()
 	if _, err := l.Lock(ctx, "t1"); errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("process mutex leaked by a failed Lock")
+	}
+}
+
+type boundMarker struct{}
+
+// markingLeases refuses any call whose context bind did not mark.
+type markingLeases struct{ *leaselocktest.Leases }
+
+func marked(ctx context.Context) error {
+	if ctx.Value(boundMarker{}) == nil {
+		return errors.New("unauthenticated")
+	}
+	return nil
+}
+
+func (m markingLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	if err := marked(ctx); err != nil {
+		return nil, err
+	}
+	lease, err := m.Leases.AcquireLease(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return markingLease{lease}, nil
+}
+
+type markingLease struct{ qrdbsdk.Lease }
+
+func (l markingLease) Renew(ctx context.Context) error {
+	if err := marked(ctx); err != nil {
+		return err
+	}
+	return l.Lease.Renew(ctx)
+}
+
+func (l markingLease) Release(ctx context.Context) error {
+	if err := marked(ctx); err != nil {
+		return err
+	}
+	return l.Lease.Release(ctx)
+}
+
+func TestBound_EveryLeaseCallRunsOnTheBoundContext(t *testing.T) {
+	inner := leaselocktest.New()
+	bind := func(ctx context.Context) (context.Context, error) {
+		return context.WithValue(ctx, boundMarker{}, true), nil
+	}
+	l := New(Bound(markingLeases{inner}, bind), "p/", 60*time.Millisecond)
+	held, err := l.Lock(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond) // several renewals
+	if err := held.Check(); err != nil {
+		t.Fatalf("renewal on an unbound context: %v", err)
+	}
+	if err := held.Unlock(context.Background()); err != nil {
+		t.Fatalf("release on an unbound context: %v", err)
+	}
+	if inner.Held(l.Key("t1")) {
+		t.Fatal("the lease was not released")
+	}
+	if _, err := New(markingLeases{inner}, "p/", 0).Lock(context.Background(), "t2"); err == nil {
+		t.Fatal("an unbound acquire was admitted")
 	}
 }
 

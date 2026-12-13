@@ -175,6 +175,57 @@ func Refused(err error) bool {
 	return errors.As(err, &missing) && missing.Service == "LeaseServicer"
 }
 
+// CallContext derives the context a lease call runs on, such as an embedded
+// go-qrdb node's ServiceContext, which makes the call the node's own.
+type CallContext func(context.Context) (context.Context, error)
+
+// Bound returns leases with every call (acquire, renew, release) run on the
+// context bind derives. A nil bind returns leases unchanged.
+func Bound(leases Leases, bind CallContext) Leases {
+	if leases == nil || bind == nil {
+		return leases
+	}
+	return boundLeases{leases: leases, bind: bind}
+}
+
+type boundLeases struct {
+	leases Leases
+	bind   CallContext
+}
+
+func (b boundLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	callCtx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := b.leases.AcquireLease(callCtx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return boundLease{Lease: lease, bind: b.bind}, nil
+}
+
+type boundLease struct {
+	qrdbsdk.Lease
+	bind CallContext
+}
+
+func (l boundLease) Renew(ctx context.Context) error {
+	callCtx, err := l.bind(ctx)
+	if err != nil {
+		return err
+	}
+	return l.Lease.Renew(callCtx)
+}
+
+func (l boundLease) Release(ctx context.Context) error {
+	callCtx, err := l.bind(ctx)
+	if err != nil {
+		return err
+	}
+	return l.Lease.Release(callCtx)
+}
+
 // Held is a held lock.
 type Held struct {
 	lease    qrdbsdk.Lease
