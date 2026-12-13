@@ -1172,7 +1172,17 @@ func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, err
 		return nil, err
 	}
 
-	return b.Signer(ctx, attrs)
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	// The handle signs only through the key-use gate: each Sign is one
+	// audited use, refused when it cannot be recorded.
+	h, err := newGatedKeyHandle(ctx, b, attrs, signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedSigner{h}, nil
 }
 
 // Decrypter returns a crypto.Decrypter for the specified key attributes.
@@ -1187,7 +1197,17 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 		return nil, err
 	}
 
-	return b.Decrypter(ctx, attrs)
+	decrypter, err := b.Decrypter(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	// The handle decrypts only through the key-use gate: each Decrypt is
+	// one audited use, refused when it cannot be recorded.
+	h, err := newGatedKeyHandle(ctx, b, attrs, decrypter.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedDecrypter{h}, nil
 }
 
 // DeleteKey deletes a key by its attributes.
@@ -1338,12 +1358,21 @@ func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, _, err := getBackendForKID(kid)
+	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
 
-	return b.GetSignerByID(ctx, kid)
+	signer, err := b.GetSignerByID(ctx, kid)
+	if err != nil {
+		return nil, err
+	}
+	// Each Sign through the handle is one audited use of the key.
+	h, err := newGatedKeyHandle(ctx, b, attrs, signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedSigner{h}, nil
 }
 
 // DecrypterByID returns a decrypter for the specified key ID (kid).
@@ -1354,12 +1383,21 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
 
-	b, _, err := getBackendForKID(kid)
+	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
 		return nil, err
 	}
 
-	return b.GetDecrypterByID(ctx, kid)
+	decrypter, err := b.GetDecrypterByID(ctx, kid)
+	if err != nil {
+		return nil, err
+	}
+	// Each Decrypt through the handle is one audited use of the key.
+	h, err := newGatedKeyHandle(ctx, b, attrs, decrypter.Public())
+	if err != nil {
+		return nil, err
+	}
+	return gatedDecrypter{h}, nil
 }
 
 // DeleteKeyByID deletes a key by its key ID (kid).
