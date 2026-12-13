@@ -76,6 +76,11 @@ const (
 	// pkg/api/tenantgate.ErrTenantSealed) — the REST/QUIC 503 and the gRPC
 	// Unavailable status.
 	ErrCodeServiceUnavailable = -32004
+
+	// ErrCodeResourceExhausted reports a request refused because a bounded
+	// server resource is full and a later retry may succeed — the REST 429
+	// and the gRPC ResourceExhausted status.
+	ErrCodeResourceExhausted = -32005
 )
 
 // JSONRPCNotification represents a JSON-RPC 2.0 notification (no ID)
