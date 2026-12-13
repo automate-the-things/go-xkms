@@ -96,7 +96,11 @@ func realClientBoard(t *testing.T) (board, caFile, directory, port string, fetch
 		}, csr.PublicKey)
 		return [][]byte{leaf, boardCA.cert.Raw}, nil
 	})
-	acme.SetHTTP01Validator(func(token, keyAuth string) error {
+	acme.SetHTTP01Validator(func(identifier, token, keyAuth string) error {
+		// Resolve only the name the client was told to enrol, as DNS would.
+		if identifier != "e2e.example" {
+			return fmt.Errorf("identifier %q does not resolve to the client", identifier)
+		}
 		url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/.well-known/acme-challenge/" + token
 		c := &http.Client{Timeout: 5 * time.Second}
 		resp, err := c.Get(url) //nolint:noctx // loopback test fetch

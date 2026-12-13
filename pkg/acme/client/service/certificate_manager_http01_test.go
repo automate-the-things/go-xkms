@@ -53,7 +53,7 @@ func TestCertificateManager_Request_ServesHTTP01OnConfiguredPort(t *testing.T) {
 	cfg.Challenge.HTTP01.Port = freeLocalPort(t)
 
 	fetched := false
-	server.SetHTTP01Validator(func(token, keyAuth string) error {
+	server.SetHTTP01Validator(func(_, token, keyAuth string) error {
 		url := "http://" + net.JoinHostPort("127.0.0.1", cfg.Challenge.HTTP01.Port) +
 			"/.well-known/acme-challenge/" + token
 		resp, err := http.Get(url) //nolint:gosec,noctx // loopback test responder
@@ -95,7 +95,7 @@ func TestCertificateManager_Request_WritesHTTP01TokenToWebRoot(t *testing.T) {
 	cfg.Challenge.HTTP01.WebRoot = t.TempDir()
 
 	var tokenPath string
-	server.SetHTTP01Validator(func(token, keyAuth string) error {
+	server.SetHTTP01Validator(func(_, token, keyAuth string) error {
 		tokenPath = filepath.Join(cfg.Challenge.HTTP01.WebRoot, ".well-known", "acme-challenge", token)
 		body, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 		if err != nil {

@@ -16,6 +16,7 @@ package testutil
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,8 +38,9 @@ import (
 // authorization, challenge acceptance, and finalization) end to end without
 // implementing any CA business logic: every authorization offers
 // ChallengeTypes, accepting any one of them marks the order ready, and
-// Finalize returns Certs (DER, leaf-first) verbatim regardless of the CSR
-// bytes the client submitted.
+// Finalize returns Certs (DER, leaf-first). The order, its authorization and
+// the http-01 validator follow the identifiers the client ordered; when every
+// one is a DNS name, finalize refuses a CSR that names anything else.
 //
 // It exists to test client code that must talk to something shaped like a
 // real ACME server — including go-xkms's enroll-01 and device-attest-01
@@ -83,7 +86,31 @@ type FakeACMEDirectory struct {
 	// authorization the registered account must serve for it, the way a real
 	// server fetches and compares it (RFC 8555 §8.3): an error makes the
 	// challenge, its authorization and the order invalid.
-	http01Validate func(token, keyAuth string) error
+	http01Validate func(identifier, token, keyAuth string) error
+
+	// identifiers are the identifiers of the latest new-order request; the
+	// order and its authorization name them, the http-01 validator gets the
+	// first one's value, and finalize of an order of DNS identifiers refuses
+	// a CSR whose DNS names differ (RFC 8555 §7.4). A request without any
+	// leaves defaultIdentifiers.
+	identifiers []FakeIdentifier
+}
+
+// FakeIdentifier is an ACME identifier object (RFC 8555 §9.7.7).
+type FakeIdentifier struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// defaultIdentifiers name the order until a new-order request names its own.
+var defaultIdentifiers = []FakeIdentifier{{Type: "permanent-identifier", Value: "device-under-test"}}
+
+// OrderedIdentifiers returns the identifiers of the latest new-order
+// request, so a test can assert what the client ordered.
+func (d *FakeACMEDirectory) OrderedIdentifiers() []FakeIdentifier {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]FakeIdentifier(nil), d.identifiers...)
 }
 
 // SetCertsFromCSR installs f as the source of finalize/cert response bodies,
@@ -130,6 +157,7 @@ func newFakeACMEDirectory(challengeTypes []string, certs [][]byte) *FakeACMEDire
 		orderStatus:     "pending",
 		authzStatus:     "pending",
 		challengeStatus: "pending",
+		identifiers:     defaultIdentifiers,
 	}
 
 	mux := http.NewServeMux()
@@ -154,11 +182,12 @@ func (d *FakeACMEDirectory) DirectoryURL() string {
 }
 
 // SetHTTP01Validator makes an accepted http-01 challenge valid only when fn
-// returns nil for its token and keyAuth, the complete key authorization
+// returns nil for the value of the ordered identifier the server fetches
+// from, its token and keyAuth, the complete key authorization
 // "<token>.<thumbprint>" of the account key the client registered (RFC 8555
 // §8.1, RFC 7638), so a test can require the client to serve exactly what a
 // real server compares (RFC 8555 §8.3).
-func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(token, keyAuth string) error) {
+func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(identifier, token, keyAuth string) error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.http01Validate = fn
@@ -352,20 +381,7 @@ func jwkThumbprint(jwk string) (string, error) {
 // base64url(csrDER)} -- golang.org/x/crypto/acme.Client.CreateOrderCert's
 // exact request shape).
 func parseACMEFinalizeCSR(r *http.Request) ([]byte, error) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var jws struct {
-		Protected string `json:"protected"`
-		Payload   string `json:"payload"`
-	}
-	if err := json.Unmarshal(body, &jws); err != nil {
-		return nil, err
-	}
-
-	payloadJSON, err := base64.RawURLEncoding.DecodeString(jws.Payload)
+	payloadJSON, err := parseACMEJWSPayload(r)
 	if err != nil {
 		return nil, err
 	}
@@ -379,13 +395,43 @@ func parseACMEFinalizeCSR(r *http.Request) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(payload.CSR)
 }
 
+// parseACMEJWSPayload returns the decoded payload of a flattened JWS request
+// body (RFC 7515 §7.2.2); a POST-as-GET's empty payload decodes to nothing.
+func parseACMEJWSPayload(r *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var jws struct {
+		Protected string `json:"protected"`
+		Payload   string `json:"payload"`
+	}
+	if err := json.Unmarshal(body, &jws); err != nil {
+		return nil, err
+	}
+
+	return base64.RawURLEncoding.DecodeString(jws.Payload)
+}
+
 func (d *FakeACMEDirectory) handleNewOrder(w http.ResponseWriter, r *http.Request) {
+	ids := defaultIdentifiers
+	if payload, err := parseACMEJWSPayload(r); err == nil && len(payload) > 0 {
+		var req struct {
+			Identifiers []FakeIdentifier `json:"identifiers"`
+		}
+		if err := json.Unmarshal(payload, &req); err == nil && len(req.Identifiers) > 0 {
+			ids = req.Identifiers
+		}
+	}
+
 	d.setHeaders(w)
 
 	d.mu.Lock()
 	d.orderStatus = "pending"
 	d.authzStatus = "pending"
 	d.challengeStatus = "pending"
+	d.identifiers = ids
 	d.mu.Unlock()
 
 	w.Header().Set("Location", d.URL+"/order/1")
@@ -393,7 +439,7 @@ func (d *FakeACMEDirectory) handleNewOrder(w http.ResponseWriter, r *http.Reques
 	d.encodeJSON(w, map[string]interface{}{
 		"status":         "pending",
 		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]string{{"type": "permanent-identifier", "value": "device-under-test"}},
+		"identifiers":    ids,
 		"authorizations": []string{d.URL + "/authz/1"},
 		"finalize":       d.URL + "/finalize/1",
 	})
@@ -404,12 +450,13 @@ func (d *FakeACMEDirectory) handleOrder(w http.ResponseWriter, r *http.Request) 
 
 	d.mu.Lock()
 	status := d.orderStatus
+	ids := d.identifiers
 	d.mu.Unlock()
 
 	resp := map[string]interface{}{
 		"status":         status,
 		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]string{{"type": "permanent-identifier", "value": "device-under-test"}},
+		"identifiers":    ids,
 		"authorizations": []string{d.URL + "/authz/1"},
 		"finalize":       d.URL + "/finalize/1",
 	}
@@ -424,6 +471,7 @@ func (d *FakeACMEDirectory) handleAuthz(w http.ResponseWriter, r *http.Request) 
 
 	d.mu.Lock()
 	status := d.authzStatus
+	id := d.identifiers[0]
 	d.mu.Unlock()
 
 	challenges := make([]map[string]interface{}, 0, len(d.challengeTypes))
@@ -438,7 +486,7 @@ func (d *FakeACMEDirectory) handleAuthz(w http.ResponseWriter, r *http.Request) 
 
 	d.encodeJSON(w, map[string]interface{}{
 		"status":     status,
-		"identifier": map[string]string{"type": "permanent-identifier", "value": "device-under-test"},
+		"identifier": id,
 		"challenges": challenges,
 		"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 	})
@@ -459,6 +507,7 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 	}
 	validate := d.http01Validate
 	accountJWK := d.accountJWK
+	identifier := d.identifiers[0].Value
 	d.mu.Unlock()
 
 	if r.Method == http.MethodPost {
@@ -467,7 +516,7 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 		result := "valid"
 		if challengeType == "http-01" && validate != nil {
 			thumb, err := jwkThumbprint(accountJWK)
-			if err != nil || validate(token, token+"."+thumb) != nil {
+			if err != nil || validate(identifier, token, token+"."+thumb) != nil {
 				result = "invalid"
 			}
 		}
@@ -496,32 +545,32 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 func (d *FakeACMEDirectory) handleFinalize(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	certsFromCSR := d.certsFromCSR
+	ids := d.identifiers
 	d.mu.Unlock()
 
-	if certsFromCSR != nil {
+	dnsNames := orderedDNSNames(ids)
+	if certsFromCSR != nil || dnsNames != nil {
 		csr, err := parseACMEFinalizeCSR(r)
 		if err != nil {
-			d.setHeaders(w)
-			w.WriteHeader(http.StatusBadRequest)
-			d.encodeJSON(w, map[string]interface{}{
-				"type":   "urn:ietf:params:acme:error:malformed",
-				"detail": err.Error(),
-			})
+			d.problem(w, http.StatusBadRequest, "malformed", err)
 			return
 		}
-		certs, err := certsFromCSR(csr)
-		if err != nil {
-			d.setHeaders(w)
-			w.WriteHeader(http.StatusInternalServerError)
-			d.encodeJSON(w, map[string]interface{}{
-				"type":   "urn:ietf:params:acme:error:serverInternal",
-				"detail": err.Error(),
-			})
-			return
+		if dnsNames != nil {
+			if err := csrNamesMatch(csr, dnsNames); err != nil {
+				d.problem(w, http.StatusForbidden, "badCSR", err)
+				return
+			}
 		}
-		d.mu.Lock()
-		d.certs = certs
-		d.mu.Unlock()
+		if certsFromCSR != nil {
+			certs, err := certsFromCSR(csr)
+			if err != nil {
+				d.problem(w, http.StatusInternalServerError, "serverInternal", err)
+				return
+			}
+			d.mu.Lock()
+			d.certs = certs
+			d.mu.Unlock()
+		}
 	}
 
 	d.setHeaders(w)
@@ -534,11 +583,61 @@ func (d *FakeACMEDirectory) handleFinalize(w http.ResponseWriter, r *http.Reques
 	d.encodeJSON(w, map[string]interface{}{
 		"status":         "valid",
 		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]string{{"type": "permanent-identifier", "value": "device-under-test"}},
+		"identifiers":    ids,
 		"authorizations": []string{d.URL + "/authz/1"},
 		"finalize":       d.URL + "/finalize/1",
 		"certificate":    d.URL + "/cert/1",
 	})
+}
+
+// problem writes an RFC 8555 §6.7 problem document of the given error type.
+func (d *FakeACMEDirectory) problem(w http.ResponseWriter, status int, errType string, err error) {
+	d.setHeaders(w)
+	w.WriteHeader(status)
+	d.encodeJSON(w, map[string]interface{}{
+		"type":   "urn:ietf:params:acme:error:" + errType,
+		"detail": err.Error(),
+	})
+}
+
+// orderedDNSNames returns the sorted values of ids when every one is a DNS
+// identifier, and nil otherwise: only such an order binds the CSR's names.
+func orderedDNSNames(ids []FakeIdentifier) []string {
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id.Type != "dns" {
+			return nil
+		}
+		names = append(names, id.Value)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// csrNamesMatch checks that the PKCS #10 request csr asks for exactly the
+// DNS names want (sorted), as a real server requires (RFC 8555 §7.4). Like
+// common servers it counts a subject common name as one of the CSR's names.
+func csrNamesMatch(csr []byte, want []string) error {
+	req, err := x509.ParseCertificateRequest(csr)
+	if err != nil {
+		return fmt.Errorf("parse CSR: %w", err)
+	}
+	set := map[string]bool{}
+	for _, n := range req.DNSNames {
+		set[n] = true
+	}
+	if req.Subject.CommonName != "" {
+		set[req.Subject.CommonName] = true
+	}
+	got := make([]string, 0, len(set))
+	for n := range set {
+		got = append(got, n)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		return fmt.Errorf("CSR names %v, order names %v", got, want)
+	}
+	return nil
 }
 
 // handleRevokeCert accepts any well-formed revocation request and reports
