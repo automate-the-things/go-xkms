@@ -192,10 +192,15 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 	h := cm.config.Challenge.HTTP01
 	if h.WebRoot != "" {
+		// token is set only once this request has created the file, so
+		// cleanup never removes a file the request did not write.
 		var token string
 		req.ChallengeSetup = func(_, tok, keyAuth string) error {
+			if err := WriteHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger); err != nil {
+				return err
+			}
 			token = tok
-			return WriteHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger)
+			return nil
 		}
 		req.ChallengeCleanup = func(string) {
 			if token != "" {

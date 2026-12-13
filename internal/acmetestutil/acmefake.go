@@ -14,6 +14,7 @@
 package testutil
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -63,6 +64,10 @@ type FakeACMEDirectory struct {
 	// rather than treated as a brand new account.
 	accountKeys map[string]bool
 
+	// accountJWK is the JWK of the latest newAccount request: an http-01
+	// validator receives the key authorization derived from it.
+	accountJWK string
+
 	// certsFromCSR, when set with SetCertsFromCSR, overrides certs with
 	// certificates computed from the CSR bytes the client submits at
 	// finalize time, instead of the fixed bytes passed to
@@ -74,10 +79,11 @@ type FakeACMEDirectory struct {
 	certsFromCSR func(csr []byte) ([][]byte, error)
 
 	// http01Validate, when set with SetHTTP01Validator, runs when the client
-	// accepts an http-01 challenge, with the challenge token, the way a real
-	// server fetches the key authorization (RFC 8555 §8.3): an error makes
-	// the challenge, its authorization and the order invalid.
-	http01Validate func(token string) error
+	// accepts an http-01 challenge, with the challenge token and the key
+	// authorization the registered account must serve for it, the way a real
+	// server fetches and compares it (RFC 8555 §8.3): an error makes the
+	// challenge, its authorization and the order invalid.
+	http01Validate func(token, keyAuth string) error
 }
 
 // SetCertsFromCSR installs f as the source of finalize/cert response bodies,
@@ -148,9 +154,11 @@ func (d *FakeACMEDirectory) DirectoryURL() string {
 }
 
 // SetHTTP01Validator makes an accepted http-01 challenge valid only when fn
-// returns nil for its token, so a test can require the client to serve the
-// key authorization the way a real server checks it (RFC 8555 §8.3).
-func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(token string) error) {
+// returns nil for its token and keyAuth, the complete key authorization
+// "<token>.<thumbprint>" of the account key the client registered (RFC 8555
+// §8.1, RFC 7638), so a test can require the client to serve exactly what a
+// real server compares (RFC 8555 §8.3).
+func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(token, keyAuth string) error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.http01Validate = fn
@@ -242,6 +250,7 @@ func (d *FakeACMEDirectory) handleNewAccount(w http.ResponseWriter, r *http.Requ
 		}
 		d.accountKeys[jwk] = true
 	}
+	d.accountJWK = jwk
 	d.mu.Unlock()
 
 	d.setHeaders(w)
@@ -306,6 +315,36 @@ func parseACMEAccountJWS(r *http.Request) (jwk string, onlyReturnExisting bool, 
 	}
 
 	return string(protected.JWK), onlyReturnExisting, nil
+}
+
+// jwkThumbprint is the RFC 7638 SHA-256 thumbprint of jwk, base64url without
+// padding: the hash of the key's required members in lexicographic order.
+func jwkThumbprint(jwk string) (string, error) {
+	var k map[string]string
+	if err := json.Unmarshal([]byte(jwk), &k); err != nil {
+		return "", fmt.Errorf("account jwk: %w", err)
+	}
+	var members []string
+	switch k["kty"] {
+	case "EC":
+		members = []string{"crv", "kty", "x", "y"}
+	case "RSA":
+		members = []string{"e", "kty", "n"}
+	case "OKP":
+		members = []string{"crv", "kty", "x"}
+	default:
+		return "", fmt.Errorf("account jwk: unsupported kty %q", k["kty"])
+	}
+	parts := make([]string, 0, len(members))
+	for _, m := range members {
+		v, err := json.Marshal(k[m])
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, fmt.Sprintf("%q:%s", m, v))
+	}
+	sum := sha256.Sum256([]byte("{" + strings.Join(parts, ",") + "}"))
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
 }
 
 // parseACMEFinalizeCSR extracts the raw CSR bytes from a JWS-wrapped
@@ -419,14 +458,18 @@ func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	validate := d.http01Validate
+	accountJWK := d.accountJWK
 	d.mu.Unlock()
 
 	if r.Method == http.MethodPost {
 		// The validator runs outside the lock: it calls back into the
 		// client, which may poll this directory while it answers.
 		result := "valid"
-		if challengeType == "http-01" && validate != nil && validate(token) != nil {
-			result = "invalid"
+		if challengeType == "http-01" && validate != nil {
+			thumb, err := jwkThumbprint(accountJWK)
+			if err != nil || validate(token, token+"."+thumb) != nil {
+				result = "invalid"
+			}
 		}
 		d.mu.Lock()
 		d.challengeStatus = result

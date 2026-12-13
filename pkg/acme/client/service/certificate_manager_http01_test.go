@@ -14,16 +14,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 )
 
 // checkKeyAuth fails unless body is the key authorization for token:
 // "<token>.<base64url SHA-256 JWK thumbprint>" (RFC 8555 §8.1).
-func checkKeyAuth(token string, body []byte) error {
-	got := strings.TrimSpace(string(body))
-	thumb, ok := strings.CutPrefix(got, token+".")
-	if !ok || len(thumb) != 43 {
-		return fmt.Errorf("served %q, want the key authorization for token %q", got, token)
+// checkKeyAuth fails unless body is exactly want, the key authorization
+// "<token>.<base64url SHA-256 JWK thumbprint>" (RFC 8555 §8.1) of the account
+// the client registered: a value for another account key is refused, as
+// xkmsd refuses it.
+func checkKeyAuth(want string, body []byte) error {
+	if got := strings.TrimSpace(string(body)); got != want {
+		return fmt.Errorf("served %q, want the key authorization %q", got, want)
 	}
 	return nil
 }
@@ -51,7 +53,7 @@ func TestCertificateManager_Request_ServesHTTP01OnConfiguredPort(t *testing.T) {
 	cfg.Challenge.HTTP01.Port = freeLocalPort(t)
 
 	fetched := false
-	server.SetHTTP01Validator(func(token string) error {
+	server.SetHTTP01Validator(func(token, keyAuth string) error {
 		url := "http://" + net.JoinHostPort("127.0.0.1", cfg.Challenge.HTTP01.Port) +
 			"/.well-known/acme-challenge/" + token
 		resp, err := http.Get(url) //nolint:gosec,noctx // loopback test responder
@@ -66,7 +68,7 @@ func TestCertificateManager_Request_ServesHTTP01OnConfiguredPort(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := checkKeyAuth(token, body); err != nil {
+		if err := checkKeyAuth(keyAuth, body); err != nil {
 			return err
 		}
 		fetched = true
@@ -93,13 +95,13 @@ func TestCertificateManager_Request_WritesHTTP01TokenToWebRoot(t *testing.T) {
 	cfg.Challenge.HTTP01.WebRoot = t.TempDir()
 
 	var tokenPath string
-	server.SetHTTP01Validator(func(token string) error {
+	server.SetHTTP01Validator(func(token, keyAuth string) error {
 		tokenPath = filepath.Join(cfg.Challenge.HTTP01.WebRoot, ".well-known", "acme-challenge", token)
 		body, err := os.ReadFile(tokenPath) //nolint:gosec // test temp dir
 		if err != nil {
 			return err
 		}
-		return checkKeyAuth(token, body)
+		return checkKeyAuth(keyAuth, body)
 	})
 
 	_, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
@@ -107,4 +109,51 @@ func TestCertificateManager_Request_WritesHTTP01TokenToWebRoot(t *testing.T) {
 	require.NotEmpty(t, tokenPath)
 	_, err = os.Stat(tokenPath)
 	require.True(t, os.IsNotExist(err), "the token file must be removed after validation")
+}
+
+// TestCertificateManager_Request_WebRootKeepsExistingTokenFile pins that the
+// webRoot solver never overwrites or removes a file it did not create: the
+// token is chosen by the server, so a file already at its name fails the
+// request and is left exactly as it was.
+func TestCertificateManager_Request_WebRootKeepsExistingTokenFile(t *testing.T) {
+	fakeCert, _ := selfSignedCert(t, "example.com", 24*time.Hour)
+	server := testutil.NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{fakeCert.Raw})
+	cfg := certTestAccountAndSpec(server.DirectoryURL())
+	cfg.Challenge.HTTP01.WebRoot = t.TempDir()
+	dir := filepath.Join(cfg.Challenge.HTTP01.WebRoot, ".well-known", "acme-challenge")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	existing := filepath.Join(dir, "fake-token-1")
+	require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
+
+	_, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
+	require.Error(t, err, "a token colliding with an existing file must fail the request")
+	got, err := os.ReadFile(existing) //nolint:gosec // test temp dir
+	require.NoError(t, err, "cleanup must not remove a file the request did not create")
+	require.Equal(t, "keep", string(got))
+}
+
+// TestWriteHTTP01TokenFile_RefusesExistingFileAndSymlink pins the exclusive
+// create: an existing file keeps its content, and a symlink at the token's
+// name is not followed out of the challenge directory.
+func TestWriteHTTP01TokenFile_RefusesExistingFileAndSymlink(t *testing.T) {
+	webroot := t.TempDir()
+	dir := filepath.Join(webroot, ".well-known", "acme-challenge")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "taken"), []byte("keep"), 0o600))
+	require.Error(t, WriteHTTP01TokenFile(webroot, "taken", "ka", testLogger()))
+	got, err := os.ReadFile(filepath.Join(dir, "taken")) //nolint:gosec // test temp dir
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(got))
+
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+	require.Error(t, WriteHTTP01TokenFile(webroot, "link", "ka", testLogger()))
+	_, err = os.Lstat(outside)
+	require.True(t, os.IsNotExist(err), "the write must not follow the symlink out of the challenge directory")
+
+	require.NoError(t, WriteHTTP01TokenFile(webroot, "fresh", "ka", testLogger()))
+	got, err = os.ReadFile(filepath.Join(dir, "fresh")) //nolint:gosec // test temp dir
+	require.NoError(t, err)
+	require.Equal(t, "ka", string(got))
 }
