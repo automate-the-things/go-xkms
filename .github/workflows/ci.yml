@@ -2597,6 +2597,18 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # >>> CUSTOMIZE (go-xkms #2961): make vet runs in the lint part whose
+      # golangci-lint passes warmed its build cache, never on a cold cache in
+      # checks. LINT_PART splits make vet's module and tag passes as it splits
+      # lint's (Makefile): part 1 the root module and its backends pass, part
+      # 2 sdk/go, xkey, web/desktop and the root raft pass; the two parts run
+      # every pass once, with the commands and tags the one make vet ran.
+      - name: make vet
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}
+        env:
+          PART: ${{ matrix.part }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet LINT_PART=${PART#lint-}"
+      # <<< CUSTOMIZE
       # >>> CUSTOMIZE (go-xkms)
       # The checks go-xkms's Lint job ran beside make lint.
       # make-gates-test.sh proves the Makefile gates fail closed (go-xkms#1434);
@@ -2606,14 +2618,13 @@ jobs:
       # test-buildgates and make check-public-literals left this step. Each
       # is a prerequisite of `make lint-gates`, which the Lint Gates job runs
       # on the same events (and its releasability handling with it), so they
-      # ran twice per change. make vet stays: `make lint` runs golangci-lint,
-      # not make vet's per-module tag rungs.
-      - name: go-xkms checks (vet, script tests, skill reference)
+      # ran twice per change. #2961: make vet moved to the lint parts (make
+      # vet step above), after golangci-lint on its warm build cache.
+      - name: go-xkms checks (script tests, skill reference)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' }}
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" '
             set -e
-            make vet
             .github/scripts/disk-usage-test.sh
             .github/scripts/require-tool-test.sh
             .github/scripts/make-gates-test.sh
