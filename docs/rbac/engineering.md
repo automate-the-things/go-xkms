@@ -158,26 +158,49 @@ decided through `Authorizer` (`XKMSService.checkSharedPasswordOwnership`,
 `pkg/xkms/servicer_password.go:123`; #2681). Every decision is a
 resource:action through `Authorizer`.
 
-### `pkg/auth/permissions.go` — the vocabulary
+### `pkg/auth/permissions.go` — the xkms-owned vocabulary
 
-The full resource and action list, verbatim from the constants (this file is
-"the ONLY authorization vocabulary in the xkms process" — doc comment):
+go-qrdb owns the keys, certs, users, roles, passwords, ssh, pin, piv,
+audit, admin status, ACME (`acme_accounts`, `acme_orders`, `acme_eab`) and
+CA administration permissions: every gate on those families names the
+go-qrdb SDK constant (`qrdbsdk.PermissionKeys*`, `PermissionCerts*`,
+`PermissionUsers*`, `PermissionRoles*`, `PermissionPasswords*`,
+`PermissionSSH*`, `PermissionPIN*`, `PermissionPIV*`, `PermissionAuditRead`,
+`PermissionAdminStatus`, `PermissionACMEAccounts*`, `PermissionACMEOrders*`,
+`PermissionACMEEAB*`, `PermissionCA*`), so those names are go-qrdb's own and
+`authzscan.Permissions` lists the constants a gate may name.
 
-**Resources:** `keys`, `certs`, `backends`, `users`, `roles`, `tenants`,
-`audit`, `admin`, `seal`, `barrier`, `piv`, `ssh`, `passwords`, `pin`,
-`tenant_barrier`, `ceremony`, `credentials`, `bootstrap`, `acme_accounts`,
-`acme_orders`, `acme_eab`, `ca`.
+The pairs go-qrdb's registry lacks are xkms module registrations
+(pkg/apimodule), each declared once as a whole permission by the package
+that checks it: `xkms.PermissionKeysUpdate` (`keys:update`,
+`pkg/xkms/permissions_keys.go`: the seal store reseal, PKCS#11 state
+compare-and-swap and platform secret reseal gates),
+`xkms.PermissionCertsIssueService` (`certs:issue_service`,
+`pkg/xkms/servicer_ca_spiffe.go`), `xkms.PermissionPasswordsAdministerShared`
+(`passwords:administer_shared`, `pkg/xkms/servicer_password.go`) and
+`sshtenancy.PermissionService` (`ssh:service`, `pkg/ssh/tenancy`).
 
-**Actions:** `sign`, `verify`, `encrypt`, `decrypt`, `create`, `rotate`,
-`delete`, `list`, `get`, `import`, `export`, `wrap`, `unwrap`, `derive`,
-`generate`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
-`write`, `use`, `disable`, `status`,
-`capabilities`, `bootstrap`, `seal`, `unseal`, `rekey`, `rotate_root_key`,
-`generate_recovery`, `recover_with_keys`, `initialize_shamir`,
-`unseal-share`, `enable_encryption`, `init`, `claim_cert`,
-`claim_share_begin`, `claim_share_complete`, `sign_csr`,
-`enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `lock`,
-`unlock`.
+`pkg/auth/permissions.go` keeps `Resource*`/`Action*` constants for the
+other xkms-owned resources, verbatim from the constants:
+
+**Resources:** `backends`, `tenants`, `admin`, `seal`, `barrier`,
+`tpm_policy`, `oidc_credentials`, `tenant_barrier`, `ceremony`,
+`credentials`, `bootstrap`, `peer_attestation`, `acme_accounts`,
+`acme_orders`, `acme_eab`, `ca`, `trust_roots`,
+`attestation_endorsements`, `attestation_reference_values`,
+`attestation_verifier`, `attestation_signing_keys`, `trust`, `device`,
+`backup`. (The ACME and CA resources remain only for tests that pin the wire
+pairs; no gate names them.)
+
+**Actions:** `sign`, `verify`, `create`, `rotate`, `delete`, `list`, `get`,
+`import`, `revoke`, `read`, `update`, `set_entitlements`, `set_quotas`,
+`set_tpm_mode`, `publish_dane`, `auto_import_aia`, `pair`, `share`, `sync`,
+`token`, `bind`, `disable`, `capabilities`, `bootstrap`, `seal`, `unseal`,
+`rekey`, `rotate_root_key`, `generate_recovery`, `recover_with_keys`,
+`initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
+`claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,
+`enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `challenge`,
+`restore`.
 
 There is no cross-tenant audit action: go-qrdb v0.28 removed
 `audit:read:cross`, and `TestAudit_NoCrossTenantRead`
@@ -289,10 +312,13 @@ specific permission before assuming a non-Admin role holds it.
 
 ## Invariants
 
-- **xkms registers no parallel resource/action vocabulary.** Every constant
-  in `pkg/auth/permissions.go` mirrors a name qrdb's canonical registry
-  already uses, or (for the handful xkms alone owns) is registered into that
-  same registry — never checked against a separate local table.
+- **xkms registers no parallel resource/action vocabulary.** A gate on a
+  family go-qrdb owns names the go-qrdb SDK constant
+  (`qrdbsdk.Permission*`); the handful of pairs go-qrdb's registry lacks
+  (`keys:update`, `certs:issue_service`, `passwords:administer_shared`,
+  `ssh:service`) and the xkms-only resources in `pkg/auth/permissions.go`
+  are registered into that same registry as module registrations — never
+  checked against a separate local table.
 - **Scope declaration order matters and is enforced in code.** Permissions,
   then scopes, then grants — reversing it breaks token issuance for any
   identity holding a not-yet-scoped permission.
@@ -300,8 +326,9 @@ specific permission before assuming a non-Admin role holds it.
   `init()`.** Re-declaring a name qrdb already scopes would silently
   override an upstream decision; `pkg/apimodule/module_scopes_test.go`
   (`TestModuleDeclaresOnlyItsOwnScopes`) is the build gate against that.
-- **A route/RPC/tool's resource and action must be `pkg/auth` constants,
-  never string literals**, on every transport — enforced by
+- **A route/RPC/tool's permission must be a go-qrdb SDK constant, an
+  xkms-owned whole permission (`xkms.Permission*`) or a pair of `pkg/auth`
+  constants, never string literals**, on every transport — enforced by
   `internal/authzscan`, which scans gRPC's, REST's, and `pkg/acme/admin`'s
   call sites (`authzscan.Scan`) and the `handle(...)` registrations in MCP's
   `rpcMethods` table directly (`authzscan.ScanMap`). REST's `routes.go` briefly carried three
