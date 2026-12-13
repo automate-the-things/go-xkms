@@ -40,9 +40,15 @@ export interface Sealed {
   iv?: string;
   gcm_nonce_mode?: string;
   key_version?: number;
+  /**
+   * The additional data the seal authenticated. A server response never
+   * carries it: the console adds what it submitted (Rewrap seals under the
+   * target with the source's additional data), since opening needs it back.
+   */
+  additional_data?: string;
 }
 
-const SEALED_FIELDS = new Set(["ciphertext", "nonce", "tag", "iv", "gcm_nonce_mode", "key_version"]);
+const SEALED_FIELDS = new Set(["ciphertext", "nonce", "tag", "iv", "gcm_nonce_mode", "key_version", "additional_data"]);
 
 /**
  * sealedRecord prints every field a seal returned, as one line of JSON: a
@@ -56,6 +62,7 @@ export function sealedRecord(s: Sealed): string {
     if (v !== undefined && v !== "") out[f] = v;
   }
   if (s.key_version !== undefined && s.key_version !== 0) out.key_version = s.key_version;
+  if (s.additional_data !== undefined && s.additional_data !== "") out.additional_data = s.additional_data;
   return JSON.stringify(out);
 }
 
@@ -71,7 +78,7 @@ export function parseSealedRecord(text: string): Sealed | null {
   const r = v as Record<string, unknown>;
   if (Object.keys(r).some((f) => !SEALED_FIELDS.has(f))) return null;
   if (typeof r.ciphertext !== "string" || (r.ciphertext !== "" && !isB64(r.ciphertext))) return null;
-  for (const f of ["nonce", "tag", "iv"]) {
+  for (const f of ["nonce", "tag", "iv", "additional_data"]) {
     const b = r[f];
     if (b !== undefined && (typeof b !== "string" || (b !== "" && !isB64(b)))) return null;
   }
@@ -151,6 +158,7 @@ export interface DecryptItem {
   ciphertext: string;
   nonce?: string;
   tag?: string;
+  additional_data?: string;
   gcm_nonce_mode?: string;
   key_version?: number;
 }
