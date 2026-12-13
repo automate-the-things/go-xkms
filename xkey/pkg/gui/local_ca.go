@@ -36,10 +36,35 @@ func (a *App) initLocalCA(svc *xkmssdk.XKMSService, barrierBackend xkmssdk.Stora
 		a.log.Warn("failed to attach the local CA", "error", err)
 		return
 	}
+	a.publishLocalCA(localClient)
+}
+
+// publishLocalCA records localClient as the local CA client and binds it to
+// the CAService unless a server is connected. It runs under caSelMu, the lock
+// the connection transitions take, so a server that connects while the local
+// CA opens always wins, and a disconnect reads a fully published client.
+func (a *App) publishLocalCA(localClient xkmssdk.Client) {
+	a.caSelMu.Lock()
+	defer a.caSelMu.Unlock()
+	if a.caSelectionHook != nil {
+		a.caSelectionHook()
+	}
 	a.localCAClient = localClient
-	// With no connection service, or no connected server, the local CA
-	// serves: that is the fallback this CA exists for.
-	if a.caService != nil && (a.connectionService == nil || a.connectionService.GetClient() == nil) {
+	if a.caService != nil && !a.caServerBound {
 		a.caService.SetClient(localClient)
 	}
+}
+
+// selectCA binds the CAService for a connection transition: the connected
+// server's client on connect, the local CA client (nil until the local CA
+// is published) on disconnect or error.
+func (a *App) selectCA(connected bool, client xkmssdk.Client) {
+	a.caSelMu.Lock()
+	defer a.caSelMu.Unlock()
+	a.caServerBound = connected
+	if connected {
+		a.caService.SetClient(client)
+		return
+	}
+	a.caService.SetClient(a.localCAClient)
 }

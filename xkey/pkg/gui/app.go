@@ -162,8 +162,18 @@ type App struct {
 	teamService              *services.TeamService
 	certificateService       *services.CertificateService
 	caService                *services.CAService
-	localCAClient            xkmssdk.Client
-	securityFactorService    *services.SecurityFactorService
+	// caSelMu serializes CA selection: the connection transitions and the
+	// publication of the local CA. It guards localCAClient, caServerBound
+	// and every CAService binding.
+	caSelMu sync.Mutex
+	// localCAClient is the local CA client, nil until the local CA opens.
+	localCAClient xkmssdk.Client
+	// caServerBound is true while a connected server's client is bound.
+	caServerBound bool
+	// caSelectionHook, when set by a test, runs inside publishLocalCA with
+	// caSelMu held.
+	caSelectionHook       func()
+	securityFactorService *services.SecurityFactorService
 
 	// backendRegistry tracks all registered cryptographic backends
 	// (local and remote) and their operational state.
@@ -2758,7 +2768,7 @@ func (a *App) applyConnectionEvent(eventType events.EventType, client xkmssdk.Cl
 		a.pivService.SetClient(client)
 		a.tenantService.SetClient(client)
 		a.certificateService.SetClient(client)
-		a.caService.SetClient(client)
+		a.selectCA(true, client)
 		a.tpmPolicyService.SetClient(client)
 		a.staticPWService.SetClient(client)
 		a.oidcServerService.SetClient(client)
@@ -2768,7 +2778,7 @@ func (a *App) applyConnectionEvent(eventType events.EventType, client xkmssdk.Cl
 	case events.EventServerDisconnected, events.EventServerError:
 		a.pivService.SetClient(nil)
 		a.certificateService.SetClient(nil)
-		a.caService.SetClient(a.localCAClient)
+		a.selectCA(false, nil)
 		a.tpmPolicyService.SetClient(nil)
 		a.staticPWService.SetClient(nil)
 		a.oidcServerService.SetClient(nil)
