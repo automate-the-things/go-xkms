@@ -495,9 +495,6 @@ type Server struct {
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
 
-	// releaseLoginCAKeyNames ends this server's hold on the login CA key names.
-	releaseLoginCAKeyNames func()
-
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
 	// gate is built from it; its Mode is overridden by that key.
@@ -3823,9 +3820,6 @@ func (s *Server) shutdown() error {
 
 	// Close all key providers
 	s.closeBackends()
-	if s.releaseLoginCAKeyNames != nil {
-		s.releaseLoginCAKeyNames()
-	}
 
 	// A key retained by startNoiseBootstrap's own teardown happens in a
 	// goroutine that cannot reach this function's incomplete list, so read
