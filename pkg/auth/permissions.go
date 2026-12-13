@@ -14,13 +14,12 @@
 package auth
 
 // Resource and action identifiers for the xkms API authorization surface.
-// Most of these mirror the canonical go-qrdb permission vocabulary
-// (pkg/permission/constants.go, broker_scope.go, acme_admin_scope.go) so a
-// route decorator's resource:action pair maps directly onto a qrdb role
-// grant: the genuinely xkms-domain permissions (backends:*,
-// keys:import/export, certs:read, piv:*, ssh:*, passwords:*, the ACME
-// administration family, and the CA hierarchy family) are all part of
-// qrdb's canonical registry and are granted by qrdb's built-in roles.
+// Several of them (backends, tenants, seal, barrier, tenant_barrier,
+// ceremony, credentials, device, admin) mirror names in go-qrdb's canonical
+// permission registry (pkg/permission/constants.go), so a route decorator's
+// resource:action pair maps directly onto a qrdb role grant. go-qrdb's SDK
+// re-exports no backends constant; the other families' gates have not yet
+// moved to their qrdbsdk.Permission* constants.
 //
 // A small number of resources have no qrdb counterpart at all — qrdb's
 // registry simply does not know the name — so xkms both mints and scopes
