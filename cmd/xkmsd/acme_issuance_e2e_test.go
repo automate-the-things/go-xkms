@@ -132,7 +132,7 @@ func http01Responder(t *testing.T, path, body string) {
 
 func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 	const name = "node.lab.internal"
-	der, leafKey, err := boardOrderOverHTTP01(t, name, "")
+	der, leafKey, root, err := boardOrderOverHTTP01(t, name, "")
 	if err != nil {
 		var ae *acme.Error
 		if errors.As(err, &ae) {
@@ -147,15 +147,24 @@ func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse leaf: %v", err)
 	}
-	issuer, err := x509.ParseCertificate(der[1])
-	if err != nil {
-		t.Fatalf("parse issuer: %v", err)
+	// The board's own CA is the only trust anchor: the certificates the
+	// server returned after the leaf only build the path to it.
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(root)
+	for i, raw := range der[1:] {
+		c, err := x509.ParseCertificate(raw)
+		if err != nil {
+			t.Fatalf("parse chain certificate %d: %v", i+1, err)
+		}
+		intermediates.AddCert(c)
 	}
-	if err := leaf.CheckSignatureFrom(issuer); err != nil {
-		t.Fatalf("leaf not signed by the chain's issuer: %v", err)
-	}
-	if err := leaf.VerifyHostname(name); err != nil {
-		t.Fatalf("leaf does not cover %s: %v", name, err)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:       name,
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		t.Fatalf("leaf does not chain to the board CA for %s: %v", name, err)
 	}
 	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || !pub.Equal(&leafKey.PublicKey) {
@@ -168,7 +177,7 @@ func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {
 // finalize: the board's CAA check reads the private zone.
 func TestStartACMEServer_PrivateZoneRestrictiveCAARefusesIssuance(t *testing.T) {
 	const name = "node.lab.internal"
-	der, _, err := boardOrderOverHTTP01(t, name, "other-ca.example")
+	der, _, _, err := boardOrderOverHTTP01(t, name, "other-ca.example")
 	if err == nil {
 		t.Fatalf("finalize issued %d certificate(s) despite the private zone's CAA record naming another CA", len(der))
 	}
@@ -184,10 +193,14 @@ func TestStartACMEServer_PrivateZoneRestrictiveCAARefusesIssuance(t *testing.T) 
 // in-test lab DNS (labDNS, with caaIssuer) in its place. An independent RFC
 // 8555 client registers, orders name, answers http-01 and finalizes a CSR
 // for name; it returns the finalize result and the CSR's key.
-func boardOrderOverHTTP01(t *testing.T, name, caaIssuer string) ([][]byte, *ecdsa.PrivateKey, error) {
+func boardOrderOverHTTP01(t *testing.T, name, caaIssuer string) ([][]byte, *ecdsa.PrivateKey, *x509.Certificate, error) {
 	t.Helper()
 
 	srv, _ := newEmbeddedQRDBServerWithCA(t)
+	root, err := srv.CA().CACertificate()
+	if err != nil {
+		t.Fatalf("board CA certificate: %v", err)
+	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// The board's section supplies everything but its listener, files and
 	// resolver: challenges, identifier policy, lint, CAA identities, keystore.
@@ -310,5 +323,5 @@ func boardOrderOverHTTP01(t *testing.T, name, caaIssuer string) ([][]byte, *ecds
 		t.Fatalf("CSR: %v", err)
 	}
 	der, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
-	return der, leafKey, err
+	return der, leafKey, root, err
 }
